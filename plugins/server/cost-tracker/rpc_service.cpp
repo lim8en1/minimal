@@ -1,7 +1,7 @@
 #include "rpc_service.hpp"
 
 #include <algorithm>
-#include <iterator>
+#include <cstdint>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -156,78 +156,118 @@ nlohmann::json TotalsAsJson(const SessionTotals& totals) {
 std::string TotalsToJson(const SessionTotals& totals) { return TotalsAsJson(totals).dump(); }
 
 std::optional<nlohmann::json> CostRpcService::SubtreeTotals(const std::string& session_id) {
-    // The requested session's WHOLE SUBAGENT SUBTREE, not just its own blob:
-    // a subagent's turns are recorded under the child session's id (its
-    // parent rides along in the blob), so a status line that asked only for
-    // the focused session would never see what its subagents spend -- the
-    // operator's bill is the family's. The index names the subtree; only its
+    return std::move(SubtreeTotalsMany({session_id}).front());
+}
+
+std::vector<std::optional<nlohmann::json>> CostRpcService::SubtreeTotalsMany(
+    const std::vector<std::string>& session_ids) {
+    // Each id's WHOLE SUBAGENT SUBTREE, not just its own blob: a subagent's
+    // turns are recorded under the child session's id (its parent rides
+    // along in the blob), so a status line that asked only for the focused
+    // session would never see what its subagents spend -- the operator's
+    // bill is the family's. The index names the subtrees; only their
     // members' blobs are loaded. Named BEFORE the commit lock: the index's
     // first use builds it from the whole store, which a commit must not wait
     // on (budget_gate.cpp, the same rule).
-    const std::vector<std::string> subtree = index_.Subtree(session_id);
-    // Held across the reads: a turn committing (store append, then its
-    // rounds cleared) is counted on one side, never on both.
-    const auto commit = in_flight_.LockCommits();
-    return SubtreeBody(session_id, subtree, nullptr);
-}
+    std::vector<std::vector<std::string>> subtrees;
+    subtrees.reserve(session_ids.size());
+    std::vector<std::string> members;
+    std::unordered_set<std::string> named;
+    for (const auto& session_id : session_ids) {
+        subtrees.push_back(index_.Subtree(session_id));
+        for (const auto& id : subtrees.back()) {
+            if (named.insert(id).second) members.push_back(id);
+        }
+    }
 
-std::optional<nlohmann::json> CostRpcService::SubtreeBody(const std::string& session_id,
-                                                          const std::vector<std::string>& subtree,
-                                                          HistoryCache* loaded) {
-    // Stored turns plus every member's in-flight provisional rounds (a fresh
-    // session mid-first-turn has a live total and NO stored blob yet -- the
-    // live rows must not be dropped for that).
-    std::vector<TurnRecord> turns;
-    std::string parent_session_id;
-    bool in_flight = false;
-    for (const auto& id : subtree) {
-        // One call over many ids (totals_many) loads a blob once, however
-        // many of the ids' subtrees hold it; a blob that failed is skipped
-        // for each of them.
-        const SessionHistory* history = nullptr;
-        SessionHistory own;
-        if (loaded != nullptr) {
-            if (const auto it = loaded->find(id); it != loaded->end()) {
-                history = it->second ? &*it->second : nullptr;
-            } else {
-                auto& slot = (*loaded)[id];
-                slot = LoadOrSkip(id);
-                history = slot ? &*slot : nullptr;
+    // The stored histories are read and folded BEFORE the commit lock too: a
+    // long history is many chunks, and the observer's commit must not wait on
+    // them. Exact only if no history was written meanwhile -- the generation
+    // says, and a write landing (rare: once a turn) reads them again under
+    // the lock, where the stored and in-flight sides agree.
+    const auto resolver = rates_.Resolver();
+    RateMemo rate(resolver);
+    const std::uint64_t generation = store_.history_generation();
+    StoredMembers stored = FoldStored(members, rate);
+    // Every member's in-flight rounds, read with the stored side's moment:
+    // a turn committing (store append, then its rounds cleared) is counted
+    // on one side, never on both.
+    std::unordered_map<std::string, std::vector<TurnRecord>> live;
+    {
+        const auto commit = in_flight_.LockCommits();
+        if (store_.history_generation() != generation) stored = FoldStored(members, rate);
+        for (const auto& id : members) {
+            auto records = in_flight_.Records(id);
+            if (!records.empty()) live.emplace(id, std::move(records));
+        }
+    }
+    // A member's rounds folded once, like its history.
+    std::unordered_map<std::string, SessionTotals> live_totals;
+    for (const auto& [id, records] : live) {
+        TotalsAccumulator fold;
+        for (const auto& record : records) {
+            fold.Add(record, record.usage.usage_reported ? rate(record.provider, record.model)
+                                                         : std::nullopt);
+        }
+        live_totals.emplace(id, fold.Finish());
+    }
+
+    std::vector<std::optional<nlohmann::json>> bodies;
+    bodies.reserve(session_ids.size());
+    for (std::size_t i = 0; i < session_ids.size(); ++i) {
+        const std::string& session_id = session_ids[i];
+        TotalsAccumulator sum;
+        std::string parent_session_id;
+        bool in_flight = false;
+        for (const auto& id : subtrees[i]) {
+            if (const auto& member = stored.at(id)) {
+                if (id == session_id) parent_session_id = member->parent_session_id;
+                sum.Merge(member->totals);
             }
-        } else if (auto read = LoadOrSkip(id)) {
-            own = std::move(*read);
-            history = &own;
+            if (const auto it = live_totals.find(id); it != live_totals.end()) {
+                in_flight = true;
+                sum.Merge(it->second);
+            }
         }
-        if (history != nullptr) {
-            if (id == session_id) parent_session_id = history->parent_session_id;
-            turns.insert(turns.end(), history->turns.begin(), history->turns.end());
+        const SessionTotals totals = sum.Finish(session_id, parent_session_id);
+        // Nothing stored and nothing running: a fresh session mid-first-turn
+        // has live rounds and NO stored blob yet, and still answers.
+        if (totals.total_turns == 0) {
+            bodies.emplace_back(std::nullopt);
+            continue;
         }
-        auto live = in_flight_.Records(id);
-        if (!live.empty()) in_flight = true;
-        turns.insert(turns.end(), std::make_move_iterator(live.begin()),
-                     std::make_move_iterator(live.end()));
+        nlohmann::json body = TotalsAsJson(totals);
+        body["includes_subagents"] = subtrees[i].size() > 1;
+        body["in_flight"] = in_flight;
+        bodies.emplace_back(std::move(body));
     }
-    if (turns.empty()) return std::nullopt;
-
-    const auto totals = Aggregate(session_id, parent_session_id, turns,
-                                  rates_.Resolver());
-    nlohmann::json body = TotalsAsJson(totals);
-    body["includes_subagents"] = subtree.size() > 1;
-    body["in_flight"] = in_flight;
-    return body;
+    return bodies;
 }
 
-std::optional<SessionHistory> CostRpcService::LoadOrSkip(const std::string& session_id) {
-    try {
-        return store_.Load(session_id);
-    } catch (const std::exception& error) {
-        // One corrupt blob loses one session's share of the subtotal, not
-        // the whole answer -- the same skip rule the "list" path follows.
-        minimal::common::DefaultLogger().warn(
-            "cost-tracker: skipping unreadable cost history for session {}: {}", session_id,
-            error.what());
-        return std::nullopt;
+CostRpcService::StoredMembers CostRpcService::FoldStored(const std::vector<std::string>& members,
+                                                         RateMemo& rate) {
+    StoredMembers stored;
+    for (const auto& id : members) {
+        SessionHistory history;
+        try {
+            history = store_.Load(id);
+        } catch (const std::exception& error) {
+            // One corrupt blob loses one session's share of the subtotal, not
+            // the whole answer -- the same skip rule the "list" path follows.
+            minimal::common::DefaultLogger().warn(
+                "cost-tracker: skipping unreadable cost history for session {}: {}", id,
+                error.what());
+            stored.emplace(id, std::nullopt);
+            continue;
+        }
+        TotalsAccumulator fold;
+        for (const auto& turn : history.turns) {
+            fold.Add(turn, turn.usage.usage_reported ? rate(turn.provider, turn.model)
+                                                     : std::nullopt);
+        }
+        stored.emplace(id, StoredMember{std::move(history.parent_session_id), fold.Finish()});
     }
+    return stored;
 }
 
 plugins::PluginRpcHandler::Reply CostRpcService::GroupTotals(const nlohmann::json& group) {
@@ -301,26 +341,18 @@ plugins::PluginRpcHandler::Reply CostRpcService::ManyTotals(const nlohmann::json
     }
     // A session with nothing recorded is left out, not refused: a list of
     // rows asks for every row, and most of a history may never have spent.
-    // One commit lock and one load per blob for the whole call: the ids'
-    // subtrees overlap (a parent's holds its children's), and every answer
-    // reads the same moment.
+    // One pass for the whole call: the ids' subtrees overlap (a parent's
+    // holds its children's), and every answer reads the same moment.
     nlohmann::json totals = nlohmann::json::object();
     try {
-        // The subtrees first, outside the commit lock (SubtreeTotals says
-        // why), each id once.
-        std::vector<std::pair<std::string, std::vector<std::string>>> subtrees;
+        std::vector<std::string> unique;
         std::unordered_set<std::string> named;
         for (const auto& session_id : wanted) {
-            if (named.insert(session_id).second) {
-                subtrees.emplace_back(session_id, index_.Subtree(session_id));
-            }
+            if (named.insert(session_id).second) unique.push_back(session_id);
         }
-        HistoryCache loaded;
-        const auto commit = in_flight_.LockCommits();
-        for (const auto& [session_id, subtree] : subtrees) {
-            if (auto body = SubtreeBody(session_id, subtree, &loaded)) {
-                totals[session_id] = std::move(*body);
-            }
+        auto bodies = SubtreeTotalsMany(unique);
+        for (std::size_t i = 0; i < unique.size(); ++i) {
+            if (bodies[i]) totals[unique[i]] = std::move(*bodies[i]);
         }
     } catch (const std::exception& error) {
         return refuse(error.what());

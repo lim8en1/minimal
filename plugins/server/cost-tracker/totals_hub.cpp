@@ -81,17 +81,22 @@ void TotalsHub::Run() {
                         error.what());
                 }
             }
-            for (const auto& id : expanded) {
-                try {
-                    nlohmann::json push = compute_(id).value_or(nlohmann::json{{"turns", 0}});
+            // One compute for the batch: a session and its ancestors share
+            // most of their subtrees.
+            const std::vector<std::string> ids(expanded.begin(), expanded.end());
+            try {
+                auto bodies = compute_(ids);
+                for (std::size_t i = 0; i < ids.size() && i < bodies.size(); ++i) {
+                    nlohmann::json push =
+                        std::move(bodies[i]).value_or(nlohmann::json{{"turns", 0}});
                     push["type"] = "totals";
-                    push["session_id"] = id;
+                    push["session_id"] = ids[i];
                     payloads.push_back(push.dump());
-                } catch (const std::exception& error) {
-                    minimal::common::DefaultLogger().warn(
-                        "cost-tracker: computing pushed totals for session {} failed: {}", id,
-                        error.what());
                 }
+            } catch (const std::exception& error) {
+                minimal::common::DefaultLogger().warn(
+                    "cost-tracker: computing pushed totals for {} session(s) failed: {}",
+                    ids.size(), error.what());
             }
             lock.lock();
             if (stop_) break;

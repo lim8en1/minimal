@@ -26,12 +26,10 @@
 // server for it.
 //
 // LIFETIME. The worker holds this object's references, so Shutdown() must run
-// before the PluginStorage the fetch writes to dies. Registration gives a
-// plugin no teardown hook, so the join lives in RatesRefresherOwner (below):
-// an all-default SessionObserver whose destructor is the hook, registered so
-// the observer registry's own teardown -- which drains first and is destroyed
-// before plugin_storage in main()'s reverse-order cascade -- guarantees the
-// ordering. Same discipline as auto-naming's drain-on-destroy workers.
+// before the PluginStorage the fetch writes to dies: the plugin's
+// minimal_plugin_shutdown calls it, after every session has ended and while
+// the host's objects still exist -- never a static's destructor, which runs
+// after plugin_storage is gone.
 //
 // THREADING. MaybeStart is main-thread (registration); the worker touches
 // only CostStore/RateTable, both internally synchronized; the .rpc service's
@@ -47,7 +45,6 @@
 #include "cost_model.hpp"
 #include "cost_settings.hpp"
 #include "cost_store.hpp"
-#include "minimal/agent/session_observer.hpp"
 #include "minimal/lifetime/pending_task_service.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 
@@ -81,9 +78,7 @@ public:
     void MaybeStart();
 
     // Abandons the download in flight and joins the worker (a no-op when
-    // never started). Called at teardown from
-    // RatesRefresherOwner's destructor -- never from a static's destructor,
-    // which would run after plugin_storage is gone.
+    // never started). Called from minimal_plugin_shutdown (LIFETIME above).
     void Shutdown();
 
 private:
@@ -97,19 +92,6 @@ private:
     std::atomic<bool> started_{false};
     std::atomic<bool> stopping_{false};
     std::thread worker_;
-};
-
-// The teardown hook the plugin ABI does not otherwise give a plugin: an
-// observer with no callbacks, registered only so its destructor runs at the
-// right point of main()'s destruction cascade (after the observer registry
-// has drained, before plugin_storage is destroyed). Holds nothing.
-class RatesRefresherOwner : public agent::SessionObserver {
-public:
-    explicit RatesRefresherOwner(RatesRefresher& refresher) : refresher_(refresher) {}
-    ~RatesRefresherOwner() override { refresher_.Shutdown(); }
-
-private:
-    RatesRefresher& refresher_;
 };
 
 }  // namespace minimal::cost_tracker

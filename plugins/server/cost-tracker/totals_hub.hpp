@@ -3,8 +3,9 @@
 // The push side of the totals data path: every live PluginSubscribe
 // "totals" stream (cost-view's status segments) is a sink here, and the
 // observer marks sessions dirty as rounds and turns land. A worker thread
-// coalesces the dirty set, recomputes each dirty session's subtree totals
-// ONCE, and pushes them to every sink -- replacing a per-client 3 s poll
+// coalesces the dirty set, recomputes the dirty sessions' subtree totals in
+// ONE pass (each history read once, however many roll-ups hold it), and
+// pushes them to every sink -- replacing a per-client 3 s poll
 // whose every call walked the whole store.
 //
 // WIRE (JSON, one object per push):
@@ -25,9 +26,9 @@
 // thread's "never wedge a turn" contract) -- ancestor expansion and the
 // recompute happen on the worker. The worker starts on the first AddSink,
 // so a server nobody subscribes to runs no thread. Shutdown() joins it and
-// must run before PluginStorage goes away: TotalsHubOwner (the
-// RatesRefresherOwner pattern) calls it from the observer registry's
-// teardown.
+// must run before PluginStorage goes away: the plugin's
+// minimal_plugin_shutdown calls it (rates_refresh.hpp, LIFETIME). An observer
+// callback after it marks nothing (MarkDirty is then a no-op).
 
 #include <chrono>
 #include <condition_variable>
@@ -42,7 +43,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include "minimal/agent/session_observer.hpp"
 #include "minimal/plugins/plugin_endpoint.hpp"
 #include "session_index.hpp"
 #include "minimal/plugins/policy.hpp"
@@ -52,9 +52,11 @@ namespace minimal::cost_tracker {
 
 class TotalsHub {
 public:
-    // The "totals" body for a session, or nullopt when nothing is recorded.
-    // May throw; a throw skips that session for this round.
-    using Compute = std::function<std::optional<nlohmann::json>(const std::string& session_id)>;
+    // The "totals" body of each session, in order, or nullopt when nothing
+    // is recorded. May throw; a throw skips this push's batch, and the
+    // sessions' next change pushes them again.
+    using Compute = std::function<std::vector<std::optional<nlohmann::json>>(
+        const std::vector<std::string>& session_ids)>;
 
     TotalsHub(SessionIndex& index, Compute compute,
               std::chrono::milliseconds heartbeat = plugins::kSubscriptionHeartbeat,
@@ -87,17 +89,6 @@ private:
     std::set<std::string> dirty_;
     std::vector<std::shared_ptr<plugins::PluginSubscriptionSink>> sinks_;
     std::thread worker_;
-};
-
-// All-default observer whose destructor is the hub's teardown hook -- the
-// RatesRefresherOwner pattern (rates_refresh.hpp) for the same reason.
-class TotalsHubOwner : public agent::SessionObserver {
-public:
-    explicit TotalsHubOwner(TotalsHub& hub) : hub_(hub) {}
-    ~TotalsHubOwner() override { hub_.Shutdown(); }
-
-private:
-    TotalsHub& hub_;
 };
 
 }  // namespace minimal::cost_tracker

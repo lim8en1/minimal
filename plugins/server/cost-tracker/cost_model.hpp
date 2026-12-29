@@ -242,6 +242,9 @@ class TotalsAccumulator {
 public:
     // `rate` is the turn's resolved rate; only a reported turn's is read.
     void Add(const TurnRecord& turn, const std::optional<Rate>& rate);
+    // Adds a total already folded: a roll-up sums its members' totals, so a
+    // member shared by several roll-ups is folded once, not per roll-up.
+    void Merge(const SessionTotals& totals);
     SessionTotals Finish(const std::string& session_id = {},
                          const std::string& parent_session_id = {}) const;
 

@@ -139,6 +139,22 @@ void TotalsAccumulator::Add(const TurnRecord& turn, const std::optional<Rate>& r
     }
 }
 
+void TotalsAccumulator::Merge(const SessionTotals& totals) {
+    for (const auto& row : totals.models) {
+        auto& into = by_model_[row.model];
+        into.model = row.model;
+        into.input_tokens += row.input_tokens;
+        into.output_tokens += row.output_tokens;
+        into.cache_read_tokens += row.cache_read_tokens;
+        into.cache_write_tokens += row.cache_write_tokens;
+        into.turns += row.turns;
+        into.unpriced_turns += row.unpriced_turns;
+        into.partial_turns += row.partial_turns;
+        into.cost += row.cost;
+        if (!row.cost_known) into.cost_known = false;
+    }
+}
+
 SessionTotals TotalsAccumulator::Finish(const std::string& session_id,
                                         const std::string& parent_session_id) const {
     SessionTotals result;
