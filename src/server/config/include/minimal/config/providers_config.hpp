@@ -148,6 +148,14 @@ public:
     // construction in tests.
     const std::map<std::string, ProviderEntry>& provider_entries() const { return catalog_.providers_; }
 
+    // Entries left out because no loaded plugin registers their backend (a
+    // disabled backend plugin): provider name -> backend. Their keys may be
+    // the missing plugin's to check, so they are not parsed, and nothing of
+    // them resolves; the startup check warns once per entry.
+    const std::map<std::string, std::string>& unavailable_entries() const {
+        return catalog_.unavailable_;
+    }
+
     // Injection point for discovery (main.cpp, after plugin load). The hook
     // does network I/O, so it is called with NO config lock held -- only the
     // provider's fetch gate, which serializes fetches of one provider; hooks
@@ -241,6 +249,7 @@ public:
     // without friending it, and so tests can construct a config directly.
     void Add(const ModelRef& ref, ResolvedModel resolved);
     void AddProvider(ProviderEntry entry);
+    void AddUnavailable(std::string provider_name, std::string backend);
 
     // The variant NAMES declared for `ref`'s base model -- from the model's own
     // entry recipe (static) or the provider-level recipe filtered by what the
@@ -294,7 +303,8 @@ std::string DescribeDiscovery(const ProvidersConfig& providers, const std::strin
 // compiling.
 //
 // `extensions` (nullable): plugin translators applied to each entry before it
-// is parsed.
+// is parsed, and the backends the loaded plugins register -- an entry whose
+// backend none does is skipped, not parsed (unavailable_entries()).
 ProvidersConfig ParseProvidersConfig(const nlohmann::json& doc,
                                      const VariantParamsHook& variant_params_hook = {},
                                      const ProviderConfigExtensions* extensions = nullptr);

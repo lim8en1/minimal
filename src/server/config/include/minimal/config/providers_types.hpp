@@ -342,6 +342,9 @@ struct DiscoveryRefreshOutcome {
 struct ImmutableCatalog {
     std::map<std::string, std::shared_ptr<const ResolvedModel>> models_;  // "<provider>/<model>"
     std::map<std::string, ProviderEntry> providers_;                      // never mutated after parse
+    // Entries skipped because no loaded plugin registers their backend:
+    // provider name -> backend. Never parsed, so nothing of them resolves.
+    std::map<std::string, std::string> unavailable_;
 };
 
 }  // namespace minimal::config

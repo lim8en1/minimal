@@ -653,6 +653,9 @@ static int RunServer(int argc, char** argv) {
         ~PluginTeardown() { (void)Exit(0); }
     } plugin_teardown{loader, observers, pending_tasks};
     const auto records = loader.LoadAll(candidates);
+    // providers.json is read after this: an entry whose backend no loaded
+    // plugin registers is left out of it, not a parse error.
+    provider_config_extensions.SetLoadedBackends(providers.kinds());
     // A throw unwinds this frame in reverse: everything declared after the
     // guard above is destroyed before its destructor runs, while plugin
     // threads still reach it. So each host object a plugin can reach is

@@ -344,6 +344,7 @@ ProvidersConfig& ProvidersConfig::operator=(ProvidersConfig&& other) noexcept {
     if (this == &other) return *this;  // MoveFrom would lock the same mutex twice
     catalog_.models_ = std::move(other.catalog_.models_);
     catalog_.providers_ = std::move(other.catalog_.providers_);
+    catalog_.unavailable_ = std::move(other.catalog_.unavailable_);
     service_->MoveRuntimeFrom(std::move(*other.service_));
     return *this;
 }
@@ -355,6 +356,10 @@ void ProvidersConfig::Add(const ModelRef& ref, ResolvedModel resolved) {
 
 void ProvidersConfig::AddProvider(ProviderEntry entry) {
     catalog_.providers_.insert_or_assign(entry.name, std::move(entry));
+}
+
+void ProvidersConfig::AddUnavailable(std::string provider_name, std::string backend) {
+    catalog_.unavailable_.insert_or_assign(std::move(provider_name), std::move(backend));
 }
 
 // --- runtime API: thin delegators to the ModelCatalogService --------------------
@@ -460,6 +465,18 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
                                "(models are addressed as <provider>/<model>)");
         }
         if (!provider_node->is_object()) root.Fail(segment, "must be an object");
+        // An entry for a backend no loaded plugin registers (its plugin is
+        // disabled) is unavailable, not an error: its own keys are that
+        // plugin's to check, and with it gone they would fail core's strict
+        // parse and stop the whole file. An entry for a loaded backend is
+        // parsed strictly, as is one without a backend string (that error
+        // is core's).
+        if (const auto backend = provider_node->find("backend");
+            extensions != nullptr && backend != provider_node->end() && backend->is_string() &&
+            !extensions->BackendLoaded(backend->get<std::string>())) {
+            config.AddUnavailable(provider_name, backend->get<std::string>());
+            continue;
+        }
         // A translator rewrites its own tool's fields first; whatever is left
         // must be core's, and core validates all of it.
         nlohmann::json translated = *provider_node;
