@@ -778,9 +778,15 @@ void SessionState::OnResyncRequired(const std::string& reason,
     // The streamed material on hand may be missing pieces -- drop the live
     // half (the persisted transcript has the authoritative record) and mark
     // the content changed so the frame pump's newest-slice refresh fires.
-    // What streams next may continue a block the gap swallowed the start of.
+    // What streams next may continue a block the gap swallowed the start of
+    // -- unless the server says no turn is running: the next one starts whole.
+    // That block persists past the transcript's newest seq at the gap (the
+    // snapshot's; else what the window holds, read before it is reset).
     live_.Clear();
-    live_.MarkGap();
+    // (No turn: the edge below ends the turn, and with it any earlier mark.)
+    if (turn_in_flight.value_or(true)) {
+        live_.MarkGap(snapshot != nullptr ? snapshot->last_seq() : window_.NewestSeq());
+    }
     // The window is REPLACED by that refresh, never extended from its newest
     // seq: a rewind inside the gap cut rows the window still shows and the
     // appends after it reuse their seqs. The echoes follow the server's
@@ -861,6 +867,7 @@ void SessionState::OnSessionRewound(int64_t truncated_to_seq, int64_t active_las
     // and a pending cancel belongs to the discarded turn.
     window_.Rewind(truncated_to_seq, active_last_seq);
     live_.Clear();
+    live_.ForgetGap();
     last_turn_cancelled_ = false;   // its rows may be the ones just cut
     cancel_requested_ = false;
     // A rewind runs on the session worker BETWEEN turns: a server turn still

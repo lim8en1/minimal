@@ -159,13 +159,15 @@ struct LiveTurnSegment {
     // the turn-end refresh re-fetches the full persisted text -- so the
     // truncation is presentation-only.
     bool text_truncated = false;
-    // The first text/thinking segment after a gap in the stream (a resync: a
-    // late attach to a run another client drives, an overflow): its block may
-    // have begun inside the gap, so `text` can be only the block's TAIL. It
-    // retires against a persisted block it ends (LiveTurnBuffer::Retire);
-    // matched exactly, it never did, and stayed under every later round of
-    // the turn until the turn ended.
+    // The first text/thinking segment after a gap in the stream while a turn
+    // ran (a resync: a late attach to a run another client drives, an
+    // overflow): its block may have begun inside the gap, so `text` can be
+    // only the block's TAIL. It retires against a block persisted past
+    // `gap_after_seq` that it ends (LiveTurnBuffer::Retire); matched exactly,
+    // it never did, and stayed under every later round of the turn until the
+    // turn ended.
     bool head_missed = false;
+    std::int64_t gap_after_seq = -1;
     // Kind::Tool: which tool -- cross-referenced against Snapshot::tools by
     // id at render time, so ToolExecutionState stays the single source of
     // truth while the row lives in SessionState::tools_.

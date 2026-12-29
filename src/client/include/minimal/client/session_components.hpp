@@ -144,11 +144,16 @@ class ScrollbackWindow {
 public:
     // What an applied page proved persisted: the facade retires the live
     // segments it covers (LiveTurnBuffer::Retire).
+    // An assistant text or thinking block the page carries, and its row's seq.
+    struct Block {
+        std::int64_t seq = -1;
+        std::string text;
+    };
     struct Coverage {
         bool applied = false;   // rows changed (an empty page changes nothing)
         std::set<std::string> answered_tool_ids;
-        std::vector<std::string> assistant_text;
-        std::vector<std::string> assistant_thinking;
+        std::vector<Block> assistant_text;
+        std::vector<Block> assistant_thinking;
     };
 
     void SetMaxMessages(int max_messages) { max_messages_ = max_messages; }
@@ -281,12 +286,16 @@ public:
     // arrival-order timeline.
     void PushToolMarker(const std::string& tool_use_id);
     void EndBlock() { is_streaming_ = false; }
-    // The stream had a gap (a resync): the next text/thinking segment may
-    // continue a block the gap swallowed the start of (head_missed).
-    void MarkGap() { after_gap_ = true; }
+    // The stream had a gap (a resync) while a turn ran: the next text/thinking
+    // segment may continue a block the gap swallowed the start of
+    // (head_missed). `last_seq`: the transcript's newest seq at the gap -- the
+    // block persists past it. A turn's end, a retried attempt and a rewind
+    // drop the mark: what streams next starts whole.
+    void MarkGap(std::int64_t last_seq) { gap_after_seq_ = last_seq; }
     void EndTurn() {
         is_streaming_ = false;
         turn_ended_ = true;
+        gap_after_seq_.reset();
     }
 
     // Turn end: each Tool marker keeps a copy of its row's final state (the
@@ -297,9 +306,12 @@ public:
     // LiveTurnBuffer::Retire). `tool_done(id)`: whether a
     // tool's marker may retire once its result row is persisted.
     void Retire(const std::set<std::string>& answered_tool_ids,
-                const std::vector<std::string>& assistant_text,
-                const std::vector<std::string>& assistant_thinking,
+                const std::vector<ScrollbackWindow::Block>& assistant_text,
+                const std::vector<ScrollbackWindow::Block>& assistant_thinking,
                 const std::function<bool(const std::string&)>& tool_done);
+    // A rewind: the transcript moved under the turn; nothing streamed next
+    // continues a block from before it.
+    void ForgetGap() { gap_after_seq_.reset(); }
     // A provider retry: drops what the failed attempt streamed -- the
     // current turn's text and thinking segments after its last tool marker
     // -- so the retried reply does not append onto it.
@@ -336,7 +348,8 @@ private:
     std::vector<LiveTurnSegment> segments_;
     bool view_truncated_ = false;   // the count cap dropped older segments
     bool is_streaming_ = false;     // a text/thinking block is open
-    bool after_gap_ = false;        // MarkGap: consumed by the next segment pushed
+    // MarkGap's seq, until the next text/thinking segment takes it.
+    std::optional<std::int64_t> gap_after_seq_;
     std::uint64_t turn_seq_ = 0;    // increments when a NEW TURN's stream starts
     bool turn_ended_ = true;        // armed by the turn's end; consumed by the next turn's first event
 };

@@ -1360,6 +1360,7 @@ TEST_CASE("a tab that attached mid-block retires that block's tail with its roun
     SessionState state("s-1");
     state.OnResyncRequired("late_attach", /*turn_in_flight=*/true, nullptr);
     state.AppendStreamingThinking("the end of round one's reasoning");
+    state.FinalizeStreamingText();
     state.OnToolStarted(ToolStart("t1"));
     state.OnToolFinished("t1", ToolEnd("t1"));
     ApplyRound(state, 2, "the start of round one's reasoning, then the end of round one's reasoning",
@@ -1368,6 +1369,7 @@ TEST_CASE("a tab that attached mid-block retires that block's tail with its roun
 
     // Round two, seen whole: unchanged -- it retires exactly.
     state.AppendStreamingThinking("round two");
+    state.FinalizeStreamingText();
     state.OnToolStarted(ToolStart("t2"));
     state.OnToolFinished("t2", ToolEnd("t2"));
     ApplyRound(state, 4, "round two", "t2");
@@ -1376,35 +1378,88 @@ TEST_CASE("a tab that attached mid-block retires that block's tail with its roun
     CHECK(state.TakeSnapshot().live_segments.empty());
 }
 
-TEST_CASE("a tail streamed after a gap stays while its block is open; later blocks match whole",
+namespace {
+
+// A resync snapshot as the server sends it: the transcript's newest seq.
+v1::ResyncSnapshot SnapshotAt(int64_t last_seq) {
+    v1::ResyncSnapshot snapshot;
+    snapshot.set_last_seq(last_seq);
+    return snapshot;
+}
+
+}  // namespace
+
+TEST_CASE("a tail streamed after a gap retires only against its own block, once closed",
           "[session_state][retire]") {
     SessionState state("s-1");
-    state.OnResyncRequired("overflow", /*turn_in_flight=*/true, nullptr);
-    // Still streaming: nothing can cover it yet, so a block that merely ends
-    // the same way does not.
+    const auto snapshot = SnapshotAt(2);
+    state.OnResyncRequired("overflow", /*turn_in_flight=*/true, &snapshot);
     state.AppendStreamingThinking("done.");
-    ApplyRound(state, 2, "an earlier round, done.", "t0");
-    auto snap = state.TakeSnapshot();
-    REQUIRE(snap.live_segments.size() == 1);
-    CHECK(snap.live_segments[0].Text() == "done.");
-
-    // Closed, it retires against a block it ends. The next block opened at a
-    // boundary the client saw: only its whole block covers it.
+    // A block persisted before the gap that merely ends the same way is not
+    // this one -- closed or not.
+    ApplyRound(state, 1, "an earlier round, done.", "t0");
+    REQUIRE(state.TakeSnapshot().live_segments.size() == 1);
     state.FinalizeStreamingText();
+    ApplyRound(state, 1, "an earlier round, done.", "t0");
+    REQUIRE(state.TakeSnapshot().live_segments.size() == 1);
+
+    // The next block opened at a boundary the client saw: only its whole
+    // block covers it. The gap's own block, persisted past the gap, covers
+    // the tail.
     state.AppendStreamingThinking("seen whole");
     state.FinalizeStreamingText();
     v1::GetMessagesResponse resp;
     v1::StoredMessage assistant;
-    assistant.set_seq(2);
+    assistant.set_seq(3);
     assistant.mutable_message()->set_role(v1::ROLE_ASSISTANT);
-    assistant.mutable_message()->add_content()->mutable_thinking()->set_text(
-        "an earlier round, done.");
+    assistant.mutable_message()->add_content()->mutable_thinking()->set_text("this round, done.");
     assistant.mutable_message()->add_content()->mutable_thinking()->set_text("not seen whole");
     *resp.add_messages() = assistant;
     state.ApplyScrollbackPage(resp, /*delta=*/false, /*newest=*/true);
-    snap = state.TakeSnapshot();
+    const auto snap = state.TakeSnapshot();
     REQUIRE(snap.live_segments.size() == 1);
     CHECK(snap.live_segments[0].Text() == "seen whole");
+}
+
+TEST_CASE("a tail streamed after a gap is not retired while its block is open",
+          "[session_state][retire]") {
+    SessionState state("s-1");
+    const auto snapshot = SnapshotAt(1);
+    state.OnResyncRequired("late_attach", /*turn_in_flight=*/true, &snapshot);
+    state.AppendStreamingThinking("done.");
+    ApplyRound(state, 2, "this round, done.", "t0");
+    REQUIRE(state.TakeSnapshot().live_segments.size() == 1);
+}
+
+TEST_CASE("a gap's mark goes with its turn", "[session_state][retire]") {
+    // No turn running at the gap, or the turn it cut ending before anything
+    // streamed: the next turn starts at a block the client sees whole, so it
+    // never retires by its tail.
+    const auto whole_only = [](SessionState& state) {
+        state.AppendStreamingThinking("done.");
+        state.FinalizeStreamingText();
+        ApplyRound(state, 5, "another block, done.", "t0");
+        const auto snap = state.TakeSnapshot();
+        REQUIRE(snap.live_segments.size() == 1);
+        CHECK(snap.live_segments[0].Text() == "done.");
+    };
+    SECTION("no turn in flight") {
+        SessionState state("s-1");
+        state.OnResyncRequired("late_attach", /*turn_in_flight=*/false, nullptr);
+        whole_only(state);
+    }
+    SECTION("the cut turn ends first") {
+        SessionState state("s-1");
+        state.OnResyncRequired("late_attach", /*turn_in_flight=*/true, nullptr);
+        state.OnTurnCompleted(v1::TurnCompletedEvent{});
+        whole_only(state);
+    }
+    SECTION("a later resync says the turn ended") {
+        SessionState state("s-1");
+        state.OnResyncRequired("late_attach", /*turn_in_flight=*/true, nullptr);
+        state.OnResyncRequired("overflow", /*turn_in_flight=*/false, nullptr);
+        whole_only(state);
+    }
 }
 
 TEST_CASE("segment ids never repeat across sessions", "[session_state][retire]") {
