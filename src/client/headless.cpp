@@ -1138,6 +1138,10 @@ int RunWatch(const std::vector<std::string>& args) {
                 } else if (resync.turn_in_flight()) {
                     // Its prompt and first words went by before the watch:
                     // without a word, the text would read as the whole turn.
+                    // A "resumed" one too: the stream joins the new instance
+                    // only once it is open, and a turn the resume started
+                    // by then has said its first words to nobody here. Each
+                    // notice is its own gap, so each is said.
                     std::fputs("[joined mid-turn: its earlier output is in the transcript]\n",
                                stderr);
                 }
