@@ -7,7 +7,13 @@
 #include <utility>
 
 #include <ftxui/component/event.hpp>
+#include <ftxui/dom/node.hpp>
+#include <ftxui/screen/box.hpp>
+#include <ftxui/screen/screen.hpp>
+#include <ftxui/screen/string.hpp>
+#include <ftxui/util/autoreset.hpp>
 
+#include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/atomic_write.hpp"
 #include "transcript_fetch.hpp"
 #include "minimal/v1/session_service.pb.h"
@@ -22,6 +28,91 @@ std::int64_t NowUnixMs() {
         .count();
 }
 
+// The path field, scrolled here rather than by the Input's own frame: that
+// one centred on the cursor, so a default path longer than the field opened
+// cut mid-word at its START ("rivate/tmp/…"). Laid out whole and shown
+// through the field's box -- from its start while the cursor is in view
+// there, else just far enough right for the cursor -- with a "…" over each
+// end that is cut off. `cursor_column`: the cursor's column in the path.
+class PathFieldNode : public ftxui::Node {
+public:
+    PathFieldNode(ftxui::Element input, int path_columns, int cursor_column)
+        : ftxui::Node(ftxui::unpack(std::move(input))),
+          // The cursor's cell past the end counts: the Input draws it there.
+          content_(path_columns + 1),
+          cursor_(std::clamp(cursor_column, 0, path_columns)) {}
+
+    void ComputeRequirement() override { Node::ComputeRequirement(); }
+
+    void SetBox(ftxui::Box box) override {
+        Node::SetBox(box);
+        const int width = box.x_max - box.x_min + 1;
+        offset_ = 0;
+        // Cut on the left only when the cursor would not be in view from the
+        // start (the last cell then shows the "…" for the rest).
+        if (content_ > width && cursor_ > width - 2) {
+            offset_ = std::min(content_ - width, cursor_ - (width - 2));
+        }
+        ftxui::Box child = box;
+        child.x_min = box.x_min - offset_;
+        child.x_max = child.x_min + std::max(content_, width) - 1;
+        children_[0]->SetBox(child);
+    }
+
+    void Render(ftxui::Screen& screen) override {
+        {
+            const ftxui::AutoReset<ftxui::Box> stencil(
+                &screen.stencil, ftxui::Box::Intersection(box_, screen.stencil));
+            children_[0]->Render(screen);
+        }
+        const int width = box_.x_max - box_.x_min + 1;
+        if (width < 2) return;
+        const auto mark = [&](int x) {
+            if (!screen.stencil.Contain(x, box_.y_min)) return;
+            screen.CellAt(x, box_.y_min).character = "…";
+        };
+        if (offset_ > 0) mark(box_.x_min);
+        if (offset_ + width < content_) mark(box_.x_max);
+    }
+
+private:
+    int content_;
+    int cursor_;
+    int offset_ = 0;
+};
+
+ftxui::Element PathField(ftxui::Element input, const std::string& path, int cursor) {
+    const std::size_t at = static_cast<std::size_t>(
+        std::clamp(cursor, 0, static_cast<int>(path.size())));
+    return std::make_shared<PathFieldNode>(
+        std::move(input), static_cast<int>(client::Utf8ColumnWidth(path)),
+        static_cast<int>(client::Utf8ColumnWidth(std::string_view(path).substr(0, at))));
+}
+
+// The outcome line wraps as a paragraph does, except that a path -- the
+// written file's, too long for a line -- breaks between characters rather
+// than running off the frame's right edge (paragraph() breaks at spaces only).
+ftxui::Element WrapAnywhere(const std::string& message) {
+    ftxui::Elements items;
+    std::size_t start = 0;
+    while (start <= message.size()) {
+        std::size_t end = message.find(' ', start);
+        if (end == std::string::npos) end = message.size();
+        // A word keeps its following space so a line break falls after it.
+        const std::string word =
+            message.substr(start, end - start) + (end < message.size() ? " " : "");
+        // A path is laid out a glyph per item so it can break anywhere;
+        // other words stay whole.
+        if (word.find('/') != std::string::npos) {
+            for (const auto& glyph : ftxui::Utf8ToGlyphs(word)) items.push_back(ftxui::text(glyph));
+        } else if (!word.empty()) {
+            items.push_back(ftxui::text(word));
+        }
+        start = end + 1;
+    }
+    return ftxui::hflow(std::move(items));
+}
+
 // The modal: rebuilt when it is reopened or the transcript it offers
 // changes; the form state it edits lives in ExportForm, so a rebuild keeps
 // what was typed. Render-time rebuild keeps the worker off the UI's objects
@@ -29,11 +120,13 @@ std::int64_t NowUnixMs() {
 class ExportComponent final : public ftxui::ComponentBase {
 public:
     ExportComponent(std::shared_ptr<ExportFeed> feed, std::shared_ptr<ExportForm> form,
-                    std::shared_ptr<std::atomic<bool>> stale, const plugins::WidgetKit* widgets,
-                    const client::Theme* theme, std::filesystem::path start_dir)
+                    std::shared_ptr<std::atomic<bool>> stale, plugins::HostUi* ui,
+                    const plugins::WidgetKit* widgets, const client::Theme* theme,
+                    std::filesystem::path start_dir)
         : feed_(std::move(feed)),
           form_(std::move(form)),
           stale_(std::move(stale)),
+          ui_(ui),
           widgets_(widgets),
           theme_(theme),
           start_dir_(std::move(start_dir)) {}
@@ -45,6 +138,13 @@ public:
 
     bool OnEvent(ftxui::Event event) override {
         Sync();
+        // Written: the modal's job is done, and the next key closes it --
+        // left open on the path field, a key typed for the prompt edited the
+        // name instead.
+        if (feed_->exported() && !event.is_mouse() && event != ftxui::Event::Custom) {
+            if (ui_ != nullptr) ui_->CloseView(kExportViewId);
+            return true;
+        }
         if (event == ftxui::Event::Return) {
             Submit();
             return true;
@@ -143,7 +243,8 @@ private:
             const Decorator muted = client::Muted(theme);
             Elements rows;
             rows.push_back(text("file") | bold);
-            rows.push_back(hbox({text(" "), input->Render() | flex}));
+            rows.push_back(hbox(
+                {text(" "), PathField(input->Render(), form_->path, form_->path_cursor) | flex}));
             rows.push_back(text(" .md: markdown  ·  .txt: plain text  ·  relative to " +
                                 start_dir_.string()) |
                            muted);
@@ -161,13 +262,15 @@ private:
 
             Elements pinned;
             if (const std::string status = feed_->status(); !status.empty()) {
-                pinned.push_back(paragraph(status) |
+                pinned.push_back(WrapAnywhere(status) |
                                  (feed_->status_is_error() ? color(theme.ColorFor("attention"))
                                                            : muted));
             }
             return widgets_->ModalFrame(
                 theme, "export session", std::move(rows), std::move(pinned),
-                "enter: export  ·  tab/↑↓: move  ·  space: toggle  ·  esc: close",
+                feed_->exported()
+                    ? "any key: close"
+                    : "enter: export  ·  tab/↑↓: move  ·  space: toggle  ·  esc: close",
                 client::ModalAccent::Focus);
         });
 
@@ -217,6 +320,7 @@ private:
     std::shared_ptr<ExportFeed> feed_;
     std::shared_ptr<ExportForm> form_;
     std::shared_ptr<std::atomic<bool>> stale_;
+    plugins::HostUi* ui_;
     const plugins::WidgetKit* widgets_;
     const client::Theme* theme_;
     std::filesystem::path start_dir_;
@@ -254,6 +358,7 @@ void ExportFeed::Load(const std::string& session_id) {
         transcript_.reset();
         status_ = "reading the transcript...";
         status_error_ = false;
+        exported_ = false;
         id = ++load_id_;
         if (session_id.empty()) {
             status_ = "this tab has no session to export yet";
@@ -294,6 +399,7 @@ void ExportFeed::Export(std::filesystem::path path, ExportOptions options) {
         if (outcome.ok) {
             status_ = "exported " + std::to_string(rendered.messages) + " messages to " +
                       path.string();
+            exported_ = true;
         } else {
             status_ = "export failed: " + outcome.error;
         }
@@ -322,10 +428,16 @@ bool ExportFeed::status_is_error() const {
     return status_error_;
 }
 
+bool ExportFeed::exported() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return exported_;
+}
+
 ExportView::ExportView(plugins::ClientApi* api, plugins::FocusProvider* focus, plugins::HostUi* ui,
                        const plugins::WidgetKit* widgets, std::filesystem::path start_dir)
     : feed_(std::make_shared<ExportFeed>(api, ui)),
       focus_(focus),
+      ui_(ui),
       widgets_(widgets),
       start_dir_(std::move(start_dir)) {}
 
@@ -336,7 +448,8 @@ const plugins::ViewSpec& ExportView::spec() const {
 }
 
 ftxui::Component ExportView::component() {
-    return ftxui::Make<ExportComponent>(feed_, form_, stale_, widgets_, &theme_, start_dir_);
+    return ftxui::Make<ExportComponent>(feed_, form_, stale_, ui_, widgets_, &theme_,
+                                        start_dir_);
 }
 
 void ExportView::OnShow() const {

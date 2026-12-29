@@ -9,7 +9,8 @@
 // two filters (thinking, tool calls -- whole or one line each), and where to
 // start: the first message or any compaction. Enter writes the file, also on
 // the worker; the outcome stays in the modal's pinned line, since a plugin has
-// no seam for a tab notice. Escape is the host's: it closes every plugin modal.
+// no seam for a tab notice -- once written, any key closes it. Escape is the
+// host's: it closes every plugin modal.
 
 #include <atomic>
 #include <cstdint>
@@ -58,6 +59,8 @@ public:
     std::shared_ptr<const Transcript> transcript() const;
     std::string status() const;
     bool status_is_error() const;
+    // The latest open's export was written: the modal closes on the next key.
+    bool exported() const;
 
 private:
     plugins::ClientApi* api_;
@@ -66,6 +69,7 @@ private:
     std::uint64_t load_id_ = 0;
     std::string status_;
     bool status_error_ = false;
+    bool exported_ = false;
     plugins::TaskWorker worker_;  // last: see TaskWorker's LIFETIME note
 };
 
@@ -100,6 +104,7 @@ private:
     std::shared_ptr<ExportForm> form_ = std::make_shared<ExportForm>();
     std::shared_ptr<std::atomic<bool>> stale_ = std::make_shared<std::atomic<bool>>(true);
     plugins::FocusProvider* focus_;
+    plugins::HostUi* ui_;
     const plugins::WidgetKit* widgets_;
     std::filesystem::path start_dir_;
     client::Theme theme_;

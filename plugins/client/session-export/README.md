@@ -18,13 +18,17 @@
     collapsed row reads -- `✓ bash $ make test  4.2s`, `✓ edit src/a.cpp  +2
     -1`, `✗` for a failed one, `○` for one with no result yet -- instead of its
     input and output. The line stands at the call, so a turn of tool results
-    alone disappears; a subagent's report is kept whole.
+    alone disappears; a subagent's report is kept whole. A result whose call
+    is not in the export (`last` began after it) is named by its tool when
+    the result says it, else `(call outside the export)`.
   - **Start from:** the first message, or any compaction. The compaction row
     shows its time, whether it was `auto` or `manual`, how many messages it
     folded, and the start of its summary. Starting there writes that summary,
     then every message after the ones it replaced.
 - Enter exports. The outcome (the path and message count, or why it failed)
-  stays in the modal until you close it with Escape.
+  shows in the modal; once the file is written, any key closes it (a failure
+  stays, to fix the path and retry). A path longer than its field shows `…`
+  where it is cut off.
 
 `/export` opens at once, even while a turn runs.
 

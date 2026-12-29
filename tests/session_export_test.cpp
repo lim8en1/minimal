@@ -3,8 +3,13 @@
 // transcript, and where a typed path lands.
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <mutex>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -12,6 +17,9 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <nlohmann/json.hpp>
 
+#include "ftxui_harness.hpp"
+#include "temp_dir.hpp"
+#include "widget_kit_fixture.hpp"
 #include "export_method.hpp"
 #include "export_render.hpp"
 #include "export_view.hpp"
@@ -269,6 +277,118 @@ public:
 
 }  // namespace
 
+namespace {
+
+// The host the modal sees: which views it closed, and the focused session.
+class ModalHost final : public plugins::HostUi, public plugins::FocusProvider {
+public:
+    void RequestRedraw() override {}
+    void ShowView(const std::string&) override {}
+    void CloseView(const std::string& id) override {
+        std::lock_guard<std::mutex> lock(mu);
+        closed.push_back(id);
+    }
+    void SetPanelVisible(const std::string&, bool) override {}
+    void FocusPanel(const std::string&) override {}
+    std::vector<plugins::KeyBindingInfo> KeyBindings() const override { return {}; }
+    std::vector<minimal::client::CommandCatalogEntry> CommandCatalog() const override {
+        return {};
+    }
+    std::vector<std::string> ThemeNames() const override { return {}; }
+    std::string FocusedSessionId() const override { return "01EXPORTEDSESSION"; }
+    std::vector<plugins::TabInfo> Tabs() const override { return {}; }
+
+    std::vector<std::string> Closed() {
+        std::lock_guard<std::mutex> lock(mu);
+        return closed;
+    }
+
+private:
+    std::mutex mu;
+    std::vector<std::string> closed;
+};
+
+template <typename Pred>
+bool Eventually(Pred pred) {
+    for (int i = 0; i < 1000; ++i) {
+        if (pred()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return pred();
+}
+
+// The frame's line holding `needle` ("" when none).
+std::string LineWith(const std::string& frame, const std::string& needle) {
+    std::istringstream lines(frame);
+    for (std::string line; std::getline(lines, line);) {
+        if (line.find(needle) != std::string::npos) return line;
+    }
+    return "";
+}
+
+}  // namespace
+
+TEST_CASE("session-export modal: a long path keeps its ends marked; once written, a key closes it",
+          "[session_export]") {
+    PagedApi api;
+    api.whole = Sample();
+    api.page_size = 10;
+    ModalHost host;
+    const minimal::testing::TempDir temp;
+    // Longer than the modal's field: the default name lands in it.
+    const auto dir = temp.path() / std::string(60, 'd');
+    std::filesystem::create_directories(dir);
+    ExportView view(&api, &host, &host, &minimal_test::CoreWidgetKit(), dir);
+    view.OnShow();
+    const auto modal = view.component();
+    const auto frame = [&] { return minimal_test::RenderFrame(modal, 70, 30); };
+    REQUIRE(Eventually([&] {
+        const std::string f = frame();
+        return f.find("waiting for the transcript") == std::string::npos &&
+               f.find("reading the transcript") == std::string::npos;
+    }));
+
+    // The cursor at the end of a path wider than the field: its tail shows,
+    // and a "…" says the start is cut -- never a path cut mid-word.
+    std::string field = LineWith(frame(), ".md");
+    REQUIRE_FALSE(field.empty());
+    REQUIRE(field.find("…") != std::string::npos);
+    CHECK(field.find("…") < field.find(".md"));
+    // Moved to the start, the start shows, the tail is the one marked.
+    for (int i = 0; i < 200; ++i) minimal_test::SendEvent(modal, ftxui::Event::ArrowLeft);
+    field = LineWith(frame(), temp.path().string().substr(0, 12));
+    REQUIRE_FALSE(field.empty());
+    CHECK(field.find("…") != std::string::npos);
+    CHECK(field.find(".md") == std::string::npos);
+    minimal_test::SendEvent(modal, ftxui::Event::End);
+
+    REQUIRE(minimal_test::SendEvent(modal, ftxui::Event::Return));
+    REQUIRE(Eventually([&] { return frame().find("exported ") != std::string::npos; }));
+    CHECK(frame().find("any key: close") != std::string::npos);
+    // The outcome names the whole path, wrapped rather than cut at the
+    // frame's edge: the file name's end shows there as well as in the field
+    // (the format hint's ".md:" aside).
+    {
+        const std::string shown = frame();
+        std::size_t names = 0;
+        for (std::size_t at = shown.find(".md"); at != std::string::npos;
+             at = shown.find(".md", at + 1)) {
+            names += shown.compare(at, 4, ".md:") != 0;
+        }
+        CHECK(names == 2);
+    }
+    // The next key closes it -- and is not typed into the file name.
+    CHECK(minimal_test::SendEvent(modal, ftxui::Event::Character("x")));
+    CHECK(host.Closed() == std::vector<std::string>{kExportViewId});
+    CHECK(frame().find(".mdx") == std::string::npos);
+    std::size_t written = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+        (void)entry;
+        ++written;
+    }
+    CHECK(written == 1);
+}
+
 TEST_CASE("session-export: the paged read comes back whole and ascending", "[session_export]") {
     PagedApi api;
     api.whole = Sample();
@@ -486,10 +606,19 @@ TEST_CASE("session-export: a brief result whose call was cut off stands on its o
     options.tools = ToolCalls::kBrief;
     options.plain_text = true;
 
-    // The read began at the result: no call to name it.
+    // The read began at the result: no call to name it -- said so, never a
+    // bare "tool" that reads as a tool of that name.
     Transcript tail;
     tail.messages = {transcript.messages[1]};
-    CHECK(Contains(Render(tail, options).document, "=== Tool ===\n\n✓ tool $ ls\n"));
+    CHECK(Contains(Render(tail, options).document,
+                   "=== Tool ===\n\n✓ (call outside the export) $ ls\n"));
+    // A result that names its tool is named by it.
+    Transcript named;
+    named.messages = {ToolResultWith(1, "b", {{"kind", "process"},
+                                              {"tool_name", "bash"},
+                                              {"command", "ls"},
+                                              {"exit_code", 0}})};
+    CHECK(Contains(Render(named, options).document, "=== Tool ===\n\n✓ bash $ ls\n"));
 
     // A compaction start between them: the call is known, just not shown.
     transcript.compactions = {Compaction(1, 0, "folded")};
@@ -538,7 +667,8 @@ TEST_CASE("session-export: last reads only the newest messages", "[session_expor
     const auto cut = FetchTranscript(api, "abc", 1);
     REQUIRE(cut.has_value());
     options.tools = ToolCalls::kBrief;
-    CHECK(Contains(Render(*cut, options).document, "=== Tool ===\n\n✓ tool"));
+    CHECK(Contains(Render(*cut, options).document,
+                   "=== Tool ===\n\n✓ (call outside the export)"));
     options.tools = ToolCalls::kFull;
 
     // Through the method: the argument reaches the read.
