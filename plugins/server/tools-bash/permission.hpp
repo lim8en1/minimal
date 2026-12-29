@@ -38,8 +38,8 @@ inline constexpr std::string_view kReadRule = "bash_read";
 // `git diff > f` falls outside it. In the model's words: no config key.
 inline tools::BriefNote ShellBriefNote() {
     return {.allow_only =
-                "A shell command is allowed only when every command in it matches an allowed "
-                "pattern: each part of a pipeline or of a `&&`, `||` or `;` list, and each "
+                "A shell command is allowed only when every command in it is: each part of a "
+                "pipeline or of a `&&`, `||` or `;` list, and each "
                 "`$(...)` or backtick substitution (backticks inside double quotes included). A "
                 "variable set in front of a command (`VAR=x cmd`) is part of that command, so "
                 "`VAR=x git diff` does not match `git diff *`, and `export VAR=x` is a command "
