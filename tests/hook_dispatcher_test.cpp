@@ -418,6 +418,26 @@ TEST_CASE("a queued hook action runs as the session that emitted it", "[hooks][l
     CHECK(dir.Slurp("env.txt") == "01EMITTER 01GROUP\n");
 }
 
+TEST_CASE("an observer-fired hook runs as the session the event is about",
+          "[hooks][launch_context][regression]") {
+    // The bridge runs on the observer dispatch thread, which carries no
+    // session's context: without its own scope the action started with
+    // neither MINIMAL_SESSION_ID nor MINIMAL_GROUP_ID.
+    ScriptDir dir;
+    Dispatcher d;
+    (void)d.dispatcher->Configure(OneAction(
+        "core.post_tool_use",
+        "echo \"$MINIMAL_SESSION_ID $MINIMAL_GROUP_ID\" > '" + dir.path.string() + "/env.txt'\n",
+        {}, 1000));
+    minimal::hooks::HookObserverBridge bridge(*d.dispatcher);
+    minimal::agent::SessionInfo info;
+    info.session_id = "01ABOUT";
+    info.group_id = "01ITSGROUP";
+    bridge.OnToolExecuted(info, minimal::agent::ToolInvocation{});
+    d.dispatcher->WaitForIdleForTesting();
+    CHECK(dir.Slurp("env.txt") == "01ABOUT 01ITSGROUP\n");
+}
+
 TEST_CASE("a filter on a field the point does not declare never matches", "[hooks]") {
     // The warning said "will never match", but the field was matched against
     // the payload all the same: user_prompt_submit declares nothing

@@ -13,6 +13,16 @@
 
 namespace minimal::agent {
 
+// THREADS AND LOCKS. Publish is called from any thread -- the session's
+// worker, the gRPC reader, tool pool threads, background watchers -- often
+// at once, and must be thread-safe. CancelPending is called on the reader
+// with the Session's own mutex held (Cancel, CancelTurn), so neither it nor
+// anything else here may block, wait for the worker, or call back into the
+// Session: each takes at most a leaf lock of the transport's own.
+// ShutdownPending and Close run once each, in Terminate, ShutdownPending
+// first; Close only after the terminal event is published. None of them
+// throws in normal operation; Terminate contains a throw from any (it costs
+// that step's work only).
 class SessionTransport {
 public:
     virtual ~SessionTransport() = default;
@@ -32,7 +42,9 @@ public:
     // Whether the turn now running is cancelled, bound once by the Session
     // before its worker starts: a tool's prompt raised on a cancelled turn is
     // refused instead of waiting for an answer nobody will give. Read only
-    // until ShutdownPending, so the predicate may borrow the Session.
+    // until ShutdownPending, so the predicate may borrow the Session. Bound
+    // exactly once, before ShutdownPending: an implementation may throw on a
+    // second binding or one after it (a programming error).
     virtual void BindTurnCancelled(std::function<bool()> is_cancelled) = 0;
     // Closes every client stream after the terminal event was published.
     virtual void Close() = 0;

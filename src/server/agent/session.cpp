@@ -194,6 +194,7 @@ Session::Session(SessionParams params, AgentPreset preset,
     info_.name = params_.name;
     info_.agent_preset = params_.agent_preset;
     info_.project_root = params_.project_root;
+    info_.group_id = params_.group_id;
 
     SessionSinkDeps sink_deps{logger_,
                               params_.session_id,
@@ -367,6 +368,9 @@ bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
     std::optional<std::string> refusal;
     bool steered = false;
     bool auto_resumed = false;
+    // Until TurnQueued is out (announce_mutex_): the worker may pop the turn
+    // as soon as mutex_ is released below.
+    std::lock_guard<std::mutex> announcing(announce_mutex_);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (terminated_.load(std::memory_order_acquire)) {
@@ -1182,6 +1186,9 @@ bool Session::InterruptRunningLocked() {
     // overrode.
     const bool was_paused = pause_.paused();
     pause_.ClearPaused();
+    // And what the pause left owed: a paused turn's continuation, run by the
+    // worker once the pause is gone, is exactly the work the cancel halts.
+    pause_.ClearContinuation();
     ++pause_epoch_;
     return was_paused;
 }
@@ -1294,11 +1301,25 @@ void Session::FireOnTurnFinishedOnce(const TurnResult& result, std::string_view 
 }
 
 void Session::Terminate() {
+    // Every teardown step below is guarded on its own: terminated_ is set
+    // first, so a throw escaping any of them would make every later
+    // Terminate return early with the join, SessionEnded, the transport's
+    // close and the task hook all skipped for good -- and ~Session is
+    // noexcept. A step that throws costs only its own work.
+    const auto step = [this](const char* what, const auto& run) {
+        try {
+            run();
+        } catch (...) {
+            logger_.warn("session {}: {} threw during teardown", params_.session_id, what);
+        }
+    };
     // Same fire the advisor's Cancel gets: an Advise still running at teardown
     // must see the session is going away, and a DETACHED advise thread polling
     // after this function returns must read live state, not a destroyed
     // Session.
-    if (advisor_cancel_source_) advisor_cancel_source_->Cancel();
+    step("cancelling the advisor", [this] {
+        if (advisor_cancel_source_) advisor_cancel_source_->Cancel();
+    });
     if (terminated_.exchange(true, std::memory_order_acq_rel)) {
         // Already terminating. Still join, so that a second caller does not
         // return while the worker is alive -- the destructor relies on it.
@@ -1312,22 +1333,23 @@ void Session::Terminate() {
     // requests is the other half of the same wakeup: it releases a worker
     // parked on a gate mid-teardown -- including one parked in
     // WirePermissionChecker::check on a question the client will never answer.
-    cancel_source_.CancelAll();
-    transport_->ShutdownPending();
+    step("firing the cancel tokens", [this] { cancel_source_.CancelAll(); });
+    step("shutting the pending prompts", [this] { transport_->ShutdownPending(); });
     // Refuses future out-of-band pushes: a background task finishing mid-
     // teardown learns "session gone" from its schedule_injection returning
     // false, exactly like a subagent's completion hook. Already-staged
     // messages stay drainable but nobody will drain them -- the worker is
     // exiting, and a session nobody is attached to loses its in-flight
     // injections by design.
-    channels_->injections.Close();
-    channels_->ClearWake();  // before this object goes away: see SessionChannels::Wake
+    step("closing the injection queue", [this] { channels_->injections.Close(); });
+    // Before this object goes away: see SessionChannels::Wake.
+    step("clearing the wake", [this] { channels_->ClearWake(); });
     // Likewise, and before NotifySessionEnded below: no OnBackgroundTask can
     // be dispatched after it (SessionChannels::SetTaskObserver).
-    channels_->ClearTaskObserver();
+    step("clearing the task observer", [this] { channels_->ClearTaskObserver(); });
     // Expires every tool's session_lifetime: background bash and the python
     // interpreter see "session gone" and kill their processes.
-    lifetime_.reset();
+    step("expiring the tools' lifetime", [this] { lifetime_.reset(); });
     // Empty locked section before the notify: the worker's wait predicate
     // reads terminated_ under mutex_ (WorkerMain), and every write to the
     // predicate above this point (terminated_.exchange, the two lines above)
@@ -1336,7 +1358,7 @@ void Session::Terminate() {
     // and this notify, park on the condition variable having already missed
     // it, and never wake -- the same lost-wakeup shape QueueInjectedMessage
     // already guards against with an identical empty critical section.
-    WakeWorker();
+    step("waking the worker", [this] { WakeWorker(); });
 
     // Before the terminal event: whatever a client queued that will now never
     // run is answered, so no caller waits on a reply that cannot come.
@@ -1457,9 +1479,15 @@ void Session::AnswerUnrunWork() {
                     SessionEvent{SessionError{"the rewind did not run: the session ended first"}},
                     "unrun rewind");
             });
+        } else if (auto* gate = std::get_if<QueuedGateCheck>(&item)) {
+            // Answered, not left to break: the waiter in CheckPermission
+            // holds the job too, so dropping this copy destroys no promise
+            // and its get() would never return.
+            answer([&] {
+                gate->job->answer.set_value({false, "the session ended before the check ran"});
+            });
         }
-        // A gate check's promise breaks as `unrun` goes out of scope: its
-        // submitter reads a denial. The resume kick owes nobody an answer.
+        // The resume kick owes nobody an answer.
     }
 }
 
@@ -1591,6 +1619,10 @@ void Session::WorkerMain() {
     while (true) {
         WorkItem item;
         bool wake_turn = false;
+        // The seedless turn below continues a paused one (the resume kick, or
+        // the wake a pending continuation owes): it runs under that turn's
+        // borrow.
+        bool continuing = false;
         {
             std::unique_lock<std::mutex> lock(mutex_);
             if (std::exchange(item_done, false)) {
@@ -1643,6 +1675,7 @@ void Session::WorkerMain() {
                 // for a session that has moved on.
                 if (std::holds_alternative<QueuedTurn>(item) ||
                     std::holds_alternative<QueuedResume>(item)) {
+                    continuing = std::holds_alternative<QueuedResume>(item);
                     pause_.ClearContinuation();
                 }
             } else {
@@ -1653,6 +1686,7 @@ void Session::WorkerMain() {
                 // whose user content is the injected messages / the persisted
                 // history itself.
                 wake_turn = true;
+                continuing = pause_.continuation_pending();
                 pause_.ClearContinuation();
             }
             // The turn a targeted CancelTurn now finds running: named under the
@@ -1689,15 +1723,20 @@ void Session::WorkerMain() {
         // worker thread -- every other queue drain in the process contains,
         // and this one is the heart of the session.
         try {
+            // A continuation keeps the paused turn's borrow (paused_borrow_):
+            // the task it continues ran under a per-turn --agent or --model,
+            // and the rest of it must too.
+            const QueuedTurn* continued =
+                continuing && paused_borrow_ ? &*paused_borrow_ : nullptr;
             if (wake_turn) {
-                RunOneTurn(std::nullopt);
+                RunOneTurn(std::nullopt, continued);
             } else if (auto* turn = std::get_if<QueuedTurn>(&item)) {
                 RunOneTurn(std::move(turn->text), turn);
             } else if (std::holds_alternative<QueuedResume>(item)) {
                 // The explicit-resume kick (SetPausedEvent{false}): the
                 // seedless wake turn, continuing from the persisted tool
                 // results the paused turn left behind.
-                RunOneTurn(std::nullopt);
+                RunOneTurn(std::nullopt, continued);
             } else if (auto* rewind = std::get_if<QueuedRewind>(&item)) {
                 RunOneRewind(*rewind);
             } else if (auto* gate = std::get_if<QueuedGateCheck>(&item)) {
@@ -1783,6 +1822,9 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     // a wake turn's long prefill, reads "in flight" from this rather than
     // waiting for a first delta. A queued submission's id also moves its
     // submitter's echo off "queued"; a wake/resume turn has none (0).
+    // After the submitter's TurnQueued (announce_mutex_), which it publishes
+    // once mutex_ is released -- the pop may have come first.
+    { std::lock_guard<std::mutex> announced(announce_mutex_); }
     EmitOrWarn(SessionEvent{TurnStarted{overrides != nullptr ? overrides->turn_id : 0}},
                "turn_started event");
 
@@ -1902,7 +1944,20 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
         last_turn_preset_ = loop_->preset().key;
         result = ExecuteTurn(std::move(text), seeded, first_seq);
     }
+    // A borrowed turn that ends paused is not over: its continuation runs
+    // under the same borrow (WorkerMain), not under the session's own preset
+    // and permissions, which the borrow's destructor restores meanwhile.
+    // Copied before FinishTurn, and replaced by every turn's end, so only
+    // the latest paused turn's borrow is ever continued.
+    std::optional<QueuedTurn> borrow_to_continue;
+    if (!vetoed && result.stop_reason == llm::StopReason::Paused && overrides != nullptr &&
+        (!overrides->model.empty() || !overrides->agent_preset.empty())) {
+        borrow_to_continue.emplace();
+        borrow_to_continue->model = overrides->model;
+        borrow_to_continue->agent_preset = overrides->agent_preset;
+    }
     FinishTurn(std::move(result), vetoed, seeded, first_seq, default_name_candidate, started);
+    paused_borrow_ = std::move(borrow_to_continue);
 }
 
 TurnResult Session::ExecuteTurn(std::optional<std::string> text, bool seeded,
@@ -2134,9 +2189,12 @@ void Session::FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64
     // not-paused-but-owed case). Staleness is handled at pop: any real turn
     // or kick clears it, so a later unpause can never re-run a continuation
     // for a session that has moved on.
+    // Not for a turn cancelled meanwhile: a Cancel landing between the pause
+    // check and here already cleared what it owed (InterruptRunningLocked),
+    // and the mark would bring it back.
     if (result.stop_reason == llm::StopReason::Paused) {
         std::lock_guard<std::mutex> lock(mutex_);
-        pause_.MarkContinuationPending();
+        if (!IsCancelled()) pause_.MarkContinuationPending();
     }
 }
 

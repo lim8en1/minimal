@@ -1,5 +1,7 @@
 #include "minimal/agent/hook_observer_bridge.hpp"
 
+#include "minimal/sidecar/launch_context.hpp"
+
 namespace minimal::hooks {
 namespace {
 
@@ -15,18 +17,29 @@ nlohmann::json SessionPayload(const agent::SessionInfo& info) {
     };
 }
 
+// The observer dispatch thread runs on no session's behalf, and EmitAsync
+// carries the CALLING thread's launch context to the action: set to the
+// session the event is about, its hook starts with MINIMAL_SESSION_ID and
+// MINIMAL_GROUP_ID like one fired on the session's own worker.
+sidecar::ScopedLaunchContext ContextOf(const agent::SessionInfo& info) {
+    return sidecar::ScopedLaunchContext({info.session_id, info.group_id});
+}
+
 }  // namespace
 
 void HookObserverBridge::OnSessionCreated(const agent::SessionInfo& info) {
+    const auto launch = ContextOf(info);
     dispatcher_.EmitAsync(kSessionCreated, SessionPayload(info));
 }
 
 void HookObserverBridge::OnSessionEnded(const agent::SessionInfo& info) {
+    const auto launch = ContextOf(info);
     dispatcher_.EmitAsync(kSessionEnded, SessionPayload(info));
 }
 
 void HookObserverBridge::OnTurnCompleted(const agent::SessionInfo& info,
                                          const agent::TurnSummary& summary) {
+    const auto launch = ContextOf(info);
     dispatcher_.EmitAsync(kStop, nlohmann::json{
                                      {"session_id", info.session_id},
                                      {"project_root", info.project_root.string()},
@@ -38,6 +51,7 @@ void HookObserverBridge::OnTurnCompleted(const agent::SessionInfo& info,
 
 void HookObserverBridge::OnToolExecuted(const agent::SessionInfo& info,
                                         const agent::ToolInvocation& invocation) {
+    const auto launch = ContextOf(info);
     dispatcher_.EmitAsync(kPostToolUse, nlohmann::json{
                                             {"session_id", info.session_id},
                                             {"project_root", info.project_root.string()},
