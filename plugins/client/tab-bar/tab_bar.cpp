@@ -133,9 +133,10 @@ std::pair<std::string, int> LabelAndWidth(const plugins::TabActivity& tab, std::
     // The names are sessions' (a /rename, a titler's): a newline in one would
     // turn the one-row bar into two.
     // An unnamed session (before its first turn's naming lands) reads as
-    // what it is, never as its raw id.
-    const std::string name =
-        tab.display_name.empty() ? std::string(kUnnamedLabel) : StripControlChars(tab.display_name);
+    // what it is, never as its raw id -- and so does a name of nothing but
+    // control characters, which strip to nothing.
+    std::string name = StripControlChars(tab.display_name);
+    if (name.empty()) name = kUnnamedLabel;
     std::string label = prefix + TruncateUtf8Columns(name, name_cap);
     int width = DigitWidth(index) + 1 +
                 std::min<int>(static_cast<int>(name_cap),
@@ -143,10 +144,9 @@ std::pair<std::string, int> LabelAndWidth(const plugins::TabActivity& tab, std::
     // The member the chat shows, when it is not the unit's root: which chat
     // of the unit this is.
     // (A group's tab always shows one of its members.)
-    if (!tab.selected_title.empty() || tab.unit_kind == "group") {
-        const std::string shown = tab.selected_title.empty()
-                                      ? std::string(kUnnamedMember)
-                                      : StripControlChars(tab.selected_title);
+    std::string shown = StripControlChars(tab.selected_title);
+    if (!shown.empty() || tab.unit_kind == "group") {
+        if (shown.empty()) shown = kUnnamedMember;
         label += std::string(kShownSeparator) + TruncateUtf8Columns(shown, name_cap);
         width += kShownSeparatorWidth + std::min<int>(static_cast<int>(name_cap),
                                                       static_cast<int>(Utf8ColumnWidth(shown)));

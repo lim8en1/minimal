@@ -205,6 +205,8 @@ TEST_CASE("a floor is cut down to the shown digit; a non-finite total is unknown
     CHECK(floor(1.239) == ">= $1.23");
     CHECK(floor(0.29) == ">= $0.29");
     CHECK(floor(0.00429) == ">= $0.0042");
+    CHECK(floor(1.999999995) == ">= $1.99");   // just below a cent: still below it
+    CHECK(floor(0.57) == ">= $0.57");
     const auto infinite = nlohmann::json{{"turns", 2},
                                          {"total_cost_known", true},
                                          {"total_cost", std::numeric_limits<double>::infinity()}};

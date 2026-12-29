@@ -655,13 +655,38 @@ TEST_CASE("the sessions view: an unfolded group lists every member, page by page
 TEST_CASE("the sessions view: a failed group listing is said, not a silent gap",
           "[session_view][groups]") {
     FakeHost host;
+    v1::GroupSummary group;
+    group.set_group_id("01GROUP");
+    group.set_name("review-main");
+    group.set_member_count(2);
+    host.groups.push_back(group);
+    session_view::SessionsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    REQUIRE(Eventually([&] { return frame().find("review-main") != std::string::npos; }));
+    // The host has groups; its next listing of them fails (the worker is
+    // idle: the answer above is drawn).
+    host.fail_groups = true;
+    view.OnShow();
+    CHECK(Eventually([&] { return frame().find("groups are down") != std::string::npos; }));
+}
+
+TEST_CASE("the sessions view: a host that never lists groups shows the plain list, no error",
+          "[session_view][groups][regression]") {
+    // SDK contract: a defaulted (unavailable) ListGroups degrades to the
+    // plain list -- not a permanent error line on every open.
+    FakeHost host;
+    host.stored = {Session("s1", "alpha", 50)};
     host.fail_groups = true;
     session_view::SessionsView view(host.seams());
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
     const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
-    CHECK(Eventually([&] { return frame().find("groups are down") != std::string::npos; }));
+    REQUIRE(Eventually([&] { return frame().find("alpha") != std::string::npos; }));
+    CHECK(frame().find("groups are down") == std::string::npos);
 }
 
 TEST_CASE("the sessions view: ctrl+d on a group with live members says why instead of asking",

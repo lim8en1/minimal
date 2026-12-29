@@ -95,16 +95,8 @@ TasksSource::TasksSource(std::shared_ptr<TasksFeed> feed, plugins::FocusProvider
 
 ListRow TasksSource::Unfetched(const std::string& session_id) const {
     const auto now = std::chrono::steady_clock::now();
-    if (session_id != unfetched_session_) {
+    if (session_id != unfetched_session_ || !waiting_since_.contains(session_id)) {
         unfetched_session_ = session_id;
-        // A closed tab's wait goes with it.
-        const auto tabs = focus_->Tabs();
-        std::erase_if(waiting_since_, [&tabs, &session_id](const auto& entry) {
-            return entry.first != session_id &&
-                   std::none_of(tabs.begin(), tabs.end(), [&entry](const plugins::TabInfo& tab) {
-                       return tab.session_id == entry.first;
-                   });
-        });
         unfetched_since_ = waiting_since_.try_emplace(session_id, now).first->second;
     }
     if (now - unfetched_since_ < unavailable_after_) {
@@ -113,6 +105,22 @@ ListRow TasksSource::Unfetched(const std::string& session_id) const {
     }
     return Note("unavailable", "no answer from the server's tasks plugin (is it enabled?)",
                 "error");
+}
+
+void TasksSource::SettleWaits() const {
+    if (waiting_since_.empty()) return;
+    const auto tabs = focus_->Tabs();
+    const std::string focused = focus_->FocusedSessionId();
+    const auto open = [&tabs, &focused](const std::string& session_id) {
+        return session_id == focused ||
+               std::any_of(tabs.begin(), tabs.end(), [&session_id](const plugins::TabInfo& tab) {
+                   return tab.session_id == session_id;
+               });
+    };
+    std::erase_if(waiting_since_, [this, &open](const auto& entry) {
+        return !open(entry.first) || feed_->Session(entry.first).known;
+    });
+    if (!waiting_since_.contains(unfetched_session_)) unfetched_session_.clear();
 }
 
 void TasksSource::AskForTheSwitch() const {
@@ -246,12 +254,17 @@ std::string TasksSource::Fingerprint() const {
         print += session_id;
         print += snapshot.known ? 'k' : 'u';
         print += snapshot.stale ? 's' : 'f';
+        // Text fields length-prefixed: no id, tool or label can run into
+        // the next field (a row draws its tool and label too).
+        const auto add_text = [&print](const std::string& text) {
+            print += std::to_string(text.size());
+            print += ':';
+            print += text;
+        };
         for (const auto& task : snapshot.tasks) {
-            print += task.id;
-            print += '\x1f';   // fields apart: a row draws its tool and label too
-            print += task.tool;
-            print += '\x1f';
-            print += task.label;
+            add_text(task.id);
+            add_text(task.tool);
+            add_text(task.label);
             print += static_cast<char>('0' + static_cast<int>(task.state));
             print += std::to_string(std::chrono::duration_cast<std::chrono::seconds>(
                                         std::chrono::milliseconds(task.elapsed_ms))
@@ -272,8 +285,10 @@ std::string TasksSource::Fingerprint() const {
 }
 
 std::uint64_t TasksSource::Generation() const {
-    // Asked every frame: keeps the "not answering" frame asked for while
-    // "fetching" shows.
+    // Asked every frame: ends the waits that are over (a closed tab's, an
+    // answered session's, focused or not), and keeps the "not answering"
+    // frame asked for while "fetching" shows.
+    SettleWaits();
     AskForTheSwitch();
     std::string print = Fingerprint();
     if (print != fingerprint_) {

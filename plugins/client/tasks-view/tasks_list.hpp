@@ -94,6 +94,7 @@ private:
     // is not answering.
     ListRow Unfetched(const std::string& session_id) const;
     void AskForTheSwitch() const;
+    void SettleWaits() const;
     std::string Fingerprint() const;
 
     std::shared_ptr<TasksFeed> feed_;
@@ -103,7 +104,7 @@ private:
     // The session last shown unfetched, and since when (Unfetched) -- each
     // unanswered session's wait is its own, so toggling between two never
     // restarts either's. An answer ends a session's wait; only open tabs'
-    // are kept.
+    // are kept (SettleWaits, every frame).
     mutable std::string unfetched_session_;
     mutable std::chrono::steady_clock::time_point unfetched_since_{};
     mutable std::map<std::string, std::chrono::steady_clock::time_point> waiting_since_;

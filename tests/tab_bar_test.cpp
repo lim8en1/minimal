@@ -172,6 +172,24 @@ TEST_CASE("tab bar: an unnamed tab reads as a new session", "[tab_bar]") {
     CHECK(Draw(bar).find("1 new session") != std::string::npos);
 }
 
+TEST_CASE("tab bar: a name of only control characters reads as unnamed, not blank",
+          "[tab_bar]") {
+    minimal::client::plugins::TabBarModel model;
+    auto group = BarTab("tab-g", "\n\t", /*focused=*/true);
+    group.unit_kind = "group";
+    group.selected_title = "\r\n";
+    auto solo = BarTab("tab-s", "beta");
+    solo.selected_title = "\x1b";   // strips to nothing: no member part at all
+    model.tabs = {group, solo};
+    minimal::client::plugins::TabBarHits hits;
+    const auto bar = minimal::client::tab_bar::Bar().Render(model, BarTheme(), hits);
+    REQUIRE(bar != nullptr);
+    const std::string row = Draw(bar);
+    INFO(row);
+    CHECK(row.find("1 new session \u203a run") != std::string::npos);
+    CHECK(row.find("2 beta \u203a") == std::string::npos);
+}
+
 TEST_CASE("tab bar: hidden for a lone tab of one session, shown once it has runs",
           "[tab_bar]") {
     minimal::client::plugins::TabBarModel model;

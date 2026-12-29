@@ -15,7 +15,8 @@ The session and subagent pickers, and the unit's member tree and finder.
   still `running` with no member live (its tool stopped before `minimal
   group finish`; the stored status is unchanged) -- and, listing every
   project's, whose it is. `enter` or `→` unfolds one to its members, all of
-  them (from any project, labelled with theirs), `←` folds it. A
+  them up to the first 5000 (from any project, labelled with theirs; a
+  larger group says it lists only those), `←` folds it. A
   session row carries its retention badge (blank for `keep`, the time left,
   `end` for a class purged when it ends, `?` for a class the server no
   longer defines) and `+N` when it has children; `→` on it opens the
