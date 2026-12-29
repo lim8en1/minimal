@@ -108,6 +108,8 @@ public:
     //   - kNoSubscriber: no such session, it is terminating, or it never
     //     subscribed to "sessions" -- the signal is DROPPED (no queue, no
     //     persistence, no spawn), and the caller says so;
+    //   - kDropped: the target is subscribed but refused the message (it is
+    //     terminating, or its injection queue is full);
     //   - kInvalid: empty from/target/content, or target == from (self-
     //     address is refused: a signal that arrives without delay is the
     //     wrong tool for a self-reminder -- that is a timer/cron producer's

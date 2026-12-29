@@ -271,6 +271,7 @@ SignalDelivery SignalRouter::DeliverInternal(const std::string& from_session,
                                             return s.session.expired();
                                         }),
                          it->second.end());
+        if (it->second.empty()) subs_.erase(it);
     }
     if (target == nullptr) return Delivery::kNoSubscriber;
 
@@ -298,14 +299,21 @@ SignalDelivery SignalRouter::Deliver(const std::string& channel,
     std::vector<std::shared_ptr<Session>> targets;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        for (auto& [session_id, subs] : subs_) {
+        for (auto entry = subs_.begin(); entry != subs_.end();) {
+            auto& subs = entry->second;
             // Prune first, then match: a stale entry (the session was torn
             // down and the registry let it go) is inert via the weak_ptr but
-            // should not accumulate. Pruning invalidates iterators, so the
-            // match scan runs after the sweep, on the settled vector.
+            // should not accumulate -- nor should the id it was under, once
+            // nothing is left. Pruning invalidates iterators, so the match
+            // scan runs after the sweep, on the settled vector.
             subs.erase(std::remove_if(subs.begin(), subs.end(),
                                       [](const Subscription& s) { return s.session.expired(); }),
                        subs.end());
+            if (subs.empty()) {
+                entry = subs_.erase(entry);
+                continue;
+            }
+            ++entry;
             for (auto& sub : subs) {
                 if (sub.channel != channel) continue;
                 // Restricted subscriptions name ONE signal; extended and
@@ -470,9 +478,15 @@ bool SignalRouter::Subscribe(std::shared_ptr<Session> session, const std::string
 
     std::lock_guard<std::mutex> lock(mu_);
     auto& subs = subs_[session->session_id()];
+    // Replaces this session's own entry for the selector (or a dead one's),
+    // never another live session's under the same id: a stale Subscribe from
+    // a session released for resume must not unsubscribe the one that
+    // reopened it.
     subs.erase(std::remove_if(subs.begin(), subs.end(),
-                              [&channel, &signal](const Subscription& s) {
-                                  return s.channel == channel && s.signal == signal;
+                              [&channel, &signal, &session](const Subscription& s) {
+                                  if (s.channel != channel || s.signal != signal) return false;
+                                  const auto held = s.session.lock();
+                                  return held == nullptr || held == session;
                               }),
                subs.end());
     subs.push_back(Subscription{channel, signal, std::move(session)});
