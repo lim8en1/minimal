@@ -121,8 +121,10 @@ public:
 
     // The permission key of `sibling`, a rule of the same plugin as the tool
     // keyed `permission_key` (a Tool::write_rule answer): qualified
-    // ("plugin.name") when another plugin registers a tool of that name,
-    // bare otherwise -- a rule no tool is named after is always bare.
+    // ("plugin.name") when name resolution keyed this plugin's copy so (it
+    // was aliased away from a contested name), bare otherwise -- as the
+    // policy keys it (PermissionModelRegistry::BuildPolicy). A rule no tool
+    // is named after is always bare.
     std::string SiblingKey(std::string_view permission_key, std::string_view sibling) const;
 
     std::size_t size() const {

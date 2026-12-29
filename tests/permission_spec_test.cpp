@@ -447,8 +447,12 @@ TEST_CASE("BuildPolicy gives a contested name's bare key the rule of the plugin 
 
     const PermissionPolicy policy = models.BuildPolicy(nullptr, nullptr, true, keys);
     CHECK(policy.mode_for("foo", {}, true) == PermissionMode::AlwaysDeny);
-    CHECK(policy.mode_for("b.foo", {}, true) == PermissionMode::AlwaysDeny);
     CHECK(policy.mode_for("a.foo", {}, true) == PermissionMode::AlwaysAllow);
+    // Each rule under the one key its tool answers to: b's copy is "foo",
+    // so no "b.foo" beside it (/permissions listed every tool twice).
+    CHECK(policy.tools.count("b.foo") == 0);
+    CHECK(policy.tools.count("a.foo") == 1);
+    CHECK(policy.tools.count("foo") == 1);
 }
 
 TEST_CASE("BuildPolicy names the plugin whose slice is malformed", "[permission_spec]") {
