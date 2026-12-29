@@ -8,13 +8,16 @@
 
 namespace minimal::session {
 
-// Which agent preset and model produced a message. Stamped on ASSISTANT rows
-// only (the loop's effective preset at append time -- a per-turn override
-// included); user and tool-result rows carry none. Empty = unknown, which is
-// also what every pre-v9 row reads back as.
+// Who a message is from. agent_preset and model: what produced an ASSISTANT
+// row (the loop's effective preset at append time -- a per-turn override
+// included); user and tool-result rows carry none. sent_by: the session whose
+// model wrote a USER row -- a child's task, from its launcher, at the start
+// and at each continue. Empty = unknown (pre-v9 / pre-v18 rows), and for
+// sent_by also "typed at this session".
 struct MessageAttribution {
     std::string agent_preset;
     std::string model;   // "<provider>/<model>"
+    std::string sent_by; // a session id
 };
 
 // One row of the messages table, decoded. Mirrors proto StoredMessage: the

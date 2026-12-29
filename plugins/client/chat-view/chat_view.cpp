@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <set>
 #include <string_view>
 
@@ -22,19 +23,21 @@ namespace minimal::client::chat_view {
 
 namespace {
 
-// Who wrote the shown member's first message, when the window holds it: a
-// member below the unit's top starts with the task its launcher gave it --
-// labelled by that launcher, never "you". "" for the unit's top, and while
-// earlier messages are out of the window (its first row is not the task).
-std::string TaskFromOf(const plugins::ChatFrame& frame) {
-    if (frame.breadcrumb.size() < 2 || frame.has_earlier_messages) return {};
-    const std::size_t at = frame.breadcrumb.size() - 2;
-    const plugins::MemberCrumb& launcher = frame.breadcrumb[at];
-    if (!launcher.title.empty()) {
-        return TruncateUtf8Columns(StripControlChars(launcher.title), kBreadcrumbCrumbColumns);
+// The sessions above the shown member, by id, as a task they sent is
+// labelled: its crumb's title, else (the unit's top) the unnamed label or a
+// short id. A task's sender is its launcher or one above it -- whoever
+// continued it -- so the breadcrumb names every one there is.
+std::map<std::string, std::string> SenderNamesOf(const plugins::ChatFrame& frame) {
+    std::map<std::string, std::string> names;
+    for (std::size_t at = 0; at + 1 < frame.breadcrumb.size(); ++at) {
+        const plugins::MemberCrumb& crumb = frame.breadcrumb[at];
+        names[crumb.session_id] =
+            !crumb.title.empty()
+                ? TruncateUtf8Columns(StripControlChars(crumb.title), kBreadcrumbCrumbColumns)
+            : at == 0 ? std::string(plugins::kUnnamedSessionLabel)
+                      : crumb.session_id.substr(0, kBreadcrumbIdChars);
     }
-    return at == 0 ? std::string(plugins::kUnnamedSessionLabel)
-                   : launcher.session_id.substr(0, kBreadcrumbIdChars);
+    return names;
 }
 
 // Where the budget line the harness appended to a task starts, or npos: its
@@ -54,17 +57,18 @@ std::size_t BudgetLineAt(const std::string& text) {
     return at;
 }
 
-// The first message's text row, when it is a task from `from`: named after
-// it, and without the budget line the harness appended to it -- the model
-// reads that line; a person reading the chat is told the task.
-void MarkLauncherTask(std::vector<ChatRow>& rows, const std::string& from) {
-    if (from.empty()) return;
-    const auto first = std::find_if(rows.begin(), rows.end(),
-                                    [](const ChatRow& row) { return row.seq >= 0; });
-    if (first == rows.end() || first->kind != ChatRowKind::UserText) return;
-    first->from = from;
-    if (const auto budget = BudgetLineAt(first->text); budget != std::string::npos) {
-        first->text.resize(budget);
+// Every task another session sent -- the start, and each continue: named
+// after its sender, and without the budget line the harness appended to it
+// (the model reads that line; a person reading the chat is told the task).
+void MarkSentTasks(std::vector<ChatRow>& rows, const std::map<std::string, std::string>& names) {
+    for (ChatRow& row : rows) {
+        if (row.kind != ChatRowKind::UserText || row.sent_by.empty()) continue;
+        const auto named = names.find(row.sent_by);
+        row.from = named != names.end() ? named->second
+                                        : StripControlChars(row.sent_by.substr(0, kBreadcrumbIdChars));
+        if (const auto budget = BudgetLineAt(row.text); budget != std::string::npos) {
+            row.text.resize(budget);
+        }
     }
 }
 
@@ -264,16 +268,15 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
     // rebuilt it, so it is exactly the right cache key -- the per-row
     // Elements cache below already handles "which RENDERS to skip"; this is
     // "skip re-deriving the ChatRows to render in the first place".
-    const std::string task_from = TaskFromOf(snapshot);
+    auto senders = SenderNamesOf(snapshot);
     if (materialized_page_ != snapshot.scrollback_page ||
-        materialized_compactions_ != snapshot.compactions ||
-        materialized_task_from_ != task_from) {
+        materialized_compactions_ != snapshot.compactions || materialized_senders_ != senders) {
         materialized_rows_ =
             ChatRowsFromMessages(*snapshot.scrollback_page, snapshot.compactions.get());
-        MarkLauncherTask(materialized_rows_, task_from);
+        MarkSentTasks(materialized_rows_, senders);
         materialized_page_ = snapshot.scrollback_page;
         materialized_compactions_ = snapshot.compactions;
-        materialized_task_from_ = task_from;
+        materialized_senders_ = std::move(senders);
     }
     const std::vector<ChatRow>& rows = materialized_rows_;
     // Row windowing bookkeeping, part 1 -- captured BEFORE row_keys_ is
@@ -704,10 +707,10 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
         ++collapse_epoch_;   // forces RebuildRows below (spans stay: heights are unchanged)
         spans_epoch_ = collapse_epoch_;
     }
-    // The first row named after its launcher (MarkLauncherTask): a new name
-    // re-renders it, and its height changes (the budget line goes), so the
+    // Sent tasks are named after their senders (MarkSentTasks): a new name
+    // re-renders them, and a height can change (the budget line goes), so the
     // spans are re-measured before windowing resumes, as after a toggle.
-    if (materialized_task_from_ != TaskFromOf(snapshot)) {
+    if (materialized_senders_ != SenderNamesOf(snapshot)) {
         row_cache_.clear();
         assembly_valid_ = false;
         ++collapse_epoch_;

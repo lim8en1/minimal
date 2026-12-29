@@ -530,7 +530,7 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // never ran. Idempotent when the teardown already did.
     // Contained: a throw here must not skip Started below, which delivers an
     // end held back during on_started.
-    if (!child->SubmitSeededTurn(std::move(plan.task))) {
+    if (!child->SubmitSeededTurn(std::move(plan.task), parent_id)) {
         try {
             sessions->Terminate(child_id);
         } catch (const std::exception& e) {
@@ -703,7 +703,7 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
     // child's worker before the task's turn: the same context, the new role.
     auto task_switch = std::make_shared<TaskSwitch>(
         TaskSwitch{std::move(plan.preset), plan.model, plan.turns.value_or(0)});
-    if (!child->SubmitSeededTurn(std::move(plan.task), std::move(task_switch))) {
+    if (!child->SubmitSeededTurn(std::move(plan.task), parent_id, std::move(task_switch))) {
         try {
             sessions->Terminate(child_id);
         } catch (const std::exception& e) {

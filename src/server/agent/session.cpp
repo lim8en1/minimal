@@ -307,10 +307,12 @@ bool Session::SubmitTurn(std::string text) {
     return SubmitTurnWithOverrides(std::move(turn));
 }
 
-bool Session::SubmitSeededTurn(std::string text, std::shared_ptr<const TaskSwitch> task_switch) {
+bool Session::SubmitSeededTurn(std::string text, std::string sent_by,
+                               std::shared_ptr<const TaskSwitch> task_switch) {
     QueuedTurn turn;
     turn.text = std::move(text);
     turn.seeded = true;
+    turn.sent_by = std::move(sent_by);
     turn.task_switch = std::move(task_switch);
     return SubmitTurnWithOverrides(std::move(turn));
 }
@@ -1946,7 +1948,8 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     if (!vetoed) {
         // Before the borrow ends: a per-turn --agent ran this turn.
         last_turn_preset_ = loop_->preset().key;
-        result = ExecuteTurn(std::move(text), seeded, first_seq);
+        result = ExecuteTurn(std::move(text), seeded,
+                             overrides != nullptr ? overrides->sent_by : std::string(), first_seq);
     }
     // A borrowed turn that ends paused is not over: its continuation runs
     // under the same borrow (WorkerMain), not under the session's own preset
@@ -1965,7 +1968,7 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
 }
 
 TurnResult Session::ExecuteTurn(std::optional<std::string> text, bool seeded,
-                                std::int64_t& first_seq) {
+                                std::string sent_by, std::int64_t& first_seq) {
     TurnResult result;
     std::optional<SessionEvent> failure;
     try {
@@ -1980,7 +1983,7 @@ TurnResult Session::ExecuteTurn(std::optional<std::string> text, bool seeded,
             llm::Message seed = !seeded
                                     ? ExpandMentions(*text, params_.project_root, logger_)
                                     : llm::Message{llm::Role::User, {llm::TextBlock{std::move(*text)}}};
-            result = loop_->RunTurn(std::move(seed));
+            result = loop_->RunTurn(std::move(seed), std::move(sent_by));
         } else {
             // The wake path: no seed. The turn's user content is whatever the
             // loop flushes at turn start -- the injected messages themselves.

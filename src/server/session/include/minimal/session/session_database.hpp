@@ -35,7 +35,8 @@ namespace minimal::session {
 // the moment the statement changes, which is how a reverted predicate passed
 // its own guard.
 inline constexpr std::string_view kMessagesPageSql =
-    "SELECT seq, content_json, token_count, created_at, agent_preset, model FROM messages"
+    "SELECT seq, content_json, token_count, created_at, agent_preset, model, sent_by"
+    " FROM messages"
     " WHERE session_id = ?1 AND discarded = 0 AND seq < COALESCE(?2, 9223372036854775807)"
     " ORDER BY seq DESC LIMIT ?3;";
 
@@ -47,7 +48,8 @@ inline constexpr std::string_view kMessagesPageSql =
 // row), NOT "older pages exist" -- callers must not feed it to a
 // load-older affordance.
 inline constexpr std::string_view kMessagesPageAfterSql =
-    "SELECT seq, content_json, token_count, created_at, agent_preset, model FROM messages"
+    "SELECT seq, content_json, token_count, created_at, agent_preset, model, sent_by"
+    " FROM messages"
     " WHERE session_id = ?1 AND discarded = 0 AND seq > ?2"
     " ORDER BY seq ASC LIMIT ?3;";
 
@@ -439,7 +441,7 @@ struct OpenOptions {
 // (Default naming is NOT part of the append transaction; see SetDefaultName.)
 class SessionDatabase {
 public:
-    static constexpr int kSchemaVersion = 17;  // NOLINT(readability-magic-numbers): the schema's own version
+    static constexpr int kSchemaVersion = 18;  // NOLINT(readability-magic-numbers): the schema's own version
 
     // Opens (creating if needed) and migrates. Throws std::runtime_error on any
     // failure, including a database whose user_version is newer than this

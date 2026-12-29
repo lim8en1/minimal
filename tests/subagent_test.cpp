@@ -3671,6 +3671,22 @@ TEST_CASE("only the child's launcher, or a session above it, continues it",
     // Its task was the parent's: the parent owned it while it ran, its own
     // launcher (the child) never did.
     CHECK(fixture.tree->LiveForTesting() == 0);
+    // Each task's row says who sent it: the first its launcher's, the
+    // continue its continuer's -- what a reader labels it by. The answers
+    // name nobody.
+    std::vector<std::pair<std::string, std::string>> users;   // (text, sent_by)
+    for (const auto& row : fixture.db->LoadMessages(*grand_id)) {
+        if (row.message.role == llm::Role::User) {
+            users.emplace_back(llm::TextOf(row.message), row.attribution.sent_by);
+        } else {
+            CHECK(row.attribution.sent_by.empty());
+        }
+    }
+    REQUIRE(users.size() == 2);
+    CHECK(users[0].first.rfind("deeper", 0) == 0);
+    CHECK(users[0].second == *child_id);
+    CHECK(users[1].first.rfind("next", 0) == 0);
+    CHECK(users[1].second == parent->info().session_id);
     fixture.sessions->TerminateAll();
 }
 

@@ -61,7 +61,7 @@ hand. The sections below this list hold the detail.
    list them, with what to write instead.
 2. `minimal-server --check` loads the result without serving: it exits 0
    when the server would start, and names what still stops it.
-3. The first 1.2 server migrates the session database (store v17). A 1.1
+3. The first 1.2 server migrates the session database (store v18). A 1.1
    server refuses a database a newer one migrated, so copy the data dir's
    `sessions.db` first if you may go back.
 

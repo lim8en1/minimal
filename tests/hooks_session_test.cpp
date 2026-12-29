@@ -235,7 +235,7 @@ TEST_CASE("a seeded turn does not answer user_prompt_submit", "[hooks][session]"
     f.Script(testing::TextResponse("done"));  // before Start(): the provider is fed there
     f.Start("parent-1");
 
-    REQUIRE(f.session->SubmitSeededTurn("summarize the repo"));
+    REQUIRE(f.session->SubmitSeededTurn("summarize the repo", "the-launcher"));
     CHECK(f.session->WaitForIdleForTesting(5s));
 
     const auto events = f.DrainQueue();
@@ -371,7 +371,7 @@ TEST_CASE("text a person steers into a child's seeded turn crosses the user_prom
     f.Script(testing::TextResponse("after tools"));
     f.Start("parent-1");
 
-    REQUIRE(f.session->SubmitSeededTurn("the task"));
+    REQUIRE(f.session->SubmitSeededTurn("the task", "the-launcher"));
     const auto started_deadline = std::chrono::steady_clock::now() + 5s;
     while (!started.load(std::memory_order_acquire) &&
            std::chrono::steady_clock::now() < started_deadline) {

@@ -456,6 +456,7 @@ std::vector<ChatRow> ChatRowsFromMessages(const std::vector<v1::StoredMessage>& 
                 r->agent = it->agent_preset();
                 r->model = it->model();
             }
+            if (r->kind == ChatRowKind::UserText) r->sent_by = it->sent_by_session_id();
         }
 
         // The compactions that ran right after this message. Appended LAST

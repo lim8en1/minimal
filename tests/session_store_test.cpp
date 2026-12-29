@@ -128,6 +128,22 @@ std::set<std::string> RawTableNames(const std::filesystem::path& path) {
     return names;
 }
 
+// User messages in a pre-v18 messages table (no sender column), which the
+// current append no longer writes: the store's own seq numbering, from 0.
+void RawInsertOldMessages(const std::filesystem::path& path, const std::string& id,
+                          std::initializer_list<const char*> texts) {
+    sqlite3* raw = RawOpen(path);
+    int seq = 0;
+    for (const char* text : texts) {
+        const std::string json = MessageToJson(UserMsg(text)).dump();
+        const std::string sql =
+            "INSERT INTO messages (session_id, seq, role, content_json, created_at) VALUES ('" +
+            id + "', " + std::to_string(seq++) + ", 'user', '" + json + "', 1);";
+        REQUIRE(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+    }
+    sqlite3_close(raw);
+}
+
 // The default migrations up to and including `version`: a database that stops
 // there. (A custom list records the binary's own target in user_version, so a
 // caller stamps the real one itself.)
@@ -893,6 +909,35 @@ TEST_CASE("message attribution round-trips; empty reads back as unknown", "[sess
     const auto one = db.LoadMessage(session_id, 2);
     REQUIRE(one.has_value());
     CHECK(one->attribution.model == "openai/gpt-5");
+}
+
+TEST_CASE("a user row's sender round-trips on every read path and through a fork",
+          "[session][store]") {
+    TempDir dir;
+    SessionDatabase db(dir.path() / "sent_by.db");
+    const auto session_id = db.CreateSession("", "/proj", "build").session_id;
+    SqliteHistoryStore store(db, session_id);
+    MessageAttribution launcher;
+    launcher.sent_by = "01LAUNCHER";
+    store.Append(UserMsg("the task"), std::nullopt, launcher);
+    store.Append(llm::Message{llm::Role::Assistant, {llm::TextBlock{"done"}}}, 3, {});
+    store.Append(UserMsg("typed"), std::nullopt, {});
+
+    SessionReader reader(db);
+    const auto page = reader.GetMessages(session_id, std::nullopt, 10);
+    REQUIRE(page.messages.size() == 3);
+    CHECK(page.messages[2].attribution.sent_by == "01LAUNCHER");
+    CHECK(page.messages[0].attribution.sent_by.empty());
+    CHECK(RawScalar(dir.path() / "sent_by.db",
+                    "SELECT COUNT(*) FROM messages WHERE sent_by IS NULL;") == "2");
+    const auto after = db.GetMessagesPageAfter(session_id, -1, 10);
+    REQUIRE(after.messages.size() == 3);
+    CHECK(after.messages[0].attribution.sent_by == "01LAUNCHER");
+    CHECK(db.LoadMessages(session_id)[0].attribution.sent_by == "01LAUNCHER");
+    CHECK(db.LoadMessage(session_id, 0)->attribution.sent_by == "01LAUNCHER");
+
+    const auto fork = db.ForkSession(session_id, "fork", std::nullopt);
+    CHECK(db.LoadMessages(fork.session_id)[0].attribution.sent_by == "01LAUNCHER");
 }
 
 TEST_CASE("a tool result's display payload round-trips through the store", "[session][store]") {
@@ -2520,7 +2565,7 @@ TEST_CASE("migration 11 carries a v10 checkpoint over as an active record",
     {
         SessionDatabase db(path, MigrationsUpTo(12));
         id = RawInsertOldSession(path);
-        for (const char* text : {"m0", "m1", "m2"}) db.AppendMessage(id, UserMsg(text));
+        RawInsertOldMessages(path, id, {"m0", "m1", "m2"});
     }
     // Put the compactions table back to its v4..v10 shape, with one row, and
     // stamp v10 -- everything else in the schema is identical at v10 (the
@@ -2568,7 +2613,7 @@ TEST_CASE("migration 12 reads an existing v11 compaction row as none reported",
     {
         SessionDatabase db(path, MigrationsUpTo(12));
         id = RawInsertOldSession(path);
-        for (const char* text : {"m0", "m1"}) db.AppendMessage(id, UserMsg(text));
+        RawInsertOldMessages(path, id, {"m0", "m1"});
         db.SaveCompactionCheckpoint(id, 0, llm::Message{llm::Role::User, {llm::TextBlock{"s"}}},
                                     CompactionMeta{.folded_messages = 1, .tokens_before = 900,
                                                    .tokens_after = 300, .trigger = "auto"});
@@ -2592,6 +2637,29 @@ TEST_CASE("migration 12 reads an existing v11 compaction row as none reported",
     CHECK(records[0].meta.tokens_after == 300);
     CHECK(records[0].meta.reported_tokens_before == 0);
     CHECK(db.LoadCompactionCheckpoint(id).has_value());
+}
+
+TEST_CASE("migration 18 reads a v17 message as sent by nobody", "[session][migrations]") {
+    TempDir dir;
+    const auto path = dir.path() / "v17.db";
+    std::string id;
+    {
+        SessionDatabase db(path, MigrationsUpTo(17));
+        id = db.CreateSession("", "/p", "build").session_id;
+        RawInsertOldMessages(path, id, {"typed long ago"});
+    }
+    {
+        sqlite3* raw = RawOpen(path);
+        REQUIRE(sqlite3_exec(raw, "PRAGMA user_version = 17;", nullptr, nullptr, nullptr) ==
+                SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    SessionDatabase db(path);
+    CHECK(RawScalar(path, "PRAGMA user_version;") ==
+          std::to_string(SessionDatabase::kSchemaVersion));
+    const auto rows = db.LoadMessages(id);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].attribution.sent_by.empty());
 }
 
 TEST_CASE("a skipped compaction is a scrollback notice, never the checkpoint",

@@ -112,9 +112,13 @@ struct ChatRow {
     // folded (the row is a notice, `text` is empty).
     std::string compaction_warning;
     bool compaction_skipped = false;
-    // UserText only: who wrote it when it is not the person at this prompt --
-    // a member's task, labelled by its launcher ("" for the person's own).
-    // The chat view sets it; a renderer names the row after it.
+    // UserText only: the session whose model sent it -- a member's task,
+    // from its launcher, at the start or a continue
+    // (StoredMessage.sent_by_session_id). "" = the person at this prompt.
+    std::string sent_by;
+    // UserText only: who wrote it when it is not the person at this prompt,
+    // as a label: `sent_by` named. The chat view sets it; a renderer names
+    // the row after it.
     std::string from;
 };
 

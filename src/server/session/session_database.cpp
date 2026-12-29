@@ -449,6 +449,14 @@ const std::vector<Migration>& DefaultMigrationsImpl() {
              "CREATE INDEX idx_sessions_retention ON sessions(retention_class)"
              " WHERE pruned_at IS NULL;",
          }},
+        // Who sent a USER row another session's model wrote: the launcher of
+        // a child's task, at its start and at each continue. A client labels
+        // that row as the launcher's, not the person's. NULL = typed at the
+        // session (or unknown): every pre-v18 row.
+        {18,
+         {
+             "ALTER TABLE messages ADD COLUMN sent_by TEXT;",
+         }},
     }};
     // The invariant the version arithmetic depends on, checked where the list
     // is built: kSchemaVersion is the TARGET of ApplyMigrations, so it must
@@ -617,7 +625,7 @@ void BindTextOrNull(sqlite3_stmt* stmt, int index, const std::string& value) {
 }
 
 // The collect half: steps a prepared, already-bound statement of the
-// "seq, content_json, token_count, created_at" shape to completion. Must be
+// "seq, content_json, token_count, created_at, agent_preset, model, sent_by" shape to completion. Must be
 // called with mu_ held; `context` names the caller's own error message so a
 // step failure still reads as theirs.
 std::vector<RawRow> CollectRows(sqlite3_stmt* stmt, sqlite3* db, const std::string& context) {
@@ -633,6 +641,7 @@ std::vector<RawRow> CollectRows(sqlite3_stmt* stmt, sqlite3* db, const std::stri
         row.created_at = sqlite3_column_int64(stmt, 3);
         row.attribution.agent_preset = ColumnTextOrEmpty(stmt, 4);
         row.attribution.model = ColumnTextOrEmpty(stmt, 5);
+        row.attribution.sent_by = ColumnTextOrEmpty(stmt, 6);
         rows.push_back(std::move(row));
     }
     CheckRowLoopEnd(db, rc, context);
@@ -1365,10 +1374,10 @@ std::int64_t SessionDatabase::AppendMessages(const std::string& session_id,
         CachedStmt insert(
             db_, prepared_,
             "INSERT INTO messages (session_id, seq, role, content_json, token_count, created_at,"
-            " agent_preset, model)"
+            " agent_preset, model, sent_by)"
             " VALUES (?, COALESCE((SELECT MAX(seq) FROM messages"
             " WHERE session_id = ? AND discarded = 0), -1) + 1,"
-            " ?, ?, ?, ?, ?, ?);",
+            " ?, ?, ?, ?, ?, ?, ?);",
             "failed to append message");
         sqlite3_bind_text(insert.stmt, 1, session_id.c_str(), -1, SQLITE_TRANSIENT);
         sqlite3_bind_text(insert.stmt, 2, session_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -1384,6 +1393,7 @@ std::int64_t SessionDatabase::AppendMessages(const std::string& session_id,
         sqlite3_bind_int64(insert.stmt, 6, created_at);
         BindTextOrNull(insert.stmt, 7, attribution.agent_preset);
         BindTextOrNull(insert.stmt, 8, attribution.model);
+        BindTextOrNull(insert.stmt, 9, attribution.sent_by);
         if (sqlite3_step(insert.stmt) != SQLITE_DONE) {
             ThrowSqliteError(db_, "failed to append message");
         }
@@ -2660,6 +2670,7 @@ MessagePage SessionDatabase::GetMessagesPage(const std::string& session_id,
             row.created_at = sqlite3_column_int64(query.stmt, 3);
             row.attribution.agent_preset = ColumnTextOrEmpty(query.stmt, 4);
             row.attribution.model = ColumnTextOrEmpty(query.stmt, 5);
+            row.attribution.sent_by = ColumnTextOrEmpty(query.stmt, 6);
             rows.push_back(std::move(row));
         }
         // Reached only when the scan ran out of rows, so anything but DONE is a
@@ -2710,6 +2721,7 @@ MessagePage SessionDatabase::GetMessagesPageAfter(const std::string& session_id,
             row.created_at = sqlite3_column_int64(query.stmt, 3);
             row.attribution.agent_preset = ColumnTextOrEmpty(query.stmt, 4);
             row.attribution.model = ColumnTextOrEmpty(query.stmt, 5);
+            row.attribution.sent_by = ColumnTextOrEmpty(query.stmt, 6);
             rows.push_back(std::move(row));
         }
         if (!has_more) {
@@ -2911,7 +2923,7 @@ std::vector<StoredMessage> SessionDatabase::LoadMessagesFrom(const std::string& 
             std::lock_guard lock(mu_);
             CachedStmt query(db_, prepared_,
                              "SELECT seq, content_json, token_count, created_at, agent_preset,"
-                             " model FROM messages"
+                             " model, sent_by FROM messages"
                              " WHERE session_id = ?1 AND discarded = 0 AND seq > ?2"
                              " ORDER BY seq ASC LIMIT ?3;",
                              "failed to load messages");
@@ -2960,7 +2972,8 @@ std::optional<StoredMessage> SessionDatabase::LoadMessage(const std::string& ses
         // a rewound-away position is not a rewindable one. Strict decode, same
         // contract as every other read path.
         CachedStmt query(db_, prepared_,
-                         "SELECT content_json, token_count, created_at, agent_preset, model"
+                         "SELECT content_json, token_count, created_at, agent_preset, model,"
+                         " sent_by"
                          " FROM messages WHERE session_id = ?1 AND seq = ?2 AND discarded = 0;",
                          "failed to load message");
         sqlite3_bind_text(query.stmt, 1, session_id.c_str(), -1, SQLITE_TRANSIENT);
@@ -2975,6 +2988,7 @@ std::optional<StoredMessage> SessionDatabase::LoadMessage(const std::string& ses
         raw->created_at = sqlite3_column_int64(query.stmt, 2);
         raw->attribution.agent_preset = ColumnTextOrEmpty(query.stmt, 3);
         raw->attribution.model = ColumnTextOrEmpty(query.stmt, 4);
+        raw->attribution.sent_by = ColumnTextOrEmpty(query.stmt, 5);
         // PRIMARY KEY is (id), UNIQUE is (session_id, seq): confirm the scan is
         // over rather than trusting that one row was all there was.
         CheckRowLoopEnd(db_, sqlite3_step(query.stmt), "failed to load message");
@@ -3196,9 +3210,9 @@ SessionSummary SessionDatabase::ForkSession(const std::string& source_session_id
         // child's seq space to start at zero, and keeping the source's
         // numbers means a copied checkpoint needs no renumbering.
         Stmt copy(db_, "INSERT INTO messages (session_id, seq, role, content_json,"
-                       " token_count, created_at, agent_preset, model)"
+                       " token_count, created_at, agent_preset, model, sent_by)"
                        " SELECT ?1, seq, role, content_json, token_count, created_at,"
-                       " agent_preset, model"
+                       " agent_preset, model, sent_by"
                        " FROM messages WHERE session_id = ?2 AND discarded = 0;",
                   "failed to copy messages into the fork");
         sqlite3_bind_text(copy.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);

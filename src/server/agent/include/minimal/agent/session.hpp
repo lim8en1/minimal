@@ -357,7 +357,9 @@ public:
     // Text a person steers into it still meets the steering hook: that text
     // is theirs. Same refusals and event as SubmitTurn. `task_switch` (a
     // continued task's preset and model) is applied on the worker first.
-    bool SubmitSeededTurn(std::string text,
+    // `sent_by`: the session whose model wrote it (the task's launcher),
+    // stored on the message so a reader can tell it from a person's.
+    bool SubmitSeededTurn(std::string text, std::string sent_by,
                           std::shared_ptr<const TaskSwitch> task_switch = nullptr);
 
     // OWNERSHIP. A child session is owned while its task runs: by its
@@ -785,7 +787,9 @@ private:
     // exception out of the worker. `seeded`: another session's model wrote
     // `text` (no @-mention expansion). `first_seq` is the transcript seq the
     // turn would start at.
-    TurnResult ExecuteTurn(std::optional<std::string> text, bool seeded, std::int64_t& first_seq);
+    // `sent_by`: a seeded turn's launcher (QueuedTurn::sent_by); empty: typed.
+    TurnResult ExecuteTurn(std::optional<std::string> text, bool seeded, std::string sent_by,
+                           std::int64_t& first_seq);
     // The every-exit-path obligations after a turn (vetoed, failed or complete):
     // name refresh, the wire terminator, the observer summary, the subagent
     // completion hook, the continuation record -- in that order, each guarded

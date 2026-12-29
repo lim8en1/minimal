@@ -656,43 +656,54 @@ TEST_CASE("chat view: a zero scroll step keeps the row cursor", "[chat_view][row
     CHECK(copied->text == "older");
 }
 
-TEST_CASE("chat view: a member's first message is its launcher's task, without the budget line") {
+TEST_CASE("chat view: every task a launcher sent is labelled by it, without the budget line") {
     // A child's chat labelled the task its parent gave it "you", the
-    // harness's budget line included.
+    // harness's budget line included -- and once the first was, a continued
+    // task still read "you": nothing said who sent a later message. The row
+    // says now (StoredMessage.sent_by_session_id).
     ChatViewFixture fx;
     minimal_test::ChatViewHarness view(fx.theme, fx.messages, fx.tool_renderers, fx.display_renderers);
+    const auto sent = [](int64_t seq, const std::string& text, const std::string& by) {
+        auto stored = StoredUserText(seq, text);
+        stored.set_sent_by_session_id(by);
+        return stored;
+    };
     SessionState::Snapshot snap;
     snap.session_id = "child";
     snap.transcript_version = 1;
+    // Descending, as a page arrives.
     snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(
         std::vector<v1::StoredMessage>{
-            StoredUserText(1, "map the parser\n\n(Budget: 20 rounds. The last one is for your "
-                              "answer, given as your reply.)")});
+            sent(3, "now fix it\n\n(Budget: 5 rounds. The last one is for your answer.)",
+                 "root"),
+            sent(2, "keep (Budget: as agreed)", "root"),
+            sent(1, "map the parser\n\n(Budget: 20 rounds. The last one is for your "
+                    "answer, given as your reply.)",
+                 "root"),
+            StoredUserText(0, "typed here")});
     auto frame = minimal::client::ChatFrameFrom(snap);
     frame.breadcrumb = {{"root", "auth-refactor"}, {"child", "explore: map the parser"}};
 
-    const auto shown = RenderElement(view.Render(frame, {}), 80, 12);
+    const auto shown = RenderElement(view.Render(frame, {}), 80, 20);
     INFO(shown);
-    CHECK(shown.find("task from auth-refactor") != std::string::npos);
+    std::size_t labels = 0;   // three sent rows
+    for (std::size_t at = shown.find("task from auth-refactor"); at != std::string::npos;
+         at = shown.find("task from auth-refactor", at + 1)) {
+        ++labels;
+    }
+    CHECK(labels == 3);
     CHECK(shown.find("map the parser") != std::string::npos);
-    CHECK(shown.find("Budget") == std::string::npos);
-    CHECK(shown.find("you") == std::string::npos);
+    CHECK(shown.find("now fix it") != std::string::npos);
+    CHECK(shown.find("you") != std::string::npos);   // the typed one is the person's
+    // A task whose own words merely look like a budget line keeps them.
+    CHECK(shown.find("keep (Budget: as agreed)") != std::string::npos);
+    CHECK(shown.find("(Budget: 5 rounds") == std::string::npos);
+    CHECK(shown.find("(Budget: 20 rounds") == std::string::npos);
 
-    // The unit's top: the person's own message.
+    // A sender the breadcrumb does not name reads as its short id.
     frame.breadcrumb.clear();
-    const auto top = RenderElement(view.Render(frame, {}), 80, 12);
-    CHECK(top.find("you") != std::string::npos);
-    CHECK(top.find("task from") == std::string::npos);
-
-    // The launcher's own words are kept, even ones that open the same way.
-    SessionState::Snapshot own = snap;
-    own.transcript_version = 2;
-    own.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(
-        std::vector<v1::StoredMessage>{StoredUserText(1, "keep it short\n\n(Budget: tight)")});
-    auto own_frame = minimal::client::ChatFrameFrom(own);
-    own_frame.breadcrumb = {{"root", "auth-refactor"}, {"child", "explore: keep it short"}};
-    const auto kept = RenderElement(view.Render(own_frame, {}), 80, 12);
-    INFO(kept);
-    CHECK(kept.find("task from auth-refactor") != std::string::npos);
-    CHECK(kept.find("(Budget: tight)") != std::string::npos);
+    const auto unnamed = RenderElement(view.Render(frame, {}), 80, 20);
+    INFO(unnamed);
+    CHECK(unnamed.find("task from root") != std::string::npos);
+    CHECK(unnamed.find("(Budget: 5 rounds") == std::string::npos);
 }
