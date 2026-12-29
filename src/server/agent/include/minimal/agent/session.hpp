@@ -284,6 +284,9 @@ struct SessionParams {
     // (Session::BeginTask).
     std::function<void(const TurnResult&)> on_turn_finished;
     std::string owner_session_id;
+    // A launched run's: the generation its launch is announced with
+    // (Session::launch_generation). 0 for a session nothing launched.
+    std::uint64_t launch_generation = 0;
 
 
     // S5.3: sessions.unattended_prompt_timeout_seconds, set by the registry
@@ -371,6 +374,14 @@ public:
     // it is stored. Any thread.
     bool owned() const { return owned_.load(std::memory_order_acquire); }
     std::string owner_session_id() const;
+    // The generation of its latest launch (a start, or a continue's task):
+    // what the end said of a session leaving carries. Any thread.
+    std::uint64_t launch_generation() const {
+        return launch_generation_.load(std::memory_order_acquire);
+    }
+    void set_launch_generation(std::uint64_t generation) {
+        launch_generation_.store(generation, std::memory_order_release);
+    }
     // A new owned task: false (and nothing changed) when one is owned already
     // or the session is terminated. An empty owner arms the task without
     // ownership (nothing counts it as anyone's). The caller submits the
@@ -1040,6 +1051,7 @@ private:
     std::string task_owner_;
     std::function<void(const TurnResult&)> task_finished_;
     std::atomic<bool> owned_{false};
+    std::atomic<std::uint64_t> launch_generation_{0};
     std::atomic<bool> ever_attached_{false};
     std::atomic<std::chrono::steady_clock::rep> detached_at_{0};   // see detached_at()
     std::chrono::steady_clock::time_point created_at_ = std::chrono::steady_clock::now();

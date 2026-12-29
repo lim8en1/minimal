@@ -13,6 +13,7 @@
 // detached-idle reaper only after it has been fully quiescent for
 // sessions.detached_idle_ttl_seconds. See ARCHITECTURE.md "Session lifetime".
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -239,6 +240,14 @@ public:
     // but under no session's lock.
     void AnnounceToLaunchers(const SessionInfo& run, const SessionEvent& event);
 
+    // A new launch's generation: increasing over the server's launches --
+    // a continue is a launch too -- and past a restart's (seeded from the
+    // clock). Its start and end events carry it, so a client that hears them
+    // on several streams, in any interleaving, keeps the newest. Any thread.
+    std::uint64_t NextLaunchGeneration() {
+        return launch_generations_.fetch_add(1, std::memory_order_relaxed);
+    }
+
     // Frees `session_id` for a resume. A session that is open but detached
     // and quiescent (the reaper's rule: no subscribers, idle, no live
     // background task or subagent child) holds nothing a resume would lose --
@@ -341,6 +350,9 @@ public:
     SessionStatusHub& status_hub() { return *status_hub_; }
 
 private:
+    static std::uint64_t FirstLaunchGeneration();
+    std::atomic<std::uint64_t> launch_generations_{FirstLaunchGeneration()};
+
     // One reaper sweep: the never-attach guard, then the detached-idle TTL.
     void ReapOnce();
     std::chrono::milliseconds ReapInterval() const;

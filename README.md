@@ -153,8 +153,10 @@ when it ends), `usage` per provider round, `session_metadata` (model, preset),
 `turn_completed` with the turn's `stop_reason`, token `usage`,
 `usage_estimated` and any structured `result`, and `session_launched` /
 `session_launch_ended` for a run started under this one (both carry
-`launched_session_id`, `launched_by` and `root`; the first adds `depth` and
-`owned`, the second `stop_reason` and `session_ended`); an owned
+`launched_session_id`, `launched_by`, `root` and the launch's `generation`,
+which rises with each launch -- a continue is one -- and orders a launch's
+copies from several streams; the first adds `depth` and `owned`, the second
+`stop_reason` and `session_ended`); an owned
 run's (a subagent's) own events follow under its `session_id`. An event kind newer than the
 client prints as `{"type": "event"}`.
 

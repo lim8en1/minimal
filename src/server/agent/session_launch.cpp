@@ -409,6 +409,11 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
         throw LaunchError(Code::kInternal, "preparing the session threw a non-standard exception");
     }
 
+    // A launched run's generation, on the session from its construction: an
+    // end said before the announcement below is this launch's.
+    const std::uint64_t generation =
+        request.launched_by_session_id.empty() ? 0 : context.sessions.NextLaunchGeneration();
+    params.launch_generation = generation;
     std::shared_ptr<Session> session;
     try {
         session = context.sessions.Create(std::move(params));
@@ -437,6 +442,7 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
         launched.launched_by_session_id = request.launched_by_session_id;
         launched.title = row.name;
         launched.agent_preset = row.agent_preset;
+        launched.generation = generation;
         context.sessions.AnnounceToLaunchers(session->info(), SessionEvent{std::move(launched)});
     }
     return row;

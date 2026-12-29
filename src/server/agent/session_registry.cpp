@@ -37,6 +37,14 @@ T& Required(T* registry, const char* name) {
 
 }  // namespace
 
+std::uint64_t SessionRegistry::FirstLaunchGeneration() {
+    // The clock's microseconds: a server started later starts above every
+    // generation an earlier one could have reached.
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                          std::chrono::system_clock::now().time_since_epoch())
+                                          .count());
+}
+
 SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiring wire_session,
                                  const plugins::HostRegistries& registries,
                                  session::SessionDatabase& db, LoopConfig loop_config,
@@ -942,13 +950,19 @@ void SessionRegistry::AfterTerminated(const Session& session, bool was_owned) {
     // One end for the streams above it: the session's, carrying its task's
     // reason when a task was running (the task's own end skips announcing
     // once the session is terminating).
+    // Its latest launch's end -- or, for one not launched in this server's
+    // life (resumed, reopened), an end newer than any launch a client knows:
+    // a 0 would read as old news.
     if (!info.launched_by_session_id.empty()) {
+        const std::uint64_t generation = session.launch_generation() != 0
+                                             ? session.launch_generation()
+                                             : NextLaunchGeneration();
         AnnounceToLaunchers(info, SessionEvent{SessionLaunchEnded{
                                       info.session_id, info.launched_by_session_id,
                                       info.root_session_id,
                                       was_owned ? llm::StopReason::Cancelled
                                                 : llm::StopReason::Unknown,
-                                      /*session_ended=*/true}});
+                                      /*session_ended=*/true, generation}});
     }
 }
 

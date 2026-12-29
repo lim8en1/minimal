@@ -528,7 +528,9 @@ message ListCommandsResponse {
 // its launcher, that one's owner, up to the unit's root -- so the root's tab
 // knows its whole subtree; a run outside any unit reaches its launcher only.
 // The same launch reaches each of those streams once, so a client attached
-// to several dedupes by the payload's session_id (the run). The envelope's
+// to several dedupes by the payload's session_id (the run) and `generation`
+// (the launch): the streams are independent, and one may deliver a launch's
+// start after another delivered its end. The envelope's
 // ServerEvent.session_id names the stream it arrived on (a launcher), as on
 // SessionLaunchEndedEvent.
 //
@@ -552,6 +554,13 @@ message SessionLaunchedEvent {
   string agent_preset = 6;
   bool owned = 7;
   bool focus = 8;
+  // This launch's generation: increasing over the server's launches (a
+  // continue is a new launch; a restarted server starts above the last), and
+  // carried by the SessionLaunchEndedEvent that ends it. A launch is
+  // announced on every owning ancestor's stream: a client hearing it on
+  // several keeps, per session, the highest generation -- an older one, or
+  // the start of a generation it already saw end, is old news.
+  uint64 generation = 9;
 }
 
 // The run a SessionLaunchedEvent announced stopped running for the streams it
@@ -565,6 +574,9 @@ message SessionLaunchEndedEvent {
   string root_session_id = 3;
   StopReason stop_reason = 4;
   bool session_ended = 5;
+  // The generation of the launch it ends (SessionLaunchedEvent.generation).
+  // For one generation a session's end supersedes its task's.
+  uint64 generation = 6;
 }
 
 // Session metadata changed server-side (e.g. a SessionObserver plugin replaced
