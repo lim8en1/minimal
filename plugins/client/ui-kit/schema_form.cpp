@@ -340,6 +340,14 @@ private:
             keep_key_ = first.draft.value(std::string(kMapKeyField), std::string());
         }
         callbacks_.on_set(top_row_.path, next.dump());
+        // An owner that answers inside on_set -- a status line, no `busy`,
+        // the description unchanged -- has answered already: no later Sync
+        // would see either sign, and the level waited for good.
+        const SchemaFormState after = source_();
+        if (after.busy || after.status != state.status ||
+            after.status_is_error != state.status_is_error) {
+            commit_saw_busy_ = true;
+        }
     }
 
     void CloseFrames() {
@@ -402,8 +410,11 @@ private:
         return hbox({CheckMark(row, theme_), paragraph(row.check_message)});
     }
 
+    // Unique per row: the path's length leads, so no path and entry name
+    // ("m#-1#x" against "m" + "x#-1#") join to the same key.
     static std::string RowKey(const FormRow& row) {
-        return row.path + "#" + std::to_string(row.item) + "#" + row.item_key;
+        return std::to_string(row.path.size()) + ":" + row.path + "#" +
+               std::to_string(row.item) + "#" + row.item_key;
     }
 
     const FormRow* Selected() const {
@@ -780,11 +791,11 @@ private:
             return true;
         }
         if (event == Event::Character('x')) {
-            frames_.pop_back();
             frame_error_.clear();
-            if (frames_.empty()) {
-                CloseFrames();
+            if (frames_.size() == 1) {
+                CloseFrames();   // with the level still there: it names the row to land on
             } else {
+                frames_.pop_back();
                 ++frame_serial_;
                 RebuildFrameRows(/*keep_selection=*/false);
             }

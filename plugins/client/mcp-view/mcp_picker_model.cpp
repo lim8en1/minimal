@@ -8,18 +8,12 @@
 #include "minimal/client/sdk/utf8.hpp"
 
 namespace minimal::mcp_view {
-namespace {
 
-// One menu row: the name, transport and an MCP server's own error text are
-// the server's, and a multi-line error (a stderr dump) made the row as tall.
-// Line breaks read as spaces; the other controls draw nothing anyway.
 std::string OneLine(std::string text) {
     std::replace_if(text.begin(), text.end(),
                     [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');
     return client::StripControlChars(text);
 }
-
-}  // namespace
 
 std::optional<std::vector<McpServerStatus>> ParseServerList(const std::string& json) {
     const auto doc = nlohmann::json::parse(json, nullptr, /*allow_exceptions=*/false);

@@ -146,8 +146,7 @@ void McpFeed::Toggle(const std::string& name) {
         if (!enabled) {
             failure = "no longer listed";
         } else {
-            answer = api_->PluginCall(kServerPlugin, "set_enabled",
-                                      nlohmann::json{{"name", name}, {"enabled", !*enabled}}.dump());
+            answer = Call("set_enabled", nlohmann::json{{"name", name}, {"enabled", !*enabled}});
             if (!answer) failure = "no answer";
         }
         if (answer) {
@@ -166,16 +165,28 @@ void McpFeed::Toggle(const std::string& name) {
         }
         if (!failure.empty()) {
             std::lock_guard<std::mutex> lock(mu_);
-            action_error_ = "could not " +
-                            std::string(enabled.value_or(false) ? "disable " : "enable ") + name +
-                            ": " + failure;
+            action_error_ = OneLine("could not " +
+                                    std::string(enabled.value_or(false) ? "disable " : "enable ") +
+                                    name + ": " + failure);
         }
         FetchList(/*toggled=*/true);
     });
 }
 
+std::optional<std::string> McpFeed::Call(const std::string& method, const nlohmann::json& payload) {
+    // Never throws: a throw out of the toggle's task skipped the refetch
+    // that clears `pending_`, and every later toggle was refused.
+    try {
+        return api_->PluginCall(kServerPlugin, method,
+                                payload.dump(-1, ' ', false,
+                                             nlohmann::json::error_handler_t::replace));
+    } catch (...) {
+        return std::nullopt;
+    }
+}
+
 void McpFeed::FetchList(bool toggled) {
-    const auto answer = api_->PluginCall(kServerPlugin, "list", "{}");
+    const auto answer = Call("list", nlohmann::json::object());
     auto servers = answer ? ParseServerList(*answer) : std::nullopt;
     {
         std::lock_guard<std::mutex> lock(mu_);

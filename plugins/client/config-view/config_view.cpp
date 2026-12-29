@@ -183,7 +183,9 @@ public:
           widgets_(widgets),
           theme_(theme),
           ui_(ui),
-          actions_(actions) {}
+          actions_(actions) {
+        BuildForm();
+    }
 
     bool WantsEscape() const override {
         // The list: while a filter is typed, Escape is the menu's -- it
@@ -196,13 +198,10 @@ public:
     }
 
 private:
-    // The form takes its theme by value when built: built here, at first
-    // use and again when the theme changed, not in the constructor -- that
-    // runs before the host pushes the user's theme, and the form kept the
-    // default one for good. Only from Sync (see there): never mid-frame.
-    void EnsureForm() {
-        if (form_ && form_theme_epoch_ == theme_->epoch()) return;
-        form_theme_epoch_ = theme_->epoch();
+    // Built once: the form keeps a reference to the view's theme, which
+    // OnTheme (and /theme) updates in place -- a rebuild would only throw
+    // away an open editor, a level's draft and a pending commit.
+    void BuildForm() {
         form_ = widgets_->SchemaForm(
             [feed = feed_] { return feed->form(); },
             client::SchemaFormCallbacks{
@@ -234,7 +233,6 @@ private:
         }
         if (!feed_->open_plugin().empty()) {
             PollRunningCheck();
-            EnsureForm();
             shown_ = form_;
             return;
         }
@@ -561,7 +559,6 @@ private:
     std::uint64_t client_outcome_generation_ = 0;
     std::uint64_t built_client_outcome_ = 0;
     ftxui::Component form_;
-    std::uint64_t form_theme_epoch_ = 0;
     ftxui::Component list_;
     ftxui::Component chooser_;  // while choosing_, and until the next Sync after
     bool choosing_ = false;
@@ -577,10 +574,17 @@ ConfigFeed::ConfigFeed(plugins::ClientApi* api, plugins::HostUi* ui)
       }) {}
 
 json ConfigFeed::Call(const std::string& method, const json& request) {
-    // Replace, not throw: a throw out of a worker task left the form busy
-    // for good.
-    const auto answer = api_->PluginCall(
-        kServerEndpoint, method, request.dump(-1, ' ', false, json::error_handler_t::replace));
+    // Never throws: a throw out of a worker task skipped the bookkeeping
+    // after it (an edit's count, `busy`), and the form stayed busy for good.
+    std::optional<std::string> answer;
+    try {
+        answer = api_->PluginCall(kServerEndpoint, method,
+                                  request.dump(-1, ' ', false, json::error_handler_t::replace));
+    } catch (const std::exception& error) {
+        return {{"error", std::string("the call failed: ") + error.what()}};
+    } catch (...) {
+        return {{"error", "the call failed"}};
+    }
     if (!answer) return {{"error", "no answer from the server"}};
     json doc = json::parse(*answer, nullptr, /*allow_exceptions=*/false);
     if (doc.is_discarded()) return {{"error", "the server's answer was not JSON"}};
@@ -730,6 +734,8 @@ void ConfigFeed::Edit(const std::string& method, json request) {
             outcome = Outcome(path, Call(method, request));
         } catch (const std::exception& error) {
             outcome = {std::string("unreadable answer: ") + error.what(), true};
+        } catch (...) {
+            outcome = {"unreadable answer", true};
         }
         // The new values, and what happened.
         FetchDescribe(name, FormStatus{outcome.first, outcome.second ? path : std::string()},

@@ -383,3 +383,17 @@ TEST_CASE("a model selector offers only a well-formed custom ref, and matches li
     CHECK(typed("Main/Beta").find("use '") == std::string::npos);  // that is main/beta
     CHECK(typed("foo/bar").find("use 'foo/bar'") != std::string::npos);
 }
+
+TEST_CASE("a model selector whose fetch throws a non-exception shows an error too",
+          "[model_selector][regression]") {
+    client::plugins::TaskWorker worker("test");
+    const auto theme = TestTheme();
+    client::ModelSelectorSpec spec;
+    PostOn(spec, worker);
+    spec.fetch = [](bool, std::string&) -> std::optional<v1::ListModelsResponse> { throw 42; };
+    auto selector = client::ui_kit::MakeModelSelector(spec, {}, theme);
+    CHECK(Eventually([&] {
+        return minimal_test::RenderFrame(selector, 80, 24).find("could not be fetched") !=
+               std::string::npos;
+    }));
+}

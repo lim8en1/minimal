@@ -5,6 +5,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -207,6 +208,7 @@ public:
         calls_.push_back(method + " " + payload);
         cv_.notify_all();
         cv_.wait_for(lock, 5s, [&] { return released_ > index; });
+        if (method == "set_enabled" && throw_set) throw std::runtime_error("the channel broke");
         const auto& answer = method == "list" ? list : set_enabled;
         return answer;
     }
@@ -247,6 +249,8 @@ public:
         list = std::move(list_answer);
         set_enabled = std::move(set_answer);
     }
+
+    std::atomic<bool> throw_set{false};
 
 private:
     std::mutex mtx_;
@@ -356,4 +360,30 @@ TEST_CASE("mcp-view: a fresh open starts with a fresh filter", "[mcp_view]") {
     view.OnShow();  // closed and opened again
     CHECK(FrameWith(component, "beta").find("beta") != std::string::npos);
     CHECK_FALSE(aware->WantsEscape());
+}
+
+TEST_CASE("mcp-view: a toggle whose call throws ends, and the next toggle runs", "[mcp_view]") {
+    GatedEndpoint api;
+    McpFeed feed(&api);
+    api.Release(100);
+    feed.Refresh();
+    REQUIRE(WaitUntil([&] { return !feed.snapshot().empty(); }));
+    api.throw_set = true;
+    feed.Toggle("alpha");
+    REQUIRE(WaitUntil([&] { return feed.pending().empty() && !feed.action_error().empty(); }));
+    CHECK(feed.action_error() == "could not enable alpha: no answer");
+}
+
+TEST_CASE("mcp-view: a multi-line refusal stays one line", "[mcp_view]") {
+    GatedEndpoint api;
+    McpFeed feed(&api);
+    api.Release(100);
+    feed.Refresh();
+    REQUIRE(WaitUntil([&] { return !feed.snapshot().empty(); }));
+    api.Answer(R"({"servers":[{"name":"alpha","transport":"stdio","enabled":false}]})",
+               R"({"ok":false,"error":"line one\nline two"})");
+    feed.Toggle("alpha");
+    REQUIRE(WaitUntil([&] { return feed.pending().empty() && !feed.action_error().empty(); }));
+    CHECK(feed.action_error().find('\n') == std::string::npos);
+    CHECK(feed.action_error() == "could not enable alpha: line one line two");
 }

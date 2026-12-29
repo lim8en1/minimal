@@ -69,6 +69,9 @@ private:
                 } catch (const std::exception& thrown) {
                     answer.reset();
                     error = thrown.what();
+                } catch (...) {
+                    answer.reset();
+                    error = "the model list could not be fetched";
                 }
             } else {
                 error = "no model source";

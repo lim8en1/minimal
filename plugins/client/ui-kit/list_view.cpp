@@ -222,7 +222,7 @@ private:
             return true;
         }
         if (Is(kListDown, event)) {
-            choice_cursor_ = std::min(count - 1, choice_cursor_ + 1);
+            choice_cursor_ = std::clamp(choice_cursor_ + 1, 0, std::max(0, count - 1));
             return true;
         }
         if (Is(kListSelect, event) || Is(kListToggleControl, event)) {

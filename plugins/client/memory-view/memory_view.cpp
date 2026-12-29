@@ -258,14 +258,20 @@ void MemoryFeed::Refresh() {
     {
         std::lock_guard<std::mutex> lock(mu_);
         // Another session's entries are not this one's, even for the moment
-        // its answer takes.
-        if (session != session_id_) listing_.reset();
+        // its answer takes -- its listing, its opened entry (and any get
+        // still out for it), its failed delete.
+        if (session != session_id_) {
+            listing_.reset();
+            entry_.reset();
+            ++entry_seq_;
+            delete_error_.clear();
+        }
         session_id_ = session;
         if (!listing_) status_ = "loading";
         ++generation_;
         seq = ++list_seq_;
     }
-    worker_.Post([this, session, seq] { FetchList(session, seq, {}); });
+    worker_.Post([this, session, seq] { FetchList(session, seq); });
 }
 
 void MemoryFeed::Open(const EntryKey& key) {
@@ -322,17 +328,24 @@ void MemoryFeed::Delete(const EntryKey& key) {
             error = "delete failed: memory plugin unavailable";
         } else if (const auto doc = nlohmann::json::parse(*answer, nullptr, false);
                    !doc.is_object() || !client::FieldOr(doc, "ok", false)) {
-            error = "delete failed: " + (doc.is_object() ? client::FieldOr(doc, "error", "unknown error")
-                                                         : std::string("bad answer"));
+            error = "delete failed: " +
+                    (doc.is_object()
+                         ? client::StripControlChars(client::FieldOr(doc, "error", "unknown error"))
+                         : std::string("bad answer"));
         }
-        // The error rides the refetch's own write and repaint: set after
-        // it, it was never painted.
-        FetchList(session, seq, error);
+        // The error rides the next list written -- this refetch's, or a
+        // refresh's that superseded it -- in its own write and repaint: set
+        // after the refetch, it was never painted; carried by it alone, a
+        // refresh first dropped it.
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (session == session_id_) delete_error_ = error;
+        }
+        FetchList(session, seq);
     });
 }
 
-void MemoryFeed::FetchList(const std::string& session_id, std::uint64_t seq,
-                           const std::string& error) {
+void MemoryFeed::FetchList(const std::string& session_id, std::uint64_t seq) {
     const auto answer = api_->PluginCall(kServerPlugin, "list", Payload(session_id, nullptr));
     auto listing = answer ? ParseListing(*answer) : std::nullopt;
     {
@@ -341,6 +354,7 @@ void MemoryFeed::FetchList(const std::string& session_id, std::uint64_t seq,
         // supersedes this answer: written, it would show this session's
         // entries under the newer one until that answer landed.
         if (seq != list_seq_) return;
+        const std::string error = std::exchange(delete_error_, {});
         if (listing) {
             listing_ = std::move(listing);
             status_ = error;
