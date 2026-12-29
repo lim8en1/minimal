@@ -1261,7 +1261,7 @@ TEST_CASE("unit tree cost: fetched once a page, shown per member, refreshed with
         return Eventually([&] {
             tree->FollowFocus();
             tree->tree()->Pump();
-            const auto lines = tree->tree()->Lines();
+            const auto& lines = tree->tree()->Lines();
             return lines.size() > 3 && std::none_of(lines.begin(), lines.end(), [](const auto& l) {
                        return l.kind == Kind::Loading;
                    });
@@ -1302,7 +1302,7 @@ TEST_CASE("unit tree cost: fetched once a page, shown per member, refreshed with
     REQUIRE(Eventually([&] {
         tree->FollowFocus();
         tree->tree()->Pump();
-        const auto lines = tree->tree()->Lines();
+        const auto& lines = tree->tree()->Lines();
         return std::any_of(lines.begin(), lines.end(), [](const auto& l) {
             const auto* item = client::ListItem<sv::MemberItem>(l.row);
             return l.kind == Kind::Row && item != nullptr && item->session_id == "runner" &&
