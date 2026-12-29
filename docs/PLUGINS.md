@@ -935,9 +935,12 @@ worker_ = std::thread([task = tasks->Begin("my-plugin: refresh")] {
   handle ends it. Hold it while the work runs and no longer: a thread that
   idles between passes begins one task per pass, never one for its whole
   life, or the server never exits. Name it `<plugin>: <what>`.
-- **A fetch of model metadata says so.** Work that fetches what the model
-  catalog is built from -- a model listing, a metadata catalog's download,
-  a price list -- begins with `Begin(name, PendingTaskKind::kModelMetadata)`.
+- **A fetch of model metadata says so.** Background work that fetches what
+  the model catalog is built from -- a model listing, a metadata catalog's
+  download, a price list -- begins with
+  `Begin(name, PendingTaskKind::kModelMetadata)`. (A lookup that fetches in
+  place, inside the resolve that asked, as `metadata-huggingface`'s do,
+  needs no task: its answer reaches the catalog when it returns.)
   The TUI shows `fetching model metadata` while one runs, and its end is
   what makes core ask the metadata catalogs again and pass what changed on
   to the `/model` picker and the live sessions (ARCHITECTURE.md, "Model

@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -433,4 +434,49 @@ TEST_CASE("an open model selector lists again when the catalog changes, never re
     // One re-list, and a plain one: the catalog already changed, so asking
     // for a discovery refresh would only fetch it all again.
     CHECK(calls == std::vector<bool>{false, false});
+}
+
+TEST_CASE("a catalog change's re-list that fails keeps the list shown, with no error",
+          "[model_selector][fluid_metadata]") {
+    std::mutex mtx;
+    int calls = 0;
+    bool fail = false;
+    std::atomic<std::uint64_t> generation{1};
+    client::plugins::TaskWorker worker("test");  // after what it reads: joined first
+    const auto theme = TestTheme();
+    client::ModelSelectorSpec spec;
+    PostOn(spec, worker);
+    spec.fetch = [&](bool, std::string& error) -> std::optional<v1::ListModelsResponse> {
+        std::lock_guard<std::mutex> lock(mtx);
+        ++calls;
+        if (fail) {
+            error = "the server is away";
+            return std::nullopt;
+        }
+        return Models({"main/alpha"});
+    };
+    spec.catalog_generation = [&] { return generation.load(); };
+    auto selector = client::ui_kit::MakeModelSelector(std::move(spec), {}, theme);
+    REQUIRE(Eventually([&] {
+        return minimal_test::RenderFrame(selector, 80, 24).find("alpha") != std::string::npos;
+    }));
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        fail = true;
+    }
+    generation = 2;
+    (void)minimal_test::RenderFrame(selector, 80, 24);  // the re-list goes out
+    // One worker, in order: this runs once the re-list's outcome is in.
+    std::promise<void> drained;
+    worker.Post([&drained] { drained.set_value(); });
+    REQUIRE(drained.get_future().wait_for(30s) == std::future_status::ready);
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        CHECK(calls == 2);
+    }
+    const std::string frame = minimal_test::RenderFrame(selector, 80, 24);
+    INFO(frame);
+    CHECK(frame.find("alpha") != std::string::npos);
+    CHECK(frame.find("the server is away") == std::string::npos);
+    CHECK(frame.find("loading") == std::string::npos);
 }
