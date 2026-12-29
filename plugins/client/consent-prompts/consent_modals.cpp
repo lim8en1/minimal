@@ -706,13 +706,29 @@ std::pair<std::string, bool> PreviewHead(const std::string& preview) {
 ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
                                           const plugins::ActionKeys* keys,
                                           const plugins::WidgetKit& widgets, const Theme& theme,
-                                          std::function<void(BatchReply reply)> on_reply) {
+                                          std::function<void(BatchReply reply)> on_reply,
+                                          std::shared_ptr<std::string> cursor, bool engaged) {
     using namespace ftxui;
     const auto state = std::make_shared<BatchModalState>();
     state->items = std::move(items);
     state->marks.assign(state->items.size(), BatchMark::Pending);
     state->grant.assign(state->items.size(), false);
     state->boxes.assign(state->items.size(), Box{});
+    if (engaged && cursor != nullptr) {
+        for (std::size_t i = 0; i < state->items.size(); ++i) {
+            if (state->items[i].request.request_id != *cursor) continue;
+            state->cursor = static_cast<int>(i);
+            state->interacted = true;
+        }
+    }
+    // Where the cursor is now, for the list that may replace this one.
+    const auto note_cursor = [state, cursor] {
+        if (cursor == nullptr || state->items.empty()) return;
+        const auto at = static_cast<std::size_t>(
+            std::clamp(state->cursor, 0, static_cast<int>(state->items.size()) - 1));
+        *cursor = state->items[at].request.request_id;
+    };
+    note_cursor();
 
     // The key bound to an action, for the hints ("" unbound: not listed).
     const auto key_for = [keys](const char* action) -> std::string {
@@ -833,7 +849,7 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
                                   client::ModalAccent::Attention);
     });
 
-    return CatchEvent(body, [state, on_reply, matches](const Event& event) {
+    const auto handle = [state, on_reply, matches](const Event& event) {
         if (event == Event::CtrlC) return false;   // the root's turn-cancel
         if (event == Event::Custom) return false;  // the host's wake-ups are not keys
         const int count = static_cast<int>(state->items.size());
@@ -932,6 +948,11 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
             on_reply(BatchReply{{}, request_id});
         }
         return true;
+    };
+    return CatchEvent(body, [handle, note_cursor](const Event& event) {
+        const bool taken = handle(event);
+        note_cursor();
+        return taken;
     });
 }
 

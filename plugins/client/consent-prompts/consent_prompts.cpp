@@ -126,6 +126,8 @@ public:
     std::vector<plugins::DeclaredAction> Actions() const override { return BatchActions(); }
     ftxui::Component Make(const plugins::PromptView& prompt, const Theme& theme,
                           std::function<void(plugins::PromptReply)> on_reply) const override {
+        // `engaged`: core says this list replaces one the user was working in.
+        const auto engaged = prompt.payload.find("engaged");
         return MakePermissionBatchModal(
             ParseBatch(prompt.payload), keys_, *widgets_, theme,
             [on_reply = std::move(on_reply)](BatchReply reply) {
@@ -142,12 +144,16 @@ public:
                     answers.push_back(std::move(item));
                 }
                 on_reply({v1::PROMPT_OUTCOME_ANSWERED, json{{"answers", std::move(answers)}}});
-            });
+            },
+            cursor_, engaged != prompt.payload.end() && engaged->is_boolean() && engaged->get<bool>());
     }
 
 private:
     const plugins::WidgetKit* widgets_;
     const plugins::ActionKeys* keys_;
+    // The last list's cursor item: where an engaged rebuild starts. Make is
+    // the UI thread's, like every key the list takes.
+    std::shared_ptr<std::string> cursor_ = std::make_shared<std::string>();
 };
 
 class ConfirmationRenderer final : public plugins::PromptRenderer {

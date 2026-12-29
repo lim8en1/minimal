@@ -1399,6 +1399,58 @@ TEST_CASE("approvals: a batch the user worked in is not rebuilt for an asker's n
     CHECK(h.Shown().find("[x] ") != std::string::npos);
 }
 
+TEST_CASE("approvals: a new request rebuilds a list the user is in still armed, cursor kept",
+          "[consent_prompts][unit][layer][batch]") {
+    LayerHarness h;
+    std::vector<client::AppState::UnitPrompt> prompts = {
+        UnitPermission("r1", "s-root", "", /*shown=*/true),
+        UnitPermission("c1", "s-c1", "find callers", false)};
+    h.layer->MaintainModals(prompts);
+    REQUIRE(h.Shown().find("2 of 2 waiting") != std::string::npos);
+    REQUIRE(h.Send(ftx::Event::ArrowDown));   // arms; onto c1
+    const ftx::Component first = *h.permission_child;
+
+    // A third request: a new list -- which must not spend the user's next key
+    // re-arming it, and must answer the item they were on.
+    prompts.push_back(UnitPermission("c2", "s-c2", "read docs", false));
+    h.layer->MaintainModals(prompts);
+    REQUIRE(*h.permission_child != first);
+    REQUIRE(h.Shown().find("3 of 3 waiting") != std::string::npos);
+    REQUIRE(h.Send(ftx::Event::Character("a")));
+    const std::string after = h.Shown();
+    CHECK(after.find("2 of 3 waiting") != std::string::npos);
+    // The mark is c1's: after r1's lines, before c2's.
+    const auto mark = after.find("✓ ");
+    REQUIRE(mark != std::string::npos);
+    CHECK(mark > after.find("run r1"));
+    CHECK(mark < after.find("run c2"));
+
+    // A list nobody touched is rebuilt as before: its first key only arms.
+    LayerHarness fresh;
+    std::vector<client::AppState::UnitPrompt> untouched = {
+        UnitPermission("r1", "s-root", "", true), UnitPermission("c1", "s-c1", "find callers", false)};
+    fresh.layer->MaintainModals(untouched);
+    untouched.push_back(UnitPermission("c2", "s-c2", "read docs", false));
+    fresh.layer->MaintainModals(untouched);
+    REQUIRE(fresh.Send(ftx::Event::Character("a")));
+    CHECK(fresh.Shown().find("3 of 3 waiting") != std::string::npos);
+
+    // The item the cursor was on went (answered elsewhere): the new list
+    // starts as any does, unarmed -- no key lands on what the user was not on.
+    LayerHarness gone;
+    std::vector<client::AppState::UnitPrompt> three = {
+        UnitPermission("r1", "s-root", "", true), UnitPermission("c1", "s-c1", "find callers", false),
+        UnitPermission("c2", "s-c2", "read docs", false)};
+    gone.layer->MaintainModals(three);
+    REQUIRE(gone.Send(ftx::Event::ArrowDown));   // arms; onto c1
+    three.erase(three.begin() + 1);
+    three.push_back(UnitPermission("c3", "s-c3", "write docs", false));
+    gone.layer->MaintainModals(three);
+    REQUIRE(gone.Shown().find("3 of 3 waiting") != std::string::npos);
+    REQUIRE(gone.Send(ftx::Event::Character("a")));
+    CHECK(gone.Shown().find("3 of 3 waiting") != std::string::npos);
+}
+
 TEST_CASE("approvals: a batch no renderer could draw is denied once",
           "[consent_prompts][unit][layer][batch]") {
     // Its items are denied at once. A send the stream refused marked the
