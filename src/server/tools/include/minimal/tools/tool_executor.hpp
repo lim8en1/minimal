@@ -50,6 +50,8 @@ struct PreparedInvocation {
     // it then.
     bool path_confinement_checked = false;
     bool was_inside_project_root = false;
+    // Where the path resolved then (PermissionVerdict::confined_path).
+    std::filesystem::path approved_path;
 
     // ToolContext::path_permitted for this call, built in Prepare on the
     // session worker from a SNAPSHOT of the policies (Execute may run on a

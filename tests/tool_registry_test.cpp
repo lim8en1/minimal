@@ -219,6 +219,23 @@ TEST_CASE("RemoveByAttribution keeps the names of the plugins registered before 
     CHECK(registry.Find("b_tool") == nullptr);
 }
 
+TEST_CASE("RemoveByAttribution releases the plugin's reserved namespaces",
+          "[tool_registry][regression]") {
+    // The rollback kept them: the prefix stayed owned by an unloaded plugin,
+    // and the next plugin to reserve it was refused.
+    tools::ToolRegistry registry;
+    registry.SetAttribution("failed");
+    REQUIRE(registry.ReserveNamespace("hub__"));
+    registry.ClearAttribution();
+    registry.RemoveByAttribution("failed");
+    CHECK_FALSE(registry.IsReserved("hub__x"));
+    CHECK_FALSE(registry.ReservedOwnerOf("hub__x").has_value());
+    registry.SetAttribution("next");
+    CHECK(registry.ReserveNamespace("hub__"));
+    registry.ClearAttribution();
+    CHECK(registry.ReservedOwnerOf("hub__x") == std::optional<std::string>("next"));
+}
+
 TEST_CASE("ApplyAliases serves every tool of an alias chain", "[tool_registry]") {
     // p.a moves to b while q.b moves to c: placed one at a time, p.a found b
     // still occupied and was parked for good, although no final surface

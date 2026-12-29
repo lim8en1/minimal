@@ -85,6 +85,10 @@ void ToolRegistry::RemoveByAttribution(const std::string& plugin_name) {
     owners_.resize(out);
     std::erase_if(read_roots_,
                   [&](const ReadRootSource& entry) { return entry.plugin == plugin_name; });
+    // Its reservations too: left behind, IsReserved and ReservedOwnerOf kept
+    // naming an unloaded plugin, and a later plugin could not take the prefix.
+    std::erase_if(namespaces_,
+                  [&](const ReservedNamespace& ns) { return ns.owner == plugin_name; });
     for (auto it = tools_.begin(); it != tools_.end();) {
         if (doomed.count(it->second.get()) != 0) it = tools_.erase(it);
         else ++it;

@@ -125,7 +125,10 @@ public:
     // bare otherwise -- a rule no tool is named after is always bare.
     std::string SiblingKey(std::string_view permission_key, std::string_view sibling) const;
 
-    std::size_t size() const { return tools_.size(); }
+    std::size_t size() const {
+        const std::shared_lock<std::shared_mutex> lock(mutex_);  // ReplaceGroupTools runs live
+        return tools_.size();
+    }
 
     // --- Attribution, for collision reporting -------------------------------
     //
