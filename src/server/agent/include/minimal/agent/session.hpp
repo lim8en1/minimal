@@ -709,7 +709,11 @@ public:
         ever_attached_.store(true, std::memory_order_release);
         subscriber_count_.fetch_add(1, std::memory_order_acq_rel);
     }
-    void NotifyDetached() { subscriber_count_.fetch_sub(1, std::memory_order_acq_rel); }
+    void NotifyDetached() {
+        detached_at_.store(std::chrono::steady_clock::now().time_since_epoch().count(),
+                           std::memory_order_release);
+        subscriber_count_.fetch_sub(1, std::memory_order_acq_rel);
+    }
     bool has_subscribers() const {
         return subscriber_count_.load(std::memory_order_acquire) > 0;
     }
@@ -726,6 +730,13 @@ public:
     }
 
     bool ever_attached() const { return ever_attached_.load(std::memory_order_acquire); }
+    // When a stream last let go of it (the epoch until one has): the
+    // reaper's finished-child grace runs from here, so a brief attach
+    // between two sweeps restarts it.
+    std::chrono::steady_clock::time_point detached_at() const {
+        return std::chrono::steady_clock::time_point(
+            std::chrono::steady_clock::duration(detached_at_.load(std::memory_order_acquire)));
+    }
     std::chrono::steady_clock::time_point created_at() const { return created_at_; }
 
     bool terminated() const { return terminated_.load(std::memory_order_acquire); }
@@ -1014,6 +1025,7 @@ private:
     std::function<void(const TurnResult&)> task_finished_;
     std::atomic<bool> owned_{false};
     std::atomic<bool> ever_attached_{false};
+    std::atomic<std::chrono::steady_clock::rep> detached_at_{0};   // see detached_at()
     std::chrono::steady_clock::time_point created_at_ = std::chrono::steady_clock::now();
 
     mutable std::mutex mutex_;

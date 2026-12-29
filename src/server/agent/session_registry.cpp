@@ -1229,6 +1229,9 @@ void SessionRegistry::ReapOnce() {
                 continue;
             }
             const auto quiet_for = now - since->second;
+            // From the later of the two: a sweep that missed a brief attach
+            // keeps the older quiescence stamp.
+            const auto detached_for = now - session->detached_at();
             // A child whose task is over, once nobody shows it, is collected
             // as one never shown is -- after the same guard: the TTL keeps a
             // session a person may come back to, and a finished run is
@@ -1239,7 +1242,7 @@ void SessionRegistry::ReapOnce() {
             // never-shown rule gives it. A paused child keeps the TTL: its
             // pause and continuation live only here.
             if (is_child && !session->owned() && !session->paused() &&
-                quiet_for >= initial_attach_guard_) {
+                quiet_for >= initial_attach_guard_ && detached_for >= initial_attach_guard_) {
                 reap(it, "session " + it->first +
                              ": finished child session was detached; collecting");
                 continue;
