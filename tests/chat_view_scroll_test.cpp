@@ -574,3 +574,84 @@ TEST_CASE("chat view: rows that leave the transcript release their box slots, wi
     (void)RenderElement(view.Render(snapshot_of(2, 11, 40)), 80, 24);
     CHECK(view.row_box_slot_count_for_test() == before - 10);
 }
+
+TEST_CASE("chat view: a session switch carries none of the old session's row geometry",
+          "[chat_view][windowing]") {
+    // Both sessions' rows start at seq 1: the old session's boxes followed the
+    // colliding keys onto the new rows as measured spans, so the first frame
+    // windowed the new rows by the old rows' heights.
+    ChatViewFixture fx;
+    minimal_test::ChatViewHarness view(fx.theme, fx.messages, fx.tool_renderers, fx.display_renderers);
+    const auto session = [](const std::string& id, const std::string& prefix, int lines) {
+        SessionState::Snapshot snap;
+        snap.session_id = id;
+        snap.transcript_version = 1;
+        std::vector<v1::StoredMessage> page;   // newest first
+        for (int seq = 30; seq >= 1; --seq) {
+            char tag[16];
+            std::snprintf(tag, sizeof(tag), "%s-%02d", prefix.c_str(), seq - 1);
+            std::string text;
+            for (int l = 0; l < lines; ++l) text += (l > 0 ? "\n" : "") + std::string(tag);
+            page.push_back(StoredUserText(seq, text));
+        }
+        snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(page);
+        return snap;
+    };
+    // One full-assembly frame of tall rows: every row's geometry is measured.
+    (void)RenderElement(view.Render(session("a", "a", 10)), 80, 24);
+    const auto frame = RenderElement(view.Render(session("b", "b", 1)), 80, 24);
+    const auto seen = VisibleLines(frame, "b-");
+    CHECK(seen.count(29) == 1);
+    CHECK(seen.count(24) == 1);   // a screenful of short rows, not three under a filler
+}
+
+TEST_CASE("chat view: a row cursor whose row leaves the page is dropped",
+          "[chat_view][row_cursor]") {
+    // The cursor kept naming the trimmed row: copy found nothing, where with no
+    // cursor it copies the newest reply.
+    ChatViewFixture fx;
+    minimal_test::ChatViewHarness view(fx.theme, fx.messages, fx.tool_renderers, fx.display_renderers);
+    const auto snapshot_of = [](uint64_t version, int first_seq) {
+        SessionState::Snapshot snap;
+        snap.session_id = "s";
+        snap.transcript_version = version;
+        std::vector<v1::StoredMessage> page;   // newest first
+        v1::StoredMessage reply;
+        reply.set_seq(40);
+        reply.mutable_message()->set_role(v1::ROLE_ASSISTANT);
+        reply.mutable_message()->add_content()->mutable_text()->set_text("the reply");
+        page.push_back(reply);
+        for (int seq = 39; seq >= first_seq; --seq) {
+            page.push_back(StoredUserText(seq, "row " + std::to_string(seq)));
+        }
+        snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(page);
+        return snap;
+    };
+    (void)RenderElement(view.Render(snapshot_of(1, 1)), 80, 24);
+    view.MoveRowFocus(100);   // the oldest row, seq 1
+    (void)RenderElement(view.Render(snapshot_of(1, 1)), 80, 24);
+    REQUIRE(view.FocusedCopySource().has_value());
+    CHECK(view.FocusedCopySource()->text == "row 1");
+
+    (void)RenderElement(view.Render(snapshot_of(2, 11)), 80, 24);   // seq 1-10 trimmed
+    const auto copied = view.FocusedCopySource();
+    REQUIRE(copied.has_value());
+    CHECK(copied->text == "the reply");
+}
+
+TEST_CASE("chat view: a zero scroll step keeps the row cursor", "[chat_view][row_cursor]") {
+    ChatViewFixture fx;
+    minimal_test::ChatViewHarness view(fx.theme, fx.messages, fx.tool_renderers, fx.display_renderers);
+    SessionState::Snapshot snap;
+    snap.session_id = "s";
+    snap.transcript_version = 1;
+    snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(
+        std::vector<v1::StoredMessage>{StoredUserText(2, "newer"), StoredUserText(1, "older")});
+    (void)RenderElement(view.Render(snap), 80, 24);
+    view.MoveRowFocus(1);
+    view.ScrollBy(0);
+    view.ScrollWheelBy(0);
+    const auto copied = view.FocusedCopySource();
+    REQUIRE(copied.has_value());
+    CHECK(copied->text == "older");
+}

@@ -107,15 +107,28 @@ bool RunClipboardCommand(const std::vector<std::string>& argv, std::string_view 
     Fd read_end(pipe_fds[0]);
     Fd write_end(pipe_fds[1]);
     // The child must not inherit the write end, or its stdin never sees EOF.
-    ::fcntl(write_end.fd, F_SETFD, FD_CLOEXEC);
+    if (::fcntl(write_end.fd, F_SETFD, FD_CLOEXEC) != 0) return false;
 
     posix_spawn_file_actions_t actions;
-    posix_spawn_file_actions_init(&actions);
-    posix_spawn_file_actions_adddup2(&actions, read_end.fd, STDIN_FILENO);
-    posix_spawn_file_actions_addclose(&actions, read_end.fd);
+    if (posix_spawn_file_actions_init(&actions) != 0) return false;
+    // Any action not registered would leave the child on the TUI's own stdio
+    // (or holding the pipe), so a failed one spawns nothing. With fd 0 closed
+    // in the parent the pipe's read end IS fd 0: dup2 onto itself keeps it,
+    // and closing it would leave the child no stdin at all.
+    int registered = 0;
+    if (read_end.fd != STDIN_FILENO) {
+        registered |= posix_spawn_file_actions_adddup2(&actions, read_end.fd, STDIN_FILENO);
+        registered |= posix_spawn_file_actions_addclose(&actions, read_end.fd);
+    }
     // Its output would draw over the TUI.
-    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    registered |=
+        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+    registered |=
+        posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    if (registered != 0) {
+        posix_spawn_file_actions_destroy(&actions);
+        return false;
+    }
 
     std::vector<char*> raw;
     raw.reserve(argv.size() + 1);
@@ -135,12 +148,21 @@ bool RunClipboardCommand(const std::vector<std::string>& argv, std::string_view 
     return written && status && WIFEXITED(*status) && WEXITSTATUS(*status) == 0;
 }
 
+namespace {
+constexpr std::string_view kOsc52Open = "\x1b]52;c;";
+constexpr std::string_view kOsc52Close = "\x1b\\";   // ST; BEL is the older terminator
+}  // namespace
+
 // NOLINTBEGIN(readability-magic-numbers): base64's 6-bit groups (RFC 4648 4).
+std::size_t Osc52SequenceBytes(std::size_t text_bytes) {
+    return kOsc52Open.size() + (text_bytes + 2) / 3 * 4 + kOsc52Close.size();
+}
+
 std::string Osc52Sequence(std::string_view text) {
     static constexpr std::string_view kAlphabet =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out = "\x1b]52;c;";
-    out.reserve(out.size() + ((text.size() + 2) / 3 * 4) + 2);
+    std::string out(kOsc52Open);
+    out.reserve(Osc52SequenceBytes(text.size()));
     std::size_t i = 0;
     for (; i + 3 <= text.size(); i += 3) {
         const auto b0 = static_cast<unsigned char>(text[i]);
@@ -159,26 +181,28 @@ std::string Osc52Sequence(std::string_view text) {
         out += rest > 1 ? kAlphabet[(b1 & 0x0f) << 2] : '=';
         out += '=';
     }
-    out += "\x1b\\";   // ST; BEL is the older terminator, ST the standard one
+    out += kOsc52Close;
     return out;
 }
 // NOLINTEND(readability-magic-numbers)
 
 ClipboardResult CopyToClipboard(std::string_view text, plugins::HostUi* ui) {
-    for (const auto& command : ClipboardCommands([](const char* name) { return std::getenv(name); })) {
+    const auto commands = ClipboardCommands([](const char* name) { return std::getenv(name); });
+    for (const auto& command : commands) {
         if (RunClipboardCommand(command, text, kClipboardCommandTimeout)) {
             return {ClipboardResult::Route::kCommand, command.front()};
         }
     }
     // The terminal's limit applies to the sequence it reads, base64 ~4/3 the
     // text: measuring the text would let through a sequence the terminal
-    // drops silently while the copy reports success.
-    const std::string sequence = Osc52Sequence(text);
-    if (sequence.size() > kOsc52MaxBytes) {
+    // drops silently while the copy reports success. Measured before it is
+    // built: a multi-megabyte copy is not encoded only to be refused.
+    if (Osc52SequenceBytes(text.size()) > kOsc52MaxBytes) {
         return {ClipboardResult::Route::kFailed,
                 "too large for the terminal's clipboard (" + std::to_string(text.size()) +
-                    " bytes) and no clipboard command took it"};
+                    " bytes)" + (commands.empty() ? "" : " and no clipboard command took it")};
     }
+    const std::string sequence = Osc52Sequence(text);
     if (ui == nullptr || !ui->WriteToTerminal(sequence)) {
         return {ClipboardResult::Route::kFailed,
                 "no clipboard command took it and the terminal could not be written to"};

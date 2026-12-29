@@ -243,7 +243,7 @@ public:
                    const RowRenderContext& ctx) const override {
         using namespace ftxui;
         const auto& display = result.display;
-        const std::string full_command = display.at("command").get<std::string>();
+        const auto& full_command = display.at("command").get_ref<const std::string&>();
         const bool multiline = full_command.find('\n') != std::string::npos;
         // Collapsed: the first line and how many follow. Expanded, a
         // multi-line command is shown whole below the header instead -- it
@@ -264,24 +264,16 @@ public:
         }
         Elements parts{Header(result, std::move(detail), theme, ctx)};
         if (ctx.collapsed) return vbox(std::move(parts));
-        if (multiline) parts.push_back(CommandBlock(full_command, theme));
+        // Capped like the default row's input summary: the command says what
+        // ran, the output under it is what the row is for.
+        if (multiline) parts.push_back(CommandBlock(CapExpandedSummary(full_command), theme));
 
-        std::string output = display.value("output", std::string{});
         bool cut = display.value("output_truncated", false);
-        if (output.size() > kToolResultBodyPreviewBytes) {
-            // Forward from the window's start, never backward (see the default
-            // row's identical rule): the kept slice stays bounded.
-            const std::size_t tail_start = output.size() - kToolResultBodyPreviewBytes;
-            const auto line_start = output.find('\n', tail_start);
-            output = line_start != std::string::npos
-                         ? output.substr(line_start + 1)
-                         : output.substr(Utf8CeilToBoundary(output, tail_start));
-            cut = true;
-        }
-        // A trailing newline (most output has one) is not a row of its own.
-        while (!output.empty() && (output.back() == '\n' || output.back() == '\r')) {
-            output.pop_back();
-        }
+        const auto output_field = display.find("output");
+        const std::string_view output =
+            output_field != display.end()
+                ? ResultTail(output_field->get_ref<const std::string&>(), cut)
+                : std::string_view{};
         if (!output.empty()) {
             parts.push_back(Preformatted((cut ? "... " : "") + ExpandTabs(output), theme) |
                             color(theme.ColorFor("system_message")));

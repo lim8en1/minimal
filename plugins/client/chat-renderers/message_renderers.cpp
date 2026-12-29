@@ -171,6 +171,9 @@ std::vector<std::string> SplitTextBlocks(std::string_view body) {
 // blank line, which paragraph() used to drop: the gap between two
 // paragraphs vanished wherever a long body was chunked.
 Element TextChunk(const std::string& chunk, const Theme& theme, bool preformatted) {
+    // The second of two blank lines in a row is a chunk of its own, and an
+    // empty one: it still takes its row.
+    if (chunk.empty()) return ftxui::text("");
     Elements rows;
     if (preformatted) {
         rows.push_back(Preformatted(chunk, theme));
@@ -207,7 +210,9 @@ Elements RenderUserAttachmentBlocks(const ChatRow& row, const Theme& theme,
     Elements blocks;
     const int lines = static_cast<int>(std::count(row.text.begin(), row.text.end(), '\n')) + 1;
     blocks.push_back(hbox({Disclosure(ctx, theme),
-                           text("@" + row.attachment_path) | color(theme.ColorFor("user_message")),
+                           // Shrinks first: the line count and the disclosure say what it is.
+                           text("@" + row.attachment_path) | color(theme.ColorFor("user_message")) |
+                               flex_shrink,
                            text("  " + std::to_string(lines) + " lines") | Muted(theme)}));
     if (!ctx.collapsed) {
         std::string body = row.text;
@@ -266,29 +271,6 @@ Element RenderThinking(const ChatRow& row, const Theme& theme, const RowRenderCo
     return blocks.size() == 1 ? std::move(blocks[0]) : vbox(std::move(blocks));
 }
 
-// The expanded row's input summary, bounded like the collapsed one: a long
-// heredoc (the server's summary is the whole command) expanded to hundreds
-// of rows above the result it produced.
-std::string CapExpandedSummary(std::string summary) {
-    bool cut = false;
-    if (summary.size() > kToolSummaryExpandedBytes) {
-        summary = common::TruncateUtf8Bytes(summary, kToolSummaryExpandedBytes);
-        cut = true;
-    }
-    std::size_t lines = 0;
-    std::size_t at = 0;
-    while ((at = summary.find('\n', at)) != std::string::npos) {
-        if (++lines == kToolSummaryExpandedLines) {
-            const auto more = static_cast<std::size_t>(
-                std::count(summary.begin() + static_cast<std::ptrdiff_t>(at), summary.end(), '\n'));
-            summary.resize(at);
-            return summary + "\n… +" + std::to_string(more) + (more == 1 ? " line" : " lines");
-        }
-        ++at;
-    }
-    return cut ? summary + "…" : summary;
-}
-
 Elements RenderToolActivityBlocks(const ChatRow& row, const Theme& theme,
                                   const RowRenderContext& ctx) {
     using namespace ftxui;
@@ -320,7 +302,7 @@ Elements RenderToolActivityBlocks(const ChatRow& row, const Theme& theme,
     if (const std::string summary =
             row.tool_summary.empty() ? InputSummary(row.tool_input) : row.tool_summary;
         !summary.empty()) {
-        first.push_back(Preformatted(CapExpandedSummary(ExpandTabs(summary)), theme) |
+        first.push_back(Preformatted(ExpandTabs(CapExpandedSummary(summary)), theme) |
                         color(theme.ColorFor("system_message")));
     }
     Elements blocks;
@@ -329,25 +311,9 @@ Elements RenderToolActivityBlocks(const ChatRow& row, const Theme& theme,
     if (!row.text.empty()) {
         // Bounded body: the capped persisted ToolResultBlock is the
         // authoritative record; this is orientation, not an archive.
-        std::string body = row.text;
-        if (body.size() > kToolResultBodyPreviewBytes) {
-            // FORWARD from the tail window's start, not backward from it:
-            // rfind(pos) searches toward index 0 and returns the nearest '\n'
-            // at-or-before pos, which can sit anywhere earlier in the string
-            // (e.g. "exit\n" + a 1 MB line -- the sole '\n' at index 4 kept
-            // ~1 MB, not a preview's worth). find(pos) only ever returns an index
-            // >= pos, so the kept slice is bounded no matter where newlines
-            // fall; no newline inside the window hard-truncates, as before.
-            const std::size_t tail_start = body.size() - kToolResultBodyPreviewBytes;
-            const auto newline = body.find('\n', tail_start);
-            body = "... " + (newline != std::string::npos
-                                  ? body.substr(newline + 1)
-                                  : body.substr(Utf8CeilToBoundary(body, tail_start)));
-        }
-        // Line-buffered output ends in '\n', which paragraph() drew as one
-        // trailing empty row under every expanded result.
-        while (!body.empty() && (body.back() == '\n' || body.back() == '\r')) body.pop_back();
-        for (auto& chunk : SplitTextBlocks(ExpandTabs(body))) {
+        bool cut = false;
+        const std::string_view tail = ResultTail(row.text, cut);
+        for (auto& chunk : SplitTextBlocks(ExpandTabs((cut ? "... " : "") + std::string(tail)))) {
             blocks.push_back(TextChunk(chunk, theme, /*preformatted=*/true) |
                              color(theme.ColorFor("system_message")));
         }
@@ -571,6 +537,54 @@ private:
 };
 
 }  // namespace
+
+// Bounded like the collapsed summary: a long heredoc (the server's summary is
+// the whole command) expanded to hundreds of rows above its result. Capped
+// before anything else touches it, and the lines left out are counted on the
+// whole text, not on what the byte cut kept.
+std::string CapExpandedSummary(std::string_view summary) {
+    // A trailing newline ends the last line; it does not start another.
+    while (!summary.empty() && summary.back() == '\n') summary.remove_suffix(1);
+    std::size_t keep = summary.size();
+    std::size_t at = 0;
+    for (std::size_t lines = 0; (at = summary.find('\n', at)) != std::string_view::npos; ++at) {
+        if (++lines == kToolSummaryExpandedLines) {
+            keep = at;
+            break;
+        }
+    }
+    bool byte_cut = false;
+    if (keep > kToolSummaryExpandedBytes) {
+        keep = common::Utf8FloorToBoundary(summary, kToolSummaryExpandedBytes);
+        byte_cut = true;
+    }
+    std::string out(summary.substr(0, keep));
+    const auto newlines = [](std::string_view text) {
+        return static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n'));
+    };
+    const std::size_t more = newlines(summary) - newlines(out);
+    if (byte_cut) out += "…";
+    if (more > 0) out += "\n… +" + std::to_string(more) + (more == 1 ? " line" : " lines");
+    return out;
+}
+
+std::string_view ResultTail(std::string_view body, bool& cut) {
+    // Line-buffered output ends in '\n', which drew as one trailing empty row
+    // under every expanded result -- and, left in, it is the newline the
+    // window below would find first, keeping nothing of a long last line.
+    while (!body.empty() && (body.back() == '\n' || body.back() == '\r')) body.remove_suffix(1);
+    if (body.size() <= kToolResultBodyPreviewBytes) return body;
+    cut = true;
+    // FORWARD from the tail window's start, not backward from it: rfind(pos)
+    // returns the nearest '\n' at-or-before pos, which can sit anywhere
+    // earlier in the string (e.g. "exit\n" + a 1 MB line kept ~1 MB). find(pos)
+    // only returns an index >= pos, so the kept slice is bounded; no newline
+    // inside the window hard-truncates.
+    const std::size_t tail_start = body.size() - kToolResultBodyPreviewBytes;
+    const auto newline = body.find('\n', tail_start);
+    return newline != std::string_view::npos ? body.substr(newline + 1)
+                                             : body.substr(Utf8CeilToBoundary(body, tail_start));
+}
 
 Element Folded(std::string line, ftxui::Color color, const Theme& theme) {
     return WrappedLine({TextRun{std::move(line), color}}, MutedColor(theme));

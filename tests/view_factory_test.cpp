@@ -882,6 +882,117 @@ TEST_CASE("chat renderers: a chunked thinking row keeps its paragraph gaps",
     CHECK(second == first + 2);
 }
 
+TEST_CASE("chat renderers: a run of blank lines in a thinking row keeps every row",
+          "[chat_renderers]") {
+    // The second blank line is a chunk of its own, and an empty one: it drew
+    // nothing, so two blank lines read as one.
+    DisplayHarness h;
+    const plugins::MessageRenderer* thinking = h.messages.Find(ChatRowKind::Thinking);
+    REQUIRE(thinking != nullptr);
+    ChatRow row;
+    row.kind = ChatRowKind::Thinking;
+    row.text = "first paragraph\n\n\nsecond paragraph";
+    plugins::RowRenderContext ctx;
+    ctx.collapsed = false;
+    const auto frame =
+        RenderElement(ftxui::vbox(thinking->RenderBlocks(row, h.theme, ctx)), 80, 8);
+    const int first = ScreenLineOf(frame, "first paragraph");
+    REQUIRE(first >= 0);
+    CHECK(ScreenLineOf(frame, "second paragraph") == first + 3);
+}
+
+TEST_CASE("chat renderers: an expanded summary is capped by lines and bytes and counts "
+          "what it left out",
+          "[chat_renderers]") {
+    using minimal::client::chat_renderers::CapExpandedSummary;
+    std::string lines;
+    for (int i = 0; i < 20; ++i) lines += "line" + std::to_string(i) + "\n";
+    // Twelve shown, eight left out: the trailing newline is not a ninth.
+    const std::string capped = CapExpandedSummary(lines);
+    CHECK(capped.find("line11") != std::string::npos);
+    CHECK(capped.find("line12") == std::string::npos);
+    CHECK(capped.ends_with("\n… +8 lines"));
+
+    // A byte cut inside the first line still counts the lines after it.
+    const std::string wide = CapExpandedSummary(std::string(5000, 'x') + "\nnext");
+    CHECK(wide.find("next") == std::string::npos);
+    CHECK(wide.ends_with("…\n… +1 line"));
+
+    CHECK(CapExpandedSummary("short\n") == "short");
+}
+
+TEST_CASE("chat renderers: a long last output line keeps its tail", "[chat_renderers]") {
+    // The trailing newline was the first one the tail window found, so the
+    // whole of a long single-line output was dropped.
+    const std::string output = std::string(5000, 'x') + "END\n";
+    bool cut = false;
+    const std::string_view tail = minimal::client::chat_renderers::ResultTail(output, cut);
+    CHECK(cut);
+    CHECK(tail.ends_with("END"));
+    CHECK(tail.size() <= 4000);
+
+    DisplayHarness h;
+    static const auto languages = minimal::client::syntax_grammars::Definitions();
+    const minimal::client::SyntaxHighlighter highlighter(h.theme, languages);
+    minimal::client::chat_renderers::RegisterDisplayRenderers(
+        h.display_renderers, *h.engine_registry.get(), highlighter);
+    const auto expanded = [&h](std::vector<v1::StoredMessage> page) {
+        minimal_test::ChatViewHarness view(h.theme, h.messages, h.tool_renderers,
+                                           h.display_renderers);
+        SessionState::Snapshot snap;
+        snap.session_id = "session-display";
+        snap.transcript_version = 1;
+        snap.scrollback_page =
+            std::make_shared<const std::vector<v1::StoredMessage>>(std::move(page));
+        (void)RenderElement(view.Render(snap));
+        view.MoveRowFocus(0);
+        view.ToggleCollapseFocused();
+        return RenderElement(view.Render(snap), /*width=*/80, /*height=*/200);
+    };
+
+    SECTION("the default tool row") {
+        CHECK(expanded(StoredToolCallAndResult(1, "bash", output)).find("END") !=
+              std::string::npos);
+    }
+    SECTION("the process display row") {
+        const nlohmann::json display = {{"kind", "process"},
+                                        {"command", "make"},
+                                        {"exit_code", 0},
+                                        {"output", output}};
+        CHECK(expanded(StoredToolCallWithDisplay("bash", output, display)).find("END") !=
+              std::string::npos);
+    }
+}
+
+TEST_CASE("chat renderers: an expanded multi-line process command is capped",
+          "[chat_renderers]") {
+    // The whole server-sent command became one element per line, where the
+    // default tool row caps its summary.
+    DisplayHarness h;
+    static const auto languages = minimal::client::syntax_grammars::Definitions();
+    const minimal::client::SyntaxHighlighter highlighter(h.theme, languages);
+    minimal::client::chat_renderers::RegisterDisplayRenderers(
+        h.display_renderers, *h.engine_registry.get(), highlighter);
+    std::string command;
+    for (int i = 0; i < 30; ++i) command += "echo step" + std::to_string(i) + "\n";
+    const nlohmann::json display = {
+        {"kind", "process"}, {"command", command}, {"exit_code", 0}, {"output", "ok\n"}};
+    minimal_test::ChatViewHarness view(h.theme, h.messages, h.tool_renderers,
+                                       h.display_renderers);
+    SessionState::Snapshot snap;
+    snap.session_id = "session-display";
+    snap.transcript_version = 1;
+    snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(
+        StoredToolCallWithDisplay("bash", "ok\n", display));
+    (void)RenderElement(view.Render(snap));
+    view.MoveRowFocus(0);
+    view.ToggleCollapseFocused();
+    const auto frame = RenderElement(view.Render(snap), /*width=*/80, /*height=*/200);
+    CHECK(frame.find("echo step11") != std::string::npos);
+    CHECK(frame.find("echo step12") == std::string::npos);
+    CHECK(frame.find("… +18 lines") != std::string::npos);
+}
+
 TEST_CASE("chat view: a completed tool call with no name-specific renderer still renders "
          "(falls back to the message-kind default)") {
     const auto theme = TestTheme();

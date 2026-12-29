@@ -24,9 +24,11 @@ std::string_view Trim(std::string_view s) {
     return s;
 }
 
+bool IsIndent(char c) { return c == ' ' || c == '\t'; }
+
 std::optional<Fence> FenceOf(std::string_view line) {
     Fence fence;
-    while (fence.indent < line.size() && line[fence.indent] == ' ') ++fence.indent;
+    while (fence.indent < line.size() && IsIndent(line[fence.indent])) ++fence.indent;
     if (fence.indent >= line.size()) return std::nullopt;
     fence.marker = line[fence.indent];
     if (fence.marker != '`' && fence.marker != '~') return std::nullopt;
@@ -42,9 +44,10 @@ std::optional<Fence> FenceOf(std::string_view line) {
 }
 
 // The last line's newline comes off: pasted into a shell, it would run the
-// last command before the reader could look at it.
+// last command before the reader could look at it. All of them: a block that
+// ends in a blank line would still run it.
 CodeBlock Finished(CodeBlock block) {
-    if (!block.code.empty() && block.code.back() == '\n') block.code.pop_back();
+    while (!block.code.empty() && block.code.back() == '\n') block.code.pop_back();
     return block;
 }
 
@@ -79,7 +82,7 @@ std::vector<CodeBlock> FencedCodeBlocks(std::string_view markdown) {
         // The opening fence's indentation comes off each content line, as
         // far as the line has it.
         std::size_t strip = 0;
-        while (strip < open->indent && strip < line.size() && line[strip] == ' ') ++strip;
+        while (strip < open->indent && strip < line.size() && IsIndent(line[strip])) ++strip;
         std::string_view content = line.substr(strip);
         if (!content.empty() && content.back() == '\r') content.remove_suffix(1);
         current.code.append(content);

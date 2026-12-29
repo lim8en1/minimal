@@ -162,6 +162,14 @@ TEST_CASE("chat surface: a fold toggle flips every pane and is kept", "[chat_sur
           (saved == "collapsed" ? chat_view::kFoldCollapsed : chat_view::kFoldExpanded));
 }
 
+TEST_CASE("chat surface: a saved fold of the wrong type is ignored", "[chat_surface]") {
+    StateUi ui;
+    ui.state = {{"fold_thinking", 1}, {"fold_thinking.configured", 2}, {"fold_tools", nullptr}};
+    chat_view::Surface surface({}, &ui);
+    CHECK(surface.fold_thinking() == chat_view::kFoldDefaultAuto);
+    CHECK(surface.fold_tools() == chat_view::kFoldDefaultAuto);
+}
+
 TEST_CASE("chat surface: a fold toggle that could not be saved says so", "[chat_surface]") {
     // Regression: the notice read "(saved)" whenever a host existed, so an
     // unwritable data dir lost the preference while claiming to keep it.
@@ -341,6 +349,39 @@ TEST_CASE("chat pane: a double-click copies the row under it", "[chat_surface]")
     // A third starts a new pair rather than copying again.
     CHECK_FALSE(pane->OnMouse(ftxui::Event::Mouse("", click)));
     CHECK(host.copied.size() == 1);
+}
+
+TEST_CASE("chat pane: a click beside the chat's columns is not the chat's", "[chat_surface]") {
+    // The hit-tests went by the screen row alone: a click a side view declined,
+    // on the same rows, copied or toggled the chat row there.
+    FakeChatHost host;
+    chat_view::Surface surface({}, nullptr, nullptr, host.Copier());
+    auto pane = surface.Make(host, "tab-a", TestTheme());
+    const std::string drawn = RenderElement(
+        pane->Render(FrameOf({UserText(1, "first prompt"), AssistantText(2, "the answer")})), 60, 20);
+    int answer_y = -1;
+    int y = 0;
+    for (std::size_t start = 0; start < drawn.size(); ++y) {
+        const std::size_t end = drawn.find('\n', start);
+        const std::string line = drawn.substr(start, end == std::string::npos ? end : end - start);
+        if (line.find("the answer") != std::string::npos) answer_y = y;
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    REQUIRE(answer_y >= 0);
+
+    ftxui::Mouse click;
+    click.button = ftxui::Mouse::Left;
+    click.motion = ftxui::Mouse::Pressed;
+    click.x = 70;   // right of the 60-column chat
+    click.y = answer_y;
+    CHECK_FALSE(pane->OnMouse(ftxui::Event::Mouse("", click)));
+    CHECK_FALSE(pane->OnMouse(ftxui::Event::Mouse("", click)));
+    CHECK(host.copied.empty());
+
+    ftxui::Mouse wheel = click;
+    wheel.button = ftxui::Mouse::WheelUp;
+    CHECK_FALSE(pane->OnMouse(ftxui::Event::Mouse("", wheel)));
 }
 
 TEST_CASE("chat surface: the breadcrumb names the shown member's place, root first",

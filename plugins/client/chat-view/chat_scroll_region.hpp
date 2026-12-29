@@ -54,6 +54,11 @@ struct ScrollState {
     // are screen coordinates; converting a row's box into content
     // coordinates (for row-cursor reveal) needs the viewport's own origin.
     int viewport_top_screen = 0;
+    // OUTPUT: the viewport's screen columns last pass, for the mouse: a
+    // click or wheel on the same rows beside the chat (a side view's
+    // column) is not the chat's.
+    int viewport_left_screen = 0;
+    int viewport_right_screen = -1;
 
     // Top anchoring while scrolled away from the newest content. An offset
     // from the BOTTOM alone slid a reader parked mid-transcript along with

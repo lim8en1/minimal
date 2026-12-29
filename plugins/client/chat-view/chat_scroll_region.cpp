@@ -71,6 +71,8 @@ public:
         state_->viewport_height = viewport;
         state_->content_height = content;
         state_->viewport_top_screen = box.y_min;
+        state_->viewport_left_screen = box.x_min;
+        state_->viewport_right_screen = box.x_max;
     }
 
     void Render(ftxui::Screen& screen) override {
