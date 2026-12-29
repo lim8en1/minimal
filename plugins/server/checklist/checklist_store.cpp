@@ -40,18 +40,19 @@ Item DecodeItem(const nlohmann::json& entry) {
         throw std::runtime_error("checklist: stored item has no text");
     }
     item.text = entry.at(kTextKey).get<std::string>();
-    item.status = ItemStatus::Pending;
-    if (entry.contains(kStatusKey)) {
-        if (!entry.at(kStatusKey).is_string()) {
-            throw std::runtime_error("checklist: stored item status is not a string");
-        }
-        const auto status = ParseStatus(entry.at(kStatusKey).get<std::string>());
-        if (!status) {
-            throw std::runtime_error("checklist: stored item status '" +
-                                     entry.at(kStatusKey).get<std::string>() + "' is unknown");
-        }
-        item.status = *status;
+    // EncodeItems always writes a status: a row without one is not ours.
+    if (!entry.contains(kStatusKey)) {
+        throw std::runtime_error("checklist: stored item has no status");
     }
+    if (!entry.at(kStatusKey).is_string()) {
+        throw std::runtime_error("checklist: stored item status is not a string");
+    }
+    const auto status = ParseStatus(entry.at(kStatusKey).get<std::string>());
+    if (!status) {
+        throw std::runtime_error("checklist: stored item status '" +
+                                 entry.at(kStatusKey).get<std::string>() + "' is unknown");
+    }
+    item.status = *status;
     return item;
 }
 

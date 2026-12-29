@@ -21,7 +21,7 @@
 // waits on subscribers). The worker starts on the first AddSink, so a server
 // nobody subscribes to runs no thread. Shutdown() joins it and must run
 // before PluginStorage goes away: ChecklistHubOwner calls it from the
-// observer registry's teardown (cost-tracker's TotalsHubOwner pattern).
+// observer registry's teardown.
 
 #include <chrono>
 #include <condition_variable>
@@ -34,8 +34,10 @@
 
 #include "checklist_store.hpp"
 #include "minimal/agent/session_observer.hpp"
+#include "minimal/agent/session_support_service.hpp"
 #include "minimal/plugins/plugin_endpoint.hpp"
 #include "minimal/plugins/policy.hpp"
+#include "minimal/plugins/service_registry.hpp"
 #include "policy.hpp"
 
 namespace minimal::checklist {
@@ -51,7 +53,8 @@ public:
     ChecklistHub(const ChecklistHub&) = delete;
     ChecklistHub& operator=(const ChecklistHub&) = delete;
 
-    void AddSink(std::shared_ptr<plugins::PluginSubscriptionSink> sink);
+    // False when the sink was refused (null, or the hub has shut down).
+    bool AddSink(std::shared_ptr<plugins::PluginSubscriptionSink> sink);
 
     // Cheap, and a no-op while nobody is subscribed.
     void MarkDirty(const std::string& session_id);
@@ -74,20 +77,37 @@ private:
     std::thread worker_;
 };
 
+// The backstop for a dropped OnSessionDeleted (core drops notifications when
+// its queue is full): removes the lists of sessions `sessions` no longer
+// lists, and returns their ids. The stored ids are read BEFORE the listing,
+// so a session created meanwhile -- listed, or with no list yet -- is never
+// swept. An empty listing is no answer (a host that cannot list) and sweeps
+// nothing; so does a null service or a listing that throws.
+std::vector<std::string> SweepOrphanedLists(ChecklistStore& store,
+                                            agent::SessionSupportService* sessions);
+
 // All-default observer whose destructor is the hub's teardown hook.
 // Also the plugin's session observer: a deleted session's list goes with it
 // (a list survives the session's end, so a resume keeps it; a deleted
-// session has nothing left to resume).
+// session has nothing left to resume), and its subscribers are told. The
+// first session created runs SweepOrphanedLists once: by then the server is
+// up and the session service answers.
 class ChecklistHubOwner : public agent::SessionObserver {
 public:
-    ChecklistHubOwner(ChecklistHub& hub, ChecklistStore& store) : hub_(hub), store_(store) {}
+    // `services` may be null (no sweep); the service is looked up lazily.
+    ChecklistHubOwner(ChecklistHub& hub, ChecklistStore& store,
+                      plugins::ServiceRegistry* services = nullptr)
+        : hub_(hub), store_(store), services_(services) {}
     ~ChecklistHubOwner() override { hub_.Shutdown(); }
 
-    void OnSessionDeleted(const std::string& session_id) override { store_.Remove(session_id); }
+    void OnSessionCreated(const agent::SessionInfo& /*info*/) override;
+    void OnSessionDeleted(const std::string& session_id) override;
 
 private:
     ChecklistHub& hub_;
     ChecklistStore& store_;
+    plugins::ServiceRegistry* services_;
+    std::once_flag swept_;
 };
 
 }  // namespace minimal::checklist

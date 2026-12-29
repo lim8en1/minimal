@@ -96,8 +96,8 @@ void minimal_plugin_register_session_observer(
     minimal::agent::SessionObserverRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {
     EnsureSharedState(context);
-    registry.Register(
-        std::make_shared<minimal::checklist::ChecklistHubOwner>(*SharedHub(), *SharedStore()));
+    registry.Register(std::make_shared<minimal::checklist::ChecklistHubOwner>(
+        *SharedHub(), *SharedStore(), context.services));
 }
 
 void minimal_plugin_register_services(
