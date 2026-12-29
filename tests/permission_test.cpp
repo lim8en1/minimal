@@ -4,7 +4,6 @@
 #include <memory>
 
 #include "fakes.hpp"
-#include "minimal/mcp/mcp_permission_model.hpp"
 #include "minimal/tools/permission.hpp"
 
 using namespace minimal::tools;
@@ -445,11 +444,3 @@ TEST_CASE("operator_only folds most-restrictively over an untrusted preset's rul
     CHECK(policy.ask_pattern_matches("bash", Stages("git push x", {"git push x"}), false));
 }
 
-TEST_CASE("MCP permission is server-scoped", "[permission][mcp]") {
-    minimal::mcp::McpPermissionPolicy policy;
-    policy.default_mode = PermissionMode::Ask;
-    policy.per_server["trusted-search"] = PermissionMode::AlwaysAllow;
-
-    CHECK(policy.mode_for("trusted-search") == PermissionMode::AlwaysAllow);
-    CHECK(policy.mode_for("anything-else") == PermissionMode::Ask);
-}

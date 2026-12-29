@@ -551,6 +551,15 @@ TEST_CASE("McpConnection http: a JSON-RPC error response is a failed call, not a
     const McpCallOutcome outcome = connection->CallTool("boom", nlohmann::json::object(), nullptr);
     CHECK_FALSE(outcome.ok);
     CHECK(outcome.error.find("scripted rpc error") != std::string::npos);
+
+    // Regression: the server's text was cut by raw bytes -- mid-character --
+    // and its control characters reached the logs and the model as sent.
+    const McpCallOutcome long_error =
+        connection->CallTool("boom_long", nlohmann::json::object(), nullptr);
+    CHECK_FALSE(long_error.ok);
+    CHECK(long_error.error.find('\x1b') == std::string::npos);
+    CHECK(long_error.error.find('\xc3') == std::string::npos);
+    CHECK(long_error.error.find("y …[truncated]") != std::string::npos);
 }
 
 TEST_CASE("McpConnection http: tools/list pagination is followed", "[mcp_connection]") {
