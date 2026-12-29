@@ -19,13 +19,16 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
                 // go, so an idle worker may start it first: that start went by
                 // unclaimed. Claimed now -- the run is not left waiting on an
                 // edge that already came.
-                if (!started_ && unclaimed_start_ == turn_id_) {
+                if (const auto it = unclaimed_starts_.find(*turn_id_);
+                    !started_ && !finished() && it != unclaimed_starts_.end()) {
                     started_ = true;
-                    in_turn_ = true;
                     wake_turn_ = false;
+                    // Ended already: the run's turn is done, not running.
+                    in_turn_ = !it->second;
+                    own_done_ = it->second;
                     other_turn_ = false;
                 }
-                unclaimed_start_.reset();
+                unclaimed_starts_.clear();
                 return true;
             }
             return false;
@@ -77,14 +80,17 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
             in_turn_ = false;
             other_turn_ = true;
             // Possibly the run's own, started ahead of its announcement.
-            if (submitted_ && !turn_id_ && id != 0) unclaimed_start_ = id;
+            if (submitted_ && !turn_id_ && id != 0) unclaimed_starts_[id] = false;
             return false;
         }
 
         case v1::ServerEvent::kTurnCompleted:
             if (!in_turn_) {
                 other_turn_ = false;
-                unclaimed_start_.reset();
+                // The run's own perhaps, ended before its announcement: kept,
+                // marked ended. Turns run one at a time and their ids rise,
+                // so it is the highest.
+                if (!unclaimed_starts_.empty()) unclaimed_starts_.rbegin()->second = true;
                 return false;
             }
             in_turn_ = false;
@@ -208,6 +214,8 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
 void OwnTurnScope::Repair(const v1::ResyncRequiredEvent& resync) {
     // Nothing of the run's is out yet: nothing of it can have been lost.
     if (!submitted_) return;
+    // A start the gap may have ended, or announced: none is claimable now.
+    unclaimed_starts_.clear();
     // Before its turn's end was seen, the gap may hold any of its edges --
     // its acceptance, its start, its end -- and nothing on the stream can
     // say which for certain. The run ends there, as an error, rather than

@@ -62,6 +62,9 @@ private:
     struct ViewTurns {
         std::uint64_t started = 0;
         std::uint64_t ended = 0;
+        // Whose counters these are: a view id shown again for another
+        // session starts over, not from the last one's count.
+        std::string session_id;
     };
     std::map<std::string, ViewTurns> views_;
     TabInfo focused_;

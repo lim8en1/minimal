@@ -12,7 +12,8 @@
 // their runtime-chosen ids, and a theme shared with a newer build must keep
 // loading -- so unknown names are KEPT, not rejected, exactly the theme's
 // unknown-role rule. A value that is not a string is a malformed file and
-// fails the load, naming the action.
+// fails the load, naming the action. A key starting with "//" is a comment,
+// whatever its value, as in every JSON config file.
 
 #include <filesystem>
 #include <string>

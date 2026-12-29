@@ -1221,6 +1221,29 @@ TEST_CASE("an older block retires no newer segment of the same text",
     CHECK(snap.live_segments[0].Text() == "Let me check.");
 }
 
+TEST_CASE("an older page evicting the newest rows lowers no retirement floor",
+          "[session_state][retire]") {
+    // The floor followed the window's newest seq, which an older page
+    // lowers by evicting the newest rows: a segment opened then was open to
+    // an earlier turn's block a later refetch brought back.
+    SessionState state("s-1");
+    state.SetBounds(/*scrollback_max_messages=*/3, /*tool_output_buffer_bytes=*/64 * 1024);
+    v1::GetMessagesResponse held;
+    *held.add_messages() = AssistantText(10, "Let me check.");
+    held.set_has_more(true);
+    state.ApplyScrollbackPage(held);
+    state.ApplyScrollbackPage(PageOf({9, 8, 7}, /*has_more=*/true));   // 10 evicted
+    REQUIRE(state.TakeSnapshot().scrollback_page->front().seq() == 9);
+
+    state.AppendStreamingText("Let me check.");
+    state.FinalizeStreamingText();
+    state.OnToolStarted(ToolStart("t1"));
+    state.ApplyScrollbackPage(held);   // the earlier turn's row again
+    const auto snap = state.TakeSnapshot();
+    REQUIRE(snap.live_segments.size() == 2);
+    CHECK(snap.live_segments[0].Text() == "Let me check.");
+}
+
 TEST_CASE("a retired open block closes, so the next delta fuses onto nothing older",
           "[session_state][retire]") {
     SessionState state("s-1");

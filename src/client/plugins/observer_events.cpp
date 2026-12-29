@@ -67,10 +67,11 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
         // seen (a popped-out member) starts where it stands. A view never
         // seen starts where the tab does: at zero for a new tab, its turns
         // all new; where the tab stood for one swapped onto it.
-        ViewTurns tab_turns{seen.turns_started, seen.turns_ended};
+        ViewTurns tab_turns{seen.turns_started, seen.turns_ended, info.session_id};
         ViewTurns& replay = info.view_id.empty()
                                 ? tab_turns
                                 : views_.try_emplace(info.view_id, tab_turns).first->second;
+        if (replay.session_id != info.session_id) replay = tab_turns;
 
         // Turns are strictly sequential (a session never starts one before
         // the last ended), so the edges replay in order. Only the LAST turn's
@@ -86,7 +87,7 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
                 break;
             }
         }
-        replay = {snap.turns_started, snap.turns_ended};
+        replay = {snap.turns_started, snap.turns_ended, info.session_id};
         seen.turns_started = snap.turns_started;
         seen.turns_ended = snap.turns_ended;
 

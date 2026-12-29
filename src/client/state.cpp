@@ -1085,7 +1085,7 @@ void SessionState::ApplyScrollbackPage(const v1::GetMessagesResponse& resp, bool
                                        bool newest) {
     std::lock_guard lk(mtx_);
     const ScrollbackWindow::Coverage coverage = window_.ApplyPage(resp, delta, newest);
-    live_.NotePersistedThrough(window_.PersistedFloor());
+    live_.RaisePersistedThrough(window_.PersistedFloor());
     if (!coverage.applied) return;   // an empty page: resolved, nothing changed
     // Content-matched retirement: the rows just applied prove what is now
     // persisted, so live segments whose content they carry retire here rather

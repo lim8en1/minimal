@@ -168,6 +168,23 @@ TEST_CASE("observer events: a session shown in two tabs reports each turn once",
     CHECK(std::count(ended.begin(), ended.end(), Kind::TurnCompleted) == 1);
 }
 
+TEST_CASE("observer events: a view id shown again for another session starts over",
+          "[observer_events]") {
+    // Counters kept by view id alone: the second session took the first's
+    // count, and its first turn (1 started against 3 seen) went unreported.
+    plugins::ObserverEventDeriver deriver;
+    auto tab = Tab("t1", "s1", true);
+    tab.turns_started = tab.turns_ended = 3;
+    deriver.Derive({tab});
+    deriver.Derive({});   // closed
+    auto again = Tab("t2", "s2", true);
+    again.view_id = tab.view_id;   // the same view id, another session
+    deriver.Derive({again});
+    again.turns_started = 1;
+    const auto started = Kinds(deriver.Derive({again}));
+    CHECK(std::count(started.begin(), started.end(), Kind::TurnStarted) == 1);
+}
+
 TEST_CASE("observer events: metadata reports merged changes only", "[observer_events]") {
     plugins::ObserverEventDeriver deriver;
     auto tab = Tab("t1", "s1", true);
