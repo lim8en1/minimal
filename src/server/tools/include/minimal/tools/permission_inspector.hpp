@@ -39,7 +39,8 @@ struct PermissionVerdict {
     // Where the call's path resolved when the fold ran (empty: unchecked or
     // unresolvable): Execute refuses a call whose path resolves elsewhere by
     // then -- or resolves at all, when it did not -- whichever side of the
-    // project root both are on.
+    // project root both are on; one approved inside that no longer resolves
+    // is refused too. A call the fold did not check is not re-checked.
     std::filesystem::path confined_path;
 };
 
