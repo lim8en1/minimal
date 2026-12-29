@@ -69,6 +69,14 @@ std::string UniqueRequestId(const char* prefix) {
     return buffer;
 }
 
+// A stream that ended fine but lost what it carried of the run (a gap
+// before its turn's end): reported, not passed off as the turn's outcome.
+grpc::Status LostEndStatus() {
+    return grpc::Status(grpc::StatusCode::DATA_LOSS,
+                        "events were dropped and the end of this run's turn went with them; "
+                        "its outcome is in the session's transcript");
+}
+
 std::shared_ptr<grpc::Channel> MakeChannel(const std::string& target) {
     grpc::ChannelArguments args;
     args.SetMaxReceiveMessageSize(static_cast<int>(common::kMaxWireMessageBytes));
@@ -874,7 +882,9 @@ grpc::Status SessionClient::RunTurn(
         control->half_closed = true;
         control->stream = nullptr;
     }
-    return stream->Finish();
+    const grpc::Status status = stream->Finish();
+    if (status.ok() && scope.ended_in_gap()) return LostEndStatus();
+    return status;
 }
 
 grpc::Status SessionClient::RunCommand(
@@ -979,7 +989,9 @@ grpc::Status SessionClient::RunCommand(
         control->half_closed = true;
         control->stream = nullptr;
     }
-    return stream->Finish();
+    const grpc::Status status = stream->Finish();
+    if (status.ok() && scope.ended_in_gap()) return LostEndStatus();
+    return status;
 }
 
 grpc::Status SessionClient::Attach(const std::string& session_id,
@@ -1257,11 +1269,7 @@ grpc::Status SessionClient::RunLiveTurn(
     const grpc::Status status = stream->Finish();
     // The stream itself ended fine, but what it carried of the run did not:
     // reported, not passed off as the turn's outcome.
-    if (status.ok() && lost_end) {
-        return grpc::Status(grpc::StatusCode::DATA_LOSS,
-                            "events were dropped and the end of this run's turn went with them; "
-                            "its outcome is in the session's transcript");
-    }
+    if (status.ok() && lost_end) return LostEndStatus();
     return status;
 }
 

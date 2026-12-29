@@ -643,7 +643,7 @@ public:
     // run --resume` while this run waits on its detached work): `on_event`
     // gets this run's events alone (OwnTurnScope's kOwner) -- its turn, the
     // wake turns its own work brings, and what happens outside any turn --
-    // never another client's turn, and its prompts are not answered here.
+    // never another client's turn, nor the prompts that turn raises.
     //
     // The stream is READ TO END before finishing. gRPC's sync API blocks in
     // Write() when the peer is not reading, so finishing early with events still
@@ -686,8 +686,9 @@ public:
     // command), until that turn's TurnCompletedEvent: the turn's events come
     // on this same stream, told from another client's by the command's
     // request id, which the turn's TurnQueuedEvent echoes (RunTurn's scope).
-    // It also ends where RunTurn does: that turn refused or withdrawn, the
-    // session ended, or a gap in the stream that may hold its end. Unlike RunTurn this may WRITE mid-stream: a confirming command
+    // It also ends where RunTurn does, once the result said a turn was
+    // submitted: that turn refused or withdrawn, the session ended, or --
+    // at any point -- a gap in the stream that may hold the end (DATA_LOSS). Unlike RunTurn this may WRITE mid-stream: a confirming command
     // blocks server-side waiting for an answer that has to travel back up the
     // same stream.
     // `until_idle`: a submitted turn is followed past its TurnCompletedEvent

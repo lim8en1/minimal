@@ -113,6 +113,7 @@ private:
     bool in_turn_ = false;    // a turn of the run's is running now
     bool detached_ = false;   // a turn of the run's started detached work
     bool other_turn_ = false; // a turn that is not the run's is running now
+    bool wake_turn_ = false;  // the run's running turn is a wake turn (id 0)
     bool error_in_turn_ = false;  // the run's running turn reported an error
     // The run's own detached work ended (or its turn failed, and the server
     // rewakes it) since the last turn started: the next wake turn is its.
@@ -127,6 +128,10 @@ private:
     std::map<std::string, bool> own_runs_;
     std::set<std::string> foreign_tasks_;
     std::map<std::string, bool> foreign_runs_;
+    // The owned runs launched here, by the run's turns or another's, not
+    // ended yet: work whose end still wakes this session (Repair's guess).
+    std::set<std::string> own_waiting_;
+    std::set<std::string> foreign_waiting_;
     bool refused_ = false;
     bool withdrawn_ = false;
     bool ended_in_gap_ = false;
