@@ -491,8 +491,8 @@ public:
 
     // The scanner's verdict: an incomplete parse (`$X args`, `eval "$CMD"`) is
     // not what an allow rule on `git log` vouched for, so allow rules stay
-    // inert for it, nor is an input redirect from a file (`head < f`). An
-    // output redirect (`git log > f`) keeps them inert only while its target
+    // inert for it. An input redirect (`head < f`) is a read, judged on its
+    // own. An output redirect (`git log > f`) keeps them inert only while its target
     // is unknown: a resolved target is reported through WritesFiles and
     // judged as a write by `bash_redirect`, so the stages' allows no longer
     // have to vouch for it.
@@ -827,7 +827,9 @@ public:
             rest.total += outcome.total;
             rest.shown += outcome.shown;
             rest.state_payload = outcome.state_payload + rest.state_payload;
-            rest.state_overflow = rest.state_overflow || outcome.state_overflow;
+            // Each drain's cap is its own: together they can pass it.
+            rest.state_overflow = rest.state_overflow || outcome.state_overflow ||
+                                  rest.state_payload.size() > kMaxStatePayloadBytes;
             outcome = std::move(rest);
         }
         FinishSpill(outcome, spill);
