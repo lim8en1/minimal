@@ -73,6 +73,12 @@ inline constexpr int kCriticalTerminalHeight = 8;
 // panels share what is left, so a few lines of the reply stay readable while
 // a panel is up.
 inline constexpr int kMinChatBodyRows = 5;
+// A panel's content rows (ui.json panel_height), at most: a dozen tool rows or
+// a short plugin list, while a 40-row terminal keeps most of the
+// conversation. ui.json may set fewer, down to the floor: a header and a row
+// or two are the least a panel is worth opening for.
+inline constexpr int kDefaultPanelRows = 12;
+inline constexpr int kMinPanelRows = 3;
 // The side column's width (ui.json side_panel.width), border included: room
 // for a tree row's indent, glyph and a short title, while an 100-column
 // terminal keeps 68 for the chat.

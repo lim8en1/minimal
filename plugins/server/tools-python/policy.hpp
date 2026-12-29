@@ -20,6 +20,12 @@ inline constexpr std::int64_t kDefaultStartupTimeoutSeconds = 10;
 // venv creation and package installation: a cold pip install of a few
 // packages over a slow network.
 inline constexpr std::int64_t kDefaultInstallTimeoutSeconds = 300;
+// grace_s: how long an interrupt (python_interrupt, an expired kill deadline)
+// waits for the SIGINT to land. Python code takes it at the next bytecode
+// boundary, far under a second; the slack is for a C call to return. Longer
+// only delays the "no reaction" answer (and the hard kill) for code that
+// will never react.
+inline constexpr std::int64_t kDefaultGraceSeconds = 2;
 // What is persisted per request (sized for a context window: ~16-32k tokens
 // of dense output; past it the whole text spills to a file the model can
 // read), and the per-stream capture inside the interpreter (which also sizes
