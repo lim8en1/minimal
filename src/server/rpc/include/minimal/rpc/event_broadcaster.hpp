@@ -110,7 +110,7 @@ public:
     // the stream's writer thread pops from.
     Handle Subscribe();
 
-    // Attaches a WATCHER (core.session_events): it receives every event
+    // Attaches a WATCHER (an observer stream): it receives every event
     // published from now on, after a ResyncRequiredEvent("late_attach") --
     // it has missed what came before -- and it is invisible to the attach
     // semantics: it never takes or empties the backlog, never counts as the

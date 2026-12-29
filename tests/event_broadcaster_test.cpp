@@ -401,7 +401,7 @@ TEST_CASE("Pop blocks until an event or a close, then drains before exhausting",
 }
 
 
-// --- observers (core.session_events) ------------------------------------------
+// --- observers (an observer stream) -------------------------------------------
 
 TEST_CASE("an observer never takes the backlog the first stream replays", "[broadcaster]") {
     EventBroadcaster broadcaster{"s1"};

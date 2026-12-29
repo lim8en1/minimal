@@ -169,11 +169,18 @@ minimal run --resume "$id" "now the tests"   # continue it, even while another c
 
 `minimal watch SESSION_ID [--output-format text|jsonl]` (with `--server`,
 `--no-autospawn`, `--allow-version-mismatch`) follows a running session as an **observer**: text prints
-what the assistant says and each prompt after `> `, jsonl every event. It
+what the assistant says and each prompt after `> ` -- and on stderr its errors,
+`[joined mid-turn: …]` when it joins a turn already running, and
+`[subagent ID started]` for each run under it, which `minimal watch ID`
+follows in turn -- jsonl every event. It
 sends nothing and answers no prompt, never keeps a resume from releasing the
 session (it follows the resumed session instead), and exits 0 when the
 session ends or on Ctrl-C, which leaves the session running; a session that
-is not running exits 69. The TUI opens a session another client is driving
+is not running exits 69. What a run did before the watch is in its
+transcript: `minimal plugin call session-export export '{"session_id": "…",
+"format": "text", "tools": "brief", "last": 50}'` prints its newest 50
+messages, one line per tool call (session-export's README, "From a shell").
+The TUI opens a session another client is driving
 the same way: the tab shows `watching` (and `◌` in the tab bar) until your
 first message, command or prompt answer, which takes part on the spot.
 
@@ -262,7 +269,7 @@ What ships in the box, every piece of it removable or replaceable:
 | Models | `provider-openai`, `provider-anthropic`, `openai-openrouter`, `openai-litellm`, `openai-vllm`, `openai-llamacpp`, `openai-deepseek` (provider-openai's `dialect`s), `metadata-modelsdev` (windows, caps and effort ladders from models.dev), `metadata-huggingface` (local models' effort ladders from their chat templates) |
 | Agent behavior | `subagents` (`spawn_subagent`: tasks run by child sessions), `skills`, `memory`, `project-context` (AGENTS.md/CLAUDE.md), `permissions-brief` (a session's permission rules in its prompt: all of them under allow-only, what is denied otherwise), `compaction-structured`, `node` (pipeline nodes: JSON input/output contracts for a preset), `repetition-guard` (stops a model stuck repeating itself, in its text or its tool calls), `decision-advisor`\*, `auto-naming`\* |
 | Commands | `commands-core` (the built-in `/`-commands), `commands-md` (markdown `/`-commands) |
-| Other | `cost-tracker`, `peek` (watch a live session from a shell), `tasks` (the operator's view of background tasks) |
+| Other | `cost-tracker`, `tasks` (the operator's view of background tasks) |
 
 | | Client plugins |
 |---|---|

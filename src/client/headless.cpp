@@ -1129,15 +1129,34 @@ int RunWatch(const std::vector<std::string>& args) {
                 std::fprintf(stdout, "\n> %s\n", event.turn_queued().text().c_str());
                 std::fflush(stdout);
             }
-            if (!jsonl && event.has_resync_required() &&
-                event.resync_required().reason() != "late_attach" &&
-                event.resync_required().reason() != "resumed") {
-                std::fprintf(stderr, "warning: events were dropped (%s); output may be "
-                                     "incomplete\n",
-                             event.resync_required().reason().c_str());
+            if (!jsonl && event.has_resync_required()) {
+                const auto& resync = event.resync_required();
+                if (resync.reason() != "late_attach" && resync.reason() != "resumed") {
+                    std::fprintf(stderr, "warning: events were dropped (%s); output may be "
+                                         "incomplete\n",
+                                 resync.reason().c_str());
+                } else if (resync.turn_in_flight()) {
+                    // Its prompt and first words went by before the watch:
+                    // without a word, the text would read as the whole turn.
+                    std::fputs("[joined mid-turn: its earlier output is in the transcript]\n",
+                               stderr);
+                }
+            }
+            if (!jsonl && event.has_session_launched()) {
+                // A run under the watched one is a session of its own: its
+                // words are not in this stream, its id is what to watch.
+                const auto& launched = event.session_launched();
+                std::fprintf(stderr, "\n[%s %s started]\n",
+                             launched.owned() ? "subagent" : "run",
+                             launched.session_id().c_str());
             }
             PrintTurnEvent(event, jsonl, /*result_only=*/false, text_output);
-            if (!jsonl && event.has_turn_completed()) std::fputc('\n', stdout);
+            if (!jsonl && event.has_turn_completed()) {
+                // Flushed: on a pipe, a reader by lines would otherwise get
+                // the turn's last line only with the next turn's output.
+                std::fputc('\n', stdout);
+                std::fflush(stdout);
+            }
             if (event.has_session_ended()) ended = true;
             return true;
         },

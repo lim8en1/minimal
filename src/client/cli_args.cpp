@@ -295,8 +295,10 @@ std::string WatchUsageText() {
         "session running.\n"
         "\n"
         "      --output-format FMT   text (default): what the assistant says, and\n"
-        "                              each prompt after '> '; jsonl: every event,\n"
-        "                              one JSON object per line (minimal run's lines)\n";
+        "                              each prompt after '> ' (on stderr: errors, a\n"
+        "                              mid-turn join, each run started under it);\n"
+        "                              jsonl: every event, one JSON object per line\n"
+        "                              (minimal run's lines)\n";
     text += kServerHelp;
     text += kHelpHelp;
     text +=

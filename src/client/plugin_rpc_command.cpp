@@ -10,7 +10,7 @@
 // transcript this way, on the machine whose shell redirects it.
 //
 // Payloads are the plugin's -- JSON, or text a method offers for a shell
-// (peek's "format": "text") -- printed exactly as the server sent them; core
+// (cost-tracker's spend, "format": "text") -- printed exactly as sent; core
 // transports them and reads none (a plugin's keep-alive lines included; a
 // script filters what it does not want). A payload that does not end a line
 // gets a newline, so JSON comes out one per line and text as written.

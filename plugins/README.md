@@ -73,7 +73,6 @@ names. Configured in providers.json, not plugins.json
 | config-view | `/config [plugin]`: every plugin's `plugins.d` settings as an editable form (live/restart, pending changes), over core's `plugins` endpoint | [README](client/config-view/README.md) |
 | cost-tracker | `/cost`, startup auto-refresh + `minimal plugin call cost-tracker refresh_rates` (pricing snapshots), `cost-tracker.rpc` (token usage and cost) | [README](server/cost-tracker/README.md) |
 | auto-naming | LLM-generated session titles after turn 1, and run-group display titles. **Ships disabled** — enable in plugins.json | [README](server/auto-naming/README.md) |
-| peek | watch a live session from a shell, read-only (`minimal plugin subscribe peek watch ...`) | [README](server/peek/README.md) |
 | sdk-tools | tools served by a connected SDK client: toolsets as tool source `sdk` (`tool_sources: {sdk: [...]}`) | [README](server/sdk-tools/README.md) |
 | signals-message | `message_session` and `search_sessions` tools (cross-session talk) | [README](server/signals-message/README.md) |
 | skills | `skill` tool + per-skill permission model (a preset's `plugins: - skills: ...` entry), per-preset listing and preloads | [README](server/skills/README.md) |

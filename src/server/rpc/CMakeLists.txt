@@ -10,7 +10,6 @@ minimal_server_module(rpc
         wire_plugin_prompt_broker.cpp
         session_wiring.cpp
         stream_attachment.cpp
-        session_event_tap.cpp
         session_service.cpp
         session_admin.cpp
         session_watch.cpp
