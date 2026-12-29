@@ -26,8 +26,9 @@ launched, or any other live session.
   lines; narrow with a pattern past that. With `active: false` only the 500
   most recently active sessions are scanned before the pattern applies, and
   the result says so when older ones were left out (no pattern reaches them).
-  Stored runs another session started, and a run group's members, are not
-  listed: the session that started them is.
+  Stored runs another session started, and a run group's members, are
+  folded under the session that started them (or the group) when that one
+  is in the same project; otherwise they are listed themselves.
 
 Gated twice: the sender by `message_session`'s permission (default allow), the
 receiver by its `sessions` subscription -- which this plugin registers for every

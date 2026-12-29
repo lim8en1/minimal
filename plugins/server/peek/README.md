@@ -45,8 +45,10 @@ minimal plugin subscribe peek watch '{"session_id": "<id>"}' \
 
 `minimal watch <id>` is the client's own read-only follow (an observer
 attach, text or jsonl, until the session ends; the top-level README and
-`minimal watch --help`). peek is the plugin-channel form: the wire events
-as JSON, and a watch that stops at the end of the next turn.
+`minimal watch --help`). peek is the plugin-channel form, for a caller
+that speaks `minimal plugin` or the plugin RPC: by default the wire events as
+JSON and a watch that stops at the end of the next turn (`format` and
+`follow` above change both).
 
 Reads core's `core.session_events`. Ships enabled; disabled, nothing watches.
 
