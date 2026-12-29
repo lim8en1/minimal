@@ -1286,13 +1286,16 @@ bool FoldTopLevelParameters(YAML::Node& node, const std::string& file,
 
 // A frontmatter file rewritten from `node` and `body`, and a note when the
 // original's frontmatter had comments the emitter does not keep (they stay in
-// `original_at`, named in the note).
+// `original_at`, named in the note). `original_body` is the body as parsed
+// from `original`: the new `body` may differ from it (a command's desugared
+// one), and only the original's tells where its frontmatter ends.
 std::string EmitFrontmatterFile(const YAML::Node& node, const std::string& body,
-                                const std::string& original, const std::string& file,
-                                const std::string& original_at, std::vector<std::string>& notes) {
+                                const std::string& original, const std::string& original_body,
+                                const std::string& file, const std::string& original_at,
+                                std::vector<std::string>& notes) {
     YAML::Emitter emitter;
     emitter << node;
-    const std::string head = original.substr(0, original.size() - body.size());
+    const std::string head = original.substr(0, original.size() - original_body.size());
     if (head.find("\n#") != std::string::npos || head.find(" #") != std::string::npos) {
         notes.push_back(file + ": its frontmatter comments were not carried over (see " +
                         original_at + ")");
@@ -1406,7 +1409,7 @@ std::optional<std::string> MigrateCommandText(const std::string& text, const std
         for (const auto& [name, script] : injected) sources[name]["sh"] = script;
         node["sources"] = sources;
     }
-    return EmitFrontmatterFile(node, body, text, file, original_at, notes);
+    return EmitFrontmatterFile(node, body, text, parsed.body, file, original_at, notes);
 }
 
 // The keys commands-md reads in a command's frontmatter and in a source
@@ -1495,7 +1498,7 @@ std::optional<std::string> MigratePresetText(const std::string& text, const std:
     const bool folded = FoldTopLevelParameters(node, file, notes);
     if (!folded) return std::nullopt;
     MoveAllowedSubagents(node, file, notes);
-    std::string migrated = EmitFrontmatterFile(node, parsed.body, text, file, original_at, notes);
+    std::string migrated = EmitFrontmatterFile(node, parsed.body, text, parsed.body, file, original_at, notes);
     (void)agent::ParseAgentPresetFrontmatter(config::parse_frontmatter_markdown(migrated));
     return migrated;
 }
@@ -2056,7 +2059,7 @@ std::optional<std::string> MigrateAllowedSubagents(const std::string& text,
     if (parsed.frontmatter && HasPermissionEraKey(parsed.frontmatter)) return std::nullopt;
     YAML::Node node = YAML::Clone(parsed.frontmatter);
     if (!MoveAllowedSubagents(node, file, notes)) return std::nullopt;
-    std::string migrated = EmitFrontmatterFile(node, parsed.body, text, file, original_at, notes);
+    std::string migrated = EmitFrontmatterFile(node, parsed.body, text, parsed.body, file, original_at, notes);
     (void)agent::ParseAgentPresetFrontmatter(config::parse_frontmatter_markdown(migrated));
     return migrated;
 }
