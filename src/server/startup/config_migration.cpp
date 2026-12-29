@@ -3298,6 +3298,20 @@ struct BlockList {
     }
 };
 
+// The names a preset's `tools:` lists, bare or as {name: slice}.
+std::vector<std::string> ListedToolNames(const YAML::Node& tools) {
+    std::vector<std::string> names;
+    if (!tools || !tools.IsSequence()) return names;
+    for (const auto& item : tools) {
+        if (item.IsScalar()) {
+            names.push_back(item.as<std::string>());
+        } else if (item.IsMap() && item.size() == 1) {
+            names.push_back(item.begin()->first.as<std::string>());
+        }
+    }
+    return names;
+}
+
 // A preset's `tools:` list, edited in its text so comments and layout
 // survive: the flow form (`tools: [a, checklist]`) and the block form (`  -
 // checklist`), names bare or quoted. A split name carrying a permission slice
@@ -3374,8 +3388,34 @@ std::optional<std::string> MigrateToolShapesPreset(const std::string& original,
             if (end == std::string::npos || end < open ||
                 inner.find_first_of("{}[]") != std::string::npos) {
                 // A list over several lines, or with slices: not edited here.
-                for (const auto& from : SplitNamesIn(inner)) {
-                    notes.push_back(file + ": its tools: list may name " + std::string(from) +
+                // Said for each split name whose successors it does not list
+                // yet, from the parsed list where it parses -- this line is
+                // only the list's first -- else from the names on this line.
+                std::vector<std::string> split_names;
+                std::optional<std::vector<std::string>> parsed_names;
+                try {
+                    const auto parsed = config::parse_frontmatter_markdown(original);
+                    if (parsed.frontmatter && parsed.frontmatter.IsMap()) {
+                        parsed_names = ListedToolNames(parsed.frontmatter["tools"]);
+                    }
+                } catch (const std::exception&) {
+                    // Unparsable: the preset registry reports it at load.
+                }
+                if (parsed_names) {
+                    for (const auto& name : *parsed_names) {
+                        const auto successors = SplitToolSuccessors(name);
+                        const bool missing = std::any_of(
+                            successors.begin(), successors.end(), [&](const std::string& successor) {
+                                return std::find(parsed_names->begin(), parsed_names->end(),
+                                                 successor) == parsed_names->end();
+                            });
+                        if (missing) split_names.push_back(name);
+                    }
+                } else {
+                    for (const auto& from : SplitNamesIn(inner)) split_names.emplace_back(from);
+                }
+                for (const auto& from : split_names) {
+                    notes.push_back(file + ": its tools: list may name " + from +
                                     ", which was split -- list the new tools by hand");
                 }
                 out.push_back(line);
@@ -3525,9 +3565,50 @@ void MigrateToolShapeSettings(const std::filesystem::path& config_dir, bool dry_
     }
 }
 
+// A project's presets naming a split tool: said with the exact names, never
+// rewritten. A project's files are its repository's -- shared with whoever
+// checks it out, on whatever release, and edited by review, not by an
+// operator's upgrade step (which the install runs from any directory).
+void NoteProjectSplitTools(const std::filesystem::path& project_root,
+                           std::vector<std::string>& notes) {
+    if (project_root.empty()) return;
+    const config::ProjectDirs project(project_root);
+    for (const auto& dir : project.dirs()) {
+        for (const auto& path : MarkdownFiles(common::ProjectLocalDir(dir) / "agents")) {
+            std::vector<std::string> listed;
+            try {
+                const auto parsed = config::parse_frontmatter_markdown(ReadText(path));
+                if (!parsed.frontmatter || !parsed.frontmatter.IsMap()) continue;
+                listed = ListedToolNames(parsed.frontmatter["tools"]);
+            } catch (const std::exception&) {
+                continue;   // unreadable here is the preset registry's to report at load
+            }
+            for (const auto& name : listed) {
+                const auto successors = SplitToolSuccessors(name);
+                std::string missing;
+                for (const auto& successor : successors) {
+                    if (std::find(listed.begin(), listed.end(), successor) != listed.end()) continue;
+                    missing += (missing.empty() ? "" : ", ") + successor;
+                }
+                if (missing.empty()) continue;
+                const bool kept = std::find(successors.begin(), successors.end(), name) !=
+                                  successors.end();
+                notes.push_back(
+                    path.string() + ": tools: lists '" + name + "', which 1.2 split" +
+                    (kept ? " -- it keeps part of its work; " + missing +
+                                " took over the rest: list " + missing + " beside it"
+                          : " -- no tool has that name now: list " + missing + " instead") +
+                    " (project files are not rewritten)");
+            }
+        }
+    }
+}
+
 // The presets last: any half before may have rewritten them.
-void MigrateToolShapePresets(const std::filesystem::path& config_dir, bool dry_run,
+void MigrateToolShapePresets(const std::filesystem::path& config_dir,
+                             const std::filesystem::path& project_root, bool dry_run,
                              MigrationReport& report) {
+    NoteProjectSplitTools(project_root, report.notes);
     for (const auto& path : MarkdownFiles(config_dir / "agents")) {
         const std::string file = "agents/" + path.filename().string();
         // A preset an earlier half refused stays as that half left it (and
@@ -4098,7 +4179,7 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
 
     // --- 1.2's tool shapes: presets naming a split tool --------------------
     // Last: any half above may have rewritten a preset.
-    MigrateToolShapePresets(config_dir, dry_run, report);
+    MigrateToolShapePresets(config_dir, project_root, dry_run, report);
     return report;
 }
 

@@ -934,6 +934,25 @@ TEST_CASE("a preset tools entry that matches no registered tool warns",
     REQUIRE(hits.size() == 1);
     CHECK(hits[0]->severity == CheckSeverity::Warning);
     CHECK(hits[0]->message.find("tools entry 'edti'") != std::string::npos);
+    CHECK(hits[0]->message.find("split") == std::string::npos);
+}
+
+TEST_CASE("a preset tools entry naming a split tool warns with the tools that replaced it",
+          "[sanity_check][naming_model]") {
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.RegisterTool("tools-bash", "bash");
+    f.Write("agents/build.md",
+            "---\nname: build\nmodel: fixture-main/test-model\ntools: [bash, checklist]\n---\n"
+            "Body.\n");
+
+    const auto results = RunChecks(f);
+    const auto hits = ByCheck(results, "naming_model");
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0]->message.find("tools entry 'checklist'") != std::string::npos);
+    CHECK(hits[0]->message.find("list checklist_set, checklist_update, checklist_view instead") !=
+          std::string::npos);
 }
 
 TEST_CASE("a preset offering every tool warns, naming the preset",

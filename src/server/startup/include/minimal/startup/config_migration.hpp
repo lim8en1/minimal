@@ -82,6 +82,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -118,6 +119,12 @@ struct MigrationHost {
 // (MigrationHost::plugins_loaded false) the permission half is skipped. `models` must hold every plugin's spec and
 // model (the server's, after plugin load). `dry_run`: write nothing.
 // `project_root` (empty: none) is only read, for the report.
+// The tools a 1.2 split turned the tool `name` into -- itself among them when
+// the split kept the name (grep: grep, grep_files) -- and empty when `name`
+// was not split. What the migration writes for it, and what the startup check
+// names for a preset it did not rewrite.
+std::vector<std::string> SplitToolSuccessors(std::string_view name);
+
 MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                               const tools::PermissionModelRegistry& models, bool dry_run,
                               const std::filesystem::path& project_root = {},
