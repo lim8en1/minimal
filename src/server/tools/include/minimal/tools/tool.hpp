@@ -143,10 +143,11 @@ struct ToolContext {
     // --- Deferred-completion surface (background bash; see ARCHITECTURE.md) --
     //
     // Three handles a tool captures when it schedules work that OUTLIVES its
-    // own invocation. Members not stated lifetime-safe are not:
-    // is_cancelled, history, prompt_user, path_permitted,
-    // resolve_tool_references and tool_config borrow the Session or the turn
-    // and are valid during the call alone. All three are lifetime-safe by construction: the
+    // own invocation; claim_task_result and running_tasks below are built on
+    // the same block and as safe. Every other member is not: is_cancelled,
+    // history, prompt_user, path_permitted, resolve_tool_references and
+    // tool_config among them borrow the Session or the turn and are valid
+    // during the call alone. The three are lifetime-safe by construction: the
     // callable's state is the session's shared channels block, and the weak_ptr
     // expires exactly when that block does -- so a detached watcher holding
     // them past the session's death degrades (refusal, expired) instead of

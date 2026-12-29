@@ -717,8 +717,9 @@ llm::ToolResultBlock ToolExecutor::Execute(const PreparedInvocation& prepared,
             // Retargeted on the same side (a link swapped to .env inside, or
             // from an allowed outside file to another): the approval was for
             // the file it resolved to then.
-            if (!prepared.approved_path.empty() && resolved.ok &&
-                resolved.absolute_path != prepared.approved_path) {
+            // Unresolvable then (a loop) and resolvable now is a change too:
+            // the approval priced an unknown path, not this one.
+            if (resolved.ok && resolved.absolute_path != prepared.approved_path) {
                 return ErrorResult(prepared.tool_use_id,
                                    "path changed between approval and execution: " + *path);
             }
