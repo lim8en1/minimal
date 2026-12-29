@@ -10,8 +10,11 @@ TurnBorrow::~TurnBorrow() {
     // Unconditional, provider included, so a borrow can never leak into the next
     // turn. The run mode is read AT RESTORE TIME, not snapshotted at pop: a
     // snapshot races the reader-side switch in both directions (a SetRunMode
-    // landing DURING a borrowed turn would be reverted by a pop-time snapshot).
-    deps_.apply(deps_.session_preset, *deps_.session_provider, deps_.desired_run_mode());
+    // landing DURING a borrowed turn would be reverted by a pop-time snapshot),
+    // and read and applied under SetRunMode's lock, so one landing during the
+    // restore is not overwritten by the value read just before it.
+    deps_.apply(deps_.session_preset, *deps_.session_provider);
+    deps_.apply_run_mode(std::nullopt);
 }
 
 std::optional<std::string> TurnBorrow::Begin(const QueuedTurn* overrides) {
@@ -68,8 +71,8 @@ std::optional<std::string> TurnBorrow::Begin(const QueuedTurn* overrides) {
         // The borrowed preset's gates govern the borrowed turn. Its run mode can
         // only narrow the session's CURRENT posture, never the default from
         // params/preset.
-        deps_.apply(transient, borrowed_provider_ ? *borrowed_provider_ : *deps_.session_provider,
-                    tools::clamp_run_mode(deps_.desired_run_mode(), transient.run_mode));
+        deps_.apply(transient, borrowed_provider_ ? *borrowed_provider_ : *deps_.session_provider);
+        deps_.apply_run_mode(transient.run_mode);
     } catch (const std::exception& error) {
         return std::string(error.what());
     }

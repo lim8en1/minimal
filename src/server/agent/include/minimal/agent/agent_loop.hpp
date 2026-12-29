@@ -296,9 +296,6 @@ private:
     tools::ToolRegistry& registry_;
     session::HistoryStore& store_;
     AgentPreset preset_;
-    // The project's instructions (AGENTS.md/CLAUDE.md), rendered. Constant for
-    // the session's life -- loaded once at creation/resume -- so it never
-    // disturbs the prompt-cache prefix mid-session.
     // See OpenToSteering(). Raised once the turn's user-visible content is in
     // the history (after the seed append, or after the wake turn's top flush);
     // lowered when the turn loop exits. The reader thread's SubmitTurn polls
@@ -317,12 +314,6 @@ private:
     std::function<bool()> is_cancelled_;
     std::function<bool()> is_paused_;
     llm::StreamEventSink event_sink_;
-    // The test/direct-API injection seam, and the registry presets resolve
-    // their `compaction_strategy` name against at COMPACTION TIME (not
-    // construction time -- a mid-session /agent switch must change the format
-    // the way it already changes compression_prompt). Both may be null/empty:
-    // an injected compactor wins outright (tests), and a null registry just
-    // skips the preset-name step of the resolution inside Compact().
 
     // The in-memory conversation, its seq mapping into the store, and the token
     // accumulator -- see WorkingHistory. Declared BEFORE request_, which holds

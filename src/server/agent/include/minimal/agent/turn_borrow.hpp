@@ -41,14 +41,14 @@ struct TurnBorrowDeps {
     ProviderResolver* provider_resolver = nullptr;
     std::filesystem::path project_root;
     std::optional<common::ModelRef> model_override;  // the session's pinned choice
-    // The user's CURRENT run-mode choice, read at call time (the reader can
-    // change it mid-turn, and the user's latest word outranks the borrow).
-    std::function<tools::PermissionRunMode()> desired_run_mode;
     // Session::ApplyEffective: the one place loop and executor learn the
     // preset/provider governing the next turn.
-    std::function<void(const AgentPreset&, llm::LlmProvider&,
-                       std::optional<tools::PermissionRunMode>)>
-        apply;
+    std::function<void(const AgentPreset&, llm::LlmProvider&)> apply;
+    // Session::ApplyRunMode: the user's CURRENT run-mode choice, narrowed to
+    // the ceiling when one is given, read and applied under the lock the
+    // reader's switch takes (the reader can change it mid-turn, and the
+    // user's latest word outranks the borrow).
+    std::function<void(std::optional<tools::PermissionRunMode>)> apply_run_mode;
 };
 
 class TurnBorrow {

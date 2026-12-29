@@ -39,6 +39,8 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "minimal/agent/session_observer.hpp"
@@ -114,7 +116,9 @@ public:
     void WaitForIdleForTesting();
 
 private:
-    void Dispatch(std::function<void(SessionObserver&)> call);
+    // `kind` and `session_id` only name a dropped notification in the log.
+    void Dispatch(std::string_view kind, std::string_view session_id,
+                  std::function<void(SessionObserver&)> call);
 
     mutable std::mutex mutex_;
     std::vector<std::shared_ptr<SessionObserver>> observers_;
@@ -126,7 +130,8 @@ private:
     // dispatched. That ordering IS the contract: OnSessionCreated must be
     // delivered before the OnSessionEnded for the same session.
     common::SerialExecutor executor_;
-    // Notifications refused because the queue was full or closed. Counted so a
+    // Notifications refused because the queue was full (not those refused
+    // after Shutdown). Counted so a
     // plugin missing an OnSessionEnded has evidence other than its own leak.
     std::atomic<std::size_t> dropped_{0};
 };

@@ -30,6 +30,7 @@
 #include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/tool_arguments.hpp"
 #include "minimal/llm/turn_notices.hpp"
+#include "minimal/tools/tool_output_spill.hpp"
 #include "structured_compaction.hpp"
 #include "skill_registry.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
@@ -817,6 +818,51 @@ TEST_CASE("a tiny window still leaves the floor for a result", "[agent_loop][inv
     REQUIRE(result != nullptr);
     CHECK(std::get<llm::TextBlock>(result->content.front()).text.find("[Output cut to 4096 of 10000") !=
           std::string::npos);
+}
+
+TEST_CASE("a result cut again names the tool's own full-output file, not the cut copy",
+          "[agent_loop][invariant]") {
+    // Regression: bash saves its whole stream to <id>.txt and returns a cut
+    // that names it. The ceiling cut that again and saved its own, already
+    // cut input to <id>.result.txt, naming that "the full output".
+    struct SpillingTool : FakeTool {
+        explicit SpillingTool(std::string full) : FakeTool("spilling"), full(std::move(full)) {}
+        tools::ToolResult execute(const nlohmann::json&, tools::ToolContext& ctx) override {
+            auto spill = tools::ToolOutputSpill::For(ctx);
+            return tools::ToolResult{false, tools::CapWithSpill(full, 20000, spill)};
+        }
+        std::string full;
+    };
+    std::string big;
+    for (int i = 0; big.size() < 100000; ++i) big += "row " + std::to_string(i) + "\n";
+    Harness h;
+    h.registry.Register(std::make_unique<SpillingTool>(big));
+    h.provider.PushResponse(ToolUseResponse("tu1", "spilling"));
+    h.provider.PushResponse(TextResponse("done"));
+
+    agent::LoopConfig config;
+    config.max_tool_result_bytes = 8000;
+    config.max_tool_result_window_percent = 0;
+    h.Build(agent::AgentPreset{}, config);
+    h.loop->RunTurn(UserText("go"));
+
+    const llm::ToolResultBlock* result = nullptr;
+    for (const auto& message : h.store.messages) {
+        for (const auto& block : message.content) {
+            if (const auto* r = std::get_if<llm::ToolResultBlock>(&block)) result = r;
+        }
+    }
+    REQUIRE(result != nullptr);
+    const auto& text = std::get<llm::TextBlock>(result->content.front()).text;
+    CHECK(text.find("[Output cut to 8000 of ") != std::string::npos);
+    CHECK(text.find(".minimal/tool-output/s1/tu1.txt") != std::string::npos);
+    CHECK(text.find("tu1.result.txt") == std::string::npos);
+    const auto dir = h.project.path() / ".minimal/tool-output/s1";
+    CHECK_FALSE(std::filesystem::exists(dir / "tu1.result.txt"));
+    std::ifstream spill(dir / "tu1.txt", std::ios::binary);
+    const std::string spilled((std::istreambuf_iterator<char>(spill)),
+                              std::istreambuf_iterator<char>());
+    CHECK(spilled == big);
 }
 
 namespace {
@@ -5530,6 +5576,33 @@ TEST_CASE("a trigger at or below the fixed context never compacts and says so on
     // No request had reported usage when the notice fired: no reported
     // figure, rather than an estimate passed off as one.
     CHECK(h.compaction_events[0].reported_tokens_before == 0);
+}
+
+TEST_CASE("the fixed-context notice is said again for another preset, once each",
+          "[agent_loop][compaction]") {
+    // The latch holds what it warned about: an /agent switch into the same
+    // misconfiguration under another preset is a new line, a turn on the
+    // same one is not.
+    Harness h;
+    std::size_t seen_size = 0;
+    agent::AgentPreset preset;
+    preset.name = "first";
+    preset.system_prompt = std::string(4000, 's');
+    for (int i = 0; i < 3; ++i) h.provider.PushResponse(TextResponse("done"));
+    h.Build(preset,
+            agent::LoopConfig{.auto_compact = true, .compaction_trigger = FixedTrigger(12)},
+            RecordingCompactor(seen_size));
+
+    h.loop->RunTurn(UserText("go"));
+    h.loop->RunTurn(UserText("again"));
+    CHECK(h.compaction_events.size() == 1);
+
+    preset.name = "second";
+    h.loop->SetPreset(preset);
+    h.loop->RunTurn(UserText("on the other preset"));
+    REQUIRE(h.compaction_events.size() == 2);
+    CHECK(h.compaction_events[1].warning.find("not above the fixed context") !=
+          std::string::npos);
 }
 
 TEST_CASE("an auto trigger firing right after an auto compaction halts with a notice",

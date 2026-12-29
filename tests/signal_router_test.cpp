@@ -453,6 +453,10 @@ TEST_CASE("SignalContextFor: joined instructions for subscribed channels", "[sig
     const std::string both = router.SignalContextFor({"ci/build.failed", "reminder"});
     REQUIRE(both.find("Channel 'ci':") != std::string::npos);
     REQUIRE(both.find("Channel 'reminder':") != std::string::npos);
+
+    // Two selectors on one channel share its instructions: listed once.
+    CHECK(router.SignalContextFor({"ci/build.completed", "ci/build.failed"}) ==
+          "Channel 'ci': Build events: read logs before acting.");
 }
 
 TEST_CASE("RegisterExternalChannel: shape rules and the reserved name", "[signals][router]") {

@@ -22,3 +22,15 @@ TEST_CASE("an empty candidate collapses to an empty name", "[session_naming]") {
     CHECK(agent::DefaultSessionName("").empty());
     CHECK(agent::DefaultSessionName("   \n\t  ").empty());
 }
+
+TEST_CASE("control bytes collapse like whitespace", "[session_naming]") {
+    // A tab label is printed: an escape sequence in it would drive the
+    // client's terminal.
+    CHECK(agent::DefaultSessionName("fix\x1b[31mred\x7f now\x01") == "fix [31mred now");
+}
+
+TEST_CASE("a cut landing after a space leaves no trailing space", "[session_naming]") {
+    // 59 characters, then a collapsed space at the 60th: the header promises
+    // no trailing whitespace.
+    CHECK(agent::DefaultSessionName(std::string(59, 'a') + "   tail") == std::string(59, 'a'));
+}

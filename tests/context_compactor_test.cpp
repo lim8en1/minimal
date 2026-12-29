@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <string>
 #include <utility>
@@ -183,6 +184,16 @@ TEST_CASE("a truncated summary is refused", "[compactor][invariant]") {
     FakeLlmProvider provider;
     provider.PushResponse(TextResponse("The user asked me to refac",
                                        llm::StopReason::MaxTokens));
+
+    CHECK_FALSE(agent::compact_messages(MixedHistory(), provider, Params(10)).has_value());
+}
+
+TEST_CASE("a filtered or refused summary is refused", "[compactor][invariant]") {
+    // A reply stopped by a content filter or a refusal is a partial summary
+    // or the refusal's own text; folding either in loses the compacted half.
+    const auto reason = GENERATE(llm::StopReason::ContentFilter, llm::StopReason::Refusal);
+    FakeLlmProvider provider;
+    provider.PushResponse(TextResponse("I can't summarize this conversation", reason));
 
     CHECK_FALSE(agent::compact_messages(MixedHistory(), provider, Params(10)).has_value());
 }

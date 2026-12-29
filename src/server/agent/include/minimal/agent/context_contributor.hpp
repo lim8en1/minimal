@@ -21,6 +21,9 @@
 //   - Contribute() runs SYNCHRONOUSLY on the session-creation path (a gRPC
 //     handler or a subagent spawn). Keep it cheap: read local state, no
 //     network, no provider calls. It blocks the session from starting.
+//   - Contribute, priority and max_bytes are called concurrently for
+//     different sessions (from any creation thread), so all three must be
+//     thread-safe.
 //   - Throwing (from Contribute, priority or max_bytes) is contained: the
 //     registry logs and skips that contributor.
 //   - nullopt, or an empty body, contributes nothing (the normal state).

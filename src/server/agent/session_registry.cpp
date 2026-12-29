@@ -68,18 +68,6 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
       status_hub_(SessionStatusHub::Make(options.status_limits)) {
     project_commands_ = options.project_commands;
     signal_router_ = options.signal_router;
-    // core.signals' per-session Subscribe finds live sessions here, for as
-    // long as this registry exists: the lookup holds the gate, so a registry
-    // gone first answers "no session" without the destructor having to
-    // reach a router that may itself be gone (a test's local).
-    lookup_gate_->registry = this;
-    if (signal_router_ != nullptr) {
-        signal_router_->SetSessionLookup(
-            [gate = lookup_gate_](const std::string& session_id) -> std::shared_ptr<Session> {
-                std::shared_lock<std::shared_mutex> lock(gate->mu);
-                return gate->registry != nullptr ? gate->registry->Find(session_id) : nullptr;
-            });
-    }
     if (!options.compaction_model.empty()) ApplyCompactionModel(options.compaction_model);
     // Started last, once every member it reads exists.
     reaper_ = std::make_unique<common::PeriodicTask>([this] { return ReapInterval(); },
@@ -101,6 +89,20 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
                                                       logger_, options.retention_sweep_interval,
                                                       options.pending_tasks);
         sweeper_->Start();
+    }
+    // core.signals' per-session Subscribe finds live sessions here, for as
+    // long as this registry exists: the lookup holds the gate, so a registry
+    // gone first answers "no session" without the destructor having to
+    // reach a router that may itself be gone (a test's local). Last, after
+    // everything that can throw: a constructor that throws runs no
+    // destructor, and would leave the gate pointing at a dead registry.
+    lookup_gate_->registry = this;
+    if (signal_router_ != nullptr) {
+        signal_router_->SetSessionLookup(
+            [gate = lookup_gate_](const std::string& session_id) -> std::shared_ptr<Session> {
+                std::shared_lock<std::shared_mutex> lock(gate->mu);
+                return gate->registry != nullptr ? gate->registry->Find(session_id) : nullptr;
+            });
     }
 }
 
@@ -947,9 +949,9 @@ void SessionRegistry::AfterTerminated(const Session& session, bool was_owned) {
             logger_.warn("session {}: ending it with its owner threw: {}", owned, e.what());
         }
     }
-    // One end for the streams above it: the session's, carrying its task's
-    // reason when a task was running (the task's own end skips announcing
-    // once the session is terminating).
+    // One end for the streams above it: the session's, Cancelled when a task
+    // was running (the session's end cut it short; the task's own end skips
+    // announcing once the session is terminating), else Unknown.
     // Its latest launch's end -- or, for one not launched in this server's
     // life (resumed, reopened), an end newer than any launch a client knows:
     // a 0 would read as old news.

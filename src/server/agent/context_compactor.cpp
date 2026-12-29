@@ -166,6 +166,16 @@ std::optional<CompactionResult> compact_messages(
             where);
         return std::nullopt;
     }
+    // A filtered or refused reply is no summary either, whatever text it
+    // carries (a partial summary, or the refusal itself): folding it in
+    // loses the compacted half for good, exactly as a truncated one would.
+    if (response.stop_reason == llm::StopReason::ContentFilter ||
+        response.stop_reason == llm::StopReason::Refusal) {
+        logger.error("{}compaction stopped by {}; skipping", where,
+                     response.stop_reason == llm::StopReason::ContentFilter ? "a content filter"
+                                                                            : "a refusal");
+        return std::nullopt;
+    }
 
     const std::string text = llm::TextOf(response.content);
     if (IsBlank(text)) {

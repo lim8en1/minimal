@@ -165,12 +165,6 @@ Session::Session(SessionParams params, AgentPreset preset,
     // DETACHED on budget expiry and keeps polling after this Session is
     // destroyed (see AdvisorCancelSource).
     advisor_cancel_source_ = params_.advisor_cancel_source;
-    // A tool's prompt on a cancelled turn is refused at registration, under
-    // the lock CancelPending takes: Cancel moves cancel_gen_ first, so a
-    // Cancel landing after a caller's own cancel check is never missed. The
-    // transport reads this only until ShutdownPending, which Terminate (and
-    // so the destructor) runs first.
-    transport_->BindTurnCancelled([this] { return IsCancelled(); });
 
     // Seeded from what the client asked for. THE REGISTRY already applied it to
     // the preset before construction, but applying is not the same as
@@ -271,7 +265,24 @@ Session::Session(SessionParams params, AgentPreset preset,
     last_turn_preset_ = params_.last_turn_preset;
 
     observers_.NotifySessionCreated(InfoSnapshot());
-    worker_ = std::thread([this] { WorkerMain(); });
+    try {
+        // A tool's prompt on a cancelled turn is refused at registration,
+        // under the lock CancelPending takes: Cancel moves cancel_gen_ first,
+        // so a Cancel landing after a caller's own cancel check is never
+        // missed. The transport reads this only until ShutdownPending, which
+        // Terminate (and so the destructor) runs first. Bound last, with the
+        // worker: no prompt can register before the worker runs, and a
+        // constructor that throws runs neither.
+        transport_->BindTurnCancelled([this] { return IsCancelled(); });
+        worker_ = std::thread([this] { WorkerMain(); });
+    } catch (...) {
+        // The session never runs (out of threads): the transport lets go of
+        // the predicate borrowing this Session, and observers told of its
+        // creation hear its end.
+        transport_->ShutdownPending();
+        observers_.NotifySessionEnded(InfoSnapshot());
+        throw;
+    }
 }
 
 void Session::RefreshToolSources() {
@@ -387,16 +398,14 @@ bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
             // session.
             //
             // AUTO-RESUME: a user message while paused IS the intent to continue,
-            // unless the operator opted out. Cleared before routing so the
-            // mid-turn case (steering, below) lets the running turn continue past
-            // the pause check and answer the message within itself, and the idle
-            // case queues a normal turn. The metadata event -- what every
-            // attached status bar refreshes from -- goes out after the lock.
-            if (pause_.paused() && params_.pause_auto_resume_on_submit) {
-                pause_.ClearPaused();
-                ++pause_epoch_;
-                auto_resumed = true;
-            }
+            // unless the operator opted out. Cleared under the same lock as the
+            // routing below, so the mid-turn case (steering) lets the running
+            // turn continue past the pause check and answer the message within
+            // itself, and the idle case queues a normal turn -- but only once
+            // the message is accepted: a refused one resumes nothing. The
+            // metadata event -- what every attached status bar refreshes from
+            // -- goes out after the lock.
+            const bool resume = pause_.paused() && params_.pause_auto_resume_on_submit;
             // REAL-TIME STEERING: a plain text turn arriving while the AGENT is
             // mid-turn (worker_activity_ == kRunningTurn, not just "the worker is
             // busy" -- a command running is not a turn to ride) does not queue
@@ -436,6 +445,11 @@ bool Session::SubmitTurnWithOverrides(QueuedTurn turn) {
             } else {
                 turn.turn_id = next_turn_id_++;
                 work_.TryPush(turn);  // copied: turn_id and text are announced below
+            }
+            if (resume && !refusal) {
+                pause_.ClearPaused();
+                ++pause_epoch_;
+                auto_resumed = true;
             }
         }
     }
@@ -644,12 +658,14 @@ void Session::EmitSelectionResult(const QueuedSelection& selection,
 
 std::vector<TurnQueued> Session::QueuedTurns() const {
     std::vector<TurnQueued> turns;
-    // Not nested: the injection queue takes its own lock, and a steered turn
-    // never moves into the work queue, so reading the two apart loses nothing.
+    // Both under mutex_: a cancel (WithdrawAllQueuedLocked, under mutex_)
+    // moves another client's steered turns into the work queue, and read
+    // apart one could be listed twice. mutex_ then the injection queue's own
+    // lock is the order WithdrawAllQueuedLocked already takes.
+    std::lock_guard<std::mutex> lock(mutex_);
     for (auto& [turn_id, text] : channels_->injections.SteeredTurns()) {
         turns.push_back(TurnQueued{turn_id, std::move(text), /*steered=*/true});
     }
-    std::lock_guard<std::mutex> lock(mutex_);
     work_.ForEachTurn([&turns](const QueuedTurn& turn) {
         turns.push_back(TurnQueued{turn.turn_id, turn.text, /*steered=*/false});
     });
@@ -743,7 +759,7 @@ std::string Session::ApplyPreset(AgentPreset preset) {
     // on every resolve), and SetRunMode may be writing it from the reader right
     // now. The policies DO follow the preset, or /agent would change the
     // prompt and tools while the old preset's gates stayed in force.
-    ApplyEffective(preset_, *provider_, std::nullopt);
+    ApplyEffective(preset_, *provider_);
     // The new preset may allow different tool-source members. Runs on the
     // worker at a turn boundary (the same blocking contract as a preset
     // swap): a dead member in the new list is surfaced here, never
@@ -757,12 +773,16 @@ std::string Session::ApplyPreset(AgentPreset preset) {
     return {};
 }
 
-void Session::ApplyEffective(const AgentPreset& preset, llm::LlmProvider& provider,
-                             std::optional<tools::PermissionRunMode> run_mode) {
+void Session::ApplyEffective(const AgentPreset& preset, llm::LlmProvider& provider) {
     loop_->SetPreset(preset);
     loop_->SetProvider(provider);
     executor_.SetPolicies(preset.permission_mode, PermissionModelsFor(preset));
-    if (run_mode) executor_.SetRunMode(*run_mode);
+}
+
+void Session::ApplyRunMode(std::optional<tools::PermissionRunMode> ceiling) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    executor_.SetRunMode(ceiling ? tools::clamp_run_mode(desired_run_mode_, *ceiling)
+                                 : desired_run_mode_);
 }
 
 namespace {
@@ -1046,12 +1066,14 @@ bool Session::SetRunMode(tools::PermissionRunMode mode) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (terminated_.load(std::memory_order_acquire)) return false;
         desired_run_mode_ = mode;
+        // The executor's own atomic, set under the same lock as the sticky
+        // record (and as ApplyRunMode, the borrow's restore), so the two
+        // never end up disagreeing. A permission Ask already on the wire is
+        // NOT retroactively answered by this -- the operator still answers
+        // that prompt, and every LATER gate (the same turn's next tool call
+        // included) sees the new mode.
+        executor_.SetRunMode(mode);
     }
-    // The executor's own atomic; the sticky record is already updated. A
-    // permission Ask already on the wire is NOT retroactively answered by
-    // this -- the operator still answers that prompt, and every LATER gate
-    // (the same turn's next tool call included) sees the new mode.
-    executor_.SetRunMode(mode);
     // What every attached client's {permission_mode} refreshes from. The sink
     // never blocks -- the same contract SetPaused's reader-side emission
     // already relies on.
@@ -1461,7 +1483,14 @@ void Session::Terminate() {
         logger_.warn("session {}: closing the transport threw during teardown", params_.session_id);
     }
 
-    if (worker_.get_id() != std::this_thread::get_id()) JoinWorkerOnce();
+    if (worker_.get_id() != std::this_thread::get_id()) {
+        JoinWorkerOnce();
+        // The worker is gone, and nothing else drains: what is still staged
+        // is freed now, not when the last holder of the channels block (a
+        // background watcher) lets go. Never from the worker itself, which
+        // may still flush as it unwinds.
+        step("dropping the staged injections", [this] { channels_->injections.Clear(); });
+    }
 
     // The subagent completion hook fires on EVERY exit path -- including a
     // terminate that lands before the seeded turn ever ran (the initial-attach
@@ -1954,11 +1983,10 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     // destructor on EVERY exit path.
     TurnBorrow borrow(TurnBorrowDeps{
         preset_, provider_, presets_, provider_resolver_, params_.project_root, model_override_,
-        [this] { return desired_run_mode(); },
-        [this](const AgentPreset& preset, llm::LlmProvider& provider,
-               std::optional<tools::PermissionRunMode> run_mode) {
-            ApplyEffective(preset, provider, run_mode);
-        }});
+        [this](const AgentPreset& preset, llm::LlmProvider& provider) {
+            ApplyEffective(preset, provider);
+        },
+        [this](std::optional<tools::PermissionRunMode> ceiling) { ApplyRunMode(ceiling); }});
     if (overrides != nullptr) {
         // A resolution failure fails the TURN with a named error -- nothing
         // persisted, the session keeps its sticky choices -- the same
@@ -2148,6 +2176,19 @@ void Session::FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64
     } catch (...) {
         logger_.warn("session {}: setting the default name failed", params_.session_id);
     }
+    // Serialized once, for the run record and the terminator. dump()'s
+    // default handler throws on a tool result holding invalid UTF-8, which
+    // would drop the turn's terminator: replace instead.
+    std::string result_json;
+    try {
+        if (result.turn_result) {
+            result_json =
+                result.turn_result->dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        }
+    } catch (const std::exception& e) {
+        logger_.warn("session {}: serializing the turn result failed: {}", params_.session_id,
+                     e.what());
+    }
     try {
         // The run record, BEFORE the terminator: a headless client that
         // finishes its group the moment the turn completes must find the
@@ -2155,29 +2196,19 @@ void Session::FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64
         if (!vetoed) {
             std::string failure_text = result.turn_failure.value_or(std::string());
             if (failure_text.empty() && result.error) failure_text = result.error->message;
-            store_->RecordOutcome(
-                StopReasonName(result.stop_reason), failure_text,
-                result.turn_result ? result.turn_result->dump(
-                                         -1, ' ', false, nlohmann::json::error_handler_t::replace)
-                                   : std::string());
+            store_->RecordOutcome(StopReasonName(result.stop_reason), failure_text, result_json);
         }
     } catch (const std::exception& e) {
         logger_.warn("session {}: recording the turn outcome failed: {}", params_.session_id,
                      e.what());
     }
     try {
-        // dump()'s default handler throws on a tool result holding invalid
-        // UTF-8 -- caught below, which would drop the turn's terminator.
         // last_usage is the last round's OCCUPANCY snapshot, and a failed
         // turn has none: it reports zero here. What a failed turn billed
         // travels to observers only (TurnSummary::turn_usage, below) -- the
         // wire usage was never a billing figure.
         EmitTurnCompleted(result.stop_reason, result.last_usage, result.hit_max_turns,
-                          result.usage_estimated,
-                          result.turn_result
-                              ? result.turn_result->dump(-1, ' ', false,
-                                                         nlohmann::json::error_handler_t::replace)
-                              : std::string(),
+                          result.usage_estimated, std::move(result_json),
                           result.turn_failure.value_or(std::string()),
                           result.stop_reason == llm::StopReason::Guarded ? result.guard_plugin
                                                                          : std::string(),

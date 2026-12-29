@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <string>
+#include <utility>
 
 #include "minimal/agent/compaction_boundary.hpp"
 #include "minimal/agent/compaction_trigger.hpp"
@@ -14,6 +16,24 @@
 #include "tool_result_caps.hpp"
 
 namespace minimal::agent {
+
+namespace {
+
+// True the first time `key` is seen in a row: what a warn-once latch warns on.
+bool FirstFor(std::string& latch, std::string key) {
+    if (latch == key) return false;
+    latch = std::move(key);
+    return true;
+}
+
+// What the trigger and floor warnings are about: the preset and the model's
+// window.
+std::string WindowKey(const AgentPreset& preset) {
+    return preset.name + "|" + preset.model_ref.str() + "|" +
+           std::to_string(preset.context_window_tokens.value_or(0));
+}
+
+}  // namespace
 
 void CompactionController::DropStaleThinking(std::size_t first, std::size_t last) {
     if (!provider_.get().BindsThinkingToPrefix()) return;
@@ -33,8 +53,7 @@ void CompactionController::MaybeCompact() {
         using Kind = config::CompactionTriggerSettings::Kind;
         const bool window_relative = config_.compaction_trigger.kind == Kind::PercentOfWindow ||
                                      config_.compaction_trigger.kind == Kind::WindowBuffer;
-        if (window_relative && !compaction_trigger_warned_) {
-            compaction_trigger_warned_ = true;
+        if (window_relative && FirstFor(compaction_trigger_warned_, WindowKey(preset_))) {
             if (!preset_.context_window_tokens) {
                 // Not an error state -- a local backend may genuinely not know its
                 // window -- but compaction is now off for this session, and silence
@@ -82,8 +101,7 @@ void CompactionController::MaybeCompact() {
     // trigger and the next check fires again.
     const std::int64_t fixed_tokens = request_.FixedContextTokens();
     if (trigger <= fixed_tokens) {
-        if (!compaction_floor_warned_) {
-            compaction_floor_warned_ = true;
+        if (FirstFor(compaction_floor_warned_, WindowKey(preset_))) {
             EmitCompactionNotice(
                 "auto", "auto-compaction disabled: the trigger (" + std::to_string(trigger) +
                             " tokens) is not above the fixed context (system prompt, project "
@@ -185,12 +203,12 @@ Compactor CompactionController::ResolveSummarizer() {
             // here is indistinguishable from the preset's choice actually
             // taking effect. (A registered strategy always has both halves.)
             if (compaction_strategies_->Find(preset_.compaction_strategy) == nullptr) {
-                // Warn ONCE per loop, not per attempt -- a failing summarizer
+                // Warn ONCE per name, not per attempt -- a failing summarizer
                 // already has a per-turn cooldown, but the name is a config
                 // typo, not a transient condition, so per-attempt repetition
                 // is log spam.
-                if (!compaction_strategy_warned_) {
-                    compaction_strategy_warned_ = true;
+                if (FirstFor(compaction_strategy_warned_,
+                             preset_.name + "|" + preset_.compaction_strategy)) {
                     session_.logger.warn(
                         "session {}: agent preset '{}' names compaction strategy '{}' which is "
                         "not registered; using the settings-level strategy or the built-in",
@@ -380,7 +398,7 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     // the rescue fail exactly like the request it was meant to rescue, and
     // the session can neither continue nor compact. Elide the largest tool
     // results in place until the request fits with the headroom kept free --
-    // the persisted transcript and the spill files keep the full text, and
+    // in memory only: the persisted transcript keeps the text as it was, and
     // eliding never moves a message, so `cut` stays valid. After a provider
     // overflow the context's size is unknown but known to be too big: the
     // estimate counts at kConservativeBytesPerToken there, since dense
@@ -411,7 +429,7 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
             if (elided > 0) {
                 session_.logger.warn(
                     "session {}: elided {} tool result(s) so the compaction request fits the "
-                    "{}-token window (the full text stays in the transcript and spill files)",
+                    "{}-token window (the transcript keeps the text as it was)",
                     session_.session_id, elided, *window);
             }
         }
@@ -585,21 +603,25 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
         const std::int64_t persisted_removed =
             static_cast<std::int64_t>(cut) - (working_.head_is_summary() ? 1 : 0);
         boundary_seq = *working_.first_persisted_seq() + persisted_removed - 1;
-        working_.first_persisted_seq() = *boundary_seq + 1;
     }
-    working_.head_is_summary() = true;
 
     // Rebuilt with moves, not copies: the kept tail is shifted once (moving
-    // strings, which is pointer swaps) rather than duplicated. The summary
-    // message lands at the head, replacing everything the cut removed.
+    // strings, which is pointer swaps) rather than duplicated, and the
+    // summary moved in -- the checkpoint below reads it back from the head,
+    // which DropStaleThinking leaves alone. The summary message lands at the
+    // head, replacing everything the cut removed. What can throw (the
+    // allocations) runs before anything moves, and the bookkeeping is
+    // updated only after: a throw here leaves no claim of a fold.
     working_.MutateInPlace([&](std::vector<llm::Message>& messages) {
         std::vector<llm::Message> rebuilt;
         rebuilt.reserve(messages.size() - cut + 1);
-        rebuilt.push_back(result->summary_message);
+        rebuilt.push_back(std::move(result->summary_message));
         std::move(messages.begin() + static_cast<long>(cut), messages.end(),
                   std::back_inserter(rebuilt));
         messages.swap(rebuilt);
     });
+    if (boundary_seq.has_value()) working_.first_persisted_seq() = *boundary_seq + 1;
+    working_.head_is_summary() = true;
 
     // The kept tail's THINKING goes, on backends that bind it to its prefix
     // (working set only; the transcript keeps it). Its blocks were produced
@@ -641,7 +663,7 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
         event.at_seq = store_.last_appended_seq();
         try {
             const auto stamp = store_.SaveCompactionCheckpoint(
-                *boundary_seq, result->summary_message,
+                *boundary_seq, working_.messages().front(),
                 session::CompactionMeta{event.folded_messages, event.tokens_before,
                                         event.tokens_after, event.trigger, event.warning,
                                         false, event.reported_tokens_before});

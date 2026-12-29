@@ -378,8 +378,8 @@ private:
     void TerminateIf(const std::string& session_id, const std::string& owner_id);
 
     // --- CreateResolved's builder steps (Phase 5 step 5) ----------------------
-    // Split out of one ~250-line function; CreateResolved is now the ~15-line
-    // sequence that calls these in order. Each keeps the exact behavior (and
+    // Split out of one ~250-line function; CreateResolved is now the sequence
+    // that calls these in order. Each keeps the exact behavior (and
     // most of the comments) the inline block it replaced had -- this is a
     // structural split, not a behavior change.
     // One notice to a new top-level session whose project's own agents, skills
@@ -388,9 +388,10 @@ private:
     void AssembleContext(SessionParams& params, const AgentPreset& preset) const;
     // `pending_repair`, when set on return, is a synthesized tool-result
     // repair message already folded into the returned seed's history but NOT
-    // yet persisted -- the caller must append it via db_.AppendMessage only
+    // yet persisted -- the caller appends it through the session's store
     // after the session those results belong to has been fully constructed
-    // (and ideally published). Persisting it here, before construction can
+    // and BEFORE PublishSession, so nothing can persist ahead of it.
+    // Persisting it here, before construction can
     // still fail, left an orphaned repair message in the transcript of a
     // session that was never actually created on a resume that threw.
     ResumeSeed LoadResumeSeed(const std::string& session_id,

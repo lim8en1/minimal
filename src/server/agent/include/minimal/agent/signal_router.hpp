@@ -25,8 +25,9 @@ class Session;
 //   - EXTERNAL: a producer registers named channels and delivers their
 //     events (DeliverExternal) -- today the MCP signal channels
 //     (channels.json), whose transport parses the wire frame and calls in on
-//     the channel's read thread, so delivery must stay non-blocking (map
-//     lookup, InjectionQueue::Push: all bounded).
+//     the channel's read thread, so delivery must stay non-blocking (a scan
+//     of the live subscriptions, bounded by live sessions, then
+//     InjectionQueue::Push: all bounded).
 //
 //   - INTERNAL: same-process sessions messaging each other (the bundled
 //     message_session tool today; future producers reach this through the

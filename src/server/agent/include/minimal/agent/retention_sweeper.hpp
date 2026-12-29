@@ -101,7 +101,8 @@ public:
     RetentionSweeper(const RetentionSweeper&) = delete;
     RetentionSweeper& operator=(const RetentionSweeper&) = delete;
 
-    // Starts the thread; its first pass runs at once (the startup sweep).
+    // Starts the thread; its first pass runs at once (the startup sweep). A
+    // no-op once stopped.
     void Start();
     // Requests a pass soon (a session left the registry). Never blocks.
     void Wake();

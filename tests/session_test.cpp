@@ -1648,6 +1648,52 @@ TEST_CASE("background task events reach observers only while the session lives",
     CHECK(recorder->seen[1].second.state == tools::BackgroundTaskEvent::State::kCompleted);
 }
 
+TEST_CASE("a duplicated terminal task event leaves the other live task counted",
+          "[session][background]") {
+    // The live count gates the reaper and the idle exit: a second terminal
+    // event for an ended task must not count down a task still running.
+    struct TwoTasksTool : testing::FakeTool {
+        TwoTasksTool() : FakeTool("bg_tool", "started") {}
+        tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
+            emit = ctx.emit_task_event;
+            for (const char* id : {"t-1", "t-2"}) {
+                tools::BackgroundTaskEvent event;
+                event.task_id = id;
+                if (emit) emit(event);
+            }
+            return FakeTool::execute(input, ctx);
+        }
+        std::function<void(const tools::BackgroundTaskEvent&)> emit;
+    };
+
+    SessionFixture fixture;
+    auto tool = std::make_unique<TwoTasksTool>();
+    auto* bg = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "bg_tool"));
+    fixture.Script(testing::TextResponse("done"));
+    fixture.Start("sess-bg");
+    fixture.session->SubmitTurn("go");
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    REQUIRE(bg->emit);
+    CHECK(fixture.session->background_tasks_live() == 2);
+
+    tools::BackgroundTaskEvent done;
+    done.task_id = "t-1";
+    done.state = tools::BackgroundTaskEvent::State::kCompleted;
+    bg->emit(done);
+    CHECK(fixture.session->background_tasks_live() == 1);
+    done.state = tools::BackgroundTaskEvent::State::kKilled;
+    bg->emit(done);
+    CHECK(fixture.session->background_tasks_live() == 1);
+
+    tools::BackgroundTaskEvent other;
+    other.task_id = "t-2";
+    other.state = tools::BackgroundTaskEvent::State::kFailed;
+    bg->emit(other);
+    CHECK(fixture.session->background_tasks_live() == 0);
+}
+
 // --- subagent plumbing --------------------------------------------------------
 //
 // A subagent is the same Session entity, distinguished by its parent and the

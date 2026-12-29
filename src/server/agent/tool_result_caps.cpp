@@ -30,10 +30,22 @@ void CapToolResult(llm::ToolResultBlock& block, std::int64_t max_bytes,
     }
     if (total <= cap) return;
 
+    // Taken, not copied: the block is rebuilt below, and an oversized
+    // result held twice doubles its peak. One text block (the usual case)
+    // moves whole; several are joined, each freed once appended.
     std::string full;
-    full.reserve(total);
-    for (const auto& item : block.content) {
-        if (const auto* text = std::get_if<llm::TextBlock>(&item)) full += text->text;
+    auto* only = block.content.size() == 1 ? std::get_if<llm::TextBlock>(&block.content.front())
+                                           : nullptr;
+    if (only != nullptr) {
+        full = std::move(only->text);
+    } else {
+        full.reserve(total);
+        for (auto& item : block.content) {
+            if (auto* text = std::get_if<llm::TextBlock>(&item)) {
+                full += text->text;
+                std::string().swap(text->text);
+            }
+        }
     }
     // Start and end, cut on UTF-8 boundaries: an error or a summary is as
     // likely at the end of a long result as at its start.
@@ -56,11 +68,32 @@ std::size_t TextBytes(const llm::ToolResultBlock& block) {
     return size;
 }
 
+bool MentionsPath(const llm::ToolResultBlock& block, const std::string& path) {
+    for (const auto& item : block.content) {
+        const auto* text = std::get_if<llm::TextBlock>(&item);
+        if (text != nullptr && text->text.find(path) != std::string::npos) return true;
+    }
+    return false;
+}
+
 }  // namespace
+
+tools::ToolOutputSpill ResultSpill(const std::filesystem::path& project_root,
+                                   const std::string& session_id,
+                                   const llm::ToolResultBlock& block) {
+    if (block.tool_use_id.empty()) return tools::ToolOutputSpill(project_root, session_id, "");
+    // Adopted only when the text names it, not merely when it exists: a file
+    // left by an earlier call that reused the id is not this result's.
+    tools::ToolOutputSpill own(project_root, session_id, block.tool_use_id + ".txt");
+    if (MentionsPath(block, own.RelativePath()) && own.AdoptExisting()) return own;
+    tools::ToolOutputSpill cut(project_root, session_id, block.tool_use_id + ".result.txt");
+    if (MentionsPath(block, cut.RelativePath())) cut.AdoptExisting();
+    return cut;
+}
 
 std::size_t FitRoundResults(
     std::vector<llm::ContentBlock>& results, std::int64_t room_bytes,
-    const std::function<tools::ToolOutputSpill(const std::string& tool_use_id)>& spill_for) {
+    const std::function<tools::ToolOutputSpill(const llm::ToolResultBlock&)>& spill_for) {
     std::vector<llm::ToolResultBlock*> blocks;
     std::vector<std::size_t> sizes;
     std::size_t total = 0;
@@ -93,10 +126,10 @@ std::size_t FitRoundResults(
     std::size_t cut = 0;
     for (std::size_t i = 0; i < blocks.size(); ++i) {
         if (sizes[i] <= cap) continue;
-        tools::ToolOutputSpill spill = spill_for(blocks[i]->tool_use_id);
-        // The per-call ceiling may have saved the full text already: point
-        // at that file rather than overwrite it with this cut-down copy.
-        spill.AdoptExisting();
+        // The per-call ceiling or the tool may have saved the full text
+        // already: ResultSpill points at that file rather than overwrite it
+        // with this cut-down copy.
+        tools::ToolOutputSpill spill = spill_for(*blocks[i]);
         CapToolResult(*blocks[i], static_cast<std::int64_t>(cap), &spill);
         ++cut;
     }
