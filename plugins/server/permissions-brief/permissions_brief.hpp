@@ -31,12 +31,15 @@ std::string RenderModelRules(const tools::ModelRules& rules);
 // there, so a model that learns the edges by being denied spends its turns
 // on it -- a review-lead retried a denied command in variation after
 // variation. Tools a permission model claims are left to `models` (one per
-// model, its DescribeForModel). Each listed rule's brief note
-// (tools::BriefNote::allow_only) follows the lines, once. `narrowed`: an
+// model, its DescribeForModel); `undescribed`, the keys of a model that lists
+// nothing, get a line saying so. Each listed rule's brief note
+// (tools::BriefNote::allow_only) follows the lines, once, for a rule whose
+// allow patterns gate it (a mode that is not allow). `narrowed`: an
 // operator-only floor may deny more than these say.
 std::string DescribeAllowOnly(const tools::PermissionPolicy& policy,
                               const std::vector<std::string>& keys,
-                              const std::vector<tools::ModelRules>& models, bool narrowed);
+                              const std::vector<tools::ModelRules>& models, bool narrowed,
+                              const std::vector<std::string>& undescribed = {});
 
 // The body of any other session's section: only what no prompt can approve
 // -- a tool whose mode denies (and its exceptions), the patterns that deny

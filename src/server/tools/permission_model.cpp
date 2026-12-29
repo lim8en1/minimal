@@ -65,16 +65,25 @@ ModelFacingRules RulesForModel(const PermissionModels& models,
                                const std::vector<std::string>& keys) {
     ModelFacingRules out;
     std::vector<const BoundPermissionModel*> described;
+    std::vector<const BoundPermissionModel*> empty;
     for (const auto& key : keys) {
         const BoundPermissionModel* claimant = FindClaimant(models, key);
         if (claimant == nullptr) {
             out.spec_keys.push_back(key);
             continue;
         }
-        if (std::find(described.begin(), described.end(), claimant) != described.end()) continue;
-        described.push_back(claimant);
-        ModelRules rules = claimant->model->DescribeForModel(claimant->layer.get());
-        if (!rules.entries.empty()) out.model_rules.push_back(std::move(rules));
+        if (std::find(described.begin(), described.end(), claimant) == described.end()) {
+            described.push_back(claimant);
+            ModelRules rules = claimant->model->DescribeForModel(claimant->layer.get());
+            if (!rules.entries.empty()) {
+                out.model_rules.push_back(std::move(rules));
+            } else {
+                empty.push_back(claimant);
+            }
+        }
+        if (std::find(empty.begin(), empty.end(), claimant) != empty.end()) {
+            out.undescribed_keys.push_back(key);
+        }
     }
     return out;
 }
