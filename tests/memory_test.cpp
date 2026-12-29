@@ -35,6 +35,7 @@
 namespace fs = std::filesystem;
 using namespace minimal::memory;
 using Catch::Matchers::ContainsSubstring;
+using Catch::Matchers::EndsWith;
 using nlohmann::json;
 
 namespace {
@@ -500,6 +501,60 @@ TEST_CASE("the Memory section shows pinned bodies, fact lines and saved skills",
     // A hand-broken file is skipped, never rendered half-parsed.
     f.WriteFile(f.project / ".minimal" / "memory" / "broken.md", "no frontmatter\n");
     CHECK(RenderMemorySection(*f.rt, f.session_root).find("broken") == std::string::npos);
+}
+
+TEST_CASE("over its byte cap the Memory section shows whole entries and counts the rest",
+          "[memory][regression]") {
+    // Core cuts an over-cap section mid-entry; a budget above the cap, or
+    // entries added by hand, used to end the section halfway through a
+    // pinned rule. Now the section ends on a whole entry and says how many
+    // it left out, in list order: a pinned rule is never dropped for a
+    // shorter line after it.
+    Fixture f;
+    auto save = MakeMemorySaveTool(f.rt);
+    nlohmann::json rule = Fact("rule", "a standing rule", std::string(2000, 'r'));
+    rule["pinned"] = true;
+    REQUIRE_FALSE(f.Run(*save, rule).is_error);
+    for (const char* name : {"fa", "fb", "fc"}) {
+        REQUIRE_FALSE(f.Run(*save, Fact(name, std::string("fact ") + name + std::string(40, '.')))
+                          .is_error);
+    }
+    const std::string full = RenderMemorySection(*f.rt, f.session_root);
+    CHECK(RenderMemorySection(*f.rt, f.session_root, {}, static_cast<std::int64_t>(full.size())) ==
+          full);
+
+    const auto cap = static_cast<std::int64_t>(full.size()) - 1;
+    const std::string capped = RenderMemorySection(*f.rt, f.session_root, {}, cap);
+    CHECK(capped.size() <= static_cast<std::size_t>(cap));
+    CHECK_THAT(capped, ContainsSubstring("### rule\n" + std::string(2000, 'r') + "\n"));
+    int shown = 0;
+    for (const char* name : {"fa", "fb", "fc"}) {
+        const std::string line = std::string("- ") + name + ": fact " + name + std::string(40, '.') + "\n";
+        if (capped.find(line) != std::string::npos) {
+            ++shown;
+        } else {
+            CHECK(capped.find(std::string("- ") + name + ":") == std::string::npos);  // never half
+        }
+    }
+    CHECK(shown < 3);
+    CHECK_THAT(capped, EndsWith(std::to_string(3 - shown) +
+                                (3 - shown == 1 ? " more entry not shown.\n"
+                                                : " more entries not shown.\n")));
+
+    // Room for a fact line but not the pinned rule before it: nothing is
+    // shown, and the count says so.
+    const std::string none = RenderMemorySection(*f.rt, f.session_root, {}, 600);
+    CHECK(none.find("### rule") == std::string::npos);
+    CHECK(none.find("- fa:") == std::string::npos);
+    CHECK_THAT(none, EndsWith("4 entries not shown.\n"));
+    CHECK_THAT(none, ContainsSubstring("Budget: "));
+    // What the withheld entries are still leads, when it fits.
+    CHECK_THAT(none, ContainsSubstring("Facts saved in earlier sessions."));
+    CHECK(none.size() <= 600);
+    // Too small even for that: the count alone.
+    const std::string bare = RenderMemorySection(*f.rt, f.session_root, {}, 80);
+    CHECK(bare.find("Facts saved") == std::string::npos);
+    CHECK_THAT(bare, EndsWith("4 entries not shown.\n"));
 }
 
 TEST_CASE("the Memory section names only the tools the session is offered", "[memory]") {

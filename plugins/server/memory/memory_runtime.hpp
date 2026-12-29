@@ -106,9 +106,11 @@ struct OfferedMemoryTools {
 OfferedMemoryTools OfferedFrom(const std::vector<std::string>& tool_keys);
 
 // The same rendering, callable directly (tests). Empty when there is nothing
-// to say.
+// to say. Over `max_bytes` (0 or less: no cap), whole entries that fit in it
+// and a count of the rest, never a cut entry.
 std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::path& session_root,
-                                const OfferedMemoryTools& offered = {});
+                                const OfferedMemoryTools& offered = {},
+                                std::int64_t max_bytes = 0);
 
 // The memory view's endpoint (memory_endpoint.cpp).
 std::unique_ptr<plugins::PluginEndpoint> MakeMemoryEndpoint(std::shared_ptr<MemoryRuntime> runtime);

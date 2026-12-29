@@ -27,8 +27,8 @@
 //   - The body is capped by settings.json context_contributors
 //     .max_bytes_per_section, unless max_bytes() names the section's own cap
 //     (which replaces it; 0 or less = uncapped); an over-budget body is cut at a
-//     UTF-8 boundary with a visible marker. Budget your own content; the cap
-//     is a backstop.
+//     UTF-8 boundary with a visible marker. Budget your own content
+//     (ContextRequest::section_max_bytes says the cap); the cut is a backstop.
 
 #include <cstddef>
 #include <cstdint>
@@ -71,6 +71,12 @@ struct ContextRequest {
     const tools::PermissionModels* permission_models = nullptr;
     std::vector<std::string> tool_keys;
     bool permissions_narrowed = false;
+
+    // The byte cap core applies to THIS contributor's body (its max_bytes()
+    // or the operator's max_bytes_per_section; 0 or less = uncapped), set by
+    // the registry per contributor -- so a contributor that lists items can
+    // end on a whole one instead of meeting core's cut.
+    std::int64_t section_max_bytes = 0;
 };
 
 // What a contributor supplies -- title, body, and source for text it did not

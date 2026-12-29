@@ -672,7 +672,9 @@ allow-only rules, ...), rendered once per
 session and ordered by each contributor's declared priority: `0` first,
 core's signal-channel instructions at `50`, plugins by default at `100`; ties
 keep plugin load order. A contributor that declares its own size cap
-(project-context's `max_bytes`) is exempt from `max_bytes_per_section`.
+(project-context's `max_bytes`) is exempt from `max_bytes_per_section`. A
+contributor is told its cap: `memory` fits whole entries into it and counts
+the rest, instead of being cut mid-entry.
 
 There is no per-section off switch: a plugin's sections go when the plugin
 is disabled (`plugins.json`, or `/config`), and core's are not optional.
