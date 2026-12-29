@@ -104,3 +104,19 @@ TEST_CASE("bundled and example agent presets parse through the real frontmatter 
     }
     CHECK(parsed >= 10);  // both directories were actually found
 }
+
+TEST_CASE("CONFIGURATION.md's permission advice keeps the bundled presets' stance",
+          "[config_docs_drift]") {
+    const std::string doc = ReadText(std::filesystem::path(MINIMAL_DOCS_DIR) / "CONFIGURATION.md");
+    // Adding a $TMPDIR to a read-only preset copies its snippet over the
+    // preset's own `out_of_workdir`: a snippet with `default: ask` would turn
+    // the read-only presets' deny outside the project into a prompt.
+    const auto read_only = doc.find("# a read-only preset (explore, plan, review");
+    REQUIRE(read_only != std::string::npos);
+    const auto line_end = doc.find('\n', doc.find('\n', read_only) + 1);
+    const std::string snippet = doc.substr(read_only, line_end - read_only);
+    CHECK(snippet.find("out_of_workdir: {default: deny, allow: [") != std::string::npos);
+    // A grant is held for the run -- the session and its subagents -- never
+    // shared with the other members of a run group.
+    CHECK(doc.find("every session of the unit shares them") == std::string::npos);
+}

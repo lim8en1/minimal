@@ -497,9 +497,10 @@ The pattern ("per-preset tool config"):
    resolved fresh each call from the active preset, so `/agent` switches take
    effect at the next tool call.
 3. Own your schema and merge: core never interprets a slice; the plugin decides
-   how it combines with its own `plugins.d` file (tools-python
-   merges per-key, preset wins). Bundled example: `tools-python` keys the
-   declared package contract under `python`.
+   how it combines with its own `plugins.d` file. Bundled example:
+   `tools-python` keys the declared package contract under `python`
+   (`packages`, `requirements`), which shares no key with its `plugins.d`
+   knobs, so nothing is merged.
 
 **Naming a tool in text** — an operator alias can rename any tool, so a
 description never names a tool bare. It writes a reference to the name the

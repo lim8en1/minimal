@@ -531,7 +531,7 @@ Command (the abstract -- already named Command; no rename)
 
 1. Hooks only narrow: `AllowOnly` short-circuits before the hook seam; no hook can raise what the substrate denied.
 2. Fail-open on every action failure mode; the permission substrate is untouched and remains the boundary.
-3. Filters are exact equality on declared string fields; model-controlled input is never filterable; a pinning test freezes each point's field list. The ENVELOPE fields every payload carries (`hook_point`, `timestamp_unix_ms`) are deliberately **not** filterable: the `on:` key already selects the point, and time is not a behavioral selector — filtering on either produces the "will never match" warning.
+3. Filters are exact equality on declared string fields; model-controlled input is never filterable; a filter on a field its point does not declare is a startup warning and never matches. The ENVELOPE fields every payload carries (`hook_point`, `timestamp_unix_ms`) are deliberately **not** filterable: the `on:` key already selects the point, and time is not a behavioral selector — filtering on either produces the "will never match" warning.
 4. Duplicate point names are fatal via the hook-point namespace — the attribution feed is `ResolveRegistrationNames`'s `hook_points` parameter.
 5. A disabled plugin's points degrade to startup warnings on their actions; core points are unaffected.
 
