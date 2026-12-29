@@ -1070,8 +1070,14 @@ TEST_CASE("spawn_subagent's call reads as its target and task, not as JSON",
           "review-node");
     CHECK(fx.tool->Summary({{"agent_preset", "review-node"}, {"task", R"({"path": "a.cpp"})"}}) ==
           "review-node");
+    // No task to name, or a blank one: the target alone, no dangling ": ".
+    CHECK(fx.tool->Summary({{"agent_preset", "explore"}, {"task", 7}}) == "explore");
+    CHECK(fx.tool->Summary({{"agent_preset", "explore"}, {"task", " \n "}}) == "explore");
+    CHECK(fx.tool->Summary({{"agent_preset", "explore"}}) == "explore");
     // Nothing to name: the client's own summary of the input stands.
     CHECK(fx.tool->Summary({{"task", "x"}}).empty());
+    CHECK(fx.tool->Summary({{"agent_preset", ""}, {"task", "x"}}).empty());
+    CHECK(fx.tool->Summary({{"agent_preset", 3}, {"task", "x"}}).empty());
     CHECK(fx.tool->Summary(nlohmann::json::array()).empty());
 }
 
