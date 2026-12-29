@@ -1170,7 +1170,12 @@ static int RunServer(int argc, char** argv) {
                                   promise = std::move(promise)]() mutable {
                 try {
                     for (const auto& outcome : catalog.RefreshStaleDiscovery()) {
-                        if (outcome.ok) {
+                        if (!outcome.fetched) {
+                            // Young enough to keep (kDiscoveryRefreshMinAge):
+                            // no request was made.
+                            logger.debug("model discovery: '{}' kept as listed ({} model(s))",
+                                         outcome.provider, outcome.model_count);
+                        } else if (outcome.ok) {
                             logger.info("model discovery: '{}' -> {} model(s)", outcome.provider,
                                         outcome.model_count);
                         } else {

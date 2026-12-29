@@ -1453,7 +1453,7 @@ std::vector<DiscoveryRefreshOutcome> ModelCatalogService::RefreshDiscovery(bool 
         }
     }
     // One outcome per discover entry, in name order; one this call did not
-    // fetch (a young listing) reports the listing it keeps.
+    // fetch (a young listing) reports the listing it keeps, not fetched.
     std::vector<DiscoveryRefreshOutcome> out;
     for (const auto& [name, entry] : catalog_.providers_) {
         if (!entry.discover) continue;
@@ -1492,7 +1492,7 @@ std::vector<DiscoveryRefreshOutcome> ModelCatalogService::FailedOutcomes(
     std::vector<DiscoveryRefreshOutcome> out;
     out.reserve(entries.size());
     for (const ProviderEntry* entry : entries) {
-        out.push_back(DiscoveryRefreshOutcome{entry->name, false, error, 0});
+        out.push_back(DiscoveryRefreshOutcome{entry->name, false, error, 0, /*fetched=*/true});
     }
     return out;
 }
@@ -1656,6 +1656,7 @@ std::vector<DiscoveryRefreshOutcome> ModelCatalogService::RefreshGroupOrThrow(
         // Still under the gate: no concurrent fetch of this provider can
         // persist an older listing over this one. Persist never throws.
         if (persist) Persist(*member, *persist, outcome);
+        result.fetched = true;
         out.push_back(std::move(result));
     }
     return out;
