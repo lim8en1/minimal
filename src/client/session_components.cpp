@@ -45,6 +45,26 @@ void AppendFlatCapped(std::string& buffer, bool& truncated, std::string_view tex
     }
 }
 
+// Rebuilds a flat accumulation from the segments of `kind` that `keep`
+// selects, through the capped append: the cap and its marker hold after a
+// rebuild as after any delta, and nothing past the cap is ever materialized
+// (a hundred 2 MiB segments joined first was 200 MiB). Text blocks are
+// joined by the blank block separator, thinking concatenated without one.
+template <typename Segments, typename Keep>
+void RebuildFlat(std::string& buffer, bool& truncated, const Segments& segments,
+                 LiveTurnSegment::Kind kind, const Keep& keep) {
+    buffer.clear();
+    truncated = false;
+    for (const auto& segment : segments) {
+        if (segment.kind != kind || segment.text.empty() || !keep(segment)) continue;
+        if (kind == LiveTurnSegment::Kind::Text && !buffer.empty()) {
+            AppendFlatCapped(buffer, truncated, "\n\n");
+        }
+        AppendFlatCapped(buffer, truncated, segment.text);
+        if (truncated) return;
+    }
+}
+
 constexpr std::string_view kToolOutputTrimMarker =
     "\n··· live output trimmed -- the full result is in the transcript ···\n";
 
@@ -548,12 +568,16 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
 // `<signal ...>` frame). Counting those retired an echo before its row came.
 // (Another client's message to the same session still counts: nothing on
 // the row says whose it was.)
+//
+// A row counts ONCE: two overlapping fetches can both return it, and counted
+// again it retired the next echo, whose row had not landed (its message and
+// its cancel gone from the transcript while its turn still queued).
 void ScrollbackWindow::RetireEchoes(const v1::GetMessagesResponse& resp) {
     if (echoes_.empty()) return;
-    const std::int64_t oldest_baseline = echoes_.front().baseline_seq;
+    const std::int64_t counted_from = std::max(echoes_.front().baseline_seq, echo_rows_through_);
     std::size_t user_text_rows = 0;
     for (const auto& stored : resp.messages()) {
-        if (stored.seq() <= oldest_baseline) continue;
+        if (stored.seq() <= counted_from) continue;
         if (stored.message().role() != v1::ROLE_USER) continue;
         for (const auto& block : stored.message().content()) {
             if (!block.has_text() || block.text().text().empty()) continue;
@@ -561,6 +585,7 @@ void ScrollbackWindow::RetireEchoes(const v1::GetMessagesResponse& resp) {
             if (!common::IsServerNoticeText(text) &&
                 !text.starts_with(common::kSignalFrameOpening)) {
                 ++user_text_rows;
+                echo_rows_through_ = std::max(echo_rows_through_, stored.seq());
             }
             break;
         }
@@ -610,6 +635,8 @@ void ScrollbackWindow::Rewind(std::int64_t truncated_to_seq, std::int64_t active
     gap_ = false;
     // The rewound turn's echo has nothing left to retire it.
     echoes_.clear();
+    // Rows past the cut are gone: their seqs are the next rows', uncounted.
+    if (truncated_to_seq >= 0) echo_rows_through_ = std::min(echo_rows_through_, active_last_seq);
     // The window was trimmed to the active transcript, so its newest seq is
     // the server's again: a resync's last_seq is older than this rewind.
     resync_last_seq_.reset();
@@ -635,6 +662,9 @@ void ScrollbackWindow::Resync(const v1::ResyncSnapshot* snapshot) {
     // swallowed rewind cut: an echo submitted meanwhile measures from the
     // server's own last seq.
     resync_last_seq_ = snapshot->last_seq();
+    // A rewind the gap swallowed may have cut counted rows: nothing past the
+    // server's last seq is held, so nothing past it stays counted.
+    echo_rows_through_ = std::min(echo_rows_through_, snapshot->last_seq());
     ReconcileEchoes(*snapshot);
 }
 
@@ -704,7 +734,7 @@ void ScrollbackWindow::ReconcileEchoes(const v1::ResyncSnapshot& snapshot) {
 void ScrollbackWindow::SubmitEcho(const std::string& text) {
     PendingUserMessage entry;
     entry.text = text;
-    entry.baseline_seq = resync_last_seq_.value_or(NewestSeq());
+    entry.baseline_seq = PersistedFloor();
     entry.submitted_at_unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                      std::chrono::system_clock::now().time_since_epoch())
                                      .count();
@@ -803,6 +833,7 @@ void LiveTurnBuffer::PushSegment(LiveTurnSegment::Kind kind, std::uint64_t turn,
                                         .turn_seq = turn,
                                         .segment_id = NextSegmentId(),
                                         .tool_use_id = tool_use_id});
+    segments_.back().opened_after_seq = persisted_through_;
     // Only the first text/thinking segment after a gap can continue a block
     // that began in it: every later one opens at a block boundary the client
     // saw. A tool marker leaves the mark -- a reopened background row's is no
@@ -920,26 +951,13 @@ void LiveTurnBuffer::DiscardAttempt() {
     if (!dropped) return;
     // Rebuild the turn's flat accumulations from what survives, by
     // ClearIfTurn's rule (text blocks joined by a blank line).
-    std::string text;
-    std::string thinking;
-    for (const auto& segment : segments_) {
-        if (segment.turn_seq != turn_seq_ || segment.text.empty()) continue;
-        if (segment.kind == LiveTurnSegment::Kind::Text) {
-            if (!text.empty()) text.append("\n\n");
-            text.append(segment.text);
-        } else if (segment.kind == LiveTurnSegment::Kind::Thinking) {
-            thinking.append(segment.text);
-        }
-    }
-    // Through the capped append: the cap's marker invariant holds after a
-    // rebuild as after any delta.
-    text_.clear();
-    text_truncated_ = false;
-    AppendFlatCapped(text_, text_truncated_, text);
+    const auto this_turn = [this](const LiveTurnSegment& segment) {
+        return segment.turn_seq == turn_seq_;
+    };
+    RebuildFlat(text_, text_truncated_, segments_, LiveTurnSegment::Kind::Text, this_turn);
     if (thinking_turn_seq_ == turn_seq_) {
-        thinking_.clear();
-        thinking_truncated_ = false;
-        AppendFlatCapped(thinking_, thinking_truncated_, thinking);
+        RebuildFlat(thinking_, thinking_truncated_, segments_, LiveTurnSegment::Kind::Thinking,
+                    this_turn);
     }
 }
 
@@ -1000,18 +1018,12 @@ void LiveTurnBuffer::ClearIfTurn(std::uint64_t turn_seq) {
         thinking_truncated_ = false;
     }
     // Rebuild the flat text from the surviving text segments (the blank-line
-    // break mirrors the within-turn block separator).
-    std::string rebuilt;
-    for (auto it = segments_.begin(); it != keep_end; ++it) {
-        if (it->kind != LiveTurnSegment::Kind::Text || it->text.empty()) continue;
-        if (!rebuilt.empty()) rebuilt.append("\n\n");
-        rebuilt.append(it->text);
-    }
-    text_ = std::move(rebuilt);
-    // The rebuild drops whatever pushed the old buffer past the cap (retired
-    // segments go with their turn), so the budget is fresh.
-    text_truncated_ = text_.size() > kLiveTextCapBytes;
+    // break mirrors the within-turn block separator). The rebuild drops
+    // whatever pushed the old buffer past the cap (retired segments go with
+    // their turn), so the budget starts fresh -- and holds.
     segments_.erase(keep_end, segments_.end());
+    RebuildFlat(text_, text_truncated_, segments_, LiveTurnSegment::Kind::Text,
+                [](const LiveTurnSegment&) { return true; });
     // The retired segments are exactly what a count-cap overflow would have
     // dropped; once the page covering them landed, the latch no longer holds.
     view_truncated_ = false;
@@ -1043,30 +1055,42 @@ void LiveTurnBuffer::Retire(const std::set<std::string>& answered_tool_ids,
         is_streaming_ && !segments_.empty() && segments_.back().kind != LiveTurnSegment::Kind::Tool
             ? segments_.back().segment_id
             : 0;
+    // One block covers ONE segment, and only one opened before it was
+    // persisted: matched freely, a persisted "ok" retired a newer turn's "ok"
+    // too, and the open block itself when its partial text happened to equal
+    // an older block.
+    std::vector<bool> text_used(assistant_text.size(), false);
+    std::vector<bool> thinking_used(assistant_thinking.size(), false);
     const auto text_matches = [open_block](const LiveTurnSegment& segment,
-                                           const std::vector<ScrollbackWindow::Block>& blocks) {
+                                           const std::vector<ScrollbackWindow::Block>& blocks,
+                                           std::vector<bool>& used) {
         if (blocks.empty()) return false;
         std::string_view body = segment.text;
         if (segment.text_truncated) {
             const auto cut = body.rfind(kStreamingTruncationMarker);
             if (cut != std::string_view::npos) body.remove_suffix(body.size() - cut);
         }
-        if (segment.head_missed) {
-            if (segment.segment_id == open_block || body.empty()) return false;
-            return std::any_of(blocks.begin(), blocks.end(), [&](const auto& block) {
-                if (block.seq <= segment.gap_after_seq) return false;
+        const auto matches = [&](const ScrollbackWindow::Block& block) {
+            if (block.seq <= segment.opened_after_seq) return false;
+            if (segment.head_missed) {
+                if (segment.segment_id == open_block || body.empty() ||
+                    block.seq <= segment.gap_after_seq) {
+                    return false;
+                }
                 return segment.text_truncated ? block.text.find(body) != std::string::npos
                                               : std::string_view(block.text).ends_with(body);
-            });
+            }
+            if (segment.text_truncated) {
+                return !body.empty() && std::string_view(block.text).starts_with(body);
+            }
+            return block.text == segment.text;
+        };
+        for (std::size_t i = 0; i < blocks.size(); ++i) {
+            if (used[i] || !matches(blocks[i])) continue;
+            used[i] = true;
+            return true;
         }
-        if (segment.text_truncated) {
-            if (body.empty()) return false;
-            return std::any_of(blocks.begin(), blocks.end(), [body](const auto& block) {
-                return std::string_view(block.text).starts_with(body);
-            });
-        }
-        return std::any_of(blocks.begin(), blocks.end(),
-                           [&](const auto& block) { return block.text == segment.text; });
+        return false;
     };
     const auto covered = [&](const LiveTurnSegment& segment) {
         if (segment.kind == LiveTurnSegment::Kind::Tool) {
@@ -1076,43 +1100,43 @@ void LiveTurnBuffer::Retire(const std::set<std::string>& answered_tool_ids,
             // row still on the pool has not finished).
             return answered_tool_ids.contains(segment.tool_use_id) && tool_done(segment.tool_use_id);
         }
-        return text_matches(segment, segment.kind == LiveTurnSegment::Kind::Text
-                                         ? assistant_text
-                                         : assistant_thinking);
+        return segment.kind == LiveTurnSegment::Kind::Text
+                   ? text_matches(segment, assistant_text, text_used)
+                   : text_matches(segment, assistant_thinking, thinking_used);
     };
-    const auto keep_end = std::stable_partition(
-        segments_.begin(), segments_.end(), [&](const LiveTurnSegment& s) { return !covered(s); });
+    // Decided oldest first, once each (the partition below makes no promise
+    // about the order or number of its predicate's calls).
+    std::set<std::uint64_t> retired;
+    for (const auto& segment : segments_) {
+        if (covered(segment)) retired.insert(segment.segment_id);
+    }
+    const auto keep_end =
+        std::stable_partition(segments_.begin(), segments_.end(), [&](const LiveTurnSegment& s) {
+            return retired.count(s.segment_id) == 0;
+        });
     if (keep_end == segments_.begin()) {
         Clear();   // the turn's whole live tail is covered by the page
         return;
     }
-    // Rebuild the flat accumulations from the survivors, in the shapes the
-    // append paths maintain: text joined by the blank block separator,
-    // thinking concatenated without one.
-    std::string rebuilt_text;
-    std::string rebuilt_thinking;
-    for (auto it = segments_.begin(); it != keep_end; ++it) {
-        if (it->kind == LiveTurnSegment::Kind::Text && !it->text.empty()) {
-            if (!rebuilt_text.empty()) rebuilt_text.append("\n\n");
-            rebuilt_text.append(it->text);
-        } else if (it->kind == LiveTurnSegment::Kind::Thinking) {
-            rebuilt_thinking.append(it->text);
-        }
-    }
-    text_ = std::move(rebuilt_text);
-    text_truncated_ = text_.size() > kLiveTextCapBytes;
-    thinking_ = std::move(rebuilt_thinking);
-    thinking_truncated_ = thinking_.size() > kLiveTextCapBytes;
     // is_streaming_ describes the OPEN block, which is by construction the
     // LAST segment (a tool marker is only pushed after its block closed). If
     // the surviving tail ends on a Tool marker, the open-block notion goes
     // with it, so the next delta opens a fresh segment instead of fusing onto
     // a retired one. Checked on the SURVIVORS (after the erase):
     // stable_partition moved the covered segments to the end.
+    // A retired open block closes too, whatever survives it (its page beat
+    // the block's stop): left open, the next delta fused onto the surviving
+    // Text tail -- an older block.
     segments_.erase(keep_end, segments_.end());
-    if (!segments_.empty() && segments_.back().kind == LiveTurnSegment::Kind::Tool) {
+    if ((!segments_.empty() && segments_.back().kind == LiveTurnSegment::Kind::Tool) ||
+        (open_block != 0 && retired.contains(open_block))) {
         is_streaming_ = false;
     }
+    // Rebuild the flat accumulations from the survivors, in the shapes the
+    // append paths maintain.
+    const auto all = [](const LiveTurnSegment&) { return true; };
+    RebuildFlat(text_, text_truncated_, segments_, LiveTurnSegment::Kind::Text, all);
+    RebuildFlat(thinking_, thinking_truncated_, segments_, LiveTurnSegment::Kind::Thinking, all);
     view_truncated_ = false;   // see ClearIfTurn
 }
 

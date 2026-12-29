@@ -944,6 +944,23 @@ TEST_CASE("a submitted turn echoes optimistically until the persisted row lands"
         CHECK(paired.pending_user_messages[0].text == "second message");
     }
 
+    SECTION("a user row two fetches both return retires one echo, not two") {
+        // Two overlapping newest fetches return the same page: the second
+        // apply counted the held row again and retired the queued echo
+        // whose row had not landed.
+        state.OnChatSubmitted("second message");
+        v1::GetMessagesResponse resp;
+        *resp.add_messages() = MakeMessage(11);
+        resp.mutable_messages(0)->mutable_message()->set_role(v1::ROLE_USER);
+        resp.mutable_messages(0)->mutable_message()->add_content()
+            ->mutable_text()->set_text("hi @expanded.tar.gz");
+        state.ApplyScrollbackPage(resp);
+        state.ApplyScrollbackPage(resp);
+        const auto after = state.TakeSnapshot();
+        REQUIRE(after.pending_user_messages.size() == 1);
+        CHECK(after.pending_user_messages[0].text == "second message");
+    }
+
     SECTION("an error clears the echo: nothing will retire it otherwise") {
         state.OnError("connection lost");
         CHECK(state.TakeSnapshot().pending_user_text.empty());
@@ -1182,6 +1199,90 @@ TEST_CASE("a mid-turn apply retires exactly the live segments the page proves pe
     // (OnTurnCompleted sweeps it); only its LIVE segment retires here.
     REQUIRE(snap.tools.size() == 1);
     CHECK_FALSE(snap.tools[0].started);
+}
+
+TEST_CASE("an older block retires no newer segment of the same text",
+          "[session_state][retire]") {
+    SessionState state("s-1");
+    // The window holds an earlier turn's "Let me check." already.
+    v1::GetMessagesResponse held;
+    *held.add_messages() = AssistantText(5, "Let me check.");
+    state.ApplyScrollbackPage(held);
+
+    // This turn says it again, then calls a tool: closed, not persisted yet.
+    state.AppendStreamingText("Let me check.");
+    state.FinalizeStreamingText();
+    state.OnToolStarted(ToolStart("t1"));
+    // A mid-turn page carrying only the old row (an unrelated refetch): it
+    // must not stand in for the new segment.
+    state.ApplyScrollbackPage(held);
+    const auto snap = state.TakeSnapshot();
+    REQUIRE(snap.live_segments.size() == 2);
+    CHECK(snap.live_segments[0].Text() == "Let me check.");
+}
+
+TEST_CASE("a retired open block closes, so the next delta fuses onto nothing older",
+          "[session_state][retire]") {
+    SessionState state("s-1");
+    state.AppendStreamingText("alpha");
+    state.FinalizeStreamingText();
+    state.AppendStreamingText("ok");   // open: its page beats the block's stop
+    v1::GetMessagesResponse resp;
+    *resp.add_messages() = AssistantText(9, "ok");
+    state.ApplyScrollbackPage(resp);
+    auto snap = state.TakeSnapshot();
+    REQUIRE(snap.live_segments.size() == 1);
+    CHECK(snap.live_segments[0].Text() == "alpha");
+    state.AppendStreamingText("next");
+    snap = state.TakeSnapshot();
+    REQUIRE(snap.live_segments.size() == 2);
+    CHECK(snap.live_segments[0].Text() == "alpha");
+    CHECK(snap.live_segments[1].Text() == "next");
+}
+
+TEST_CASE("one persisted block retires one live segment", "[session_state][retire]") {
+    SessionState state("s-1");
+    state.AppendStreamingText("same");
+    state.FinalizeStreamingText();
+    state.OnToolStarted(ToolStart("t1"));
+    state.OnToolFinished("t1", ToolEnd("t1"));
+    state.AppendStreamingText("same");
+    state.FinalizeStreamingText();
+    state.OnToolStarted(ToolStart("t2"));
+    // Only the first round persisted: its one "same" covers one segment.
+    v1::GetMessagesResponse resp;
+    *resp.add_messages() = ToolResultRow(12, "t1");
+    *resp.add_messages() = AssistantText(11, "same");
+    state.ApplyScrollbackPage(resp);
+    const auto snap = state.TakeSnapshot();
+    REQUIRE(snap.live_segments.size() == 2);
+    CHECK(snap.live_segments[0].Text() == "same");
+    CHECK(snap.live_segments[1].tool_use_id == "t2");
+}
+
+TEST_CASE("a retirement's rebuilt flat text keeps the cap and its marker",
+          "[session_state][retire]") {
+    // The rebuild joined every surviving segment uncapped: past the cap it
+    // set the latch with no marker (further deltas dropped silently), and
+    // materialized every segment's bytes at once.
+    SessionState state("s-1");
+    const std::string big(minimal::client::kLiveTextCapBytes / 2 + 16, 'x');
+    state.AppendStreamingText("retired soon");
+    state.FinalizeStreamingText();
+    state.OnToolStarted(ToolStart("t0"));
+    state.OnToolFinished("t0", ToolEnd("t0"));
+    for (int i = 0; i < 3; ++i) {
+        state.AppendStreamingText(big);
+        state.FinalizeStreamingText();
+        state.OnToolStarted(ToolStart("t" + std::to_string(i + 1)));
+    }
+    v1::GetMessagesResponse resp;
+    *resp.add_messages() = ToolResultRow(12, "t0");
+    *resp.add_messages() = AssistantText(11, "retired soon");
+    state.ApplyScrollbackPage(resp);
+    const std::string flat = state.FlatStreamingText();
+    CHECK(flat.size() <= minimal::client::kLiveTextCapBytes + 200);
+    CHECK(flat.find("live text truncated") != std::string::npos);
 }
 
 TEST_CASE("a mid-turn apply keeps what is still open or running",
@@ -2549,6 +2650,28 @@ TEST_CASE("RequestCancel flags a busy tab; the turn end clears it", "[session_st
     CHECK(state.TakeSnapshot().cancel_requested);
     state.OnError("connection lost");
     CHECK_FALSE(state.TakeSnapshot().cancel_requested);
+}
+
+TEST_CASE("RequestCancel on a prompt with no turn of the tab's own sends, and the answer clears it",
+          "[session_state]") {
+    // A prompt replayed on attach (another client's command, a turn whose
+    // start the tab never heard): no turn and no command here. The press
+    // used to latch "cancelling..." and send nothing.
+    SessionState state("s-1");
+    auto pp = std::make_unique<PendingPermission>();
+    pp->request_id = "perm-1";
+    state.SetPermissionRequest(std::move(pp));
+    REQUIRE(state.TakeSnapshot().state == SessionStateKind::Waiting);
+    const auto aim = state.RequestCancel();
+    CHECK(aim.send);
+    CHECK_FALSE(aim.turn_id.has_value());   // whatever runs: the server denies the prompt
+    REQUIRE(state.TakeSnapshot().cancel_requested);
+    // The denial lands: no turn end follows, so the answer retires the hint.
+    state.ClearPendingFor("perm-1");
+    state.OnPendingResolved();
+    const auto snap = state.TakeSnapshot();
+    CHECK_FALSE(snap.cancel_requested);
+    CHECK(snap.state == SessionStateKind::Idle);
 }
 
 TEST_CASE("answering a command confirmation leaves Waiting -- the wedge fix",

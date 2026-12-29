@@ -111,9 +111,12 @@ private:
     bool started_ = false;    // the run's own turn has started
     bool own_done_ = false;   // ... and its TurnCompletedEvent was seen
     bool in_turn_ = false;    // a turn of the run's is running now
-    bool detached_ = false;   // a turn of the run's started detached work
     bool other_turn_ = false; // a turn that is not the run's is running now
     bool wake_turn_ = false;  // the run's running turn is a wake turn (id 0)
+    // A turn that started after the run's submission, before its
+    // TurnQueuedEvent named the run's id, and still runs: the run's own when
+    // that id is this one.
+    std::optional<std::uint64_t> unclaimed_start_;
     bool error_in_turn_ = false;  // the run's running turn reported an error
     // The run's own detached work ended (or its turn failed, and the server
     // rewakes it) since the last turn started: the next wake turn is its.

@@ -652,8 +652,12 @@ SessionState::CancelAim SessionState::RequestCancel() {
     CancelAim aim;
     if (running_turn_id_) {
         aim.turn_id = running_turn_id_;
-    } else if (!turn_in_flight_ && commands_in_flight_.empty()) {
+    } else if (!turn_in_flight_ && commands_in_flight_.empty() &&
+               state_ != SessionStateKind::Waiting) {
         // What the press was for ended before it got here: nothing to send.
+        // A prompt still up is not that: one replayed on attach (another
+        // client's command, a turn whose start the tab never heard) has no
+        // turn or command here, and the cancel is what denies it.
         aim.send = false;
     }
     return aim;
@@ -828,6 +832,7 @@ void SessionState::OnResyncRequired(const std::string& reason,
     // appends after it reuse their seqs. The echoes follow the server's
     // queue when the snapshot says what is in it.
     window_.Resync(snapshot);
+    live_.NotePersistedThrough(window_.PersistedFloor());
     if (snapshot != nullptr) {
         // What the client was owed answers for, as the server still owes
         // them: a CommandResult the gap dropped no longer pins the tab busy.
@@ -905,6 +910,7 @@ void SessionState::OnSessionRewound(int64_t truncated_to_seq, int64_t active_las
     // and a pending cancel belongs to the discarded turn.
     window_.Rewind(truncated_to_seq, active_last_seq);
     live_.Clear();
+    live_.NotePersistedThrough(window_.PersistedFloor());
     live_.ForgetGap();
     last_turn_cancelled_ = false;   // its rows may be the ones just cut
     cancel_requested_ = false;
@@ -963,6 +969,9 @@ void SessionState::OnPendingResolved() {
     std::lock_guard lk(mtx_);
     // The worker was parked on the prompt this just answered, so nothing else
     // is in flight and MaybeGoIdleLocked's guards all hold.
+    // An interrupt aimed at a prompt no turn or command of this tab's owned
+    // ends with its answer, as in OnCommandResult: no turn end will come.
+    if (commands_in_flight_.empty() && !turn_in_flight_) cancel_requested_ = false;
     MaybeGoIdleLocked();
 }
 
@@ -1072,6 +1081,7 @@ void SessionState::ApplyScrollbackPage(const v1::GetMessagesResponse& resp, bool
                                        bool newest) {
     std::lock_guard lk(mtx_);
     const ScrollbackWindow::Coverage coverage = window_.ApplyPage(resp, delta, newest);
+    live_.NotePersistedThrough(window_.PersistedFloor());
     if (!coverage.applied) return;   // an empty page: resolved, nothing changed
     // Content-matched retirement: the rows just applied prove what is now
     // persisted, so live segments whose content they carry retire here rather

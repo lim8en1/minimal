@@ -15,6 +15,17 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
         case v1::ServerEvent::kTurnQueued:
             if (!request_id_.empty() && event.turn_queued().request_id() == request_id_) {
                 turn_id_ = event.turn_queued().turn_id();
+                // The server announces the acceptance after it lets the turn
+                // go, so an idle worker may start it first: that start went by
+                // unclaimed. Claimed now -- the run is not left waiting on an
+                // edge that already came.
+                if (!started_ && unclaimed_start_ == turn_id_) {
+                    started_ = true;
+                    in_turn_ = true;
+                    wake_turn_ = false;
+                    other_turn_ = false;
+                }
+                unclaimed_start_.reset();
                 return true;
             }
             return false;
@@ -65,12 +76,15 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
             }
             in_turn_ = false;
             other_turn_ = true;
+            // Possibly the run's own, started ahead of its announcement.
+            if (submitted_ && !turn_id_ && id != 0) unclaimed_start_ = id;
             return false;
         }
 
         case v1::ServerEvent::kTurnCompleted:
             if (!in_turn_) {
                 other_turn_ = false;
+                unclaimed_start_.reset();
                 return false;
             }
             in_turn_ = false;
@@ -101,7 +115,6 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
             }
             if (in_turn_) {
                 if (started) {
-                    detached_ = true;
                     own_tasks_.insert(task.tool_use_id());
                     return true;
                 }
@@ -138,7 +151,6 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
                 return false;
             }
             if (own_runs_.count(id) != 0 || own_runs_.count(by) != 0 || Ambient()) {
-                if (in_turn_ && launched.owned()) detached_ = true;
                 if (launched.owned() && own_runs_.count(by) == 0) own_waiting_.insert(id);
                 own_runs_[id] = launched.owned();
                 return true;
