@@ -88,6 +88,7 @@
 #include "../plugins/server/node/input_gate.hpp"
 #include "../plugins/server/node/schema_cache.hpp"
 #include "minimal/client/cli_policy.hpp"
+#include "../plugins/server/commands-core/core_commands.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;
@@ -484,6 +485,20 @@ public:
     commands::CommandResult Execute(commands::CommandContext&,
                                     const commands::CommandArgs&) override {
         return commands::CommandResult::Ok("pong\nsecond line");
+    }
+};
+
+// A sessionless command the user backs out of: nothing done, reported as
+// cancelled (what a declined confirmation is).
+class DeclinedCommand final : public commands::Sessionless<commands::HarnessCommand> {
+public:
+    std::string_view Name() const override { return "declined"; }
+    std::string_view Summary() const override { return "backs out"; }
+    std::string_view Usage() const override { return "/declined"; }
+    bool RunsBesideTurn() const override { return true; }
+    commands::CommandResult Execute(commands::CommandContext&,
+                                    const commands::CommandArgs&) override {
+        return commands::CommandResult::Cancelled("declined; nothing was done");
     }
 };
 
@@ -2276,6 +2291,45 @@ TEST_CASE("minimal run /sessionless-command honours --output-format", "[headless
     CHECK(result.err.find("pong") != std::string::npos);
 
     CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).empty());   // no row minted
+}
+
+TEST_CASE("a declined /command exits 4, cancelled, on a session and sessionless",
+          "[headless][command][exit_code]") {
+    // A decline ran nothing, as an interrupt does: it read as exit 3, an
+    // error, beside commands that failed. /trust-directory is the real
+    // asker; headless answers its safe option ("Cancel"), as Escape does.
+    std::optional<config::ProjectTrust> trust;
+    HeadlessFixture fixture;
+    for (auto& command : commands_core::MakeCoreCommands()) {
+        if (command->Name() == "trust-directory") fixture.commands.Register(std::move(command));
+    }
+    fixture.commands.Register(std::make_unique<DeclinedCommand>());
+    fixture.Start();
+    trust.emplace(fixture.dir / "trusted_projects.json", config::ProjectLocalMode::kTrusted);
+    fixture.presets->SetProjectTrust(&*trust);
+    const auto root = config::ProjectTrust::RootFor(fixture.dir / "work");
+
+    const auto declined = RunClient(fixture, {"run", "/trust-directory"});
+    INFO(declined.err);
+    CHECK(declined.exit_code == 4);
+    CHECK(declined.err.find("nothing was trusted") != std::string::npos);
+    CHECK(declined.out.empty());
+    CHECK_FALSE(trust->IsTrusted(root));
+
+    const auto jsonl =
+        RunClient(fixture, {"run", "/trust-directory", "--output-format", "jsonl"});
+    CHECK(jsonl.exit_code == 4);
+    CHECK(jsonl.out.find(R"("type":"command_result")") != std::string::npos);
+
+    const auto sessionless = RunClient(fixture, {"run", "/declined"});
+    CHECK(sessionless.exit_code == 4);
+    CHECK(sessionless.err.find("nothing was done") != std::string::npos);
+    CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).empty());   // none kept
+
+    // --dangerously-bypass says yes: the same command does what it asks.
+    const auto confirmed = RunClient(fixture, {"run", "--dangerously-bypass", "/trust-directory"});
+    CHECK(confirmed.exit_code == 0);
+    CHECK(trust->IsTrusted(root));
 }
 
 TEST_CASE("a run that ends with nothing in its new session removes it",

@@ -120,9 +120,10 @@ of its own -- never another client's turn in the session (a `minimal run
 --resume` joining it meanwhile), which counts for neither its output nor its
 exit code (its last own turn's). A run that fails with nothing in the session
 it made (a prompt the input gate refused, an unknown command) removes it
-again, saying so on stderr. A prompt starting
-with `/` runs a command, and one after `--` is text verbatim, whatever it
-starts with (`minimal run -- '-v: what does it do?'`). One prompt per run:
+again, saying so on stderr. A prompt starting with `/` runs a command; one
+that asks to be confirmed gets its safe answer, as Escape gives in the TUI
+(no one is there to confirm; `--dangerously-bypass` takes its first option),
+and a command declined so exits 4, cancelled, as an interrupt does. A prompt after `--` is text verbatim, whatever it starts with (`minimal run -- '-v: what does it do?'`). One prompt per run:
 quote it. Text streams live on a terminal; on a pipe each response is printed
 once complete, so a response retried after a failed request is not printed
 twice. Its flags -- each but `--resume` refused on the TUI's line (exit 64,
@@ -139,7 +140,7 @@ naming `minimal run`):
 | `--parent ID` / `--no-parent` | the session that launched this run (default: `MINIMAL_SESSION_ID`, which minimal sets for every process a session starts); `--no-parent` ignores the environment. A resume keeps its stored link: `--parent` is refused with `--resume`, while `--no-parent` is accepted there and changes nothing |
 | `--group REF` | join a run group: `new:NAME[@DIR]` creates one, `NAME`, `NAME@DIR` or its id joins one (default: `MINIMAL_GROUP_ID`); with `--resume`, the session's own group |
 | `--signals LIST` | comma-separated signals to receive |
-| `--dangerously-bypass` | auto-approve permission prompts (configured denies still apply) |
+| `--dangerously-bypass` | auto-approve permission prompts and confirm a `/command` (configured denies still apply) |
 
 A flag value that starts with `-` uses the `--flag=value` form.
 

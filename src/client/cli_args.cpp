@@ -260,8 +260,8 @@ std::string RunUsageText() {
         "      --signals LIST        comma-separated signal subscriptions for this\n"
         "                              session: 'channel/signal', 'channel' (extended\n"
         "                              channels), or 'sessions' (agent-to-agent)\n"
-        "      --dangerously-bypass  auto-approve permission prompts; configured\n"
-        "                              denies still apply\n";
+        "      --dangerously-bypass  auto-approve permission prompts and confirm a\n"
+        "                              /command; configured denies still apply\n";
     text += kServerHelp;
     text += kSessionFlagsHelp;
     text += "      --version\n";
@@ -278,8 +278,9 @@ std::string RunUsageText() {
         "\n"
         "Exit codes: 0 ok, 2 output truncated or the step limit reached,\n"
         "3 an error the server reported (the model or provider, a refusal, or a\n"
-        "/command that failed or does not exist), 4 cancelled,\n"
-        "5 paused, 6 no structured result (--output-format result), 7 failed,\n"
+        "/command that failed or does not exist), 4 cancelled (an interrupt,\n"
+        "or a /command declined: no one can confirm it), 5 paused, 6 no\n"
+        "structured result (--output-format result), 7 failed,\n"
         "8 stopped by a plugin (a budget, a looping response), 64 usage,\n"
         "65 prompt rejected (hook or turn gate, e.g. a node input contract),\n"
         "69 server unavailable or the session refused, 70 internal error.\n"
