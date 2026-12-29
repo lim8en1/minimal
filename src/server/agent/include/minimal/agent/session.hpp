@@ -448,6 +448,22 @@ public:
     // refusal (terminated, backlog full). False means refused.
     bool SubmitSelection(QueuedSelection selection);
 
+    // The model catalog may answer this session's model differently now: a
+    // refresh landed (rpc::CatalogWatch). Any thread; never blocks on the
+    // worker. When what the catalog answers for the model -- its window,
+    // output cap, request parameters (an effort rung's), listing row --
+    // differs from what the session runs with, the worker takes it at its
+    // next turn boundary (at once when idle): a turn in flight keeps the
+    // limits its requests were sized against, and the next request is built
+    // with the new ones. Applying it announces the full metadata
+    // (SessionMetadataEvent), so a status bar's window shows what is in
+    // force, never what is only coming. A model the catalog no longer
+    // answers for, or now answers through another connection or wire id, is
+    // left as it is: a refresh never breaks or moves a running session.
+    // Coalesced: one is queued at a time; a full backlog skips it (the next
+    // refresh asks again).
+    void RefreshModel();
+
     // Reader thread. Applies a permission run-mode change (shift+tab)
     // IMMEDIATELY, like SetPaused flips the pause state: the executor's run
     // mode is a single atomic enum whose every read (tool dispatch, a child
@@ -842,6 +858,13 @@ private:
     void RunOneRewind(const QueuedRewind& request);
     void RunOneSelection(const QueuedSelection& selection);
     void RunSelection(const QueuedSelection& selection);   // RunOneSelection's body
+    // RefreshModel's worker half: re-resolves and applies, at a boundary.
+    void RunModelRefresh();
+    // `current` with the catalog's present answer for its model applied
+    // (ResolveCached: never a fetch), when that changes what a model gives
+    // a preset; nullopt when it changes nothing, the catalog has no answer,
+    // or the answer would move the session to another connection or wire id.
+    std::optional<AgentPreset> RefreshedPreset(const AgentPreset& current) const;
     // Answers a selection's request_id with `result` (CommandResult on the
     // wire, as a command's answer).
     void EmitSelectionResult(const QueuedSelection& selection, commands::CommandResult result);
@@ -971,6 +994,9 @@ private:
     const commands::CommandRegistry* commands_ = nullptr;
     const commands::ProjectCommandSource* project_commands_ = nullptr;
     const AgentPresetRegistry* presets_ = nullptr;
+    // A QueuedModelRefresh is in the queue (RefreshModel coalesces). Under
+    // mutex_.
+    bool model_refresh_queued_ = false;
     ProviderResolver* provider_resolver_ = nullptr;
     // The process-wide hook dispatcher (track O), read from loop_config.hooks
     // in the constructor -- one field, not two (Phase 5 step 8):
