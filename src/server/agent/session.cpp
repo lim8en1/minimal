@@ -919,9 +919,8 @@ void Session::MarkItemEndTold() {
 void Session::AwaitToldItemEnd() {
     std::unique_lock<std::mutex> lock(mutex_);
     if (std::this_thread::get_id() == worker_thread_) return;
-    // The worker clears the flag on every way out of an item -- a Terminate
-    // landing in the bookkeeping too: the worker passes its idle flip before
-    // it reads terminated_. terminated_ is only the backstop.
+    // The worker clears the flag as its item ends; a Terminate lets go at
+    // once, whatever the bookkeeping is still doing.
     told_end_cv_.wait(lock, [this] {
         return !item_end_told_ || terminated_.load(std::memory_order_acquire);
     });
@@ -1381,7 +1380,12 @@ void Session::Terminate() {
     // and this notify, park on the condition variable having already missed
     // it, and never wake -- the same lost-wakeup shape QueueInjectedMessage
     // already guards against with an identical empty critical section.
-    step("waking the worker", [this] { WakeWorker(); });
+    // A delete waiting out a told item's bookkeeping (AwaitToldItemEnd) is
+    // let go too, behind the same empty section.
+    step("waking the worker", [this] {
+        WakeWorker();
+        told_end_cv_.notify_all();
+    });
 
     // Before the terminal event: whatever a client queued that will now never
     // run is answered, so no caller waits on a reply that cannot come.

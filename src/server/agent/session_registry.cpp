@@ -154,13 +154,18 @@ bool SessionRegistry::TryReserveForDelete(const std::vector<std::string>& ids) {
     // in that turn's bookkeeping: waited out first, outside the lock, since
     // the delete is a reaction to that end (a run removing the empty session
     // its refused prompt left). The check below then sees it as it settled.
+    // Only what that check would otherwise take: a closed registry, a
+    // claimed id or a session a client has open is refused without waiting.
     std::vector<std::shared_ptr<Session>> told;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_) return false;
         for (const auto& id : ids) {
-            if (const auto it = sessions_.find(id); it != sessions_.end()) {
-                told.push_back(it->second);
-            }
+            if (reserved_.count(id) != 0) return false;
+            const auto it = sessions_.find(id);
+            if (it == sessions_.end()) continue;
+            if (it->second->has_subscribers()) return false;
+            told.push_back(it->second);
         }
     }
     for (const auto& session : told) session->AwaitToldItemEnd();
