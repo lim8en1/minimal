@@ -12,7 +12,7 @@ not binary-compatible: rebuild them with the harness.
 
 ## Bundled server plugins (`plugins/server/`)
 
-Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled plugins a release no longer ships, and the server then drops their `plugins.json` entries unless the file says `"retire_missing_bundled": false` (see "Discovery, enablement, replacement"; BUILD.md, "What gets installed"). All enabled by default unless noted. Every plugin that registers tools owns their permissions: the defaults in its `permission.hpp`, the keys in its README's **Permissions** section, the operator's overrides in the `"permissions"` member of its `plugins.d/<name>.json` ([CONFIGURATION.md, Permissions](CONFIGURATION.md#permissions)).
+Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled plugins a release no longer ships, and the server then drops their `plugins.json` entries unless the file says `"retire_missing_bundled": false` (see "Discovery, enablement, replacement"; BUILD.md, "What gets installed"). All enabled by default unless noted. Every plugin that registers tools owns their permissions: the defaults in its `permission.hpp`, the keys in its README's **Permissions** section, changed defaults, rarely needed, in the `"permissions"` member of its `plugins.d/<name>.json` ([CONFIGURATION.md, Permissions](CONFIGURATION.md#permissions)).
 
 | Plugin | Provides |
 |---|---|
@@ -936,9 +936,10 @@ worker_ = std::thread([task = tasks->Begin("my-plugin: refresh")] {
 ### Permissions
 
 A plugin owns the permissions of the tools it registers: what they may do
-by default, and what an operator or a preset can set over that. Core owns
-only the machinery (layering, the folds that only narrow, run modes,
-grants, the prompt). Declare the defaults in **one file,
+by default -- which alone must make every bundled preset work -- and what a
+preset can set over that (a `plugins.d` file may also redefine the
+defaults, rarely). Core owns only the machinery (resolving the rules, the
+folds that only narrow, run modes, grants, the prompt). Declare the defaults in **one file,
 `permission.hpp`** beside your `plugin.cpp`, and nowhere else — so what
 your tools may do is never a hunt; `scripts/new-plugin.sh` scaffolds it.
 The bundled plugins are held to this by `scripts/check_permission_specs.py`:
@@ -978,7 +979,7 @@ mode, what pattern rules match (`kNone`, `kPath` — the canonical absolute
 path from `Tool::ExtractPath`, `kCommand` — `Tool::PatternSubject` and its
 stages), whether it is path-confined (`out_of_workdir` applies; the tool
 must implement `path_confinement_supported()`/`ExtractPath()`), and default
-deny globs (replaced, not merged, by a layer that sets `deny`), and
+deny globs (replaced, not merged, wherever `deny` is set), and
 optionally a `brief_note` (`tools::BriefNote`: an `allow_only` and a
 `denied` paragraph). Wherever the rule is listed, the `permissions-brief`
 plugin says its note after all of the brief's lines, once however many
@@ -988,9 +989,9 @@ for what the rule lines cannot say about how your plugin reads its subject
 (tools-bash: how a command is cut into stages); write it to the model, so
 no config file, key or path. Core only carries it onto the resolved
 `ToolRule`. Core then
-parses the operator's slice (`plugins.d/<name>.json` `"permissions"`, lifted
+parses the changed defaults (`plugins.d/<name>.json` `"permissions"`, lifted
 out before your own config parser sees the file, and shown on your `/config`
-form) and the preset's (`plugins: - <name>: {...}`, `tools: - <tool>: ...`)
+form) and the preset's slice (`plugins: - <name>: {...}`, `tools: - <tool>: ...`)
 against the spec: an unknown key, patterns on a tool that takes none, or
 `out_of_workdir` on a pathless tool is a load error naming the key.
 A tool whose call also writes or reads files beyond its subject (bash's
@@ -1015,17 +1016,19 @@ and reads by path. A plugin registers its roots from
 source asked with the session's project root, so it names a project's
 directories only for a project it trusts -- and they go when the plugin is
 disabled. Writes are never lifted, and the rule's patterns still apply, so
-an operator's `deny` wins. Roots are canonicalized and must be absolute.
+a `deny` pattern wins. Roots are canonicalized and must be absolute.
 Keep them to your own content: a root as broad as the home directory opens
 everything under it to every preset's reads, read-only presets included.
 
 A plugin whose rules have another shape — per host, per server, per item —
 registers a **`PermissionModel`** instead (`registry.Register(model)`,
 `minimal/tools/permission_model.hpp`): it claims its own tools
-(`Claims`), builds a layer from the operator's and the preset's slice
-(`BuildLayer`, honoring `preset_trusted == false` by only narrowing),
-answers each call (`Resolve` → `{mode, why, model_why}`: `why` is the
-operator's and may say where the rule is written, `model_why` is what a
+(`Claims`), builds a session's rules from its defaults (as `plugins.d`
+changed them) and the preset's slice (`BuildLayer`; with `preset_trusted ==
+false` -- a project-local preset -- it may only narrow what the defaults
+give),
+answers each call (`Resolve` → `{mode, why, model_why}`: `why` is for the
+user and may say where the rule is written, `model_why` is what a
 denial shows the model and names no config -- `tools::model_rule_text`
 words it as core does; left empty, core writes ``a rule denies this
 call`` (or allows, or asks), naming no rule), and describes itself for

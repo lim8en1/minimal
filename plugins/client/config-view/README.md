@@ -23,7 +23,7 @@ Plugin configuration in the TUI: `/config`.
   plugin `permissions.advisor` does not choose) says `not the
   permissions.advisor in settings.json` on its row.
 - **Permissions** on every plugin form that owns tools' permissions: a
-  `permissions` field, the operator's slice for that plugin's tools (the
+  `permissions` field, changed defaults for that plugin's tools (the
   `"permissions"` member of its `plugins.d/<name>.json`, in the plugin's own
   shape -- docs/CONFIGURATION.md "Permissions"). Checked by the plugin's
   permission spec or model before it is written; it applies on **restart**.

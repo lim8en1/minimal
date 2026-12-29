@@ -84,7 +84,8 @@ connected.
 
 The tools are the connected client's own code, which a preset opted into, so
 every `sdk__` tool defaults to **allow** (`kDefaultToolsetMode` in
-`permission.hpp`). Override in `plugins.d/sdk-tools.json`:
+`permission.hpp`). `plugins.d/sdk-tools.json` can redefine that default
+(rarely needed):
 
 ```json
 {"permissions": {"default": "ask",
@@ -94,6 +95,6 @@ every `sdk__` tool defaults to **allow** (`kDefaultToolsetMode` in
 
 A preset's `plugins: - sdk-tools: {toolsets: {...}, tools: {...}}` entry sets
 the same rules. Each side answers with its most specific rule (tool, then
-toolset, then -- for the operator -- default); a trusted preset's answer wins,
+toolset, then -- for the defaults -- default); a trusted preset's answer wins,
 and an untrusted (project-local) preset's answer applies only where it is
-stricter than the operator's, so it can narrow but never widen.
+stricter than the defaults', so it can narrow but never widen.

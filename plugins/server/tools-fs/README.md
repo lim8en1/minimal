@@ -77,7 +77,7 @@ absolute path (so `**/.env` matches wherever the file is), and an
 | `write` | `ask` |
 | `edit` | `ask` |
 
-A key a layer sets replaces the lower layer's value whole: a `deny` list of
+A key a preset sets replaces the default's value whole: a `deny` list of
 your own replaces the dotenv default, so repeat those globs if you still want
 them. `out_of_workdir` is folded over the tool's rule, never in place of it --
 `out_of_workdir: allow` does not make a `write: deny` writable outside the
@@ -86,6 +86,6 @@ skills and memory directories) its `out_of_workdir` default does not apply,
 its patterns do (docs/CONFIGURATION.md). Plugin-level keys apply to all three tools; `read: {...}`,
 `write: {...}`, `edit: {...}` set one.
 
-Set by the operator in `plugins.d/tools-fs.json` `"permissions"`, or per
+Set per
 preset (`plugins: - tools-fs: {...}`, or `tools: - write: allow`). Defaults:
-[permission.hpp](permission.hpp); layering and the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+[permission.hpp](permission.hpp), which `plugins.d/tools-fs.json` `"permissions"` can redefine (rarely needed); the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).

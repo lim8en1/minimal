@@ -133,9 +133,9 @@ patterns, so each rule is a mode only:
 | `python_tasks` | `allow` |
 | `python_output` | `allow` |
 
-Set by the operator in `plugins.d/tools-python.json` `"permissions"`, or per
+Set per
 preset (`plugins: - tools-python: {...}`, or `tools: - python_exec: allow`).
-Defaults: [permission.hpp](permission.hpp); layering and the slice shape:
+Defaults: [permission.hpp](permission.hpp), which `plugins.d/tools-python.json` `"permissions"` can redefine (rarely needed); the slice shape:
 [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Config check

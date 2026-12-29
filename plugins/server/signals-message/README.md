@@ -54,10 +54,9 @@ A message changes nothing but the recipient's conversation, arrives framed
 with its sender, and the recipient decides what to do with it, so sending one
 does not ask: a confirmation on every message is one nobody reads. Listing
 who is there to message changes nothing. No patterns; an operator who wants
-sends gated sets `message_session: ask`. Set by the operator in `plugins.d/signals-message.json`
-`"permissions"`, or per preset (`plugins: - signals-message: ask`, or
+sends gated sets `message_session: ask`. Set per preset (`plugins: - signals-message: ask`, or
 `tools: - message_session: deny`). Defaults:
-[permission.hpp](permission.hpp); layering and the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+[permission.hpp](permission.hpp), which `plugins.d/signals-message.json` `"permissions"` can redefine (rarely needed); the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Configuration
 

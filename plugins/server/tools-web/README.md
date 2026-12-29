@@ -215,11 +215,12 @@ plugins:
   any rule sees it: it names the same host.
 - Keys starting with `//` are comments, at the top level and inside `hosts`;
   any other unknown key is an error, so a typo'd rule never reads as absent.
-- A preset's rule replaces the operator's for the same glob; distinct globs
-  coexist. An unmatched host takes the preset's `default`, else the
-  operator's, else `ask`.
-- A project-local preset may only narrow: its answer for a host is folded
-  most-restrictively with what the operator's slice alone answers.
+- A preset's rule replaces the default for the same glob; distinct globs
+  coexist. An unmatched host takes the preset's `default`, else the one
+  `plugins.d` sets, else `ask`.
+- A project-local preset can only narrow what the defaults give: its answer
+  for a host is folded most-restrictively with what the defaults alone
+  answer.
 - Core still applies everything else: run modes, grants, the prompt.
 - `web_fetch` does not follow a redirect to a *different host* (a decision
   made for one host must not carry to another): it returns the target URL, and
@@ -227,10 +228,10 @@ plugins:
 - The tools take their rules on the plugin entry only: `tools: - web_fetch:
   allow` in a preset is an error (`plugins: - tools-web: {default: allow}`).
 
-The first block is `plugins.d/tools-web.json` (the operator, beside the
-plugin's own settings); the second a preset's entry. Default:
+The first block is `plugins.d/tools-web.json` (changed defaults, beside the
+plugin's own settings; rarely needed); the second a preset's entry. Default:
 [permission.hpp](permission.hpp); semantics:
-[host_permission_model.hpp](host_permission_model.hpp); layering: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+[host_permission_model.hpp](host_permission_model.hpp); how presets and defaults combine: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Config check
 

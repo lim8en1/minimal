@@ -54,9 +54,9 @@ plugins:
              'rm -* ${HOME}/\*/*', "rm -* ${HOME}//*", "rm -* ${HOME}/.*",
              sh, bash, zsh, dash, ksh,
              "mkfs*", "dd *of=/dev/*", "chmod -R 777 /*", "shutdown*", "reboot*"]
-  # Named, not "*": this entry would replace an operator's "*" rule (deny
-  # or ask) with allow for every skill it does not name. A name listed here
-  # wins over the operator's rule for that name, as in helper and build.
+  # Named, not "*": a "*" here would replace the default for every skill
+  # it does not name. A name listed here wins over the default for that
+  # name, as in helper and build.
   - skills: [prompt-writing-and-qa, minimal-headless, minimal-headless-node]
 steps: 25
 ---

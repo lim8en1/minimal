@@ -75,12 +75,12 @@ All three only read: under a read root another plugin registers (the skills
 and memory directories) the `out_of_workdir` default does not apply, the
 patterns do (docs/CONFIGURATION.md).
 
-A layer that sets `deny` replaces the dotenv default whole. Plugin-level keys
+A preset (or `plugins.d`) that sets `deny` replaces the dotenv default whole. Plugin-level keys
 apply to every tool; `grep: {...}`, `grep_files: {...}`, `glob: {...}` set one.
 
-Set by the operator in `plugins.d/tools-search.json` `"permissions"`, or per
+Set per
 preset (`plugins: - tools-search: {...}`, or `tools: - grep: {...}`).
-Defaults: [permission.hpp](permission.hpp); layering and the slice shape:
+Defaults: [permission.hpp](permission.hpp), which `plugins.d/tools-search.json` `"permissions"` can redefine (rarely needed); the slice shape:
 [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Configuration

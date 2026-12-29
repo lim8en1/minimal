@@ -16,8 +16,8 @@ client plugin; core only carries the exchange (a *plugin prompt* of kind
   choices it can reasonably make itself. It runs serialized on the session
   worker, like `bash`, because each tab has one modal slot.
 - **The tool IS the prompt.** Its only effect is the question it raises, so
-  it defaults to `allow` and never sits behind its own permission prompt. An
-  operator can still gate it (see Permissions below); `Disclose()` shows the
+  it defaults to `allow` and never sits behind its own permission prompt. A
+  preset can still gate it (see Permissions below); `Disclose()` shows the
   first question.
 - **Result**: one line per question, `1. <header>: the user selected: <labels>`
   (a typed answer is JSON-quoted). The display payload (kind `ask`) records
@@ -59,10 +59,9 @@ moves. The client pieces are keyed by kind and need no change.
 |---|---|
 | `default` / `ask_user` | `allow` |
 
-Asking the user a question is the user's prompt already. No patterns. Set by
-the operator in `plugins.d/tool-ask.json` `"permissions"`, or per preset
+Asking the user a question is the user's prompt already. No patterns. Set per preset
 (`plugins: - tool-ask: ask`, or `tools: - ask_user: ask`). Defaults:
-[permission.hpp](permission.hpp); layering and the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+[permission.hpp](permission.hpp), which `plugins.d/tool-ask.json` `"permissions"` can redefine (rarely needed); the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Configuration
 
