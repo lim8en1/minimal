@@ -300,6 +300,35 @@ TEST_CASE("Transparent themes keep body text at 7:1 and other text at 4.5:1") {
     }
 }
 
+// Secondary text sits below the system lines: `muted` (hints, footers,
+// gutters) never stands out more than `system_message` on the theme's own
+// canvas -- or, where it paints none, the terminal it is named for.
+// lucent-grn had the two swapped, so its hints outshone its notices.
+TEST_CASE("Bundled themes keep muted no more prominent than system_message") {
+    const std::filesystem::path themes_dir = std::filesystem::path(MINIMAL_BUNDLED_DIR) / "themes";
+    int themes = 0;
+    for (const auto& file : std::filesystem::directory_iterator(themes_dir)) {
+        if (file.path().extension() != ".json") continue;
+        ++themes;
+        std::ifstream in(file.path());
+        REQUIRE(in.good());
+        std::ostringstream contents;
+        contents << in.rdbuf();
+        const auto colors = nlohmann::json::parse(contents.str()).at("colors");
+        const std::string name = file.path().stem().string();
+        INFO(name);
+        // Without `muted` it falls back to system_message: equal by definition.
+        if (!colors.contains("muted")) continue;
+        REQUIRE(colors.contains("system_message"));
+        const double canvas = colors.contains("background")
+                                  ? Luminance(colors.at("background"))
+                                  : name.find("light") != std::string::npos ? 1.0
+                                                                            : Luminance("#1e1e1e");
+        CHECK(Contrast(colors.at("muted"), canvas) <= Contrast(colors.at("system_message"), canvas));
+    }
+    CHECK(themes > 0);
+}
+
 // The tool badge (another session's question, marked in a prompt) is text
 // on the tool color: on_tool, else background -- the role ToolBadgeStyle
 // draws -- at 4.5:1 (WCAG AA) in every bundled theme.

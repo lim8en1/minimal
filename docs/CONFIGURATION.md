@@ -2364,8 +2364,9 @@ Shape: `{ "name": ..., "colors": { ... } }` — hex color roles as in
 - `assistant_message` is also the base color of message bodies and the prompt
   editor's text; `syntax_plain` is the base color of code blocks.
 - `muted` is secondary text: hints, footers, line-number gutters, collapse
-  markers (falls back to `system_message`). The UI never uses SGR dim, whose
-  look is up to the terminal.
+  markers (falls back to `system_message`), so it stands out no more than
+  `system_message` does (every bundled theme keeps it so). The UI never uses
+  SGR dim, whose look is up to the terminal.
 - `border_unfocused` colors separators and rules.
 - `cursor` on `status_bar_bg` is the picker / option cursor and the chat row
   cursor (falls back to `row_focused`); with neither set, or `status_bar_bg`
