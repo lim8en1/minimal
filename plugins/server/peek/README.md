@@ -43,6 +43,11 @@ minimal plugin subscribe peek watch '{"session_id": "<id>"}' \
   | jq -e 'select(.turn_completed) | .turn_completed.stop_reason == "STOP_REASON_END_TURN"'
 ```
 
+`minimal watch <id>` is the client's own read-only follow (an observer
+attach, text or jsonl, until the session ends; the top-level README and
+`minimal watch --help`). peek is the plugin-channel form: the wire events
+as JSON, and a watch that stops at the end of the next turn.
+
 Reads core's `core.session_events`. Ships enabled; disabled, nothing watches.
 
 ## Configuration

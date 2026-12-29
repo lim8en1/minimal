@@ -210,4 +210,4 @@ plugin's own settings); the second a preset's entry. Default:
 
 ## Config check
 
-`/config` checks this plugin's settings after each save and on `c` (docs/PLUGINS.md, "Config checks"). After each save: the backend is loaded (else `search.backend` names the ones that are), takes its options, and can build a request with the key. A search may be billed, so the query itself runs on `c` alone: `search.api_url` answers a one-result query the backend reads; a refused key or an account that cannot pay is reported on `search.api_key`.
+`/config` checks this plugin's settings after each save and on `c` (docs/PLUGINS.md, `minimal_plugin_check_config`). After each save: the backend is loaded (else `search.backend` names the ones that are), takes its options, and can build a request with the key. A search may be billed, so the query itself runs on `c` alone: `search.api_url` answers a one-result query the backend reads; a refused key or an account that cannot pay is reported on `search.api_key`.

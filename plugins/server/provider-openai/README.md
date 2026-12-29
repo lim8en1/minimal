@@ -10,8 +10,10 @@ has never heard of.
 - **Provider factory**: `backend: "openai"` — the OpenAI `/v1/chat/completions`
   shape.
 - **Model catalog**: backends of this kind can list their own models, which
-  powers `"discover": true` in providers.json (lazy; the `/model` picker's
-  ctrl+r re-fetches on demand; never written back to the file).
+  powers `"discover": true` in providers.json (the last good list is kept in
+  the data dir and served at once; the TUI's start refreshes a stale one in
+  the background, the `/model` picker's ctrl+r re-fetches on demand, and a
+  headless run never fetches; never written back to the file).
 - **Variant params**: the `@effort` ladder a model's dialect reads from its
   catalog entry, and the wire word for its rungs (see below).
 - **The dialect contract**: `include/minimal/ext/provider-openai/dialect.hpp`,

@@ -26,6 +26,8 @@ launched, or any other live session.
   lines; narrow with a pattern past that. With `active: false` only the 500
   most recently active sessions are scanned before the pattern applies, and
   the result says so when older ones were left out (no pattern reaches them).
+  Stored runs another session started, and a run group's members, are not
+  listed: the session that started them is.
 
 Gated twice: the sender by `message_session`'s permission (default allow), the
 receiver by its `sessions` subscription -- which this plugin registers for every
@@ -35,8 +37,8 @@ to `sessions` when it starts the child, so the two can talk. `search_sessions` i
 read-only.
 
 A preset gets both tools by listing `"signals-message"` in its `plugins`; of
-the bundled presets, helper, build, plan and review do, and general through
-its `tools: ["*"]` (explore, review-node and review-lead do not). A preset
+the bundled presets, helper, build, plan and review do (explore, general,
+research, review-node and review-lead do not). A preset
 seeded into your config dir before that keeps its own list until you add it.
 
 ## Permissions

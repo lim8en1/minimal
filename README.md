@@ -128,7 +128,7 @@ naming `minimal run`):
 | `--prompt-file PATH` | the file's content is the prompt, verbatim (as `minimal run -` reads stdin; not a command, no shell quoting); not with a prompt, and given once. `PATH` is relative to where `minimal` started, as `--server` is, not to `--workdir`. A missing, unreadable or empty file, or one over 8 MiB (the `minimal run -` limit too), exits 64 |
 | `--resume SESSION_ID` | continue a stored session instead of creating one; it keeps its project_root, and the preset and model it last ran. On a session another client has open (a TUI watching it, another `minimal run` continuing it), the run attaches to the live session and queues its turn behind any running one, then reports that turn alone -- its output, exit code and result -- and leaves the session to the other client (`[session <id>, attached]`; jsonl: `"attached": true` on `session_created`). There `--agent`/`--model` switch the session before the turn, and `--group` joins a session in no group; `--max-steps`, `--signals`, `--plugin-option`, `--dangerously-bypass` and a `/command` only apply to a session of the run's own, and are refused (exit 64) |
 | `--output-format text\|jsonl\|result` | output format; `result` prints only the turn's structured result (a node preset's `submit_result`) and exits 6 without one, or 2 when it was submitted on the last round the preset's `steps` allow (it may be partial); a node that reports failure (`report_failure`) exits 7 in every format, with the reason on stderr (jsonl: `failure` on `turn_completed`); a result is printed even when a later turn of the run failed |
-| `--max-steps N` | at most `N` rounds per turn, replacing the preset's `steps` (applies on `--resume` too, never stored). As with `steps`, the last round is asked for the answer -- with tools off, unless the preset can only answer through a tool call -- and a turn that reaches the ceiling exits 2 |
+| `--max-steps N` | at most `N` rounds per turn, replacing the preset's `steps` (applies on `--resume` too, never stored). As with `steps`, the last round is asked for the answer (a cache-safe nudge; one more request with tools off, or only the turn-ending tools, when that round does not end the turn -- docs/CONFIGURATION.md, `steps:`), and a turn that reaches the ceiling exits 2 |
 | `--plugin-option PLUGIN.KEY=VALUE` | a per-run option for a plugin that gates requests, e.g. `cost-tracker.max_usd=5` (repeatable; `VALUE` is JSON when it parses, else text; refused unless the plugin takes run options; applies on `--resume` too, never stored, inherited by subagents; outranks the same key from the run's group -- `minimal group create --plugin-option`) |
 | `--retention CLASS` | the retention class the new session is kept under: `keep` or a class `settings.json` `sessions.retention_classes` defines; not with `--resume` |
 | `--parent ID` / `--no-parent` | the session that launched this run (default: `MINIMAL_SESSION_ID`, which minimal sets for every process a session starts); `--no-parent` ignores the environment. A resume keeps its stored link: `--parent` is refused with `--resume`, while `--no-parent` is accepted there and changes nothing |
@@ -144,8 +144,11 @@ turns and open the result in the TUI. After it, `jsonl` prints one object per
 server event, each with `type` and `session_id`: `text_delta`,
 `tool_execution` (with the tool's `input` when it starts, `is_error`/`summary`
 when it ends), `usage` per provider round, `session_metadata` (model, preset),
-and `turn_completed` with the turn's `stop_reason`, token `usage`,
-`usage_estimated` and any structured `result`. An event kind newer than the
+`turn_completed` with the turn's `stop_reason`, token `usage`,
+`usage_estimated` and any structured `result`, and `session_launched` /
+`session_launch_ended` for a run started under this one
+(`launched_session_id`, `launched_by`, `root`, `depth`, `owned`); an owned
+run's (a subagent's) own events follow under its `session_id`. An event kind newer than the
 client prints as `{"type": "event"}`.
 
 **Stopped by a plugin (exit 8).** A budget reached, a model looping: the
@@ -212,8 +215,12 @@ minimal plugin call cost-tracker refresh_rates    # fetch fresh prices now
 `minimal-server` — the server: `--listen <path>`, `--check` (validate config
 and plugins without writing anything, then exit: 0 when they would serve; the
 session database is only read, so a live server is no obstacle) and `--version`. Normally spawned for you by the first client
-that needs it; it exits on its own once nothing has used it for a while
-(sessions stay resumable for `sessions.detached_idle_ttl_seconds`, default 30 min).
+that needs it; it exits on its own a moment after nothing holds it -- no
+client attached, no session still working, no background task pending
+(`server.idle_grace_ms`, default 1 s) -- and the next client starts a fresh
+one. Stored sessions stay resumable across servers. `--migrate-config
+[--dry-run]` converts a config dir written for an earlier release (see
+docs/CONFIGURATION.md, [Upgrading to 1.2](docs/CONFIGURATION.md#upgrading-to-12)).
 
 ## Configuration
 
@@ -236,6 +243,10 @@ you never edited; see BUILD.md).
 | `prompts/*.md` | optional | system prompt fragments |
 | `keybindings.json`, `ui.json`, `themes/` | optional (client) | keymap, status bar, theme |
 
+**Upgrading from 1.1?** Read [Upgrading to 1.2](docs/CONFIGURATION.md#upgrading-to-12)
+first: what `minimal-server --migrate-config` converts, and what to change by
+hand (`minimal -p` is now `minimal run`).
+
 Full reference — every field, type, default, and allowed value:
 **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)** · Copyable example agents,
 prompts, skills, and commands: **[examples/](examples/)**.
@@ -247,7 +258,7 @@ What ships in the box, every piece of it removable or replaceable:
 | | Server plugins |
 |---|---|
 | Tools | `tools-fs` (read/write/edit), `tools-search` (grep/grep_files/glob), `tools-bash`, `tools-python` (persistent interpreter), `tools-web` (fetch/search; search APIs through `search-searxng`, `search-brave`, `search-ateve`), `tool-ask` (structured questions to the user), `checklist`, `signals-message` (cross-session talk: `message_session`, `search_sessions`), `mcp` (MCP servers as dynamic tools), `sdk-tools` (tools served by a connected SDK program) |
-| Models | `provider-openai`, `provider-anthropic`, `metadata-modelsdev` (windows, caps and effort ladders from models.dev), `metadata-huggingface` (local models' effort ladders from their chat templates) |
+| Models | `provider-openai`, `provider-anthropic`, `openai-openrouter`, `openai-litellm`, `openai-vllm`, `openai-llamacpp`, `openai-deepseek` (provider-openai's `dialect`s), `metadata-modelsdev` (windows, caps and effort ladders from models.dev), `metadata-huggingface` (local models' effort ladders from their chat templates) |
 | Agent behavior | `subagents` (`spawn_subagent`: tasks run by child sessions), `skills`, `memory`, `project-context` (AGENTS.md/CLAUDE.md), `permissions-brief` (a session's permission rules in its prompt: all of them under allow-only, what is denied otherwise), `compaction-structured`, `node` (pipeline nodes: JSON input/output contracts for a preset), `repetition-guard` (stops a model stuck repeating itself, in its text or its tool calls), `decision-advisor`\*, `auto-naming`\* |
 | Commands | `commands-core` (the built-in `/`-commands), `commands-md` (markdown `/`-commands) |
 | Other | `cost-tracker`, `peek` (watch a live session from a shell), `tasks` (the operator's view of background tasks) |

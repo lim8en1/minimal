@@ -7,8 +7,8 @@ data: two presentation surfaces over one fetch path.
 
 - **`{todo}` status segment** — `todo 2/5 (1 active)` for the focused
   session; unfilled while the list is empty or not yet known; ` (stale)`
-  appended while the server connection is down. Placed at the left side's
-  end (left 50), after cost-view's segments.
+  appended while the server connection is down. Placed on the left at 50,
+  after cost-view's segments and before tasks-view's `{tasks}`.
 - **`checklist.panel` view** — a toggleable side view (the column at the
   frame's left, `ui.json`'s `side_panel`, which holds one side view at a
   time; drawn over the chat, and only while it has the keyboard, on a

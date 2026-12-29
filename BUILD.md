@@ -296,20 +296,27 @@ that differs from the bundle is offered once. Files the bundle no longer ships
 are reported and never deleted. `providers.json` is never offered because its
 bundled copy is only a placeholder.
 
-### Migrating a config dir to per-plugin permissions
+### Migrating a config dir from an earlier release
 
-Permission rules moved out of `permissions.json` and into the plugins that own
-the tools (`plugins.d/<plugin>.json` `"permissions"`, and `tools:`/`plugins:`
-entries in agent presets — `docs/CONFIGURATION.md`, "Permissions"). A config
-dir written before that still has `permissions.json` (no longer read) and
-presets using `allowed_tools`/`permission_mode`, which no longer load.
+A release that changes a config shape refuses the old one, naming the
+conversion: `minimal-server --migrate-config`. What 1.2 changed, and what it
+converts, is in `docs/CONFIGURATION.md`, "Upgrading to 1.2"; the earlier move
+from `permissions.json` to per-plugin permissions is in its "Upgrading from
+`permissions.json`".
 
-**`make install` converts it.** Seeding sees the `permissions.json`, refreshes
-the bundled files you never edited (as `update-config` would), and once the new
-binaries are in place the install runs `minimal-server --migrate-config` on
-that config dir, as its owner under `sudo` (`cmake/MigrateConfig.cmake`). A
-config dir that is not the installing user's -- another account, another
-`MINIMAL_CONFIG_DIR` -- is converted by hand, in this order:
+**`make install` runs it** -- as the config dir's owner under `sudo`, once
+the new binaries are in place (`cmake/MigrateConfig.cmake`) -- when the
+config dir still holds something the server refuses: a `permissions.json`,
+an old `settings.json` key (the `memory` section, `small_model`,
+`server.idle_shutdown_seconds`, the subagent settings, ...), a renamed
+plugin's files, a `plugins.d` timeout or `checklist` rule the tool plugins
+refuse, or a `keybindings.json` action the TUI removed. Before installing,
+refresh the bundled files you never edited, so the migration leaves them to
+the new release instead of converting them (a file it rewrote no longer
+counts as unedited, and `update-config` would only offer `<file>.bundled-new`
+beside it). Seeding does this itself only for a config dir with a
+`permissions.json`. By hand -- also for a config dir that is not the
+installing user's (another account, another `MINIMAL_CONFIG_DIR`):
 
 ```bash
 cmake --build build --target update-config   # first: refresh the bundled files you never edited
@@ -317,18 +324,11 @@ minimal-server --migrate-config --dry-run      # show what would change
 minimal-server --migrate-config                # rewrite
 ```
 
-The migration never opens the data dir's stores, so a server already running
-does not block it.
-
 The migration rewrites the resolved config dir (run it with
-`MINIMAL_CONFIG_DIR` set for another one): `permissions.json` becomes
-`"permissions"` members in `plugins.d/` plus a `permissions` block in
-`settings.json`, and is renamed `permissions.json.pre-migrate`; every old-syntax
-`agents/*.md` is rewritten to keep each verdict the old rules gave, backed up as
-`<file>.pre-migrate` (comments inside its frontmatter are not carried over).
-Anything that cannot be carried exactly is reported. `update-config` goes first
-so the bundled presets you never touched are replaced by their new versions
-rather than migrated.
+`MINIMAL_CONFIG_DIR` set for another one), backing each file it rewrites up as
+`<file>.pre-migrate`; anything that cannot be carried exactly is reported, and
+a project's own files are reported, never rewritten. It never opens the data
+dir's stores, so a server already running does not block it.
 
 Runtime state (SQLite session store, logs, plugin data) lives in the
 data dir: `$XDG_DATA_HOME/minimal` or `$HOME/.local/share/minimal`.

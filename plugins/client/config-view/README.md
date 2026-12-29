@@ -12,8 +12,9 @@ Plugin configuration in the TUI: `/config`.
   Enter on a configurable server plugin opens its form — every field with its value (`*` = set in the file, the rest
   are defaults), whether it applies **live** or on **restart**, and
   **restart pending** where the file differs from what the running plugin
-  uses; a field the current mode does not use (memory's http fields under
-  `strategy: sidecar`) is dimmed and tagged **not used**, still editable. The
+  uses; a field the current settings do not use (tools-web's `search` fields
+  while `search.api_url` is unset) is dimmed and tagged **not used**, still
+  editable. The
   selected field's type, default, range, doc and, when unused, why show below.
 - **Core** rows above the plugins: core config files with a form of their
   own — `settings.json` (docs/CONFIGURATION.md). Same form and keys as a

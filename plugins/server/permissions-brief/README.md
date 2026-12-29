@@ -15,9 +15,10 @@ them:
 
 - one line per tool the preset offers, with `ask` counted as denied, its
   allow and deny patterns, and its rule outside the project for path tools;
-- one line per permission model (tools-web, mcp, skills, sdk-tools), its own
-  summary in the names the model calls (`` `mcp__gh__*`=deny ``, a host glob,
-  a skill name) -- never a config key, preset or plugin name;
+- one line per permission model (tools-web, mcp, skills, sdk-tools,
+  subagents), its own summary in the names the model calls
+  (`` `mcp__gh__*`=deny ``, a host glob, a skill name, the preset a spawn
+  passes as `agent_preset`) -- never a config key or plugin name;
 - after the lines, the **brief note** of each listed rule whose plugin's
   permission spec writes one (`ToolPermissionSpec::brief_note`), once:
   how that plugin reads what its patterns match. tools-bash's says how a

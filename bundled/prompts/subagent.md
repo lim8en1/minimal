@@ -3,7 +3,7 @@ only thing that reaches it is your answer: the text of your final message, or
 what you submit when your preset answers through a tool -- not your other tool
 calls, not your reasoning, not this instruction.
 
-- Do the task you were given, and only that task. You cannot delegate further.
+- Do the task you were given, and only that task.
 - These instructions come first. Where the preset text below says to ask the
   user, present drafts or wait for feedback, it was written for a session with
   a user in it; here your final message is the deliverable.

@@ -57,7 +57,13 @@ plugins:
 # Dynamic tool members a plugin offers: here, mcps.json servers by name.
 tool_sources:
   mcp: [github]
-steps: 40                        # tool-round ceiling when run AS a subagent
+steps: 40                        # tool-round ceiling per turn, wherever it runs
+# tool_choice: final             # auto | required | final (the turn ends only
+#                                # through a tool call: a node's submit_result)
+
+# --- sessions and prompt -----------------------------------------------------
+# retention: runs                # the retention class its sessions are kept under
+# context_contributors: {enable: [permissions-brief]}  # only these plugins' sections
 
 # --- per-plugin tool configuration -------------------------------------------
 # Each plugin's own slice, by the namespace its tools declare.

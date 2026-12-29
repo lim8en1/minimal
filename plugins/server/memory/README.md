@@ -73,7 +73,8 @@ so; the next save there fails until something is forgotten.
   session's preset offers: "read the full text with `memory_read`" needs
   `memory_read`, the skill names need the `skill` tool, the budget line needs
   `memory_save`. A preset with none of them still gets the facts. To keep the
-  section out entirely: `context_contributors: {disable: [memory]}`.
+  section out of a preset entirely: `context_contributors: {disable: [memory]}`
+  in its frontmatter; to keep it out everywhere, disable the plugin.
 - **Tools:**
 
 | Tool | Purpose |
@@ -83,7 +84,7 @@ so; the next save there fails until something is forgotten.
 | `memory_forget` | Deletes an entry, named by the same three fields. Returns its name, type and scope, and the budget used. |
 
 All three run without a prompt by default (see Permissions). The bundled `build`/`helper` presets take all three
-(`plugins: [memory]`); `plan`/`review`/`explore` take `memory_read`.
+(`plugins: [memory]`); `general`/`plan`/`review`/`explore` take `memory_read`.
 
 ## Trust
 
@@ -121,7 +122,7 @@ this for you: it drops the key and keeps both tools at `ask` on an old config
 (a `permissions.json`, the key still set, or an earlier migration's
 `*.pre-migrate` backups) unless the file said `"writes_prompt": false` or
 `permissions.json` gave file writes another answer
-([docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#upgrading-from-permissionsjson)).
+([docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#the-memory-plugins-writes_prompt)).
 
 ## Permissions
 

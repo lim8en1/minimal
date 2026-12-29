@@ -35,9 +35,9 @@ the same state to UI consumers, pushed as it changes.
   ("BLOCKED: ...") and setting it to pending, never by completing it.
 - Survives context compaction, but nothing puts it back into the context: the
   `checklist_view` description tells the model to call it after a compaction.
-- Survives session termination: a resumed session keeps its list, and rows are
-  deliberately NOT purged on session end (there is no session-deleted signal,
-  and purging would break resume).
+- Survives session termination: a resumed session keeps its list, so rows are
+  deliberately NOT purged on session end (that would break resume). A list
+  goes when its session is deleted or purged (`OnSessionDeleted`).
 - A stored row that fails to decode is reported loudly; `checklist_set`
   replaces it.
 - Degrades gracefully: on a host without the storage seam the tools answer
