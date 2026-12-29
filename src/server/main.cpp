@@ -238,13 +238,16 @@ static int RunServer(int argc, char** argv) {
         } else if (std::strcmp(argv[i], "--listen") == 0) {
             std::fprintf(stderr, "minimal-server: --listen needs a socket path\n");
             return 2;
+        } else if (std::strcmp(argv[i], "--spawn-status-fd") == 0) {
+            std::fprintf(stderr, "minimal-server: --spawn-status-fd needs a descriptor number\n");
+            return 2;
         } else {
             // A typo'd flag must not silently start the server on the default
             // socket (--listen mistyped means a second server nobody addressed).
             std::fprintf(stderr,
                          "minimal-server: unknown argument '%s' (known: --listen <path>, --check, "
                          "--migrate-config [--dry-run], "
-                         "--version)\n",
+                         "--spawn-status-fd <fd>, --version)\n",
                          argv[i]);
             return 2;
         }
@@ -862,6 +865,8 @@ static int RunServer(int argc, char** argv) {
     // core's. Its model references resolve against the providers just
     // loaded: no session registry exists yet.
     std::optional<minimal::agent::ProviderResolver> startup_models;
+    // core.session_support hands plugins this resolver until the reset below.
+    StopPluginsOnUnwind stop_before_startup_models{plugin_teardown};
     if (bundle.providers_loaded) {
         startup_models.emplace(bundle.providers, providers, minimal::common::DefaultLogger());
         session_support.ResolveModelsBeforeWire(&*startup_models);

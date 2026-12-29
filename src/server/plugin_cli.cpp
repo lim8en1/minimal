@@ -9,6 +9,7 @@
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_store.hpp"
+#include "minimal/common/policy.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/plugins/plugin_discovery.hpp"
 #include "minimal/config/policy.hpp"
@@ -182,17 +183,24 @@ int List(const std::filesystem::path& config_dir, bool as_json) {
 int Show(const Target& target, bool as_json) {
     const auto rows = common::EffectiveConfig(target.schema, target.config);
     if (as_json) {
+        // Masked as `get` and the listing are: a secret's literal is `****`
+        // in both the effective values and the file's own content.
         json values = json::object();
         json unused = json::object();
+        json config = target.config;
         for (const auto& row : rows) {
-            values[row.path] = row.value;
+            values[row.path] = common::MaskSecrets(*row.field, row.value);
             if (row.unused) unused[row.path] = *row.unused;
+            if (const json* written = common::ConfigGet(config, row.path);
+                written != nullptr && common::HoldsMaskedSecret(*row.field, *written)) {
+                common::ConfigSet(config, row.path, common::MaskSecrets(*row.field, *written));
+            }
         }
         std::printf("%s\n", json{{"file", target.label},
                                  {"unused", unused},
                                  {"enabled", target.plugin.enabled},
                                  {"schema", target.schema},
-                                 {"config", target.config},
+                                 {"config", config},
                                  {"effective", values}}
                                 .dump(2)
                                 .c_str());
@@ -250,6 +258,15 @@ int Save(const Target& target, const json& next, const std::string& what) {
     if (target.inspected.config.validate != nullptr) target.inspected.config.validate(next, error);
     if (!error.empty()) {
         std::fprintf(stderr, "minimal: %s\n", error.c_str());
+        return 1;
+    }
+    // The reader's bound, as the server's plugins endpoint checks it: a file
+    // past it is refused by every later read, this command's included.
+    if (const std::size_t bytes = next.dump(2).size() + 1; bytes > common::kMaxConfigFileBytes) {
+        std::fprintf(stderr,
+                     "minimal: %s would be %zu bytes, past the %zu-byte limit a config file is "
+                     "read with; not saved\n",
+                     target.label.c_str(), bytes, common::kMaxConfigFileBytes);
         return 1;
     }
     const auto change = common::DiffConfig(target.schema, target.config, next);

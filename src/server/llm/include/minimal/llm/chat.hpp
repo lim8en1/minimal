@@ -51,8 +51,9 @@ struct ChatRequest {
 
     // Polled by the transport while the call is in flight (at least about once
     // a second, even when no bytes arrive); returning true abandons the
-    // transfer and the provider throws instead of waiting for the next event
-    // or the idle timeout. Without it a cancel during a silent prefill only
+    // transfer, and the provider returns what it has with stop_reason
+    // Cancelled (Provider::StreamComplete) instead of waiting for the next
+    // event or the idle timeout. Without it a cancel during a silent prefill only
     // lands when the backend finally speaks. Empty = never abort.
     std::function<bool()> should_abort;
 
