@@ -2726,7 +2726,9 @@ void MigratePermissions(const std::filesystem::path& config_dir,
     }
     // The operator layer, from permissions.json's slices and overrides. A
     // malformed one (a mode typo, a name that is no plugins.d file) is an
-    // error that migrates no permissions, as an unreadable file is.
+    // error that migrates no permissions, as an unreadable file is -- and
+    // says nothing of the rest, so its notes wait for the block to succeed.
+    std::vector<std::string> operator_notes;
     try {
         for (const auto& [name, slice] : old_plugin_slices.items()) {
             // Becomes plugins.d/<name>.json: one file name, never a path.
@@ -2735,13 +2737,24 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 throw std::runtime_error("plugins." + name + ": not a plugin name");
             }
             if (name == "tools-web") {
+                // Read as {hosts, default}: anything else would be dropped
+                // unread while permissions.json retires.
+                if (!slice.is_object()) {
+                    throw std::runtime_error("plugins.tools-web: must be an object");
+                }
                 if (Json web = OperatorWebSlice(slice, global); !web.empty()) {
                     operator_slices[name] = web;
                 }
             } else if (name == "skills" && slice == Json{{"@learned", "allow"}}) {
                 continue;  // the default now
-            } else if (name == "mcp" && slice == Json{{"default", "ask"}}) {
+            } else if (name == "mcp" && (slice == Json{{"default", "ask"}} || slice == "ask")) {
                 continue;  // the default now
+            } else if (name == "mcp" && slice.is_string()) {
+                // The whole-slice shorthand is the server default; the
+                // plugin's slice is an object.
+                operator_slices[name] = Json{{"default", slice}};
+            } else if (name == "mcp" && !slice.is_object()) {
+                throw std::runtime_error("plugins.mcp: must be a mode or an object");
             } else {
                 operator_slices[name] = slice;
             }
@@ -2751,8 +2764,9 @@ void MigratePermissions(const std::filesystem::path& config_dir,
         // An empty `{}` file said it too: the guard is the file, not its keys.
         if (have_permissions && !old_plugin_slices.contains("skills")) {
             operator_slices["skills"] = Json{{"@learned", "deny"}};
-            report.notes.push_back("permissions.json had no plugins.skills, so learned skills stay "
-                                   "denied (plugins.d/skills.json); drop that to use the default");
+            operator_notes.push_back("permissions.json had no plugins.skills, so learned skills "
+                                     "stay denied (plugins.d/skills.json); drop that to use the "
+                                     "default");
         }
         if (!old_plugin_slices.contains("tools-web") &&
             (global.network.value_or(PermissionMode::Ask) != PermissionMode::Ask ||
@@ -2772,12 +2786,11 @@ void MigratePermissions(const std::filesystem::path& config_dir,
             // Carried over above, as the subagents plugin's spawn default.
             if (tool == kSpawnTool) continue;
             NoteOverride("permissions.json", "per_tool_overrides.", tool, mode, nullptr, global,
-                         models, report.notes);
+                         models, operator_notes);
             if (IsMcpName(tool)) {
-                // A whole-slice shorthand ("mcp": "ask") is its default; the
-                // per-tool rule goes beside it.
+                // Beside the slice's default (a whole-slice mode was made one
+                // above).
                 Json& mcp = operator_slices["mcp"];
-                if (mcp.is_string()) mcp = Json{{"default", mcp}};
                 if (!mcp.is_null() && !mcp.is_object()) {
                     throw std::runtime_error("plugins.mcp: must be a mode or an object");
                 }
@@ -2789,6 +2802,8 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                                 " -- no permissions migrated");
         return;
     }
+    report.notes.insert(report.notes.end(), std::make_move_iterator(operator_notes.begin()),
+                        std::make_move_iterator(operator_notes.end()));
     NoteHomelessPatterns(global.patterns, models, "permissions.json", report.notes);
     // Validate what the operator layer now says, and keep it as the baseline
     // the presets' differences are taken against.
