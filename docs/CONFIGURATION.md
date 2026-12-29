@@ -699,7 +699,7 @@ All values must be ≥ 0 (negative → **fatal**); `0` means "never" where noted
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `sessions.detached_idle_ttl_seconds` | int | `1800` | idle reaper collects a fully quiescent detached session after this; `0` = never |
+| `sessions.detached_idle_ttl_seconds` | int | `1800` | idle reaper collects a fully quiescent detached session after this; `0` = never. A subagent's session whose task has finished is collected as soon as nothing shows it |
 | `sessions.unattended_prompt_timeout_seconds` | int | `0` | bound on permission/confirmation/plugin-prompt waits, counted only while NO client is attached to the session (an attached client is waited for indefinitely); `0` = wait forever |
 | `sessions.initial_attach_guard_seconds` | int | `10` | ≥ 1 (it has no "never"); guard for sessions that never attach a client |
 | `sessions.scrollback_page_size` | int | `0` | messages per page when a client pages back through a stored transcript, and sessions per page of the session list; `0` = the built-in `100` (the seeded file sets `100`). Was `memory.scrollback_page_size` |

@@ -423,6 +423,39 @@ TEST_CASE("an attached session outlives the guard", "[session_registry]") {
     CHECK_FALSE(session->terminated());
 }
 
+TEST_CASE("a finished child once attached is collected when detached, not after the idle TTL",
+          "[session_registry][subagent]") {
+    // A child a client showed and then let go: its task is over, so it goes
+    // as a never-shown sibling does. The TTL is for sessions a person may
+    // come back to -- a top-level one detached beside it stays.
+    RegistryFixture fixture(200ms);
+    fixture.config.WriteDefaults();
+    fixture.options.reaper.detached_idle_ttl = std::chrono::hours(1);
+    fixture.Build();
+
+    auto parent = fixture.registry->Create(Params("p"));
+    auto params = OwnedChild("shown", "p");
+    params.on_turn_finished = nullptr;   // owned by nobody: its task finished
+    auto shown = fixture.registry->Create(std::move(params));
+    auto top = fixture.registry->Create(Params("top"));
+    const auto parent_sub = Subscribe(*parent);
+    {
+        const auto shown_sub = Subscribe(*shown);
+        Unsubscribe(*shown, shown_sub);
+        const auto top_sub = Subscribe(*top);
+        Unsubscribe(*top, top_sub);
+    }
+
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!shown->terminated() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(10ms);
+    }
+    CHECK(shown->terminated());
+    CHECK(fixture.registry->Find("shown") == nullptr);
+    CHECK_FALSE(top->terminated());
+    CHECK(fixture.registry->Find("top") != nullptr);
+}
+
 TEST_CASE("two detached quiescent sessions are both reaped by the idle TTL, on schedule",
           "[session_registry]") {
     // The bug: erasing session A from sessions_ advances `it` to session B (the
