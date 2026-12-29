@@ -1,5 +1,6 @@
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <thread>
 
 #include <catch2/catch_test_macros.hpp>
@@ -73,14 +74,45 @@ TEST_CASE("destruction joins a running task rather than leaking it",
     // into registries that were being destroyed. If this join hangs or the
     // task's writes race the test's read, the lifetime contract is broken.
     std::atomic<int> ran{0};
+    std::atomic<bool> started{false};
     {
         rpc::CommandExecutor pool(/*threads=*/1, /*max_backlog=*/4);
-        REQUIRE(pool.TryPost([&ran] {
+        REQUIRE(pool.TryPost([&ran, &started] {
+            started = true;
             std::this_thread::sleep_for(20ms);
             ++ran;
         }));
+        // Running, not merely queued: a queued task is dropped at shutdown.
+        REQUIRE(testing::WaitForDeadline(30s, [&] { return started.load(); }));
     }
     CHECK(ran.load() == 1);
+}
+
+TEST_CASE("destruction drops queued tasks instead of running them",
+          "[command_executor][regression]") {
+    // The pool stops when its service is torn down, after the sessions and
+    // plugins its commands reach: the drain ran every queued command then.
+    std::atomic<int> late{0};
+    std::atomic<bool> release{false};
+    std::atomic<bool> started{false};
+    std::thread destroyer;
+    {
+        auto pool = std::make_unique<rpc::CommandExecutor>(/*threads=*/1, /*max_backlog=*/100000);
+        REQUIRE(pool->TryPost([&release, &started] {
+            started = true;
+            while (!release.load()) std::this_thread::sleep_for(1ms);
+        }));
+        REQUIRE(testing::WaitForDeadline(30s, [&] { return started.load(); }));
+        REQUIRE(pool->TryPost([&late] { ++late; }));
+        auto* raw = pool.get();
+        destroyer = std::thread([pool = std::move(pool)]() mutable { pool.reset(); });
+        // The destructor's first step refuses new work: once a post is
+        // refused it is stopping, and the parked worker may return.
+        while (raw->TryPost([&late] { ++late; })) std::this_thread::sleep_for(1ms);
+        release = true;
+    }
+    destroyer.join();
+    CHECK(late.load() == 0);
 }
 
 TEST_CASE("one key cannot hold more than its share of the pool", "[command_executor]") {

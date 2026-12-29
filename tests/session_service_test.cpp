@@ -2128,6 +2128,31 @@ TEST_CASE("a client's presence holds the server for as long as the client lives"
     CHECK(refused.error_details() == common::kServerDrainingDetail);
 }
 
+TEST_CASE("a live plugin subscription ends when the gate closes",
+          "[session_service][presence][regression]") {
+    // Its wait loop watched only the sink and the client, so a subscription
+    // left open held a stopping server for its whole shutdown grace.
+    ServiceFixture fixture;
+    fixture.LoadEndpointPlugin();
+    fixture.Start();
+    std::atomic<bool> streaming{false}, ended{false}, give_up{false};
+    std::thread subscriber([&] {
+        minimal::client::SessionClient client(rpc::SocketTarget(fixture.socket));
+        (void)client.PluginSubscribe("fixture-endpoint", "ticks", "1000000",
+                                     [&](const std::string&) {
+                                         streaming = true;
+                                         return !give_up.load();
+                                     });
+        ended = true;
+    });
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return streaming.load(); }));
+    fixture.service->gate().Close();
+    const bool closed_it = testing::WaitForDeadline(30s, [&] { return ended.load(); });
+    give_up = true;   // a failure still lets the thread go
+    subscriber.join();
+    CHECK(closed_it);
+}
+
 TEST_CASE("every RPC on the wire passes the gate first", "[session_service][presence]") {
     // The idle exit counts a call in flight only if its handler was admitted
     // by the gate, and a closed gate is how a client learns to reach the next

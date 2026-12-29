@@ -40,6 +40,9 @@ CommandExecutor::~CommandExecutor() {
     for (auto& worker : workers) {
         if (worker.joinable()) worker.join();
     }
+    // The tasks never run (WorkerMain), released here: what they hold (a
+    // session, a payload) goes with them.
+    items_.clear();
 }
 
 void CommandExecutor::JoinFinished() {
@@ -73,9 +76,12 @@ bool CommandExecutor::TryPost(Task task, std::string key, Task on_timeout) {
         // tolerated) an idle pool must still take work.
         if (abandoned_ > 0 && abandoned_ >= options_.max_abandoned) return false;
         if (!key.empty()) {
-            std::size_t& held = per_key_[key];
-            if (held >= options_.max_per_key) return false;
-            ++held;
+            // Looked up, not inserted: a refused key (max_per_key 0) must not
+            // leave an entry per distinct key behind.
+            const auto held = per_key_.find(key);
+            const std::size_t count = held != per_key_.end() ? held->second : 0;
+            if (count >= options_.max_per_key) return false;
+            ++per_key_[key];
         }
         items_.push_back(Item{std::move(task), std::move(key), std::move(on_timeout)});
     }
@@ -90,7 +96,11 @@ void CommandExecutor::WorkerMain() {
         {
             std::unique_lock<std::mutex> lock(mutex_);
             cv_.wait(lock, [this] { return stopping_ || !items_.empty(); });
-            if (items_.empty()) return;  // stopping_ && drained
+            // Stopping: what is still queued is dropped, not run. The pool
+            // stops when its service is torn down -- after the sessions are
+            // terminated and the plugins shut down -- so a queued command run
+            // now would reach exactly those.
+            if (stopping_) return;
             item = std::move(items_.front());
             items_.pop_front();
             running_.push_back(Running{std::chrono::steady_clock::now(), item.key,
