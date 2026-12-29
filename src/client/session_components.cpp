@@ -515,9 +515,9 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
             if (block.has_tool_result()) {
                 coverage.answered_tool_ids.insert(block.tool_result().tool_use_id());
             } else if (assistant && block.has_text()) {
-                coverage.assistant_text.push_back(block.text().text());
+                coverage.assistant_text.push_back({stored.seq(), block.text().text()});
             } else if (assistant && block.has_thinking()) {
-                coverage.assistant_thinking.push_back(block.thinking().text());
+                coverage.assistant_thinking.push_back({stored.seq(), block.thinking().text()});
             }
         }
     }
@@ -803,11 +803,15 @@ void LiveTurnBuffer::PushSegment(LiveTurnSegment::Kind kind, std::uint64_t turn,
                                         .turn_seq = turn,
                                         .segment_id = NextSegmentId(),
                                         .tool_use_id = tool_use_id});
-    // Only the first segment after a gap can continue a block that began in
-    // it: every later one opens at a block boundary the client saw. A tool
-    // marker first means the block in flight at the gap ended inside it.
-    segments_.back().head_missed = after_gap_ && kind != LiveTurnSegment::Kind::Tool;
-    after_gap_ = false;
+    // Only the first text/thinking segment after a gap can continue a block
+    // that began in it: every later one opens at a block boundary the client
+    // saw. A tool marker leaves the mark -- a reopened background row's is no
+    // block boundary, and a whole block matched by its tail is still matched.
+    if (kind != LiveTurnSegment::Kind::Tool && gap_after_seq_.has_value()) {
+        segments_.back().head_missed = true;
+        segments_.back().gap_after_seq = *gap_after_seq_;
+        gap_after_seq_.reset();
+    }
 }
 
 // Per-segment cap: the flat budget and shape. The APPEND is guarded, not just
@@ -904,6 +908,7 @@ void LiveTurnBuffer::Trim() {
 void LiveTurnBuffer::DiscardAttempt() {
     if (turn_ended_) return;   // nothing of a new turn has streamed
     is_streaming_ = false;
+    gap_after_seq_.reset();   // the retried attempt streams its blocks whole
     // A tool marker means its round's response arrived whole, so the failed
     // attempt is everything of this turn after the last one.
     bool dropped = false;
@@ -1013,23 +1018,25 @@ void LiveTurnBuffer::ClearIfTurn(std::uint64_t turn_seq) {
 }
 
 void LiveTurnBuffer::Retire(const std::set<std::string>& answered_tool_ids,
-                            const std::vector<std::string>& assistant_text,
-                            const std::vector<std::string>& assistant_thinking,
+                            const std::vector<ScrollbackWindow::Block>& assistant_text,
+                            const std::vector<ScrollbackWindow::Block>& assistant_thinking,
                             const std::function<bool(const std::string&)>& tool_done) {
     // Exact equality for Text/Thinking: the live segment IS the concatenation
     // of the block's deltas, and the persisted block is the same block
     // server-side. A cap-truncated segment never equals its block (the marker
     // tail is client-side presentation loss), so it matches by prefix, with
     // the marker stripped before comparing. A segment opened after a stream
-    // gap (head_missed) may hold only the block's tail: it matches a block it
-    // ends -- or, truncated too, one it occurs in -- once its block is closed;
-    // while it is still the open block nothing can cover it yet, and a short
-    // tail would match the end of some other block.
+    // gap (head_missed) may hold only the block's tail: it matches a block
+    // persisted after the gap that it ends -- or, truncated too, one it
+    // occurs in -- once its block is closed. While open nothing can cover it
+    // yet; and a short tail would end some older block, hence the seq bound.
     // By id: stable_partition may test a segment from a buffer of its own.
     const std::uint64_t open_block =
-        is_streaming_ && !segments_.empty() ? segments_.back().segment_id : 0;
+        is_streaming_ && !segments_.empty() && segments_.back().kind != LiveTurnSegment::Kind::Tool
+            ? segments_.back().segment_id
+            : 0;
     const auto text_matches = [open_block](const LiveTurnSegment& segment,
-                                           const std::vector<std::string>& blocks) {
+                                           const std::vector<ScrollbackWindow::Block>& blocks) {
         if (blocks.empty()) return false;
         std::string_view body = segment.text;
         if (segment.text_truncated) {
@@ -1038,18 +1045,20 @@ void LiveTurnBuffer::Retire(const std::set<std::string>& answered_tool_ids,
         }
         if (segment.head_missed) {
             if (segment.segment_id == open_block || body.empty()) return false;
-            return std::any_of(blocks.begin(), blocks.end(), [&](const std::string& block) {
-                return segment.text_truncated ? block.find(body) != std::string::npos
-                                              : std::string_view(block).ends_with(body);
+            return std::any_of(blocks.begin(), blocks.end(), [&](const auto& block) {
+                if (block.seq <= segment.gap_after_seq) return false;
+                return segment.text_truncated ? block.text.find(body) != std::string::npos
+                                              : std::string_view(block.text).ends_with(body);
             });
         }
         if (segment.text_truncated) {
             if (body.empty()) return false;
-            return std::any_of(blocks.begin(), blocks.end(), [body](const std::string& block) {
-                return std::string_view(block).starts_with(body);
+            return std::any_of(blocks.begin(), blocks.end(), [body](const auto& block) {
+                return std::string_view(block.text).starts_with(body);
             });
         }
-        return std::find(blocks.begin(), blocks.end(), segment.text) != blocks.end();
+        return std::any_of(blocks.begin(), blocks.end(),
+                           [&](const auto& block) { return block.text == segment.text; });
     };
     const auto covered = [&](const LiveTurnSegment& segment) {
         if (segment.kind == LiveTurnSegment::Kind::Tool) {
@@ -1112,6 +1121,8 @@ std::vector<LiveTurnSegment> LiveTurnBuffer::CopySegments() const {
         s.turn_seq = segment.turn_seq;
         s.segment_id = segment.segment_id;
         s.text_truncated = segment.text_truncated;
+        s.head_missed = segment.head_missed;
+        s.gap_after_seq = segment.gap_after_seq;
         s.tool_use_id = segment.tool_use_id;
         s.final_tool = segment.final_tool;
         if ((segment.kind == LiveTurnSegment::Kind::Text ||
