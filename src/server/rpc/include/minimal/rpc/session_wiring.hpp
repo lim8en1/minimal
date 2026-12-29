@@ -7,8 +7,8 @@
 // agent::SessionTransport, tools::PermissionChecker,
 // commands::ConfirmationBroker and tools::PromptBroker.
 //
-// Composition call sites (SessionServiceImpl::ApplyAdvisor, ChildSessions'
-// advisor inheritance) only SELECT an advisor, via
+// Composition call sites (session_launch's settings-named advisor,
+// ChildSessions' advisor inheritance) only SELECT an advisor, via
 // SessionParams::selected_advisor/advisor_timeout; this is what BUILDS
 // everything, once per session, after unattended_prompt_timeout resolved.
 

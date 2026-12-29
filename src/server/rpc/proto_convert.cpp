@@ -555,11 +555,19 @@ void FillProto(v1::CommandResult& out, const commands::CommandResult& value) {
             break;
     }
     out.set_message(Clean(value.message));
-    out.set_display(value.display == commands::CommandDisplay::kView
-                        ? v1::COMMAND_DISPLAY_VIEW
-                        : value.display == commands::CommandDisplay::kSilent
-                              ? v1::COMMAND_DISPLAY_SILENT
-                              : v1::COMMAND_DISPLAY_STATUS);
+    // A switch, so a new CommandDisplay is a -Wswitch warning here rather
+    // than a silent STATUS on the wire.
+    switch (value.display) {
+        case commands::CommandDisplay::kStatus:
+            out.set_display(v1::COMMAND_DISPLAY_STATUS);
+            break;
+        case commands::CommandDisplay::kView:
+            out.set_display(v1::COMMAND_DISPLAY_VIEW);
+            break;
+        case commands::CommandDisplay::kSilent:
+            out.set_display(v1::COMMAND_DISPLAY_SILENT);
+            break;
+    }
     out.set_view_hint(value.view_hint);
     out.set_submitted_turn(value.submitted_turn);
 }

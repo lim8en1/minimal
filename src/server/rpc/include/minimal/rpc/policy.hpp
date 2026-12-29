@@ -105,6 +105,10 @@ inline constexpr std::chrono::milliseconds kSignalExitLockPoll{50};
 // Page size when settings.json leaves scrollback_page_size unset: a screenful
 // or two of messages per round trip.
 inline constexpr int kDefaultPageSize = 100;
+
+// SuggestPaths' page when the client names none: a completion popup shows a
+// screenful, and every suggestion is a directory read.
+inline constexpr int kDefaultPathSuggestions = 50;
 // A plugin prompt's answer from the wire: answers are small structured
 // choices; past this one reads as dismissed.
 inline constexpr std::size_t kMaxPluginPromptAnswerBytes = 256 * common::kKiB;

@@ -1483,7 +1483,7 @@ grpc::Status SessionServiceImpl::SuggestPaths(grpc::ServerContext*,
     // Client-supplied page size, clamped like every other paged RPC: an
     // unclamped limit makes one keystroke enumerate a directory at arbitrary
     // depth of the response.
-    const int limit = ClampPageSize(request->limit(), /*fallback=*/50);
+    const int limit = ClampPageSize(request->limit(), kDefaultPathSuggestions);
     // The resolver is plugin-replaceable and not trusted to return normally,
     // like every other plugin boundary in this file: an exception leaving an
     // RPC handler is UB.
@@ -1875,7 +1875,10 @@ grpc::Status SessionServiceImpl::PluginSubscribe(grpc::ServerContext* context,
     // (every refusal path above already returned), and released on every exit
     // of the scope, exceptions included.
     const AttachedClientSlot subscription_slot(this);
-    while (!sink->closed() && !context->IsCancelled()) {
+    // Or the gate closes (the server is stopping), as Presence ends: a live
+    // subscription otherwise held shutdown for its whole grace.
+    while (!sink->closed() && !context->IsCancelled() &&
+           gate_.state() != CallGate::State::kClosed) {
         sink->WaitUntilClosed(kSubscriptionCancelPoll);
     }
     return grpc::Status::OK;
