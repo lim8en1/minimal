@@ -62,8 +62,10 @@ public:
     // results live after their tool_use -- so no snap rule is needed.
     RewindOutcome StepBack();
     // Restores every discarded row: the store keeps one discard mark, so the
-    // tails of stacked rewinds come back together. A failure leaves the
-    // transcript as it was.
+    // tails of stacked rewinds come back together. A read that fails after
+    // the unmark takes the unmark back (best effort: a store that fails that
+    // too is logged) and rethrows; the working set is touched only after the
+    // read succeeded.
     RewindOutcome Redo();
 
 private:

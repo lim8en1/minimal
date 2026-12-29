@@ -238,6 +238,18 @@ public:
         return dropped;
     }
 
+    // Removes a queued resume kick (SetPaused(false)'s seedless
+    // continuation); false when none is queued. A cancel withdraws it: the
+    // continuation is the cancelled turn's.
+    bool RemoveResume() {
+        for (auto it = items_.begin(); it != items_.end(); ++it) {
+            if (!std::holds_alternative<QueuedResume>(*it)) continue;
+            items_.erase(it);
+            return true;
+        }
+        return false;
+    }
+
     // Empties the queue, returning every item in queue order (Terminate
     // answers each one).
     std::vector<WorkItem> TakeAll() {

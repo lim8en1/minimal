@@ -261,7 +261,9 @@ SignalDelivery SignalRouter::DeliverInternal(const std::string& from_session,
         if (it == subs_.end()) return Delivery::kNoSubscriber;
         for (auto& sub : it->second) {
             if (sub.channel != kInternalSignalSource) continue;
-            if (auto session = sub.session.lock()) {
+            // An ended session under the id (one a resume replaced, not yet
+            // destroyed) is passed over for the live one beside it.
+            if (auto session = sub.session.lock(); session != nullptr && !session->terminated()) {
                 target = std::move(session);
                 break;
             }
@@ -322,7 +324,11 @@ SignalDelivery SignalRouter::Deliver(const std::string& channel,
                 if (!filter_signal.empty() && !sub.signal.empty() && sub.signal != filter_signal) {
                     continue;
                 }
-                if (auto session = sub.session.lock()) targets.push_back(std::move(session));
+                // Not an ended session a resume replaced: it would only
+                // refuse, beside the live one under the same id.
+                if (auto session = sub.session.lock(); session != nullptr && !session->terminated()) {
+                    targets.push_back(std::move(session));
+                }
             }
         }
     }
@@ -468,6 +474,13 @@ bool SignalRouter::Subscribe(std::shared_ptr<Session> session, const std::string
         error = "no session to subscribe";
         return false;
     }
+    // A session already ending (one released for resume finishing a late
+    // Subscribe) takes no entry: under its id, the entry belongs to the
+    // session that reopened it.
+    if (session->terminated()) {
+        error = "session " + session->session_id() + " has ended";
+        return false;
+    }
     if (!CheckSelector(selector, error)) return false;
 
     const auto slash = selector.find('/');
@@ -478,15 +491,15 @@ bool SignalRouter::Subscribe(std::shared_ptr<Session> session, const std::string
 
     std::lock_guard<std::mutex> lock(mu_);
     auto& subs = subs_[session->session_id()];
-    // Replaces this session's own entry for the selector (or a dead one's),
-    // never another live session's under the same id: a stale Subscribe from
-    // a session released for resume must not unsubscribe the one that
-    // reopened it.
+    // Replaces this session's own entry for the selector, or an ended one's
+    // under the same id (the session a resume replaced) -- one entry per
+    // selector. Never a live other session's: a stale Subscribe must not
+    // unsubscribe the one that reopened the id.
     subs.erase(std::remove_if(subs.begin(), subs.end(),
                               [&channel, &signal, &session](const Subscription& s) {
                                   if (s.channel != channel || s.signal != signal) return false;
                                   const auto held = s.session.lock();
-                                  return held == nullptr || held == session;
+                                  return held == nullptr || held == session || held->terminated();
                               }),
                subs.end());
     subs.push_back(Subscription{channel, signal, std::move(session)});

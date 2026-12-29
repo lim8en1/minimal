@@ -7,7 +7,6 @@
 #include <limits>
 #include <map>
 #include <mutex>
-#include <set>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -575,52 +574,39 @@ std::optional<RoundGateRegistry::Refusal> AgentLoop::CheckRoundGates(
 }
 
 void AgentLoop::AwaitTurnWork() {
-    if (!session_.running_tasks || !session_.take_started_tasks) return;
+    if (!session_.started_tasks) return;
     using Clock = std::chrono::steady_clock;
-    struct Awaited {
-        std::string tool_use_id;
-        std::optional<Clock::time_point> ended;  // when this wait first saw it gone
-    };
-    // Every task the turn started, from the log: one that already ended
-    // before the first poll below is awaited too, for its result -- its
-    // producer reports the end first and stages the result right after.
-    std::map<std::pair<std::string, std::string>, Awaited> awaited;
     bool logged = false;
     // Polled in the cancel slice, like a retry's backoff: a finished task is
     // seen within one, and so is a cancel or a pause -- nothing here needs a
     // wake-up channel of its own, and nothing spends a token while it waits.
     while (!Cancelled() && !Paused()) {
-        // The log before the running set: a task started in between is in
-        // neither, and the next poll takes it.
-        for (auto& task : session_.take_started_tasks()) {
-            awaited.try_emplace({task.tool_name, task.task_id},
-                                Awaited{std::move(task.tool_use_id), std::nullopt});
-        }
+        // Every task the turn started, from the log: one that ended before
+        // this wait first looked is awaited too, for its result.
+        const auto started = session_.started_tasks();
         const auto now = Clock::now();
-        std::set<std::pair<std::string, std::string>> running;
-        for (auto& task : session_.running_tasks()) {
-            std::pair<std::string, std::string> key{task.tool_name, task.task_id};
-            if (awaited.contains(key)) running.insert(std::move(key));
-        }
-        if (!running.empty() && !logged) {
-            logged = true;
-            session_.logger.info("session {}: the last round of the turn waits for {} background "
-                                 "task(s) the turn started",
-                                 session_.session_id, running.size());
-        }
+        std::size_t running = 0;
         bool settled = true;
-        for (auto& [key, task] : awaited) {
-            if (running.contains(key)) {
+        for (const auto& entry : started) {
+            if (!entry.ended) {
+                ++running;
                 settled = false;
                 continue;
             }
             // Ended: its producer stages the result right after reporting
-            // the end, so it is held for until it is here, within the grace.
-            if (!task.ended) task.ended = now;
-            if (!injections_->HasTaskResult(task.tool_use_id) &&
-                now < *task.ended + kTurnWorkResultGrace) {
+            // the end, so it is held for until it is here -- within the
+            // grace from that end. A result already drained into the
+            // history, or one that never came, holds nothing past it.
+            if (now < *entry.ended + kTurnWorkResultGrace &&
+                !injections_->HasTaskResult(entry.task.tool_use_id)) {
                 settled = false;
             }
+        }
+        if (running > 0 && !logged) {
+            logged = true;
+            session_.logger.info("session {}: the last round of the turn waits for {} background "
+                                 "task(s) the turn started",
+                                 session_.session_id, running);
         }
         if (settled) break;
         std::this_thread::sleep_for(common::kCancelPollSlice);
@@ -650,7 +636,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
     // What already ran in the background when the turn began is an earlier
     // turn's work, which the wait before the last round leaves alone: the
     // started-task log is cleared here, so it holds only this turn's.
-    if (session_.take_started_tasks) (void)session_.take_started_tasks();
+    if (session_.clear_started_tasks) session_.clear_started_tasks();
     while (true) {
         // The round ceiling: a spawn's bound (config_), else the preset's own
         // `steps` -- read per turn, so /agent and a per-turn preset borrow
@@ -715,7 +701,10 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         if (max_turns > 0 && turns >= max_turns && !budget_grace) {
             result.hit_max_turns = true;
             result.final_text.clear();
-            result.stop_reason = llm::StopReason::EndTurn;
+            // A cut reply (MaxTokens) still says so.
+            if (result.stop_reason == llm::StopReason::ToolUse) {
+                result.stop_reason = llm::StopReason::EndTurn;
+            }
             break;
         }
         // THE ROUND GATES, before anything this round would spend or write --

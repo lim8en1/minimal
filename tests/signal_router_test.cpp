@@ -655,22 +655,36 @@ TEST_CASE("a session id whose subscriptions all expired is dropped, not kept emp
 
 TEST_CASE("a stale subscribe under a reopened id leaves the live session subscribed",
           "[signals][router][regression]") {
-    // A session released for resume may still finish a Subscribe after the
-    // reopened session (same id) subscribed: it must not replace the live
-    // one's entry for the selector.
+    // A session released for resume is torn down but may still be alive as
+    // an object, under the same id as the session that reopened it.
     agent::SignalRouter router;
-    RouterSessionFixture old_session;
-    old_session.Start("same-id");
-    RouterSessionFixture reopened;
-    reopened.Script("heard");
-    reopened.Start("same-id");
     std::string error;
-    REQUIRE(router.Subscribe(reopened.session, "sessions", error));
-    REQUIRE(router.Subscribe(old_session.session, "sessions", error));  // the stale one
-    old_session.session->Terminate();
-    old_session.session.reset();
+    SECTION("its late Subscribe after the reopened one's is refused") {
+        RouterSessionFixture old_session;
+        old_session.Start("same-id");
+        RouterSessionFixture reopened;
+        reopened.Script("heard");
+        reopened.Start("same-id");
+        REQUIRE(router.Subscribe(reopened.session, "sessions", error));
+        old_session.session->Terminate();
+        CHECK_FALSE(router.Subscribe(old_session.session, "sessions", error));
 
-    CHECK(router.DeliverInternal("someone", "same-id", "still there?") ==
-          agent::SignalDelivery::kDelivered);
-    CHECK(WaitForInTranscript(reopened.store, "still there?"));
+        CHECK(router.DeliverInternal("someone", "same-id", "still there?") ==
+              agent::SignalDelivery::kDelivered);
+        CHECK(WaitForInTranscript(reopened.store, "still there?"));
+    }
+    SECTION("its earlier entry is replaced, and delivery passes it over meanwhile") {
+        RouterSessionFixture old_session;
+        old_session.Start("same-id");
+        REQUIRE(router.Subscribe(old_session.session, "sessions", error));
+        old_session.session->Terminate();  // still alive as an object
+        RouterSessionFixture reopened;
+        reopened.Script("heard");
+        reopened.Start("same-id");
+        REQUIRE(router.Subscribe(reopened.session, "sessions", error));
+
+        CHECK(router.DeliverInternal("someone", "same-id", "hello again") ==
+              agent::SignalDelivery::kDelivered);
+        CHECK(WaitForInTranscript(reopened.store, "hello again"));
+    }
 }

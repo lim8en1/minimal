@@ -138,7 +138,8 @@ std::optional<std::int64_t> RetentionSweeper::ExpiresAt(
     // Saturating, the multiply and the add: a valid but huge class duration
     // must read as "never", not wrap negative and expire the whole class.
     const std::int64_t span = SecondsToMillis(*seconds);
-    if (span > std::numeric_limits<std::int64_t>::max() - updated_at_unix_ms) {
+    if (updated_at_unix_ms > 0 &&
+        span > std::numeric_limits<std::int64_t>::max() - updated_at_unix_ms) {
         return std::numeric_limits<std::int64_t>::max();
     }
     return updated_at_unix_ms + span;

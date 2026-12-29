@@ -188,10 +188,10 @@ struct Harness {
     InMemoryHistoryStore store;
     // Set before Build(): the session's background-work wiring the way
     // BuildSessionSinks makes it -- task events tracked, results staged on
-    // the channels' injection queue, running_tasks read from it. Each read
-    // of running_tasks first runs `before_running_poll`, then shows
-    // `on_running_poll` what it returns, on the caller's thread (the loop's
-    // own, for its wait before the last round). Declared before the loop,
+    // the channels' injection queue, running_tasks read from it. Each poll
+    // of the loop's wait before its last round (started_tasks) first runs
+    // `before_running_poll`, then shows `on_running_poll` the tasks still
+    // running, on the loop's thread. Declared before the loop,
     // which reads them, so they outlive it.
     std::shared_ptr<agent::SessionChannels> channels;
     std::function<void()> before_running_poll;
@@ -291,15 +291,20 @@ struct Harness {
                 return channels->injections.Push(std::move(message));
             };
             session.session_lifetime = lifetime;
-            session.running_tasks = [this] {
+            session.running_tasks = [channels = channels] { return channels->RunningTasks(); };
+            session.started_tasks = [this] {
                 if (before_running_poll) before_running_poll();
-                auto running = channels->RunningTasks();
-                if (on_running_poll) on_running_poll(running);
-                return running;
+                auto started = channels->StartedTasks();
+                if (on_running_poll) {
+                    std::vector<tools::RunningBackgroundTask> running;
+                    for (const auto& entry : started) {
+                        if (!entry.ended) running.push_back(entry.task);
+                    }
+                    on_running_poll(running);
+                }
+                return started;
             };
-            session.take_started_tasks = [channels = channels] {
-                return channels->TakeStartedTasks();
-            };
+            session.clear_started_tasks = [channels = channels] { channels->ClearStartedTasks(); };
         }
         session.compaction_sink = [this](const agent::CompactionEvent& event) {
             compaction_events.push_back(event);
@@ -1040,6 +1045,55 @@ agent::LoopConfig BoundedTo(int max_turns) {
 }
 
 }  // namespace
+
+namespace {
+
+// Runs `body` as its call: what a test needs to happen between two rounds.
+class CallbackTool : public FakeTool {
+public:
+    CallbackTool(std::string name, std::function<void()> body)
+        : FakeTool(std::move(name)), body_(std::move(body)) {}
+    tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
+        body_();
+        return FakeTool::execute(input, ctx);
+    }
+
+private:
+    std::function<void()> body_;
+};
+
+}  // namespace
+
+TEST_CASE("a task whose result arrived rounds ago does not hold the last round",
+          "[agent_loop][background][max_turns]") {
+    // The started-task log spans the turn: a task that ended and delivered
+    // early is in it too, and must not cost the last round a grace period.
+    Harness h;
+    h.channels = agent::MakeSessionChannels();
+    auto owned = std::make_unique<BackgroundJobTool>("bash", "bg-1");
+    auto* job = owned.get();
+    h.registry.Register(std::move(owned));
+    h.registry.Register(std::make_unique<CallbackTool>("settle", [&] {
+        job->Finish("the early result");
+        // Past the grace the wait gives a result after its task's end.
+        std::this_thread::sleep_for(agent::kTurnWorkResultGrace + 100ms);
+    }));
+    h.provider.PushResponse(ToolUseResponse("tu1", "bash"));
+    h.provider.PushResponse(ToolUseResponse("tu2", "settle"));
+    h.provider.PushResponse(TextResponse("done"));
+    int last_round_polls = 0;
+    h.before_running_poll = [&] {
+        if (h.provider.call_count() == 2) ++last_round_polls;
+    };
+    h.Build({}, BoundedTo(3));
+
+    h.loop->RunTurn(UserText("go"));
+
+    REQUIRE(h.provider.call_count() == 3);
+    CHECK(last_round_polls == 1);
+    CHECK(FindMessage(h.provider.requests()[2], common::kTaskResultTag, "the early result") !=
+          std::string::npos);
+}
 
 TEST_CASE("a bounded turn's last round waits for the background work the turn started",
           "[agent_loop][background][max_turns]") {

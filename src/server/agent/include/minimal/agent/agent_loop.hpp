@@ -279,7 +279,7 @@ private:
     // nullopt-safe. Checked at the loop top, and by AwaitTurnWork's wait.
     bool Paused() const;
     // Blocks until every background task this turn started (the started-task
-    // log, SessionContext::take_started_tasks, cleared at the turn's start)
+    // log, SessionContext::started_tasks, cleared at the turn's start)
     // has ended and its result is staged, or the turn is cancelled or
     // paused. See THE TURN'S WORK in RunTurnLoop.
     void AwaitTurnWork();

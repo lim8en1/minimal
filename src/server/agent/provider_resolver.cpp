@@ -35,8 +35,16 @@ std::shared_ptr<llm::LlmProvider> ProviderResolver::Acquire(const AgentPreset& p
         throw std::runtime_error("agent preset '" + preset.name + "' needs provider kind '" +
                                  preset.provider_kind + "', which no loaded plugin registered");
     }
-    auto provider =
-        cache_.GetOrCreate(preset.model_ref.provider, preset.provider_kind, preset.provider);
+    std::shared_ptr<llm::LlmProvider> provider;
+    try {
+        provider =
+            cache_.GetOrCreate(preset.model_ref.provider, preset.provider_kind, preset.provider);
+    } catch (const std::exception&) {
+        throw;
+    } catch (...) {
+        // A plugin factory's non-standard throw, as the documented error.
+        provider = nullptr;
+    }
     if (provider == nullptr) {
         throw std::runtime_error("provider kind '" + preset.provider_kind +
                                  "' failed to construct");

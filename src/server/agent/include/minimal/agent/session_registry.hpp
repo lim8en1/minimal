@@ -246,7 +246,9 @@ public:
     // the reaper's TTL; otherwise a finished headless run could not be resumed
     // until the reaper or the idle exit got to it. Returns true when the id is
     // free (it was not open, or has been closed); false when the session is
-    // attached or busy and stays open.
+    // attached or busy and stays open, or the id is claimed by another
+    // resume or a removal. A teardown that throws ends the session as
+    // TerminateReserved does and rethrows.
     //
     // A closed session's id STAYS RESERVED, handed over to the resume's
     // Create: released here, the retention sweeper could purge the session in

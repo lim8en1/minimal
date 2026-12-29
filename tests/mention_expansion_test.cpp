@@ -5,12 +5,14 @@
 
 #include <sys/stat.h>
 
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
 #include <vector>
 
 #include "minimal/agent/mention_expansion.hpp"
+#include "minimal/agent/policy.hpp"
 #include "temp_dir.hpp"
 
 using namespace minimal;
@@ -351,4 +353,31 @@ TEST_CASE("empty text passes through untouched", "[mention_expansion]") {
 
     REQUIRE(message.content.size() == 1);
     CHECK(BlockText(message, 0).empty());
+}
+
+TEST_CASE("a directory past the entry cap lists its first names in order",
+          "[mention_expansion][regression]") {
+    // The cut is the same whatever order the filesystem reads in: the names
+    // listed are the first in sorted order, and the listing says it is cut.
+    TempDir dir;
+    const std::size_t total = agent::kMentionTreeMaxEntries + 20;
+    // Written in reverse, so creation order is not the answer either.
+    for (std::size_t i = total; i-- > 0;) {
+        char name[32];
+        std::snprintf(name, sizeof(name), "big/f%04zu", i);
+        WriteFile(dir, name, "x");
+    }
+
+    const auto message = agent::ExpandMentions("@big", dir.path(), common::DefaultLogger());
+
+    REQUIRE(message.content.size() == 2);
+    const auto text = BlockText(message, 1);
+    CHECK(text.find("big/f0000\n") != std::string::npos);
+    char last[32];
+    std::snprintf(last, sizeof(last), "big/f%04zu\n", agent::kMentionTreeMaxEntries - 1);
+    CHECK(text.find(last) != std::string::npos);
+    char first_cut[32];
+    std::snprintf(first_cut, sizeof(first_cut), "big/f%04zu\n", agent::kMentionTreeMaxEntries);
+    CHECK(text.find(first_cut) == std::string::npos);
+    CHECK(text.find("[truncated: ") != std::string::npos);
 }
