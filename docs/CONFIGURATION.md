@@ -1616,7 +1616,7 @@ holds each preset to it, under the shipped `settings.json` with no advisor):
 | `plan` | `.minimal/plans/**` only | the read-only programs; anything else is denied |
 | `explore`, `review-node` | not offered | the read-only programs; anything else is denied |
 | `review-lead` | `.minimal/code-reviews/**` only | the read-only programs, plus `minimal run --agent review-node --prompt-file .minimal/code-reviews/briefs/…` (the brief it wrote there; never with `..`, `--dangerously-bypass`, `--resume`, `--server`, `--workdir`, `--plugin-option` or a second `--agent`; a prompt or a second `--prompt-file` beside it matches the pattern, and the client refuses it, exit 64) and `sleep …`; the read-only deny list applies; anything else is denied |
-| `research` | not offered | not offered: its tools are `web_fetch` and `web_search` (any host; `web_search` exists only with a search backend configured), `checklist_set`/`_update`/`_view`, and `read`/`grep` of `.minimal/tool-output/**` only, where a long fetch is saved |
+| `research` | not offered | not offered: its tools are `web_fetch` and `web_search` (any host; `web_search` exists only with a search backend configured), `checklist_set`/`_update`/`_view`, and `read`/`grep`/`grep_files` of `.minimal/tool-output/**` only, where a long fetch is saved |
 
 Outside the project the bundled presets agree across tools. Under `helper`,
 `build` and `general` a read there asks -- through `read`, `grep`,
