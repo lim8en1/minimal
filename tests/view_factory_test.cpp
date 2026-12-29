@@ -919,6 +919,13 @@ TEST_CASE("chat renderers: an expanded summary is capped by lines and bytes and 
     CHECK(wide.ends_with("…\n… +1 line"));
 
     CHECK(CapExpandedSummary("short\n") == "short");
+
+    // A cut right after a newline: the line before it is whole, and both
+    // lines after it are counted.
+    CHECK(CapExpandedSummary(std::string(2047, 'x') + "\nnext\nmore") ==
+          std::string(2047, 'x') + "\n… +2 lines");
+    CHECK(CapExpandedSummary(std::string(2047, 'x') + "\nnext") ==
+          std::string(2047, 'x') + "\n… +1 line");
 }
 
 TEST_CASE("chat renderers: a long last output line keeps its tail", "[chat_renderers]") {
@@ -991,6 +998,21 @@ TEST_CASE("chat renderers: an expanded multi-line process command is capped",
     CHECK(frame.find("echo step11") != std::string::npos);
     CHECK(frame.find("echo step12") == std::string::npos);
     CHECK(frame.find("… +18 lines") != std::string::npos);
+
+    // The cap bounds what is drawn: tabs are expanded before it, not after.
+    const nlohmann::json tabbed = {{"kind", "process"},
+                                   {"command", "a\n" + std::string(600, '\t') + "END"},
+                                   {"exit_code", 0},
+                                   {"output", "ok\n"}};
+    minimal_test::ChatViewHarness tab_view(h.theme, h.messages, h.tool_renderers,
+                                           h.display_renderers);
+    snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(
+        StoredToolCallWithDisplay("bash", "ok\n", tabbed));
+    (void)RenderElement(tab_view.Render(snap));
+    tab_view.MoveRowFocus(0);
+    tab_view.ToggleCollapseFocused();
+    CHECK(RenderElement(tab_view.Render(snap), /*width=*/80, /*height=*/200).find("END") ==
+          std::string::npos);
 }
 
 TEST_CASE("chat view: a completed tool call with no name-specific renderer still renders "

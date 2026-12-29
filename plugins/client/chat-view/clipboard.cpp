@@ -141,8 +141,12 @@ bool RunClipboardCommand(const std::vector<std::string>& argv, std::string_view 
     read_end.Close();
 
     const auto deadline = std::chrono::steady_clock::now() + timeout;
-    ::fcntl(write_end.fd, F_SETFL, ::fcntl(write_end.fd, F_GETFL) | O_NONBLOCK);
-    const bool written = WriteAll(write_end.fd, text, deadline);
+    // A blocking write to a command that does not read would outlast the
+    // timeout: without O_NONBLOCK the command is not given the text at all.
+    const int flags = ::fcntl(write_end.fd, F_GETFL);
+    const bool nonblocking =
+        flags >= 0 && ::fcntl(write_end.fd, F_SETFL, flags | O_NONBLOCK) == 0;
+    const bool written = nonblocking && WriteAll(write_end.fd, text, deadline);
     write_end.Close();   // EOF: the command takes what it read
     const auto status = WaitUntil(pid, deadline);
     return written && status && WIFEXITED(*status) && WEXITSTATUS(*status) == 0;

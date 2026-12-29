@@ -460,9 +460,10 @@ void Pane::MaintainStreams(const plugins::ChatFrame& frame) {
     // is_streaming_finalized fires once per BLOCK boundary, and blocks are
     // strictly sequential (never interleaved with each other -- only with
     // tool activity, which is what live_segments itself now records), so it
-    // names the LAST text segment in the timeline. Every earlier one has
-    // ended too: a block that ended while this pane was not drawn missed its
-    // flag, so it is finalized here on sight.
+    // names the LAST text segment in the timeline. A text segment with any
+    // segment after it (more text, thinking, a tool call) has ended too: a
+    // block that ended while this pane was not drawn missed its flag, so it
+    // is finalized here on sight.
     const auto finalize = [](LiveTextStreamSlot& slot) {
         if (!slot.view || slot.finalized_for_turn) return;
         try {
@@ -478,9 +479,13 @@ void Pane::MaintainStreams(const plugins::ChatFrame& frame) {
             slot.seen = 0;
         }
     };
+    const plugins::ChatLiveSegment* newest =
+        frame.live_segments.empty() ? nullptr : &frame.live_segments.back();
     for (auto& slot : streams_) {
-        const bool last = !live_text_ids.empty() && slot.segment_id == live_text_ids.back();
-        if (!last || frame.streaming_finalized) finalize(slot);
+        const bool open = newest != nullptr &&
+                          newest->kind == plugins::ChatLiveSegment::Kind::Text &&
+                          newest->segment_id == slot.segment_id;
+        if (!open || frame.streaming_finalized) finalize(slot);
     }
 }
 
