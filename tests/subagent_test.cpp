@@ -740,6 +740,49 @@ TEST_CASE("a non-blocking subagent's transient failure says a later spawn may su
     CHECK(saw_result);
 }
 
+TEST_CASE("a non-blocking subagent's later result says how to continue the child",
+          "[subagent][nonblocking]") {
+    // The acknowledgement carried the continue line and the result did not,
+    // though the result may land turns later, the acknowledgement compacted
+    // away by then. Now the result ends with it too.
+    SubagentFixture fixture;
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    auto* parent_script = fixture.scripts["parent-script"].get();
+    auto* child_script = fixture.scripts["child-script"].get();
+    parent_script->Push(testing::ToolUseResponse(
+        "call-spawn", "spawn_subagent",
+        {{"task", "work in the background"}, {"blocking", false}, {"agent_preset", "child"}}));
+    parent_script->Push(testing::TextResponse("parent continues"));
+    child_script->Push(testing::TextResponse("background answer"));
+
+    parent->SubmitTurn("go");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    const auto child_id = fixture.WaitForSubagentStarted(parent);
+    REQUIRE(child_id.has_value());
+    auto child = fixture.sessions->Find(*child_id);
+    REQUIRE(child != nullptr);
+    REQUIRE(child->WaitForIdleForTesting(10s));
+
+    parent_script->Push(testing::TextResponse("turn two"));
+    parent->SubmitTurn("next");
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+    std::string result;
+    const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 100);
+    for (const auto& stored : page.messages) {
+        for (const auto& content : stored.message.content) {
+            const auto* text = std::get_if<llm::TextBlock>(&content);
+            if (text != nullptr && text->text.starts_with(common::kTaskResultTag)) {
+                result = text->text;
+            }
+        }
+    }
+    REQUIRE_FALSE(result.empty());
+    CHECK(result.find("status=\"ok\"") != std::string::npos);
+    CHECK(result.find("background answer\n\n[to continue this child: spawn_subagent with "
+                      "session_id \"" + *child_id + "\"]\n</task-result>") != std::string::npos);
+}
+
 TEST_CASE("subagents.completed classifies a submitted result as the parent does",
           "[subagent][blocking][hooks]") {
     // A child that answers through a tool (a node's submit_result) ends

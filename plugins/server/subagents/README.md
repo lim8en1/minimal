@@ -48,11 +48,12 @@ parent reads.
     conversation pruned.
   - `blocking: true` (default): the call waits and the child's answer is its
     result. A cancel of the parent's turn ends the child.
-  - A blocking call's answer, and a non-blocking call's acknowledgement,
-    end with their own line, after a blank one, that says how to continue
-    the child: `[to continue this child: spawn_subagent
-    with session_id "<id>"]` (the tool named as the caller's model calls it,
-    an alias included), so a node child's JSON answer stays alone above it.
+  - A blocking call's answer, a non-blocking call's acknowledgement, and
+    the child's answer inside that call's later `<task-result>` each end
+    with their own line, after a blank one, that says how to continue the
+    child: `[to continue this child: spawn_subagent with session_id
+    "<id>"]` (the tool named as the caller's model calls it, an alias
+    included), so a node child's JSON answer stays alone above it.
   - `blocking: false`: the call returns at once with the child's id; the
     answer arrives later as a `<task-result>` message at a turn boundary
     (or inside the turn through `wait_task`, when the parent's preset has

@@ -166,15 +166,23 @@ tools::BackgroundTaskEvent::State TaskStateOf(const agent::ChildOutcome& result,
                     : tools::BackgroundTaskEvent::State::kCompleted;
 }
 
-// What a spawn's answer or acknowledgement ends with: its own last line, set
-// off by a blank one so a JSON answer above it stays whole, saying how to
-// continue the child -- under the name the model calls this tool by. Only
-// the template is rendered: the id is data.
+// The continue line up to the child's id, rendered for the calling session:
+// the tool under the name its model calls it by. Only the template is
+// rendered: the id is data.
+std::string ContinuePrefix(const tools::ToolContext& ctx) {
+    return ctx.ResolveToolReferences(
+        "[to continue this child: {tool:spawn_subagent} with session_id \"");
+}
+
+// What a spawn's answer, acknowledgement or later <task-result> ends with:
+// its own last line, set off by a blank one so a JSON answer above it stays
+// whole, saying how to continue the child.
+std::string ContinueLine(const std::string& prefix, const std::string& child_id) {
+    return "\n\n" + prefix + child_id + "\"]";
+}
+
 std::string ContinueLine(const tools::ToolContext& ctx, const std::string& child_id) {
-    return "\n\n" +
-           ctx.ResolveToolReferences(
-               "[to continue this child: {tool:spawn_subagent} with session_id \"") +
-           child_id + "\"]";
+    return ContinueLine(ContinuePrefix(ctx), child_id);
 }
 
 // A tool result in full (the brace form leaves fields to a warning).
@@ -261,6 +269,9 @@ struct Spawn {
     hooks::HookPoint completed;
     std::function<bool(llm::Message)> schedule_injection;
     std::function<void(const tools::BackgroundTaskEvent&)> emit_task_event;
+    // ContinuePrefix of the call: a non-blocking child's result ends with the
+    // continue line too, and arrives where no tool context is left.
+    std::string continue_prefix;
     std::promise<agent::ChildOutcome> done;
 
     std::mutex mu;
@@ -376,7 +387,10 @@ public:
         spawn->ticket = admission.ticket;
         spawn->completed = deps_.completed;
         spawn->schedule_injection = ctx.schedule_injection;
-        if (!request.blocking) spawn->emit_task_event = ctx.emit_task_event;
+        if (!request.blocking) {
+            spawn->emit_task_event = ctx.emit_task_event;
+            spawn->continue_prefix = ContinuePrefix(ctx);
+        }
 
         agent::ChildSpec child;
         child.parent_session_id = ctx.session_id;
@@ -759,9 +773,15 @@ private:
         if (spawn.phase.exchange(Spawn::kEnded) == Spawn::kRunning) {
             spawn.TaskEvent(TaskStateOf(outcome, result.is_error));
         }
+        // The way to continue the child rides the result too, last, as it
+        // rides a blocking call's answer: the acknowledgement that said it
+        // may be far back, or compacted away, by the time the result lands.
+        const std::string text =
+            child_id.empty() ? result.text
+                             : result.text + ContinueLine(spawn.continue_prefix, child_id);
         if (spawn.schedule_injection &&
             spawn.schedule_injection(
-                llm::MakeTaskResultMessage(spawn.tool_use_id, result.is_error, result.text))) {
+                llm::MakeTaskResultMessage(spawn.tool_use_id, result.is_error, text))) {
             logger.info("subagent {} finished ({}); result queued for its parent", child_id,
                         result.is_error ? "error" : "ok");
         } else {
