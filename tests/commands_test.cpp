@@ -807,6 +807,15 @@ TEST_CASE("/secret set, list and delete manage secrets.json and refuse junk",
     CHECK(fixture.Run("secret", {}).status == Status::kError);
     CHECK(fixture.Run("secret", {"set", "local"}).status == Status::kError);
     CHECK(fixture.Run("secret", {"set", "a:b", "key"}).status == Status::kError);
+    // A control byte would be echoed raw, and a "//" name is a comment key
+    // nothing reads back.
+    CHECK(fixture.Run("secret", {"set", "a\x1b[2Jb", "key"}).status == Status::kError);
+    CHECK(fixture.Run("secret", {"set", "//note", "key"}).status == Status::kError);
+    // ...and delete neither echoes the bytes nor removes a comment.
+    const auto gone = fixture.Run("secret", {"delete", "a\x1b[2Jb"});
+    CHECK(gone.status == Status::kError);
+    CHECK(gone.message.find('\x1b') == std::string::npos);
+    CHECK(fixture.Run("secret", {"delete", "//note"}).status == Status::kError);
     CHECK(fixture.Run("secret", {"set", "x", "key", "--host"}).status == Status::kError);
     CHECK(fixture.Run("secret", {"set", "x", "key", "--hots", "h"}).status == Status::kError);
     // A URL as --host could never match a destination.
@@ -1075,6 +1084,10 @@ TEST_CASE("/permissions shows the policy, dry-runs a call and revokes grants",
     CHECK(checked.message == "write: deny -- preset: write=deny");
     CHECK(fixture.Run("permissions", {"check", "nope"}).status == Status::kError);
     CHECK(fixture.Run("permissions", {"check", "write", "{not json"}).status == Status::kError);
+    // Nesting deep enough to overflow a recursive parse is refused before it.
+    const auto deep = fixture.Run("permissions", {"check", "write", std::string(100000, '[')});
+    CHECK(deep.status == Status::kError);
+    CHECK(deep.message.find("nested too deeply") != std::string::npos);
 
     CHECK(fixture.Run("permissions", {"revoke", "bash:/usr/bin/git"}).status == Status::kError);
     const auto all = fixture.Run("permissions", {"revoke", "all"});

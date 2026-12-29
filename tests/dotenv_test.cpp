@@ -120,4 +120,6 @@ TEST_CASE("dotenv: a line that is none of these fails the file, naming only the 
           "line 1 holds a carriage return that is not a CRLF line ending");
     CHECK(ErrorOf("A=1\r\nPASS='" + secret + "\rB'\r\n") ==
           "line 2 holds a carriage return that is not a CRLF line ending");
+    // A lone CR ending the file is no CRLF either.
+    CHECK(ErrorOf("A=1\nB=2\r") == "line 2 holds a carriage return that is not a CRLF line ending");
 }
