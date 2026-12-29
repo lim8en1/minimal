@@ -109,7 +109,7 @@ struct AgentPresetFrontmatter {
     // beats the model's default).
     nlohmann::json extra_parameters = nlohmann::json::object();
     // Per-tool/per-plugin configuration, keyed by the namespace a tool's
-    // config_namespace() claims: `tool_config: {python: {venv: ".venv"}}`.
+    // config_namespace() claims: `tool_config: {python: {packages: [numpy]}}`.
     // Carried VERBATIM -- core never interprets a slice's contents; the plugin
     // that claims the namespace owns its schema. A structural (non-passthrough)
     // key, so it can never leak into extra_parameters and reach the provider

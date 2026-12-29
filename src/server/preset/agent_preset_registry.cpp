@@ -316,8 +316,10 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ScanPresets(
             const std::string id = entry.path().stem().string();
             // Reserved BEFORE parsing: a project file that fails to parse is
             // still the one Resolve() finds for its name, so the global
-            // preset it shadows must not be listed either.
-            if (record != nullptr) record->insert(id);
+            // preset it shadows must not be listed either -- nor a farther
+            // project dir's (dirs are scanned nearest first), even when the
+            // nearer file is disabled, hidden or broken.
+            if (record != nullptr && !record->insert(id).second) continue;
             try {
                 const AgentPresetFrontmatter raw =
                     LoadAgentPresetFrontmatter(entry.path());
@@ -431,30 +433,14 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ListAvailable(
     return ListPresets(EffectiveRoot(project_root), /*picker_visibility=*/true);
 }
 
-const PresetToolEnv& AgentPresetRegistry::EnvFor(const std::filesystem::path& project_root) const {
-    // Same canonicalization the preset cache applies: symlinks must not
-    // fragment the memo.
-    std::filesystem::path canonical = project_root;
-    if (!canonical.empty()) {
-        std::error_code ec;
-        auto resolved = std::filesystem::weakly_canonical(canonical, ec);
-        if (!ec) canonical = std::move(resolved);
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(cache_mu_);
-        if (auto it = env_cache_.find(canonical); it != env_cache_.end()) return it->second;
-    }
-
-    // Computed OUTSIDE the lock, exactly like the preset cache: directory
-    // scans behind the mutex would serialize concurrent resolves, and a race
-    // is harmless -- both threads scan immutable files, and the insert below
-    // keeps whichever landed first so every caller sees one consistent env.
+PresetToolEnv AgentPresetRegistry::EnvFor(const std::filesystem::path& project_root) const {
+    // The spawnable listing as the files are now, the same the picker gets:
+    // ListPresets' cache revalidates by stat, so N presets of one root still
+    // parse agents/ once, and a preset added mid-run is spawnable from the
+    // next resolve on -- a memo of its own kept the first scan for good.
     PresetToolEnv env;
     env.available_agents = ListPresets(project_root, /*picker_visibility=*/false);
-
-    std::lock_guard<std::mutex> lock(cache_mu_);
-    return env_cache_.emplace(std::move(canonical), std::move(env)).first->second;
+    return env;
 }
 
 void ApplyModel(AgentPreset& preset, const config::ResolvedModel& model) {
@@ -462,6 +448,12 @@ void ApplyModel(AgentPreset& preset, const config::ResolvedModel& model) {
     preset.provider_kind = model.backend;
     preset.provider = model.provider;
     preset.parameters = model.parameters;
+    // A preset's parameters (temperature, top_p, reasoning_effort, ...) beat
+    // the model's defaults, whichever model it runs: an agent declaring
+    // `parameters: {temperature: 0.1}` means it, whatever providers.json says.
+    for (const auto& [key, value] : preset.preset_parameters.items()) {
+        preset.parameters[key] = value;
+    }
     preset.max_tokens = model.max_tokens;
     preset.context_window_tokens = model.context_window_tokens;
     preset.model_listing = model.listing;
@@ -663,15 +655,9 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // preset's permission models are bound -- they read them.
     preset.system_prompt = raw.body;
     preset.model_declared = for_child && !model_override && !raw.model.empty();
+    preset.preset_parameters = raw.extra_parameters;
     ApplyModel(preset, *resolved_model);
     if (used_model != nullptr) *used_model = resolved_model;
-    // Preset parameters (temperature, top_p, reasoning_effort, ...) override
-    // the model config's defaults: an agent declaring `parameters:
-    // {temperature: 0.1}` means it, whatever providers.json says about the
-    // model.
-    for (auto& [key, value] : raw.extra_parameters.items()) {
-        preset.parameters[key] = value;
-    }
     preset.tools = raw.tools;
     // `plugins:` groups expand HERE, into plain permission keys, so every
     // downstream consumer (the request's tool list, the subagent
@@ -744,7 +730,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     const bool has_implied = extensions_ != nullptr && !extensions_->implied().empty();
     const bool need_listing = has_appendices || has_implied || !builders.empty();
     if (need_listing) {
-        const PresetToolEnv& env = EnvFor(project_root);
+        const PresetToolEnv env = EnvFor(project_root);
         // Implied tools first: they are part of the allowed list every
         // appendix and builder below reads. A plugin implies only its own
         // tools, named as registered; the permission key is looked up among

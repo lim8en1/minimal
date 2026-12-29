@@ -269,8 +269,8 @@ private:
     // permissions. Stat-only -- far cheaper than the parse it guards.
     std::string ListingFingerprint(const std::filesystem::path& project_root) const;
 
-    // The shared per-root builder inputs (memoized; see env_cache_ below).
-    const PresetToolEnv& EnvFor(const std::filesystem::path& project_root) const;
+    // The shared per-root builder inputs, from ListPresets' revalidated cache.
+    PresetToolEnv EnvFor(const std::filesystem::path& project_root) const;
 
     std::filesystem::path config_dir_;
     // Set only by the self-contained constructors; providers_ refers to it
@@ -283,14 +283,6 @@ private:
     nlohmann::json operator_slices_ = nlohmann::json::object();
     const PresetExtensionRegistry* extensions_ = nullptr;
     std::string default_compression_prompt_;
-    // The builders' per-root inputs, computed lazily on the first resolve
-    // that needs them and memoized per canonical root: N presets of one root
-    // scan agents/ once, and a deployment with no builders never
-    // scans at all. Same lifetime assumption as the preset cache -- files do
-    // not change at runtime. GUARDED (populated from ResolveUncached, whose
-    // callers are on different threads); std::map so a returned reference
-    // stays valid across later inserts.
-    mutable std::map<std::filesystem::path, PresetToolEnv> env_cache_;
     // ListPresets' results by (canonical root, picker visibility), each with
     // the ListingFingerprint it was scanned at: a listing is reused only
     // while nothing it read changed, so a preset added or edited mid-run is

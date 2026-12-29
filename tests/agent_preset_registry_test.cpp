@@ -1237,6 +1237,31 @@ TEST_CASE("AgentPresetRegistry: an invisible project preset still shadows a glob
     CHECK(registry.ListAvailable().size() == 1);
 }
 
+TEST_CASE("AgentPresetRegistry: a nearer project dir's invisible preset shadows a farther one's",
+          "[agent_preset_registry][project][list][regression]") {
+    // Only the global scan honoured the project's names: a hidden, disabled
+    // or broken nearer file let the farther project dir's same-named preset
+    // into the listing, though Resolve() finds the nearer file.
+    TempConfigDir config;
+    config.WriteDefaults();  // global "build"
+    config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+    config.Write("proj/.minimal/agents/build.md",
+                 "---\nname: build\ndescription: outer.\n---\nouter\n");
+    config.Write("proj/.minimal/agents/broken.md",
+                 "---\nname: broken\ndescription: outer.\n---\nouter\n");
+    config.Write("proj/sub/.minimal/agents/build.md",
+                 "---\nname: build\nhidden: true\n---\ninner\n");
+    config.Write("proj/sub/.minimal/agents/broken.md", "---\nname: [unterminated\n---\nx\n");
+
+    AgentPresetRegistry registry(config.dir,
+                                  config::LoadSettingsConfig(config.dir / "settings.json"));
+    const auto project_root = config.dir / "proj" / "sub";
+    CHECK(registry.ListAvailable(project_root).empty());
+    CHECK(registry.Resolve("build", project_root).system_prompt == "inner\n");
+    // From the outer dir, its own presets list.
+    CHECK(registry.ListAvailable(config.dir / "proj").size() == 2);
+}
+
 TEST_CASE("AgentPresetRegistry: a malformed project preset still shadows the global one in "
           "the listing",
           "[agent_preset_registry][project][list]") {
@@ -1360,6 +1385,17 @@ TEST_CASE("AgentPresetRegistry: frontmatter parameter passthrough overrides the 
     const auto& parameters = registry.Resolve("build").parameters;
     CHECK(parameters["temperature"] == 0.1);  // the preset's extra beats the model's 0.5
     CHECK(parameters["reasoning_effort"] == "high");
+
+    // A model applied later (--model, /model) keeps them over its own
+    // defaults: ApplyModel replaced the preset's parameters with the model's.
+    AgentPreset switched = registry.Resolve("build");
+    config::ResolvedModel other;
+    other.ref = common::ModelRef{"openai-main", "gpt-4.1"};
+    other.parameters = {{"temperature", 0.7}, {"top_p", 0.9}};
+    ApplyModel(switched, other);
+    CHECK(switched.parameters == nlohmann::json{{"temperature", 0.1},
+                                                {"reasoning_effort", "high"},
+                                                {"top_p", 0.9}});
 }
 
 TEST_CASE("AgentPresetRegistry: the listing carries the preset color",
@@ -1592,6 +1628,29 @@ TEST_CASE("AgentPresetRegistry: a prompt appendix reads the same env a builder d
     CHECK_THAT(preset.system_prompt,
                Catch::Matchers::EndsWith("\n\n<context-section title=\"Agents\">\n"
                                          "agents: build researcher\n</context-section>"));
+}
+
+TEST_CASE("AgentPresetRegistry: a preset added mid-run is in the next resolve's spawnable list",
+          "[agent_preset_registry][regression]") {
+    // EnvFor memoized its first scan per root for good, while the picker's
+    // listing revalidates: an added preset was listed but never spawnable.
+    TempConfigDir config;
+    config.WriteDefaults();
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"));
+    PresetExtensionRegistry extensions;
+    extensions.AddPromptAppendix([](const PresetToolContext& ctx) {
+        std::string out = "agents:";
+        for (const auto& agent : ctx.env.available_agents) out += " " + agent.name;
+        return std::vector<llm::ContextSection>{{"Agents", out, ""}};
+    });
+    registry.SetExtensions(&extensions);
+    CHECK_THAT(registry.Resolve("build", {}, /*for_child=*/true).system_prompt,
+               Catch::Matchers::ContainsSubstring("agents: build\n"));
+    config.Write("agents/researcher.md",
+                 "---\nname: researcher\nmodel: openai-main/gpt-4.1\n---\nbody\n");
+    CHECK_THAT(registry.Resolve("build", {}, /*for_child=*/true).system_prompt,
+               Catch::Matchers::ContainsSubstring("agents: build researcher\n"));
 }
 
 TEST_CASE("AgentPresetRegistry: the listed default is the default a session starts on",

@@ -426,3 +426,40 @@ TEST_CASE("ParseAgentPresetFrontmatter: a duration is refused even when slug-sha
                         std::runtime_error);
     }
 }
+
+TEST_CASE("ParseAgentPresetFrontmatter: a mode that is there but not a word is refused",
+          "[agent_preset_frontmatter][regression]") {
+    // Read as the default (all): a typo silently changed where the preset showed.
+    using Catch::Matchers::ContainsSubstring;
+    CHECK_THROWS_WITH(Parse("---\nname: a\nmode: [subagent]\n---\nb\n"),
+                      ContainsSubstring("mode must be one of"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nmode:\n---\nb\n"),
+                      ContainsSubstring("mode must be one of"));
+    CHECK(Parse("---\nname: a\n---\nb\n").mode == AgentMode::All);
+}
+
+TEST_CASE("ParseAgentPresetFrontmatter: aliases and nesting cannot grow a value without bound",
+          "[agent_preset_frontmatter][regression]") {
+    // Each anchor repeats the last ten times: under 1 KiB of YAML that lowered
+    // to 10^8 values. The byte cap did not bound it; the value budget does.
+    using Catch::Matchers::ContainsSubstring;
+    std::string yaml = "---\nname: a\nparameters:\n  l0: &l0 [x, x, x, x, x, x, x, x, x, x]\n";
+    for (int level = 1; level <= 8; ++level) {
+        const std::string prev = "*l" + std::to_string(level - 1);
+        yaml += "  l" + std::to_string(level) + ": &l" + std::to_string(level) + " [";
+        for (int i = 0; i < 10; ++i) yaml += (i == 0 ? "" : ", ") + prev;
+        yaml += "]\n";
+    }
+    yaml += "---\nb\n";
+    CHECK_THROWS_WITH(Parse(yaml), ContainsSubstring("values (an alias repeated?)"));
+
+    std::string deep = "---\nname: a\nparameters:\n  deep: ";
+    for (int i = 0; i < 100; ++i) deep += "[";
+    for (int i = 0; i < 100; ++i) deep += "]";
+    deep += "\n---\nb\n";
+    CHECK_THROWS_WITH(Parse(deep), ContainsSubstring("nests deeper than"));
+
+    // An alias used a few times is fine.
+    const auto ok = Parse("---\nname: a\nparameters:\n  stop: &s [\"x\"]\n  again: *s\n---\nb\n");
+    CHECK(ok.extra_parameters.at("again") == json::array({"x"}));
+}
