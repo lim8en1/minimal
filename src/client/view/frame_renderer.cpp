@@ -222,13 +222,16 @@ ftxui::Element FrameRenderer::Render() {
             // mid-turn -- especially a tool-calling turn whose model has not
             // emitted any text yet -- still has things to show (the echoed
             // prompt, live tool rows), and the banner hid exactly those
-            // (submit -> banner until the first text delta) .
+            // (submit -> banner until the first text delta). live_segments
+            // too: a thinking- or tool-only live turn has no streaming text,
+            // and its rows outlast the busy state until its page lands.
             const bool turn_busy = snap.state == SessionStateKind::Thinking ||
                                    snap.state == SessionStateKind::Working ||
                                    snap.state == SessionStateKind::Waiting;
             const bool fresh_session =
                 (!snap.scrollback_page || snap.scrollback_page->empty()) &&
-                !snap.has_streaming_text && !snap.has_earlier_messages &&
+                !snap.has_streaming_text && snap.live_segments.empty() &&
+                !snap.has_earlier_messages &&
                 snap.pending_user_text.empty() && !turn_busy &&
                 snap.command_runs.empty();   // a failed command's rows are content
             // Start views are SESSION-keyed like the status segments (a

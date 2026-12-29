@@ -63,13 +63,14 @@ public:
         // so snapshots taken between applies (one per wire event, on the
         // maintenance pass) share one buffer instead of deep-copying up to
         // scrollback_max_messages_ messages per event -- per-delta copies
-        // during a busy turn were the render freeze. Never null.
-        std::shared_ptr<const std::vector<v1::StoredMessage>> scrollback_page;
+        // during a busy turn were the render freeze. Never null: a default
+        // snapshot (an unknown tab's, a light one) shares one empty page.
+        std::shared_ptr<const std::vector<v1::StoredMessage>> scrollback_page = EmptyPage();
         // Context compactions known for this session (from scrollback pages
         // and live CompactionEvents), ascending by at_seq. Shared,
         // copy-on-change like scrollback_page; never null. The chat view
         // renders each after the message at its at_seq.
-        std::shared_ptr<const std::vector<v1::CompactionEvent>> compactions;
+        std::shared_ptr<const std::vector<v1::CompactionEvent>> compactions = EmptyCompactions();
         bool has_earlier_messages = false;   // paging back will yield more
         int64_t last_loaded_seq = -1;        // cursor for the next "load older"
 
@@ -90,9 +91,11 @@ public:
         // show one line: the OLDEST pending entry's text.
         std::string pending_user_text;
 
-        // "Is anything streaming?" -- the only thing the flat accumulated
-        // text was ever good for on the snapshot path (frame_renderer.cpp's
-        // fresh-session check). The flat text itself stopped being copied
+        // Whether the live turn has TEXT -- the only thing the flat
+        // accumulated text was ever good for on the snapshot path. Thinking
+        // and tool segments do not count: "is anything live" is
+        // live_segments' emptiness (frame_renderer.cpp's fresh-session check
+        // reads both). The flat text itself stopped being copied
         // into every deep snapshot: it duplicates live_segments' text (track
         // C4), it changed on every delta, and the per-event deep copy of a
         // growing stream was pure churn. The internal flat accumulation
@@ -307,15 +310,34 @@ public:
         // loop). A resolved FAILED attempt leaves the version mismatch in
         // place so the next frame retries.
         bool refresh_succeeded = false;
+
+    private:
+        // The shared empties the defaults hand out: a refcount bump, not an
+        // allocation per snapshot.
+        static std::shared_ptr<const std::vector<v1::StoredMessage>> EmptyPage() {
+            static const auto kEmpty = std::make_shared<const std::vector<v1::StoredMessage>>();
+            return kEmpty;
+        }
+        static std::shared_ptr<const std::vector<v1::CompactionEvent>> EmptyCompactions() {
+            static const auto kEmpty = std::make_shared<const std::vector<v1::CompactionEvent>>();
+            return kEmpty;
+        }
     };
 
     Snapshot TakeSnapshot();
 
     // LIGHT variant for the per-frame tab list (track R: the focused-tab pump
     // redesign): everything the tab bar and the CROSS-SESSION tools panel
-    // render, WITHOUT the heavy copies -- no scrollback page, no streaming
-    // text, no pending-modal data. GetAllTabs() calls this per tab per frame;
-    // the deep TakeSnapshot() runs for the FOCUSED tab only.
+    // render, WITHOUT the heavy copies. GetAllTabs() calls this per tab per
+    // frame; the deep TakeSnapshot() runs for the FOCUSED tab only.
+    //
+    // What it carries: the identity, state and status fields (name, model,
+    // preset, permission mode, tokens, turn counters, retention, the running
+    // command) and the tool rows; the page and compactions as the deep one
+    // shares them (a refcount bump). What it leaves at the defaults, not to be
+    // read from it: the echoes and paging cursor, the live turn
+    // (has_streaming_text, live_segments, turn_seq), the pending modals, the
+    // command runs, the notices and the version/refresh counters.
     //
     // `include_tool_output`: the running-tools panel's live stdout tail is
     // the only consumer of ToolExecutionState::buffered_output (up to
@@ -691,6 +713,12 @@ public:
     // when the server cancels their queued turn, or on error/session end,
     // which leave nothing to echo.
     void OnChatSubmitted(const std::string& text);
+    // Asks the next maintenance pass for a newest fetch, through the refresh
+    // latch (a fetch_generation bump): the latch resolves on ANY newest
+    // fetch's resolution, so one submitted beside it answered for it --
+    // succeeding before the latch's own failed, it marked rows fetched that
+    // never were.
+    void NoteFetchNeeded();
 
     // The server accepted a queued turn (TurnQueuedEvent): assigns the
     // per-session id to the OLDEST still-unassigned echo with the same text,

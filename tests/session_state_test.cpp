@@ -3309,3 +3309,25 @@ TEST_CASE("an error's [non-retryable] tag is for categorized failures only", "[s
     provider_error.set_is_retryable(true);
     CHECK(minimal::client::ErrorEventText(provider_error) == "bad key (auth, HTTP 401)");
 }
+
+TEST_CASE("every snapshot's page and compactions are there to read, light and unknown ones too",
+          "[session_state]") {
+    // Documented never null, a light snapshot and an unknown tab's details
+    // carried null pointers a consumer dereferencing them crashed on.
+    const SessionState::Snapshot blank;
+    REQUIRE(blank.scrollback_page != nullptr);
+    REQUIRE(blank.compactions != nullptr);
+    CHECK(blank.scrollback_page->empty());
+
+    SessionState state("s-1");
+    const auto light = state.TakeLightSnapshot();
+    REQUIRE(light.scrollback_page != nullptr);
+    REQUIRE(light.compactions != nullptr);
+    // The deep one's buffer, shared.
+    CHECK(light.scrollback_page == state.TakeSnapshot().scrollback_page);
+
+    AppState app(nullptr);
+    const auto unknown = app.GetDetails("no-such-tab");
+    REQUIRE(unknown.scrollback_page != nullptr);
+    REQUIRE(unknown.compactions != nullptr);
+}

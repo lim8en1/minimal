@@ -134,10 +134,14 @@ SessionState::Snapshot SessionState::TakeLightSnapshot(bool include_tool_output)
     Snapshot s;
     FillCommonLocked(s);
     s.tools = tools_.Copy(include_tool_output);
-    // Deliberately NOT copied (heavy, and only the focused tab renders them):
-    // scrollback_page, the streaming accumulations (has_streaming_text +
-    // live_segments' copy-on-publish views instead), pending_permission/
-    // confirmation, latest_notice.
+    // Shared, not copied: the "never null" a consumer dereferences holds here
+    // as well.
+    s.scrollback_page = window_.page_view();
+    s.compactions = window_.compactions_view();
+    // Deliberately NOT copied (only the focused tab renders them): the
+    // streaming accumulations (has_streaming_text + live_segments'
+    // copy-on-publish views instead), pending_permission/confirmation,
+    // latest_notice -- the header lists all of it.
     return s;
 }
 
@@ -1099,6 +1103,11 @@ void SessionState::ApplyScrollbackPage(const v1::GetMessagesResponse& resp, bool
                      [this](const std::string& tool_use_id) { return tools_.Done(tool_use_id); });
     }
     ++transcript_version_;
+}
+
+void SessionState::NoteFetchNeeded() {
+    std::lock_guard lk(mtx_);
+    ++fetch_generation_;
 }
 
 void SessionState::OnChatSubmitted(const std::string& text) {
@@ -2782,8 +2791,10 @@ void AppState::SendChatTurn(const std::string& session_id, const std::string& te
     // swaps in the authoritative expanded row within one round trip instead
     // of at turn end. Safe MID-TURN too (a submit while the agent is still
     // working): the apply's content-matched retirement only ever retires
-    // live segments the page proves persisted.
-    RequestScrollback(session_id, /*newest=*/true);
+    // live segments the page proves persisted. Through the refresh latch,
+    // on the next pass: a fetch of its own resolved the latch's for it.
+    if (auto state = GetState(session_id)) state->NoteFetchNeeded();
+    BumpUiVersion();
 }
 
 

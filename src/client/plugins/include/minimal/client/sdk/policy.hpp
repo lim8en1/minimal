@@ -12,6 +12,10 @@
 
 namespace minimal::client {
 
+// Tab stops, in columns, wherever a tab is drawn (ExpandTabs, WrappedLine):
+// one width everywhere, so a block reads the same in each.
+inline constexpr std::size_t kTabStopColumns = 4;
+
 // Where a status segment ranks when the bar overflows (lowest gives way
 // first) unless it declares its own priority.
 inline constexpr int kPluginStatusSegmentPriority = 30;

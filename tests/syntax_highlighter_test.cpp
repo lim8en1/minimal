@@ -436,3 +436,23 @@ TEST_CASE("The grammar tables name the node types the grammars emit", "[syntax]"
 }
 
 }  // namespace minimal::client
+
+namespace minimal::client {
+
+TEST_CASE("WrappedLine: a tab goes to its stop, and a control character reaches no cell",
+          "[syntax_highlighter][wrapped_line]") {
+    // Text not expanded first lost its tabs (Utf8ToGlyphs drops them), and
+    // its indentation with them. Controls are FTXUI's to drop, and it does:
+    // no ESC or C1 CSI reaches a cell.
+    const ftxui::Elements lines = {
+        WrappedLine({{"a\tb", ftxui::Color::Default}, {"\x1b[2Jc\x07\xC2\x9B", ftxui::Color::Default}},
+                    ftxui::Color::Default)};
+    const std::string drawn = ToText(lines);
+    INFO(drawn);
+    CHECK(drawn == "a   b[2Jc\n");
+    CHECK(drawn.find('\x1b') == std::string::npos);
+    CHECK(drawn.find('\t') == std::string::npos);
+    CHECK(drawn.find("\xC2\x9B") == std::string::npos);   // a C1 CSI
+}
+
+}  // namespace minimal::client

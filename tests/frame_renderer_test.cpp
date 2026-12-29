@@ -269,6 +269,36 @@ TEST_CASE("a focused tab the maintenance pass has not seen still paints the edit
     CHECK(screen.find("STATUS-ROW") != std::string::npos);
 }
 
+namespace {
+
+class BannerStartView final : public plugins::StartView {
+public:
+    const plugins::ViewSpec& spec() const override { return spec_; }
+    ftxui::Element Render(const std::string&, const Theme&) const override {
+        return ftxui::text("START-BANNER");
+    }
+
+private:
+    plugins::ViewSpec spec_{"banner", "Banner"};
+};
+
+}  // namespace
+
+TEST_CASE("a live turn with no text yet is not a fresh session's banner", "[frame_renderer]") {
+    // has_streaming_text is the flat text alone: a tool- or thinking-only
+    // live turn, its busy state over before its page landed, drew the start
+    // banner over its own rows.
+    FrameFixture fixture(24);
+    fixture.start_views.Register(std::make_unique<BannerStartView>());
+    fixture.focused = "tab-1";
+    CHECK(fixture.Draw().find("START-BANNER") != std::string::npos);   // fresh: the banner
+
+    LiveTurnSegment tool;
+    tool.kind = LiveTurnSegment::Kind::Tool;
+    fixture.details.live_segments.push_back(tool);
+    CHECK(fixture.Draw().find("START-BANNER") == std::string::npos);
+}
+
 TEST_CASE("open panels leave the chat body its minimum rows", "[frame_renderer]") {
     // Each panel used to be capped at panel_height on its own: two panels on
     // a 24-row terminal asked for 2 x (12 + 3) rows and the chat body -- the
