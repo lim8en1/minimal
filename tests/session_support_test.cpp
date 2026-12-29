@@ -122,6 +122,15 @@ TEST_CASE("LlmForSession returns the session's own provider and model",
     CHECK(llm->provider.get() == session->ProviderSnapshot().get());
 }
 
+TEST_CASE("ModelRefProblem with nothing to resolve against says it did not check",
+          "[session_support]") {
+    // Callers (subagents, auto-naming) tell "not checked" from a refusal by
+    // its prefix; this answer had none, so it read as a bad model.
+    common::Logger& logger = common::DefaultLogger();
+    agent::SessionSupport support(logger);
+    CHECK(support.ModelRefProblem("main/test-model").rfind("not checked: ", 0) == 0);
+}
+
 TEST_CASE("LlmForSession degrades on an unknown session", "[session_support]") {
     SupportFixture fixture;
     CHECK_FALSE(fixture.support->LlmForSession("no-such-session").has_value());

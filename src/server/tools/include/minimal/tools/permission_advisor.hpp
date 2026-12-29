@@ -115,10 +115,10 @@ public:
 class AdvisedPermissionChecker : public PermissionChecker {
 public:
     // Owns its cancel source; use when the holder need not be shared (tests).
-    // timeout <= 0 disables the budget: Advise runs synchronously, bounded only
-    // by the cancellation contract. Tests use it, and so does an operator
-    // who sets the advisor timeout to 0 (accepting that a wedged advisor
-    // holds the call until it is cancelled).
+    // On either constructor, timeout <= 0 disables the budget: Advise runs
+    // synchronously, bounded only by the cancellation contract. Tests use
+    // it, and so does an operator who sets the advisor timeout to 0
+    // (accepting that a wedged advisor holds the call until it is cancelled).
     AdvisedPermissionChecker(std::shared_ptr<PermissionAdvisor> advisor,
                              std::unique_ptr<PermissionChecker> inner,
                              std::function<bool()> is_cancelled,

@@ -59,7 +59,10 @@ void AddDeclaredToolCollisions(const NameTable::Result& tools,
     for (auto& [name, plugins] : claimants) {
         std::vector<std::string> all;
         for (const auto& entry : tools.entries) {
-            if (entry.surface_name == name) all.push_back(entry.plugin_name);
+            if (entry.surface_name == name &&
+                std::find(all.begin(), all.end(), entry.plugin_name) == all.end()) {
+                all.push_back(entry.plugin_name);
+            }
         }
         if (all.empty() && plugins.size() < 2) continue;
         // A plugin that registers the tool and declares the name is one

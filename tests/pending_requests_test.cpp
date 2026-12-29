@@ -372,7 +372,7 @@ TEST_CASE("a withdrawn prompt is no longer replayed and is announced once",
                                  [&] { ++published; });
     CHECK(published == 0);
     CHECK(late.Abandoned());
-    CHECK(pending.OpenPrompts().empty());
+    CHECK(pending.pending_count() == 0);
 }
 
 TEST_CASE("only the winning answer runs on_won", "[pending_requests]") {
