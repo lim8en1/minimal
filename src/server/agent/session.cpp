@@ -278,9 +278,16 @@ Session::Session(SessionParams params, AgentPreset preset,
     } catch (...) {
         // The session never runs (out of threads): the transport lets go of
         // the predicate borrowing this Session, and observers told of its
-        // creation hear its end.
-        transport_->ShutdownPending();
-        observers_.NotifySessionEnded(InfoSnapshot());
+        // creation hear its end. Each guarded: the construction error is
+        // the one to report.
+        try {
+            transport_->ShutdownPending();
+        } catch (...) {
+        }
+        try {
+            observers_.NotifySessionEnded(InfoSnapshot());
+        } catch (...) {
+        }
         throw;
     }
 }
@@ -1391,7 +1398,12 @@ void Session::Terminate() {
     if (terminated_.exchange(true, std::memory_order_acq_rel)) {
         // Already terminating. Still join, so that a second caller does not
         // return while the worker is alive -- the destructor relies on it.
-        if (worker_.get_id() != std::this_thread::get_id()) JoinWorkerOnce();
+        // A first Terminate that ran on the worker could not drop the staged
+        // injections (see below); with the worker joined, this one does.
+        if (worker_.get_id() != std::this_thread::get_id()) {
+            JoinWorkerOnce();
+            step("dropping the staged injections", [this] { channels_->injections.Clear(); });
+        }
         return;
     }
 

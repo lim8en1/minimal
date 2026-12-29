@@ -68,7 +68,8 @@ struct SessionLaunchEnded {
     std::string launched_by_session_id;
     std::string root_session_id;
     // A task's end: that task's stop reason. A session's end: Cancelled when
-    // a task was running (the session's end cut it short), else Unknown.
+    // the session was owned (a task pending or running, which the end cut
+    // short), else Unknown.
     llm::StopReason stop_reason = llm::StopReason::Unknown;
     bool session_ended = false;
     std::uint64_t generation = 0;  // the launch it ends

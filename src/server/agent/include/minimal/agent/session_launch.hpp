@@ -64,15 +64,16 @@ struct LaunchContext {
 
 // A new session (session_id empty) or a RESUME of a stored one (session_id
 // set). A resume carries only session_id, run_mode, model, agent_preset,
-// signals, max_steps, plugin_options and group: the stored row governs name
-// and project_root, and agent_preset unless the resume names one.
+// signals, max_steps, plugin_options and group: the stored row's name and
+// project_root stand (a resume setting either is refused), and so do its
+// agent_preset and model unless the resume names one.
 struct LaunchRequest {
     std::string session_id;
     std::string name;
     std::string agent_preset;   // empty: settings.default_agent_preset
     std::string project_root;
     std::optional<tools::PermissionRunMode> run_mode;  // unset: the preset's own
-    std::string model;          // raw "<provider>/<model>"; empty: none
+    std::string model;          // raw "<provider>/<model>"; empty: none (a resume: the stored one)
     std::vector<std::string> signals;
     // Ceiling on tool rounds per turn, replacing the preset's `steps`; 0 = the
     // preset's. Per stream, like signals.

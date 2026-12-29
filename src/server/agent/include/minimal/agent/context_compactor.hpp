@@ -139,8 +139,9 @@ struct CompactionRequest {
 // `compression_prompt` verbatim.
 //
 // Returns nullopt when no compaction should happen: empty prompt, provider error,
-// cancellation, a response with no usable text, or a summary the model ran out of
-// output budget mid-way through. Failure is a value, not an exception -- the
+// cancellation, a response with no usable text, a summary the model ran out of
+// output budget mid-way through, or one a content filter or a refusal stopped.
+// Failure is a value, not an exception -- the
 // caller leaves history untouched, so a broken summarizer degrades to "no
 // compaction", never to a lost transcript.
 std::optional<CompactionResult> compact_messages(

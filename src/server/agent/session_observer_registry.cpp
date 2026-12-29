@@ -74,47 +74,53 @@ void SessionObserverRegistry::Dispatch(std::string_view kind, std::string_view s
     // Held across the post: a post refused after Shutdown's Stop then drops
     // its snapshot while observers_ still holds every reference, so no
     // observer is destroyed here after Shutdown released them. TryPost never
-    // blocks, and nothing waits on the executor under this lock.
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (observers_.empty()) return;
-    std::vector<std::shared_ptr<SessionObserver>> snapshot = observers_;
+    // blocks, and nothing waits on the executor under this lock. The drop's
+    // warning is logged after it: the sink may block on I/O.
+    std::size_t dropped = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (observers_.empty()) return;
+        std::vector<std::shared_ptr<SessionObserver>> snapshot = observers_;
 
-    // TryPost, NEVER a blocking post, and the containment property this class advertises is
-    // the reason. Push blocks at the queue's cap, and the threads that dispatch
-    // are not allowed to block: NotifySessionCreated runs inside Session's
-    // constructor, which SessionRegistry::CreateResolved calls from the gRPC
-    // HANDLER thread, and NotifySessionEnded runs from Session::Terminate on the
-    // reaper and in ~SessionRegistry. So a wedged observer -- the documented
-    // failure mode, "sessions keep running; only notifications stop" -- would
-    // fill the queue and then block session creation and teardown outright,
-    // including the one thread the three-thread topology forbids from blocking.
-    //
-    // Dropping a notification to a consumer that has stopped consuming is the
-    // correct degradation; stalling the transport is not. Counted rather than
-    // silent, because a plugin that misses an OnSessionEnded leaks its
-    // per-session state and the only evidence would otherwise be the leak.
-    if (!executor_.TryPost([this, snapshot = std::move(snapshot), call = std::move(call)] {
-        for (const auto& observer : snapshot) {
-            // Observers are plugin code, so a throw is expected rather than
-            // exceptional. One misbehaving observer must not stop the others --
-            // and must not propagate into the pool thread, which would take down
-            // every future notification with it.
-            try {
-                call(*observer);
-            } catch (const std::exception& e) {
-                logger_.warn("session observer threw: {}", e.what());
-            } catch (...) {
-                logger_.warn("session observer threw a non-std exception");
+        // TryPost, NEVER a blocking post, and the containment property this class advertises is
+        // the reason. Push blocks at the queue's cap, and the threads that dispatch
+        // are not allowed to block: NotifySessionCreated runs inside Session's
+        // constructor, which SessionRegistry::CreateResolved calls from the gRPC
+        // HANDLER thread, and NotifySessionEnded runs from Session::Terminate on the
+        // reaper and in ~SessionRegistry. So a wedged observer -- the documented
+        // failure mode, "sessions keep running; only notifications stop" -- would
+        // fill the queue and then block session creation and teardown outright,
+        // including the one thread the three-thread topology forbids from blocking.
+        //
+        // Dropping a notification to a consumer that has stopped consuming is the
+        // correct degradation; stalling the transport is not. Counted rather than
+        // silent, because a plugin that misses an OnSessionEnded leaks its
+        // per-session state and the only evidence would otherwise be the leak.
+        if (!executor_.TryPost([this, snapshot = std::move(snapshot), call = std::move(call)] {
+            for (const auto& observer : snapshot) {
+                // Observers are plugin code, so a throw is expected rather than
+                // exceptional. One misbehaving observer must not stop the others --
+                // and must not propagate into the pool thread, which would take down
+                // every future notification with it.
+                try {
+                    call(*observer);
+                } catch (const std::exception& e) {
+                    logger_.warn("session observer threw: {}", e.what());
+                } catch (...) {
+                    logger_.warn("session observer threw a non-std exception");
+                }
             }
+        })) {
+            // Refused: the queue is full (a wedged observer) or already stopped
+            // (shutdown, which is no drop to report).
+            if (executor_.stopped()) return;
+            dropped = dropped_.fetch_add(1, std::memory_order_acq_rel) + 1;
         }
-    })) {
-        // Refused: the queue is full (a wedged observer) or already stopped
-        // (shutdown, which is no drop to report).
-        if (executor_.stopped()) return;
-        const auto n = dropped_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    }
+    if (dropped > 0) {
         logger_.warn("session observer notification {} for session {} dropped (queue full); {} "
                      "dropped so far",
-                     kind, session_id, n);
+                     kind, session_id, dropped);
     }
 }
 

@@ -5586,7 +5586,7 @@ TEST_CASE("the fixed-context notice is said again for another preset, once each"
     Harness h;
     std::size_t seen_size = 0;
     agent::AgentPreset preset;
-    preset.name = "first";
+    preset.key = "first";
     preset.system_prompt = std::string(4000, 's');
     for (int i = 0; i < 3; ++i) h.provider.PushResponse(TextResponse("done"));
     h.Build(preset,
@@ -5597,7 +5597,7 @@ TEST_CASE("the fixed-context notice is said again for another preset, once each"
     h.loop->RunTurn(UserText("again"));
     CHECK(h.compaction_events.size() == 1);
 
-    preset.name = "second";
+    preset.key = "second";
     h.loop->SetPreset(preset);
     h.loop->RunTurn(UserText("on the other preset"));
     REQUIRE(h.compaction_events.size() == 2);

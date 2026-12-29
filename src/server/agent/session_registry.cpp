@@ -96,7 +96,6 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
     // reach a router that may itself be gone (a test's local). Last, after
     // everything that can throw: a constructor that throws runs no
     // destructor, and would leave the gate pointing at a dead registry.
-    lookup_gate_->registry = this;
     if (signal_router_ != nullptr) {
         signal_router_->SetSessionLookup(
             [gate = lookup_gate_](const std::string& session_id) -> std::shared_ptr<Session> {
@@ -104,6 +103,7 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
                 return gate->registry != nullptr ? gate->registry->Find(session_id) : nullptr;
             });
     }
+    lookup_gate_->registry = this;
 }
 
 void SessionRegistry::NotifySessionsDeleted(std::vector<std::string> session_ids) {
@@ -949,8 +949,8 @@ void SessionRegistry::AfterTerminated(const Session& session, bool was_owned) {
             logger_.warn("session {}: ending it with its owner threw: {}", owned, e.what());
         }
     }
-    // One end for the streams above it: the session's, Cancelled when a task
-    // was running (the session's end cut it short; the task's own end skips
+    // One end for the streams above it: the session's, Cancelled when it was
+    // owned (a task pending or running, cut short; the task's own end skips
     // announcing once the session is terminating), else Unknown.
     // Its latest launch's end -- or, for one not launched in this server's
     // life (resumed, reopened), an end newer than any launch a client knows:
