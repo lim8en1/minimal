@@ -380,9 +380,11 @@ TEST_CASE("a confirming command runs only on yes", "[commands][invariant]") {
     REQUIRE(fixture.loop().history().size() == 2);
 
     SECTION("declined leaves the session alone") {
+        // A decline is kCancelled (CommandResult's contract), not kOk: kOk
+        // from a confirming prompt shorthand means a turn was submitted.
         fixture.confirmations.answer = "No";
         const auto result = fixture.Run("clear");
-        CHECK(result.status == Status::kOk);
+        CHECK(result.status == Status::kCancelled);
         CHECK(result.message.find("cancelled") != std::string::npos);
         CHECK(fixture.loop().history().size() == 2);
     }

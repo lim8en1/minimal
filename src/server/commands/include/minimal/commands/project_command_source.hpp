@@ -17,6 +17,7 @@
 // changes (PluginLoader::ProjectCommandsFingerprint -- commands-md reports its
 // files' mtimes), so editing a project command file needs no restart.
 
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -46,7 +47,7 @@ public:
 class ProjectCommandSource {
 public:
     // `trust` (null = no gate) decides whether a root's project-local commands
-    // load at all; an untrusted root gets a permanently empty registry. The
+    // load at all; an untrusted root gets an empty registry. The
     // decision is made per call, ahead of the cache, so a trust change takes
     // effect on the next lookup. Must outlive this source.
     explicit ProjectCommandSource(const ProjectCommandProvider& loader,
@@ -80,7 +81,11 @@ private:
     struct Entry {
         std::shared_ptr<const CommandRegistry> registry;
         std::string fingerprint;
+        std::uint64_t last_used = 0;   // use_clock_ at its last For()
     };
+    // The root's entry, created (evicting past kMaxCachedProjectRoots) when
+    // missing, and marked used. Under mutex_.
+    Entry& Touch(const std::filesystem::path& project_root) const;
     // An untrusted root's entry: no provider fingerprint is ever this.
     static constexpr const char* kUntrustedFingerprint = "\x01untrusted";
     const ProjectCommandProvider& loader_;
@@ -91,7 +96,9 @@ private:
     // gRPC handler resolving ListCommands, a session worker dispatching a
     // command) -- there is no single startup thread to build it on, unlike
     // the global registry.
+    // At most kMaxCachedProjectRoots roots, least recently used evicted.
     mutable std::map<std::filesystem::path, Entry> cache_;
+    mutable std::uint64_t use_clock_ = 0;   // GUARDED by mutex_
 };
 
 }  // namespace minimal::commands
