@@ -78,10 +78,29 @@ public:
     using Build = std::function<std::unique_ptr<plugins::PromptEditor>()>;
     void SetBuilder(Build build);
 
+    // The tab's editor and its component (copied out), built on first use;
+    // both empty when it cannot be built. A caller holding the copy keeps the
+    // editor -- and the state it owns -- alive through a ForgetTab its own
+    // call triggers: a command that closes its own tab (/detach-session) is
+    // submitted from inside the editor's OnEvent.
+    struct Entry {
+        std::shared_ptr<plugins::PromptEditor> editor;
+        ftxui::Component component;
+    };
+    Entry Live(const std::string& tab);
     // The tab's editor component, built on first use.
     ftxui::Component Resolve(const std::string& tab);
     // The tab's editor, built on first use; null when it cannot be built.
     plugins::PromptEditor* Editor(const std::string& tab);
+    // Core's own calls into the tab's editor (building it on first use),
+    // contained like the host's: a throw is logged and the call does nothing.
+    // DraftEmpty: no editor reads as empty, a throw as not empty (nothing
+    // is assumed free to overwrite). RestoreDraft sets the text only over an
+    // empty draft.
+    bool DraftEmpty(const std::string& tab);
+    void SetText(const std::string& tab, const std::string& text);
+    void RestoreDraft(const std::string& tab, const std::string& text);
+    void FocusLost(const std::string& tab);
     // Whether the tab's editor exists already (a peek: never builds).
     bool Built(const std::string& tab) const;
     // The pump thread's read of the focused tab's editor. Never builds.
@@ -100,14 +119,7 @@ public:
     void ForgetTab(const std::string& tab);
 
 private:
-    struct Entry {
-        // Shared so a loop-thread call (Claims) keeps its editor alive
-        // through a ForgetTab the plugin's own code triggers.
-        std::shared_ptr<plugins::PromptEditor> editor;
-        ftxui::Component component;
-    };
-    // The tab's entry (copied out), built on first use OUTSIDE mtx_; empty
-    // when it cannot be built. Takes mtx_ itself.
+    // Live's body: builds OUTSIDE mtx_, and takes mtx_ itself.
     Entry EntryFor(const std::string& tab);
 
     mutable std::mutex mtx_;
