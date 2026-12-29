@@ -32,6 +32,8 @@
 #include <unistd.h>
 
 #include <catch2/catch_test_macros.hpp>
+#include <nlohmann/json.hpp>
+#include <sqlite3.h>
 
 #include "minimal/config/policy.hpp"
 #include "minimal/config/project_trust.hpp"
@@ -2849,6 +2851,32 @@ TEST_CASE("`minimal sessions list|prune` over the wire", "[headless][sessions][e
     run = RunClient(fixture, {run_id, "keep"}, 30s, {}, {}, {}, {"sessions", "retention"});
     CHECK(run.exit_code == 0);
     CHECK(fixture.db->GetSession(run_id)->retention_class == std::optional<std::string>("keep"));
+}
+
+TEST_CASE("`minimal sessions show` survives a damaged row: a far year, a result that does not parse",
+          "[headless][sessions][e2e]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    const auto row = fixture.db->CreateSession("damaged", Work(fixture), "main");
+    fixture.db->RecordOutcome(row.session_id, "end_turn", "", "{not json");
+    {
+        // Year 10000: past what the 17-byte time buffer held.
+        sqlite3* raw = nullptr;
+        REQUIRE(sqlite3_open((fixture.dir / "sessions.db").string().c_str(), &raw) == SQLITE_OK);
+        sqlite3_busy_timeout(raw, 30000);
+        REQUIRE(sqlite3_exec(raw, "UPDATE sessions SET updated_at = 253402387200000;", nullptr,
+                             nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    auto run = RunClient(fixture, {row.session_id, "--json"}, 30s, {}, {}, {}, {"sessions", "show"});
+    REQUIRE(run.exit_code == 0);
+    const auto shown = nlohmann::json::parse(run.out, nullptr, /*allow_exceptions=*/false);
+    REQUIRE_FALSE(shown.is_discarded());
+    CHECK(shown["outcome"]["result"] == "{not json");   // shown as the text
+    run = RunClient(fixture, {row.session_id}, 30s, {}, {}, {}, {"sessions", "show"});
+    REQUIRE(run.exit_code == 0);
+    INFO(run.out);
+    CHECK(run.out.find("activity   10000-01-0") != std::string::npos);
 }
 
 TEST_CASE("`minimal sessions list` shows when a group started and an unfinished run as such",

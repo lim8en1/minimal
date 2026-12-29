@@ -13,6 +13,7 @@
 #include "minimal/client/config_file_io.hpp"
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/read_file.hpp"
 #include "minimal/client/session_state_policy.hpp"
 #include "minimal/client/ui_policy.hpp"
 
@@ -21,17 +22,18 @@ namespace minimal::client {
 UiConfig LoadUiConfig(const std::filesystem::path& config_dir) {
     UiConfig config;
     const auto path = config_dir / "ui.json";
-    std::error_code ec;
-    if (!std::filesystem::exists(path, ec)) return config;  // fresh config dir: defaults
-
-    std::ifstream in(path);
-    if (!in) {
-        common::DefaultLogger().warn("ui.json exists but cannot be read: {} -- using defaults",
-                                     path.string());
+    // The shared bounded reader: a FIFO named ui.json blocked startup, an
+    // oversized one was read whole, and an I/O error mid-read looked like
+    // end of file -- reported as malformed, or read as a cut-off document.
+    auto read = common::ReadFile(path);
+    if (read.status == common::ReadFileResult::Status::kNotFound) {
+        return config;  // fresh config dir: defaults
+    }
+    if (!read.ok()) {
+        common::DefaultLogger().warn("ui.json cannot be read ({}) -- using defaults", read.error);
         return config;
     }
-    const std::string contents((std::istreambuf_iterator<char>(in)),
-                               std::istreambuf_iterator<char>());
+    const std::string contents = std::move(read.contents);
 
     const auto parsed = nlohmann::json::parse(contents, nullptr, /*allow_exceptions=*/false);
     if (parsed.is_discarded() || !parsed.is_object()) {
@@ -142,8 +144,12 @@ bool UpdateUiJson(const std::filesystem::path& config_dir, const char* what,
     nlohmann::json doc = nlohmann::json::object();
     std::string existing;
     {
-        std::error_code ec;
-        if (std::filesystem::exists(path, ec) && !TryReadConfigFile(path, &existing)) {
+        // Not exists(): a stat error read as "no file", and the write below
+        // replaced the user's real (merely unreadable) file.
+        auto read = common::ReadFile(path);
+        if (read.ok()) {
+            existing = std::move(read.contents);
+        } else if (read.status != common::ReadFileResult::Status::kNotFound) {
             // Exists but could not be read: never treat that as "empty" --
             // the write below would otherwise replace the user's real
             // (merely unreadable) file with a fresh, near-empty document.

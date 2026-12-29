@@ -1,6 +1,7 @@
 #include "minimal/client/keybindings.hpp"
 
-#include <fstream>
+#include <filesystem>
+#include <system_error>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -9,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/client/sdk/key_event_parser.hpp"
+#include "minimal/common/read_file.hpp"
 
 namespace minimal::client {
 
@@ -184,10 +186,12 @@ Keybindings Keybindings::Load(const std::filesystem::path& config_dir) {
         }
         return out;
     }
-    std::ifstream in(path);
-    if (!in) throw std::runtime_error("keybindings.json exists but cannot be read: " + path.string());
-    const std::string contents((std::istreambuf_iterator<char>(in)),
-                               std::istreambuf_iterator<char>());
+    // The shared bounded reader: an ifstream blocked on a FIFO, read an
+    // oversized file whole, and ended an I/O error like end of file (a
+    // directory read as an empty, malformed file).
+    auto read = common::ReadFile(path);
+    if (!read.ok()) throw std::runtime_error("keybindings.json cannot be read: " + read.error);
+    const std::string contents = std::move(read.contents);
     // Parse names only "keybindings.json"; say which one.
     Keybindings parsed = [&] {
         try {

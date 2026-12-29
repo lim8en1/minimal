@@ -8,6 +8,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "log_capture.hpp"
 #include "temp_dir.hpp"
 
 namespace minimal::client {
@@ -102,6 +103,18 @@ TEST_CASE("SaveThemePreference warns instead of throwing when the config dir can
     { std::ofstream(dir / "file") << "x"; }
     CHECK_NOTHROW(SaveThemePreference(dir / "file" / "config", "lucent-crm"));
     CHECK_NOTHROW(SaveThemePreference(dir, "bad\xff-name"));
+}
+
+TEST_CASE("a ui.json that cannot be read is said so, not called malformed") {
+    // A directory in the file's place: the istreambuf read ended on its
+    // error like end of file, and the empty result was reported malformed.
+    const minimal::testing::TempDir tmp;
+    std::filesystem::create_directories(tmp.path() / "ui.json");
+    minimal::testing::LogCapture log;
+    const UiConfig config = LoadUiConfig(tmp.path());
+    CHECK(config.theme == UiConfig{}.theme);
+    CHECK(log.Count("ui.json cannot be read") == 1);
+    CHECK(log.Count("malformed") == 0);
 }
 
 TEST_CASE("status_segments that is not an object is ignored, and the rest of ui.json still reads") {

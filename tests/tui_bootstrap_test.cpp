@@ -244,6 +244,26 @@ TEST_CASE("loading for a print command leaves client-plugins.json as it is",
     CHECK(normalized != before);
 }
 
+TEST_CASE("a client-plugins.json that cannot be looked at is never taken as absent",
+          "[tui_bootstrap]") {
+    // exists() with its error ignored read "permission denied" as "no
+    // file", and the write-back then replaced the user's file with defaults.
+    if (::geteuid() == 0) {
+        WARN("skipped: running as root, which bypasses POSIX permissions");
+        return;
+    }
+    minimal::testing::TempDir tmp;
+    const auto locked = tmp.path() / "locked";
+    std::filesystem::create_directories(locked);
+    std::ofstream(locked / "client-plugins.json") << "{}";
+    std::filesystem::permissions(locked, std::filesystem::perms::none);
+    plugins::ClientPluginConfig config;
+    std::string contents;
+    (void)DiscoverClientPluginCandidates(locked, config, contents);
+    std::filesystem::permissions(locked, std::filesystem::perms::owner_all);
+    CHECK(config.malformed);   // so nothing rewrites it
+}
+
 TEST_CASE("the TUI lists its client plugins, marking the ones it cannot start without",
           "[tui_bootstrap][toggle]") {
     SessionClient client("unix:///nonexistent/minimal-tui-bootstrap-test.sock");
