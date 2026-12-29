@@ -194,6 +194,7 @@ TEST_CASE("picker rows: groups come first and unfold to their members",
     groups.groups.push_back(group);
     groups.project_root = "/p";
     auto member = Session("m1", "planner", "/p", kNow - 1000);
+    member.set_message_count(12);
     auto far = Session("m2", "node", "/other/repo", kNow - 2000);
     groups.members["01GROUP"] = {member, far};
 
@@ -211,7 +212,10 @@ TEST_CASE("picker rows: groups come first and unfold to their members",
     CHECK(rows[1].label.rfind("▾ ", 0) == 0);
     CHECK(rows[2].session_id == "m1");
     CHECK(rows[2].label.rfind("    ", 0) == 0);
+    // A member says how long it is, as every session row does.
+    CHECK(rows[2].label.find("  12 msgs  ") != std::string::npos);
     CHECK(rows[3].session_id == "m2");
+    CHECK(rows[3].label.find(" msgs  ") != std::string::npos);
     CHECK(rows[3].label.find("· repo") != std::string::npos);  // another project's member
     // A filter keeps a group whose member matches.
     rows = BuildPickerRows({}, "planner", PickerSort::kRecent, kNow, groups);
