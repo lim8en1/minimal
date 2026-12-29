@@ -83,14 +83,8 @@ const plugins::ViewSpec& KeymapView::spec() const {
 
 namespace {
 
-// The menu's typed filter, kept where the host can ask for it: while there
-// is one, Escape is the menu's (it clears the filter, as its hint says), not
-// the host's close. Fresh on every open.
-std::shared_ptr<client::MenuMemory> FreshMemory(const std::shared_ptr<client::MenuMemory>& memory) {
-    *memory = {};
-    return memory;
-}
-
+// While a filter is typed, Escape is the menu's (it clears the filter, as
+// its hint says), not the host's close.
 std::function<bool()> WhileFiltering(std::shared_ptr<client::MenuMemory> memory) {
     return [memory = std::move(memory)] { return !memory->filter.empty(); };
 }
@@ -98,7 +92,7 @@ std::function<bool()> WhileFiltering(std::shared_ptr<client::MenuMemory> memory)
 }  // namespace
 
 ftxui::Component KeymapView::component() {
-    const auto memory = std::make_shared<client::MenuMemory>();
+    const auto memory = memory_;
     return ftxui::Make<client::RebuildingComponent>(stale_, [seams = seams_, theme = &theme_,
                                                              memory] {
         // Read once per open (UI thread): the filter runs over this copy.
@@ -111,7 +105,7 @@ ftxui::Component KeymapView::component() {
             {.window_title = "key bindings",
              .hint_line = " type a key, an action or what it does to filter  ·  esc: close",
              .empty_message = " (no bindings match)",
-             .status = {.memory = FreshMemory(memory)}},
+             .status = {.memory = memory}},
             // Nothing to pick: Enter closes it like Escape -- a reference,
             // not a picker.
             {.on_select = [close](const client::MenuRow&) { close(); }, .on_close = close},
@@ -126,7 +120,7 @@ const plugins::ViewSpec& CommandsView::spec() const {
 }
 
 ftxui::Component CommandsView::component() {
-    const auto memory = std::make_shared<client::MenuMemory>();
+    const auto memory = memory_;
     return ftxui::Make<client::RebuildingComponent>(stale_, [seams = seams_, theme = &theme_,
                                                              memory] {
         const auto close = [ui = seams.ui] { ui->CloseView(kCommandsViewId); };
@@ -142,7 +136,7 @@ ftxui::Component CommandsView::component() {
              .hint_line = " enter: insert into the prompt  ·  /help <command>: detail  ·  "
                           "esc: close",
              .empty_message = " (no commands match)",
-             .status = {.memory = FreshMemory(memory)}},
+             .status = {.memory = memory}},
             // The overlay is where you FIND a command: leaving it should not
             // mean retyping what you found.
             {.on_select =

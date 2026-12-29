@@ -79,10 +79,11 @@ Element RenderPanel(const plugins::TabActivitySnapshot& snapshot, int output_lin
                                                 client::StripControlChars(tool.name), theme));
             // The session as a fixed-width column, so summaries line up; an
             // unnamed one as the status bar calls it, not a blank column.
-            std::string session = client::TruncateUtf8Columns(
-                tab.display_name.empty() ? "new session"
-                                         : client::StripControlChars(tab.display_name),
-                kSessionColumn);
+            // Stripped before the emptiness test: a name of nothing but
+            // control characters is unnamed, not a blank column.
+            std::string session = client::StripControlChars(tab.display_name);
+            if (session.empty()) session = "new session";
+            session = client::TruncateUtf8Columns(session, kSessionColumn);
             session += std::string(
                 kSessionColumn - std::min(kSessionColumn, client::Utf8ColumnWidth(session)), ' ');
             line.push_back(text("  " + session) | client::Muted(theme));

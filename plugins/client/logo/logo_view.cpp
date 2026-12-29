@@ -25,6 +25,17 @@ using client::Theme;
 // the frame verbatim (config-authored, so a mistake here is the operator's
 // own, but it still garbles the render). Invalid entries are dropped with a
 // warning rather than refusing the whole config.
+// One code point that draws nothing: the Unicode White_Space characters a
+// charset could hold (one column wide, unlike the ideographic space) and the
+// blank braille pattern.
+bool IsBlankGlyph(std::string_view glyph) {
+    std::size_t at = 0;
+    const char32_t cp = common::Utf8Decode(glyph, at);
+    return cp == U' ' || cp == U'\u00A0' || cp == U'\u1680' ||
+           (cp >= U'\u2000' && cp <= U'\u200A') || cp == U'\u2028' || cp == U'\u2029' ||
+           cp == U'\u202F' || cp == U'\u205F' || cp == U'\u2800';
+}
+
 bool IsPrintableUtf8Glyph(const std::string& glyph) {
     if (glyph.empty()) return false;
     // Decode one UTF-8 sequence, leniently: any byte < 0x20 or 0x7F is a
@@ -34,12 +45,12 @@ bool IsPrintableUtf8Glyph(const std::string& glyph) {
     for (const char c : glyph) {
         if (static_cast<unsigned char>(c) < ' ' || c == '\x7F') return false;  // C0, DEL
     }
-    // A space fills a glyph cell with nothing: the cell, or a marked style's
-    // whole word, disappears.
-    if (glyph == " ") return false;
     // Well-formed only: an overlong form or an encoded surrogate decodes
     // leniently to one column, then reaches the frame as invalid UTF-8.
     if (common::ScrubUtf8(glyph) != glyph) return false;
+    // A blank fills a glyph cell with nothing: the cell, or a marked style's
+    // whole word, disappears.
+    if (IsBlankGlyph(glyph)) return false;
     const std::size_t length = common::Utf8LeadLength(glyph.front());
     if (length == 0) return false;  // stray continuation byte as a lead
     if (glyph.size() != length) return false;

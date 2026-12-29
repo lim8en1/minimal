@@ -158,3 +158,15 @@ TEST_CASE("tools panel: a line break in a session name or summary keeps the tool
     CHECK(minimal_test::ScreenLineOf(frame, "next") == row);
     CHECK(minimal_test::ScreenLineOf(frame, "all") == row);
 }
+
+TEST_CASE("tools panel: a session name of only control characters reads as unnamed",
+          "[tools_panel][regression]") {
+    plugins::TabActivitySnapshot snapshot;
+    plugins::TabActivity tab;
+    tab.display_name = "\n\x1b";
+    tab.tools = {Tool("bash", true)};
+    snapshot.tabs = {tab};
+    const auto frame = RenderElement(
+        minimal::tools_panel::RenderPanel(snapshot, /*output_lines=*/2, TestTheme()), 100, 8);
+    CHECK(frame.find("new session") != std::string::npos);
+}

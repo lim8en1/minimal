@@ -25,7 +25,7 @@ aliased `ask_user` keeps them):
 | `prompt.newline` (default Alt+Enter) | In the text line: a line break. It is the prompt's own newline key, as `keybindings.json` binds it |
 | 1-9 | Pick (single) or toggle (checkbox) that row |
 | Space | Pick or toggle the highlighted row |
-| Tab | Skip to the next question, leaving this one as it is; past the last (even a lone question's) the review list, which shows what goes unanswered |
+| Tab | Skip to the next question, leaving this one as it is (from its list or its text line, whose text stays); past the last (even a lone question's) the review list, which shows what goes unanswered |
 | Esc | In the text line: back to its list. Elsewhere: dismiss AND stop the turn (Esc is the turn-cancel key everywhere else). Once anything is picked, a second Esc is needed; moving the highlight is not a pick |
 
 The text line takes several lines. A paste keeps its line breaks and tabs

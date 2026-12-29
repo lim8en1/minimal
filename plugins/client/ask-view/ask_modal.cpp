@@ -454,7 +454,7 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         input_option.cursor_position = &qs.other_cursor;
         input_option.multiline = true;   // its arrows walk the answer's lines
         auto raw_input = Input(std::move(input_option));
-        auto keyed = CatchEvent(raw_input, [state, i, advance](const Event& event) {
+        auto keyed = CatchEvent(raw_input, [state, i, advance, skip](const Event& event) {
             // A full answer takes no more text: typed or pasted, a character
             // past the bound is dropped here, before the Input inserts it.
             if (event.is_character() && !AnswerHasRoom(state->qs[i], event.character().size())) {
@@ -468,6 +468,14 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             if (event == Event::Escape) {
                 // Leave the text line, keep the answers.
                 Focus(state->qs[i].list);
+                return true;
+            }
+            // Tab skips ahead here as on the list, the text kept: left to the
+            // containers, it moved the keys to whichever widget FTXUI's own
+            // Tab order reached. (Mid-paste a Tab never gets here: it is
+            // pasted text.)
+            if (event == Event::Tab) {
+                skip(i);
                 return true;
             }
             // The prompt's own newline key. Mid-paste a matching byte (a
@@ -783,7 +791,13 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         // prompt, so this key may answer again, or it went out and the host
         // has yet to tear the modal down -- the host then drops the repeat.
         state->replied = false;
-        state->interacted = true;
+        // A key or a click; a pointer merely passing over (which ClicksOnly
+        // drops) is no interaction -- it handed the viewport to the widgets'
+        // anchors and scrolled a tall question's title away.
+        if (!event.is_mouse() || (Event(event).mouse().button == Mouse::Left &&
+                                  Event(event).mouse().motion == Mouse::Pressed)) {
+            state->interacted = true;
+        }
         if (event.input().find(kPasteStart) != std::string::npos) {
             state->pasting = true;
             state->dismiss_armed = false;

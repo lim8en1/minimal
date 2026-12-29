@@ -45,12 +45,19 @@ public:
     ftxui::Component component() override;
     // The active theme's name comes with it.
     void OnTheme(const client::Theme& theme) override { theme_ = theme; }
-    void OnShow() const override { stale_->store(true); }  // the themes dir, read again
+    // The themes dir is read again, and the filter starts empty -- here, not
+    // at the rebuild: the host asks WantsEscape before the next frame does.
+    void OnShow() const override {
+        *memory_ = {};
+        stale_->store(true);
+    }
 
 private:
     Seams seams_;
     client::Theme theme_;
     std::shared_ptr<std::atomic<bool>> stale_ = std::make_shared<std::atomic<bool>>(true);
+    // The menu's typed filter, where the host can ask for it (WantsEscape).
+    std::shared_ptr<client::MenuMemory> memory_ = std::make_shared<client::MenuMemory>();
 };
 
 // `/theme`: bare opens the picker; `/theme <name>` switches directly.
