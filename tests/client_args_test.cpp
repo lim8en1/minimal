@@ -156,10 +156,18 @@ TEST_CASE("a dash-leading prompt is still expressible, after --", "[client_args]
         CHECK_FALSE(slash.headless.command.has_value());
     }
     SECTION("after --, a flag-shaped token is a second prompt, not a flag") {
-        CHECK(Parse({"run", "--", "x", "--max-steps"}).action == ParsedArgs::Action::Error);
+        const auto parsed = Parse({"run", "--", "x", "--max-steps"});
+        REQUIRE(parsed.action == ParsedArgs::Action::Error);
+        CHECK(parsed.error.rfind("unexpected argument: --max-steps\nminimal run takes one prompt",
+                                 0) == 0);
     }
     SECTION("-- is run's: the TUI has no prompt to end its flags for") {
-        CHECK(Parse({"--"}).action == ParsedArgs::Action::Error);
+        CHECK(Parse({"--"}).error.rfind("unexpected argument: --", 0) == 0);
+        // Ahead of the mode word it ends the flags, so `run` after it is
+        // the TUI's stray word, not the mode.
+        const auto ahead = Parse({"--", "run", "x"});
+        REQUIRE(ahead.action == ParsedArgs::Action::Error);
+        CHECK_FALSE(ahead.run);
     }
 }
 
@@ -277,6 +285,10 @@ TEST_CASE("help and version win over everything else", "[client_args]") {
     // Even alongside a broken invocation: asking what the flags are is exactly
     // what someone does after getting the arguments wrong.
     CHECK(Parse({"run", "hi", "--version"}).action == ParsedArgs::Action::Version);
+    // A contradiction is judged once the line is read: --help ahead of that
+    // still answers.
+    CHECK(Parse({"run", "hi", "--parent", "01A", "--no-parent", "--help"}).action ==
+          ParsedArgs::Action::Usage);
     // And the usage text says how to get back to it.
     CHECK(UsageText().find("-h, --help") != std::string::npos);
     CHECK(RunUsageText().find("-h, --help") != std::string::npos);
@@ -293,9 +305,23 @@ TEST_CASE("each mode's help is its own", "[client_args][run]") {
         REQUIRE(parsed.action == ParsedArgs::Action::Usage);
         CHECK(parsed.run);
     }
-    const auto overview = Parse({"--help", "run"});
+    // The line names run wherever --help stands; `--agent run` names a
+    // preset, so that line is the TUI's.
+    const auto ahead = Parse({"--help", "run"});
+    REQUIRE(ahead.action == ParsedArgs::Action::Usage);
+    CHECK(ahead.run);
+    const auto overview = Parse({"--agent", "run", "--help"});
     REQUIRE(overview.action == ParsedArgs::Action::Usage);
     CHECK_FALSE(overview.run);
+    CHECK_FALSE(Parse({"--help"}).run);
+
+    // An error ahead of the word is run's too, so run's usage follows it.
+    const auto early = Parse({"--max-steps", "abc", "run", "fix"});
+    REQUIRE(early.action == ParsedArgs::Action::Error);
+    CHECK(early.run);
+    const auto preset = Parse({"--agent", "run"});
+    REQUIRE(preset.action == ParsedArgs::Action::Tui);
+    CHECK(preset.headless.agent_preset == "run");
 
     // The overview is short: the modes and the flags they share, each
     // mode's own flags left to its help, which it names.
@@ -502,6 +528,7 @@ TEST_CASE("TUI resume refuses the per-turn override flags", "[client_args][resum
         const auto parsed = Parse({"--resume", "01ARZ3", "--model", "local/qwen4"});
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
         CHECK(parsed.error.find("--model") != std::string::npos);
+        CHECK(parsed.error.find("belong to `minimal run`") != std::string::npos);
     }
 }
 
@@ -512,6 +539,10 @@ TEST_CASE("resume and agent flags combine headless: the agent replaces the store
     REQUIRE(parsed.action == ParsedArgs::Action::Headless);
     CHECK(parsed.headless.resume_session_id == "01ARZ3");
     CHECK(parsed.headless.agent_preset == "plan");
+    // --model the same way.
+    const auto model = Parse({"run", "--resume", "01ARZ3", "--model", "local/qwen4", "hi"});
+    REQUIRE(model.action == ParsedArgs::Action::Headless);
+    CHECK(model.headless.model == "local/qwen4");
 }
 
 TEST_CASE("the usage text documents --resume", "[client_args][resume]") {
@@ -599,6 +630,27 @@ TEST_CASE("AddPluginOption: the shared PLUGIN.KEY=VALUE parser, and --unset's PL
     CHECK(error.find("wants PLUGIN.KEY=VALUE") != std::string::npos);
 }
 
+TEST_CASE("boolean flags take =true and =false, and nothing else", "[client_args]") {
+    // --dangerously-bypass=false used to DISCARD the inline value and enable
+    // the bypass anyway: the one direction where silence is dangerous.
+    CHECK_FALSE(Parse({"run", "hi"}).headless.bypass);
+    CHECK(Parse({"run", "hi", "--dangerously-bypass"}).headless.bypass);
+    CHECK(Parse({"run", "hi", "--dangerously-bypass=true"}).headless.bypass);
+    const auto off = Parse({"run", "hi", "--dangerously-bypass=false"});
+    REQUIRE(off.action == ParsedArgs::Action::Headless);
+    CHECK_FALSE(off.headless.bypass);
+    CHECK(Parse({"run", "hi", "--no-autospawn=false"}).headless.autospawn);
+    CHECK_FALSE(Parse({"run", "hi", "--no-autospawn=true"}).headless.autospawn);
+    CHECK_FALSE(Parse({"run", "hi", "--no-parent=false"}).headless.no_parent);
+    for (const char* bad : {"--dangerously-bypass=yes", "--no-autospawn=1", "--no-parent=",
+                            "--allow-version-mismatch=no"}) {
+        INFO(bad);
+        const auto refused = Parse({"run", "hi", bad});
+        REQUIRE(refused.action == ParsedArgs::Action::Error);
+        CHECK(refused.error.find("expects true or false") != std::string::npos);
+    }
+}
+
 TEST_CASE("auto-spawn defaults on and --no-autospawn turns it off", "[client_args]") {
     CHECK(Parse({"run", "hi"}).headless.autospawn);
     const auto off = Parse({"run", "hi", "--no-autospawn"});
@@ -676,15 +728,26 @@ TEST_CASE("sessions and group take their common flags ahead of the name too",
     REQUIRE(line);
     CHECK(line->args.front() == "--help");
 
-    // watch dials too; its session id stands where a verb does.
+    // watch dials too. It has no command word, and its own flags may come
+    // before its session id: the common flags go first, splitting none of
+    // them from its value.
     line = Subcommand({"--no-autospawn", "watch", "01ID", "--output-format", "jsonl"});
     REQUIRE(line);
     CHECK(line->name == "watch");
-    CHECK(line->args == Args{"01ID", "--no-autospawn", "--output-format", "jsonl"});
+    CHECK(line->args == Args{"--no-autospawn", "01ID", "--output-format", "jsonl"});
+    line = Subcommand({"--server", "/tmp/x.sock", "watch", "--output-format", "jsonl", "01ID",
+                       "--server=/tmp/y.sock"});
+    REQUIRE(line);
+    CHECK(line->args == Args{"--server", "/tmp/x.sock", "--output-format", "jsonl", "01ID",
+                             "--server=/tmp/y.sock"});
     // ...and takes --allow-version-mismatch, ahead of it as after it.
     line = Subcommand({"--allow-version-mismatch", "--server=/tmp/x.sock", "watch", "01ID"});
     REQUIRE(line);
-    CHECK(line->args == Args{"01ID", "--allow-version-mismatch", "--server=/tmp/x.sock"});
+    CHECK(line->args == Args{"--allow-version-mismatch", "--server=/tmp/x.sock", "01ID"});
+    // A --server with no usable value is not a common flag: the line is
+    // left to ParseArgs, which names it.
+    CHECK_FALSE(Subcommand({"--server", "--no-autospawn", "watch", "01ID"}));
+    CHECK_FALSE(Subcommand({"--server"}));
 }
 
 TEST_CASE("a subcommand is named only where one can stand", "[client_args][sessions]") {

@@ -10,7 +10,7 @@
 //           schema (a preset definition builder), validates every call
 //           against it, and a valid call finishes the turn with the input as
 //           the turn's structured result (ToolResult::turn_result --
-//           `minimal --output-format result` prints it alone).
+//           `minimal run --output-format result` prints it alone).
 //           `report_failure` ends it as failed instead. A preset with an
 //           output_schema gets both whatever its `tools:` says (implied
 //           tools): a node missing either has no way to end its task.

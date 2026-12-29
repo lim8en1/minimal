@@ -13,7 +13,8 @@ minimal run --prompt-file task.md --output-format jsonl > run.jsonl
 minimal run --resume "$id" "next step"   # keeps its preset, model and root
 ```
 
-The prompt is one argument: quote it. `--prompt-file PATH` sends the file's
+The prompt is one argument: quote it; one starting with `-` goes after `--`
+(`minimal run -- "-x ..."`). `--prompt-file PATH` sends the file's
 content as written -- no shell quoting, no command-line length limit, a
 leading `/` stays prompt text; `minimal run -` does the same from stdin.
 Either is capped at 8 MiB; a missing, empty or oversized prompt exits 64.
