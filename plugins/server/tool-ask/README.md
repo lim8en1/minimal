@@ -17,8 +17,8 @@ client plugin; core only carries the exchange (a *plugin prompt* of kind
   worker, like `bash`, because each tab has one modal slot.
 - **The tool IS the prompt.** Its only effect is the question it raises, so
   it defaults to `allow` and never sits behind its own permission prompt. A
-  preset can still gate it (see Permissions below); `Disclose()` shows the
-  first question.
+  preset can still gate it (see Permissions below); `Disclose()` shows every
+  question (the first in the summary, the rest one line each).
 - **Result**: one line per question, `1. <header>: the user selected: <labels>`
   (a typed answer is JSON-quoted). The display payload (kind `ask`) records
   each question and its answer for the `ask-view` transcript row.
