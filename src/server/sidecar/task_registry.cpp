@@ -51,15 +51,25 @@ void TaskRegistry::Finish(TaskState& task, const WatchHandles& handles,
     // contradicting it (kFailed after kCompleted).
     if (final_state != BackgroundTaskEvent::State::kKilled && handles.schedule_injection) {
         bool staged = false;
+        std::string failure;
         try {
             staged = handles.schedule_injection(
                 llm::MakeTaskResultMessage(handles.tool_use_id, is_error, result_text));
+        } catch (const std::exception& e) {
+            failure = e.what();
         } catch (...) {
+            failure = "unknown exception";
         }
         if (!staged && handles.logger) {
             try {
-                handles.logger->warn("{}[{}] task {}: result dropped; session already terminating",
-                                     "task", task.session_id, task.id);
+                if (failure.empty()) {
+                    handles.logger->warn(
+                        "{}[{}] task {}: result dropped; session already terminating", "task",
+                        task.session_id, task.id);
+                } else {
+                    handles.logger->warn("{}[{}] task {}: result dropped; staging it threw: {}",
+                                         "task", task.session_id, task.id, failure);
+                }
             } catch (...) {
             }
         }
@@ -172,50 +182,7 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
     // what those paths cannot (a throw out of a handle callback, out of the
     // allocator itself). Best-effort throughout: the first exception already
     // means something is broken, and a second must not escape.
-    auto body = std::move(args.body);
-    // `cleanup` is copied into the watcher, not moved: the thread-creation
-    // failure path below still needs the original to kill the launched child.
-    const auto cleanup = args.cleanup;
-    auto guarded = [task, body = std::move(body), cleanup,
-                    handles = args.handles]() mutable {
-        // Every step guarded, the log included (a logger can throw too): an
-        // exception out of here is std::terminate on a detached thread. A
-        // task whose body already stored its terminal state keeps it -- its
-        // terminal event is out, and a second would contradict it.
-        const auto contain = [&](const char* what) {
-            if (cleanup) {
-                try {
-                    cleanup();
-                } catch (...) {
-                }
-            }
-            if (handles.logger) {
-                try {
-                    handles.logger->error("{}[{}] task {}: watcher failed: {}", "task",
-                                          task->session_id, task->id, what);
-                } catch (...) {
-                }
-            }
-            if (!StateIsRunning(static_cast<BackgroundTaskEvent::State>(
-                    task->state.load(std::memory_order_acquire)))) {
-                return;
-            }
-            try {
-                EmitEvent(handles, *task, BackgroundTaskEvent::State::kFailed);
-            } catch (...) {
-            }
-            task->state.store(static_cast<int>(BackgroundTaskEvent::State::kFailed),
-                              std::memory_order_release);
-        };
-        try {
-            body(*task, handles);
-        } catch (const std::exception& e) {
-            contain(e.what());
-        } catch (...) {
-            contain("unknown exception");
-        }
-    };
-
+    //
     // Detached, never joined: the task may outlive the turn, the worker, and
     // the session. Everything the thread touches is owned -- the shared
     // TaskState, the handles (channels-backed), the body's captures -- so no
@@ -228,12 +195,58 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
     // watcher thread is precisely what failed to come into existence: run the
     // cleanup, mark the task terminal so CountRunning never wedges the
     // session at its limit on a task that will never report.
+    // The watcher is built inside the try too: copying `cleanup` and the
+    // handles into it allocates, and a throw there would leave the task
+    // registered and STARTED with nobody to end it.
     try {
+        auto body = std::move(args.body);
+        // `cleanup` is copied into the watcher, not moved: the thread-creation
+        // failure path below still needs the original to kill the launched child.
+        const auto cleanup = args.cleanup;
+        auto guarded = [task, body = std::move(body), cleanup,
+                        handles = args.handles]() mutable {
+            // Every step guarded, the log included (a logger can throw too): an
+            // exception out of here is std::terminate on a detached thread. A
+            // task whose body already stored its terminal state keeps it -- its
+            // terminal event is out, and a second would contradict it.
+            const auto contain = [&](const char* what) {
+                if (cleanup) {
+                    try {
+                        cleanup();
+                    } catch (...) {
+                    }
+                }
+                if (handles.logger) {
+                    try {
+                        handles.logger->error("{}[{}] task {}: watcher failed: {}", "task",
+                                              task->session_id, task->id, what);
+                    } catch (...) {
+                    }
+                }
+                if (!StateIsRunning(static_cast<BackgroundTaskEvent::State>(
+                        task->state.load(std::memory_order_acquire)))) {
+                    return;
+                }
+                try {
+                    EmitEvent(handles, *task, BackgroundTaskEvent::State::kFailed);
+                } catch (...) {
+                }
+                task->state.store(static_cast<int>(BackgroundTaskEvent::State::kFailed),
+                                  std::memory_order_release);
+            };
+            try {
+                body(*task, handles);
+            } catch (const std::exception& e) {
+                contain(e.what());
+            } catch (...) {
+                contain("unknown exception");
+            }
+        };
         std::thread(std::move(guarded)).detach();
     } catch (...) {
-        if (cleanup) {
+        if (args.cleanup) {
             try {
-                cleanup();
+                args.cleanup();
             } catch (...) {
             }
         }
