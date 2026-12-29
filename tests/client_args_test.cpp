@@ -332,6 +332,15 @@ TEST_CASE("each mode's help is its own", "[client_args][run]") {
         INFO(mode);
         CHECK(usage.find(mode) != std::string::npos);
     }
+    // Every verb `minimal group --help` documents is named in the overview.
+    const auto group_at = usage.find("minimal group [...]");
+    REQUIRE(group_at != std::string::npos);
+    const std::string group_line = usage.substr(group_at, usage.find("minimal plugin") - group_at);
+    for (const char* verb : {"create", "rename", "title", "options", "add", "finish", "show",
+                             "retention", "delete"}) {
+        INFO(verb);
+        CHECK(group_line.find(verb) != std::string::npos);
+    }
     for (const char* flag : {"--server", "--no-autospawn", "--allow-version-mismatch",
                              "--workdir", "--agent", "--model", "--resume", "--version"}) {
         INFO(flag);

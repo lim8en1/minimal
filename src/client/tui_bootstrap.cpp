@@ -208,8 +208,11 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
         for (const auto& record : records) {
             if (record.ok() || record.status == plugins::LoadStatus::Disabled) {
                 if (record.status == plugins::LoadStatus::Disabled || !announce_loads) continue;
-                std::fprintf(stderr, "minimal: client plugin '%s' loaded (%s)\n",
-                             record.name.c_str(), record.version.c_str());
+                // The log, not the terminal: a line per plugin on every start
+                // stayed in the scrollback after quit. A failure below is the
+                // operator's to act on, so it still goes to stderr.
+                common::DefaultLogger().info("client plugin '{}' loaded ({})", record.name,
+                                             record.version);
                 continue;
             }
             if (record.provenance == plugins::Provenance::Bundled) {

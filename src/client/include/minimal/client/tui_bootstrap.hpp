@@ -184,8 +184,9 @@ std::vector<plugins::PluginCandidate> DiscoverClientPluginCandidates(
 // bar's composition -- everything up to the theme. `minimal status-bar` runs
 // only this, with `client` null: every ClientApi call then answers nothing,
 // and plugins still register what they would (cost-view's segments
-// included). `announce_loads` false keeps the per-plugin "loaded" lines off
-// stderr; failures still print. `write_back` false leaves client-plugins.json
+// included). `announce_loads` false leaves out the per-plugin "loaded" lines
+// (true logs them -- the log only, never the terminal); failures still print
+// to stderr. `write_back` false leaves client-plugins.json
 // (and the config dir) untouched -- a command that only prints must not
 // rewrite the user's file. Same false-is-fatal contract.
 bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
