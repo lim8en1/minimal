@@ -615,20 +615,25 @@ private:
             return "spawn_subagent \"task\" must be a brief (a string), or a JSON object for a "
                    "preset that takes one";
         }
-        if (input.contains("session_id")) {
+        // A null optional is an omitted one: some models send every field,
+        // and a type error would not tell them to leave it out.
+        const auto given = [&input](const char* key) {
+            return input.contains(key) && !input.at(key).is_null();
+        };
+        if (given("session_id")) {
             if (!input.at("session_id").is_string() ||
                 input.at("session_id").get<std::string>().empty()) {
                 return "spawn_subagent \"session_id\" must be a subagent's session id";
             }
             request.session_id = input.at("session_id").get<std::string>();
         }
-        if (input.contains("blocking")) {
+        if (given("blocking")) {
             if (!input.at("blocking").is_boolean()) {
                 return "spawn_subagent \"blocking\" must be a boolean";
             }
             request.blocking = input.at("blocking").get<bool>();
         }
-        if (input.contains("max_turns")) {
+        if (given("max_turns")) {
             // Read wide first: a huge value must be refused, not wrap.
             const auto& value = input.at("max_turns");
             if (!value.is_number_integer() || value.get<std::int64_t>() < 0 ||
@@ -637,7 +642,7 @@ private:
             }
             request.max_turns = value.get<int>();
         }
-        if (input.contains("model")) {
+        if (given("model")) {
             if (!input.at("model").is_string()) {
                 return "spawn_subagent \"model\" must be a \"<provider>/<model>\" string";
             }
