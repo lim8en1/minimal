@@ -634,15 +634,38 @@ TEST_CASE("a permissions.json slice the migration cannot carry is an error, not 
         CHECK(AnyContains(report.errors, "not a plugin name"));
         CHECK_FALSE(std::filesystem::exists(config.path() / "settings.json"));
     }
+    SECTION("a whole-slice tools-web mode") {
+        testing::TempDir config;
+        WriteFile(config.path() / "permissions.json", R"({"plugins": {"tools-web": "deny"}})");
+        const auto report = startup::MigrateConfig(config.path(), all, false);
+        CHECK(AnyContains(report.errors, "plugins.tools-web: must be an object"));
+        CHECK(std::filesystem::exists(config.path() / "permissions.json"));
+    }
+    SECTION("a null mcp slice") {
+        testing::TempDir config;
+        WriteFile(config.path() / "permissions.json",
+                  R"({"plugins": {"mcp": null},
+                      "per_tool_overrides": {"mcp__srv__run": "deny"}})");
+        const auto report = startup::MigrateConfig(config.path(), all, false);
+        CHECK(AnyContains(report.errors, "plugins.mcp: must be a mode or an object"));
+    }
+    SECTION("a whole-slice mcp mode alone") {
+        testing::TempDir config;
+        WriteFile(config.path() / "permissions.json", R"({"plugins": {"mcp": "deny"}})");
+        const auto report = startup::MigrateConfig(config.path(), all, false);
+        CHECK(report.errors.empty());
+        CHECK(ReadJson(config.path() / "plugins.d" / "mcp.json").at("permissions") ==
+              nlohmann::json{{"default", "deny"}});
+    }
     SECTION("a whole-slice mcp mode beside a per-tool override") {
         testing::TempDir config;
         WriteFile(config.path() / "permissions.json",
-                  R"({"plugins": {"mcp": "ask"},
+                  R"({"plugins": {"mcp": "allow"},
                       "per_tool_overrides": {"mcp__srv__run": "deny"}})");
         const auto report = startup::MigrateConfig(config.path(), all, false);
         CHECK(report.errors.empty());
         CHECK(ReadJson(config.path() / "plugins.d" / "mcp.json").at("permissions") ==
-              nlohmann::json{{"default", "ask"}, {"tools", {{"mcp__srv__run", "deny"}}}});
+              nlohmann::json{{"default", "allow"}, {"tools", {{"mcp__srv__run", "deny"}}}});
     }
 }
 
