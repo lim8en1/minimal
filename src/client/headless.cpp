@@ -87,6 +87,19 @@ int ExitCodeFor(minimal::v1::StopReason stop_reason) {
     }
 }
 
+// What a truncating stop reason means, for the line text and result modes
+// print with exit 2; "" for any other.
+std::string TruncationOf(minimal::v1::StopReason stop_reason) {
+    switch (stop_reason) {
+        case minimal::v1::STOP_REASON_MAX_TOKENS:
+            return "the reply was cut off at the output token limit";
+        case minimal::v1::STOP_REASON_STOP_SEQUENCE:
+            return "the reply ended at a stop sequence";
+        default:
+            return {};
+    }
+}
+
 // SIGINT/SIGTERM during a turn cancel it through the protocol -- a CancelTurn
 // ClientEvent -- instead of killing the process, so the exit code reflects the
 // server's own StopReason::Cancelled (exit 4) rather than dying with 130.
@@ -266,6 +279,10 @@ struct TurnOutcome {
     std::optional<std::string> result;
     // The reason the model reported the task failed (nullopt = none stands).
     std::optional<std::string> failure;
+    // Why the turn stopped short, when the exit code says it did (2): the
+    // turn ceiling, or the reply cut off. Text and result modes have no
+    // other place to say it.
+    std::string truncation;
 
     void Observe(const minimal::v1::ServerEvent& event) {
         // A turn's errors arrive after its TurnStartedEvent: a new turn
@@ -273,6 +290,7 @@ struct TurnOutcome {
         if (event.has_turn_started()) saw_error = false;
         if (event.has_stream_event() && event.stream_event().has_message_delta()) {
             exit_code = ExitCodeFor(event.stream_event().message_delta().stop_reason());
+            truncation = TruncationOf(event.stream_event().message_delta().stop_reason());
         }
         // TurnCompletedEvent WINS, and it is the only source that is always
         // present. ARCHITECTURE.md says the headless exit code derives from
@@ -284,11 +302,16 @@ struct TurnOutcome {
         if (event.has_turn_completed()) {
             const auto& completed = event.turn_completed();
             exit_code = ExitCodeFor(completed.stop_reason());
+            truncation = TruncationOf(completed.stop_reason());
             // Hitting the turn ceiling is not success: the work stopped
             // short of an answer, which is the same shape as truncation --
             // unless the last round ended for a more specific reason (a
             // plugin's stop, a refusal), which then stands.
-            if (completed.hit_max_turns() && exit_code == kOk) exit_code = kTruncated;
+            if (completed.hit_max_turns() && exit_code == kOk) {
+                exit_code = kTruncated;
+                truncation = "the turn reached its step limit (the preset's steps, or "
+                             "--max-steps) before it finished";
+            }
             if (!completed.result_json().empty()) {
                 result = completed.result_json();
                 failure.reset();
@@ -876,6 +899,14 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         if (interrupted.load(std::memory_order_acquire)) return kCancelled;
         if (switch_refused) return kUnavailable;
         const auto verdict = outcome.Verdict(options.jsonl);
+        // Exit 2 with nothing said read as a clean run that exited oddly.
+        const auto stopped_short = [&] {
+            if (outcome.exit_code == kTruncated && !options.jsonl &&
+                !outcome.truncation.empty()) {
+                std::fprintf(stderr, "stopped short: %s\n", outcome.truncation.c_str());
+            }
+            return outcome.exit_code;
+        };
         if (options.result_only) {
             // The result is the whole output -- printed even when the run
             // then failed (a later wake turn's provider error): the result
@@ -889,11 +920,11 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                 // the turn itself ended cleanly (a preset without
                 // tool_choice: required that answered in prose).
                 std::fprintf(stderr, "the turn produced no structured result\n");
-                return outcome.exit_code == kOk ? kNoResult : outcome.exit_code;
+                return outcome.exit_code == kOk ? kNoResult : stopped_short();
             }
         }
         if (verdict) return *verdict;
-        return outcome.exit_code;
+        return stopped_short();
     };
 
     const auto finish = [&](const grpc::Status& status) { return ended(finish_run(status)); };
