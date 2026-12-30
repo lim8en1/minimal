@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "minimal/tools/tool.hpp"
 #include "minimal/tools/tool_registry.hpp"
 #include "support/deadline.hpp"
+#include "support/env_guard.hpp"
 #include "support/fake_http_mcp_server.hpp"
 #include "support/log_capture.hpp"
 #include "support/temp_dir.hpp"
@@ -205,12 +207,14 @@ TEST_CASE("McpClientManager: a failed restart on a tool call leaves the reason t
     nlohmann::json entry = StdioEntry("fake", "die_after_ms:1500");
     entry["env"] = {{"MCP_FAKE_MARKER", "${MINIMAL_TEST_RESTART_VAR}"}};
     Fixture fixture(nlohmann::json::array({entry}));
-    ::setenv("MINIMAL_TEST_RESTART_VAR", "set", 1);
+    // Set for the first start only: the restart must find it unset.
+    std::optional<minimal::test::ScopedEnv> restart_var;
+    restart_var.emplace("MINIMAL_TEST_RESTART_VAR", "set");
     std::string error;
     REQUIRE(fixture.manager->EnsureAlive("fake", error));
     auto echo_tool = fixture.registry.Find("mcp__fake__echo");
     REQUIRE(echo_tool != nullptr);
-    ::unsetenv("MINIMAL_TEST_RESTART_VAR");
+    restart_var.reset();
 
     std::this_thread::sleep_for(std::chrono::milliseconds(2500));  // outlive the scripted death
     minimal::testing::LogCapture log;
@@ -357,7 +361,7 @@ TEST_CASE("McpClientManager: ${ENV_VAR} interpolation reaches the child and unse
     Fixture fixture(nlohmann::json::array({entry}));
 
     std::string error;
-    ::setenv("MINIMAL_TEST_MARKER_VAR", "interpolated-value-123", 1);
+    const minimal::test::ScopedEnv marker_var("MINIMAL_TEST_MARKER_VAR", "interpolated-value-123");
     REQUIRE(fixture.manager->EnsureAlive("fake", error));
 
     // Prove the interpolated value reached the child: call the fake server's
@@ -371,7 +375,7 @@ TEST_CASE("McpClientManager: ${ENV_VAR} interpolation reaches the child and unse
 
     SECTION("unset variable is a connect failure naming the entry, not a silent empty") {
         std::string error2;
-        ::unsetenv("MINIMAL_TEST_MARKER_VAR");
+        const minimal::test::ScopedEnv unset_var("MINIMAL_TEST_MARKER_VAR", nullptr);
         // Respawn by liveness: the manager re-resolves interpolation on reconnect.
         // (The running connection stays alive, so force the error path through a
         // fresh manager instead.)
@@ -392,7 +396,7 @@ TEST_CASE("McpClientManager: ${ENV_VAR} interpolation reaches the child and unse
         // (providers.json's "env:" keys and $HOME/$XDG_* already worked this
         // way). A set-but-empty MCP env var used to resolve silently; it must
         // now fail the same way an unset one does.
-        ::setenv("MINIMAL_TEST_MARKER_VAR", "", 1);
+        const minimal::test::ScopedEnv empty_var("MINIMAL_TEST_MARKER_VAR", "");
         ToolRegistry fresh_registry;
         const std::string path = WriteMcpsConfig(nlohmann::json::array({entry}).dump());
         McpClientManager fresh(LoadMcpsConfig(path), fresh_registry,
@@ -403,7 +407,6 @@ TEST_CASE("McpClientManager: ${ENV_VAR} interpolation reaches the child and unse
         CHECK(connect_error.find("MCP server 'fake': env 'MCP_FAKE_MARKER' references an unset "
                                  "variable 'MINIMAL_TEST_MARKER_VAR'") != std::string::npos);
         std::remove(path.c_str());
-        ::unsetenv("MINIMAL_TEST_MARKER_VAR");
     }
 }
 
@@ -529,11 +532,13 @@ TEST_CASE("McpClientManager: a server that connected restarts at once after a la
     nlohmann::json entry = StdioEntry("fake", "die_after_ms:1500");
     entry["env"] = {{"MCP_FAKE_MARKER", "${MINIMAL_TEST_COOLDOWN_VAR}"}};
     Fixture fixture(nlohmann::json::array({entry}));
-    ::unsetenv("MINIMAL_TEST_COOLDOWN_VAR");
+    std::optional<minimal::test::ScopedEnv> cooldown_var;
+    cooldown_var.emplace("MINIMAL_TEST_COOLDOWN_VAR", nullptr);
     std::string error;
     REQUIRE_FALSE(fixture.manager->EnsureAlive("fake", error));  // starts the cooldown
 
-    ::setenv("MINIMAL_TEST_COOLDOWN_VAR", "set", 1);
+    cooldown_var.reset();
+    cooldown_var.emplace("MINIMAL_TEST_COOLDOWN_VAR", "set");
     REQUIRE(fixture.manager->SetEnabled("fake", true, error));
     const auto connected = fixture.manager->StatusOf("fake");
     REQUIRE(connected.alive);
@@ -543,7 +548,7 @@ TEST_CASE("McpClientManager: a server that connected restarts at once after a la
     std::this_thread::sleep_for(std::chrono::milliseconds(2500));
     error.clear();
     const bool alive = fixture.manager->EnsureAlive("fake", error);
-    ::unsetenv("MINIMAL_TEST_COOLDOWN_VAR");
+    cooldown_var.reset();
     CAPTURE(error);
     CHECK(alive);
     CHECK(error.find("cooldown") == std::string::npos);

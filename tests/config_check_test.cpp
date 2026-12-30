@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "env_guard.hpp"
 #include "fakes.hpp"
 #include "loopback_http_server.hpp"
 #include "minimal/agent/provider_resolver.hpp"
@@ -256,9 +257,7 @@ TEST_CASE("bundled checks: the advisor puts a refused key on api_key", "[config_
     std::filesystem::copy_file(std::filesystem::path(MINIMAL_BUNDLED_DIR) /
                                    "decision-advisor.json",
                                config_dir.path() / "decision-advisor.json");
-    const char* previous = std::getenv("MINIMAL_CONFIG_DIR");
-    const std::string saved = previous != nullptr ? previous : "";
-    ::setenv("MINIMAL_CONFIG_DIR", config_dir.path().c_str(), 1);
+    const test::ScopedEnv config_env("MINIMAL_CONFIG_DIR", config_dir.path().c_str());
     test::LoopbackHttpServer server({Response(401, R"({"error": "invalid key"})")});
     const auto results = Run("decision-advisor",
                              {{"backend", "llama"}, {"endpoint", server.url("/v1/systemone")}}, 5s,
@@ -266,11 +265,6 @@ TEST_CASE("bundled checks: the advisor puts a refused key on api_key", "[config_
     // On a save (not asked for), the paid call is not made at all.
     const auto on_save = Run("decision-advisor", {{"backend", "llama"},
                                                   {"endpoint", "http://127.0.0.1:1/v1/systemone"}});
-    if (previous != nullptr) {
-        ::setenv("MINIMAL_CONFIG_DIR", saved.c_str(), 1);
-    } else {
-        ::unsetenv("MINIMAL_CONFIG_DIR");
-    }
     INFO(results.dump());
     REQUIRE(At(results, "api_key").is_object());
     CHECK(At(results, "api_key").at("message") == "the backend refused the key (HTTP 401 (invalid key))");
