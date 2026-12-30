@@ -86,6 +86,11 @@ void TotalsHub::Run() {
             const std::vector<std::string> ids(expanded.begin(), expanded.end());
             try {
                 auto bodies = compute_(ids);
+                if (bodies.size() != ids.size()) {
+                    minimal::common::DefaultLogger().warn(
+                        "cost-tracker: pushed totals came back for {} of {} session(s)",
+                        bodies.size(), ids.size());
+                }
                 for (std::size_t i = 0; i < ids.size() && i < bodies.size(); ++i) {
                     nlohmann::json push =
                         std::move(bodies[i]).value_or(nlohmann::json{{"turns", 0}});
