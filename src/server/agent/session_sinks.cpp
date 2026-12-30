@@ -59,7 +59,8 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
     // deferred-completion channel"), so leaving it unset made them unavailable in
     // every real session. Captures the channels block, not the Session, because
     // the tool's handle outlives the session; Push refuses after Terminate closes
-    // the queue, and Wake reaches the worker only while the session lives.
+    // the queue or while it is full, and Wake reaches the worker only while the
+    // session lives.
     context.injection_sink = [channels](llm::Message message) {
         const bool staged = channels->injections.Push(std::move(message));
         if (staged) channels->Wake();

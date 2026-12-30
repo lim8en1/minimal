@@ -369,9 +369,9 @@ struct SessionContext {
     // (non-blocking subagent completions, background task results). Shared
     // because the producers are foreign threads whose handles must stay safe
     // past this loop's death: the queue lives in the session's shared channels
-    // block, and Push refuses after Terminate closes it. Null in plain tests
-    // that never inject -- the loop then creates a private one, which is
-    // behaviorally identical for a loop nothing else talks to.
+    // block, and Push refuses after Terminate closes it or while it is full.
+    // Null in plain tests that never inject -- the loop then creates a private
+    // one, which is behaviorally identical for a loop nothing else talks to.
     std::shared_ptr<InjectionQueue> injections;
 
     // --- Deferred-completion wiring, copied into every ToolContext -----------

@@ -310,11 +310,24 @@ TEST_CASE("a bulk delete is one notification of any size", "[session_observer]")
 
     std::vector<std::string> ids;
     for (std::size_t i = 0; i < 3 * kQueue; ++i) ids.push_back("d" + std::to_string(i));
-    registry.NotifySessionsDeleted(ids);
-    CHECK(registry.dropped_notifications() == 0);
+    std::vector<std::string> expected;
+    SECTION("a batch fits in one slot") {
+        registry.NotifySessionsDeleted(ids);
+        CHECK(registry.dropped_notifications() == 0);
+        expected = ids;  // every id, in order: the throw on d3 cost that id alone
+    }
+    SECTION("a full queue drops the batch whole, counted once") {
+        for (std::size_t i = 0; i < kQueue; ++i) {
+            registry.NotifySessionCreated(MakeInfo("f" + std::to_string(i)));
+        }
+        REQUIRE(registry.dropped_notifications() == 0);
+        registry.NotifySessionsDeleted(ids);
+        CHECK(registry.dropped_notifications() == 1);
+        registry.NotifySessionsDeleted({});  // nothing to post, so nothing dropped
+        CHECK(registry.dropped_notifications() == 1);
+    }
 
     release.store(true);
     registry.WaitForIdleForTesting();
-    // Every id, in order: the throw on d3 cost that id alone.
-    CHECK(observer->deleted == ids);
+    CHECK(observer->deleted == expected);
 }
