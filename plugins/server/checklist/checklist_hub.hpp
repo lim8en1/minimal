@@ -82,9 +82,13 @@ private:
 // lists, and returns their ids. The stored ids are read BEFORE the listing,
 // so a session created meanwhile -- listed, or with no list yet -- is never
 // swept. An empty listing is no answer (a host that cannot list) and sweeps
-// nothing; so does a null service or a listing that throws.
-std::vector<std::string> SweepOrphanedLists(ChecklistStore& store,
-                                            agent::SessionSupportService* sessions);
+// nothing; so does a null service. A listing that throws sweeps nothing and
+// asks for `retry`; a list that cannot be removed is left out of `swept`.
+struct SweepResult {
+    std::vector<std::string> swept;
+    bool retry = false;
+};
+SweepResult SweepOrphanedLists(ChecklistStore& store, agent::SessionSupportService* sessions);
 
 // All-default observer whose destructor is the hub's teardown hook.
 // Also the plugin's session observer: a deleted session's list goes with it
@@ -107,7 +111,8 @@ private:
     ChecklistHub& hub_;
     ChecklistStore& store_;
     plugins::ServiceRegistry* services_;
-    std::once_flag swept_;
+    // Observer callbacks run on one thread: no lock.
+    bool swept_ = false;
 };
 
 }  // namespace minimal::checklist

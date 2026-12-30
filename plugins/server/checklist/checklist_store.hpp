@@ -62,8 +62,8 @@ public:
 
     // Drops the session's list for good (its session was deleted). A no-op
     // without storage or a list; a storage failure is logged, not thrown --
-    // the caller is an observer with nobody to tell.
-    void Remove(const std::string& session_id);
+    // the caller is an observer with nobody to tell. False when it failed.
+    bool Remove(const std::string& session_id);
 
 private:
     plugins::PluginStorage* storage_;
