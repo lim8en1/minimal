@@ -220,6 +220,8 @@ struct ToolFixture {
         tool = subagents::MakeSpawnTool(std::move(deps));
         ctx.session_id = "parent";
         ctx.tool_use_id = "tu-1";
+        // A non-blocking spawn needs a channel for its result.
+        ctx.schedule_injection = [](llm::Message) { return true; };
         // A finished child: the blocking wait returns at once.
         agent::ChildOutcome done;
         done.stop_reason = llm::StopReason::EndTurn;
@@ -915,6 +917,21 @@ TEST_CASE("spawn_subagent continues a child: core's continue, a slot, the child'
         CHECK(events[0].task_id == "kid@tu-1");
         CHECK_THAT(ack.content_text, ContainsSubstring("waiting on task kid@tu-1"));
     }
+}
+
+TEST_CASE("a non-blocking spawn is refused where no result could arrive",
+          "[subagents][regression]") {
+    // Admitted with no injection channel, the child ran, the acknowledgement
+    // promised a <task-result>, and the result was dropped at its end.
+    ToolFixture fx;
+    fx.ctx.schedule_injection = {};
+    const auto refused =
+        fx.Run({{"agent_preset", "worker"}, {"task", "a"}, {"blocking", false}});
+    CHECK(refused.is_error);
+    CHECK(refused.content_text.find("spawn it with blocking=true") != std::string::npos);
+    CHECK(fx.children.starts == 0);
+    // A blocking spawn needs no channel: its answer is the call's.
+    CHECK_FALSE(fx.Run({{"agent_preset", "worker"}, {"task", "b"}}).is_error);
 }
 
 TEST_CASE("a child's title and task label are the model's task, on one line and drawable",

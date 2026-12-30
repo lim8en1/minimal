@@ -311,6 +311,13 @@ public:
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         SpawnRequest request;
         if (auto problem = Parse(input, request)) return Answer(true, *problem);
+        // Without the injection channel a non-blocking child's result would
+        // be lost at its end, after the acknowledgement promised it (bash's
+        // ExecuteBackground and python's detach refuse the same way).
+        if (!request.blocking && !ctx.schedule_injection) {
+            return Answer(true, "a non-blocking subagent is unavailable in this session; spawn it "
+                                "with blocking=true");
+        }
 
         auto* children =
             deps_.services != nullptr
@@ -784,7 +791,8 @@ private:
         const std::string text =
             child_id.empty() ? result.text
                              : result.text + ContinueLine(spawn.continue_prefix, child_id);
-        // The result goes nowhere unless staged; say why.
+        // The result goes nowhere unless staged; say why. No handle is
+        // refused at the call, so that branch is a guard.
         if (!spawn.schedule_injection) {
             logger.warn("subagent {} finished ({}); result dropped: the parent has no injection "
                         "channel",

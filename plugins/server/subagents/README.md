@@ -57,7 +57,8 @@ parent reads.
   - `blocking: false`: the call returns at once with the child's id; the
     answer arrives later as a `<task-result>` message at a turn boundary
     (or inside the turn through `wait_task`, when the parent's preset has
-    that tool). The task is one of the parent's background tasks meanwhile
+    that tool). Refused in a session with no injection channel, where the
+    answer could never arrive. The task is one of the parent's background tasks meanwhile
     (`STARTED`, then `completed`, `failed` or `killed`; label
     `<preset>: <task's first line>`, the preset alone for a JSON task; a
     parent whose bounded turn reaches its last round waits for it first; a

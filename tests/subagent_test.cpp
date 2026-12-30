@@ -77,6 +77,10 @@ using namespace std::chrono_literals;
 
 namespace {
 
+// A parent's injection channel for a test that reads the child, not the
+// result staged for the parent: a non-blocking spawn is refused without one.
+bool AcceptInjection(llm::Message) { return true; }
+
 // A spawn's answer without the continue line it ends with.
 std::string AnswerOf(const std::string& text) {
     const auto at = text.rfind("\n\n[to continue this child: ");
@@ -1084,6 +1088,7 @@ TEST_CASE("sequential spawns past the limit keep succeeding", "[subagent][limit]
 
     tools::ToolContext ctx{common::DefaultLogger()};
     ctx.session_id = parent->info().session_id;
+    ctx.schedule_injection = AcceptInjection;  // a non-blocking spawn needs one
 
     for (int i = 0; i < 10; ++i) {
         child_script->Push(testing::TextResponse("result " + std::to_string(i)));
@@ -1116,6 +1121,7 @@ TEST_CASE("a finished child's open tab does not consume a concurrency slot",
 
     tools::ToolContext ctx{common::DefaultLogger()};
     ctx.session_id = parent->info().session_id;
+    ctx.schedule_injection = AcceptInjection;  // a non-blocking spawn needs one
     const auto spawn = [&](int i) {
         child_script->Push(testing::TextResponse("result"));
         ctx.tool_use_id = "tu-" + std::to_string(i);
@@ -1169,6 +1175,7 @@ TEST_CASE("five concurrent sibling spawns against one live child admit exactly o
         threads.emplace_back([&, i] {
             tools::ToolContext ctx{common::DefaultLogger()};
             ctx.session_id = parent_id;
+            ctx.schedule_injection = AcceptInjection;  // a non-blocking spawn needs one
             ctx.tool_use_id = "tu-" + std::to_string(i);
             ready.fetch_add(1);
             while (ready.load() < 5) {
@@ -2805,6 +2812,7 @@ TEST_CASE("max_per_run bounds the children live under one top-level session",
 
     tools::ToolContext ctx{common::DefaultLogger()};
     ctx.session_id = parent->info().session_id;
+    ctx.schedule_injection = AcceptInjection;  // a non-blocking spawn needs one
     ctx.tool_use_id = "tu-1";
     const auto first = fixture.Spawn(
         ctx, {{"task", "one"}, {"agent_preset", "child"}, {"blocking", false}});
@@ -2884,6 +2892,7 @@ TEST_CASE("the plugin subscribes a parent and its child to each other; core alon
     // Through the plugin.
     tools::ToolContext ctx{common::DefaultLogger()};
     ctx.session_id = parent->info().session_id;
+    ctx.schedule_injection = AcceptInjection;  // a non-blocking spawn needs one
     ctx.tool_use_id = "tu-1";
     const auto spawned = fixture.Spawn(
         ctx, {{"task", "wait"}, {"agent_preset", "child"}, {"blocking", false}});
@@ -3529,6 +3538,7 @@ tools::ToolContext SpawnContext(const std::shared_ptr<agent::Session>& session,
     tools::ToolContext ctx{common::DefaultLogger()};
     ctx.session_id = session->info().session_id;
     ctx.tool_use_id = tool_use_id;
+    ctx.schedule_injection = AcceptInjection;  // a non-blocking spawn needs one
     return ctx;
 }
 
