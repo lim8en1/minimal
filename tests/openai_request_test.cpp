@@ -625,6 +625,11 @@ TEST_CASE("BuildRequestBody: parallel sampling n > 1 is refused; n == 1 and odd 
     CHECK(ParseBody(fixture.request)["n"] == 1);
     fixture.request.parameters = {{"n", "1"}};
     CHECK(ParseBody(fixture.request)["n"] == "1");
+    for (const char* spelled : {" 2", "+2", "99999999999999999999"}) {
+        CAPTURE(spelled);
+        fixture.request.parameters = {{"n", spelled}};
+        CHECK_THROWS_AS(BuildRequestBody(fixture.request, false), llm::LlmError);
+    }
     fixture.request.parameters = {{"n", "many"}};  // not a count: the backend's to judge
     CHECK(ParseBody(fixture.request)["n"] == "many");
 }
