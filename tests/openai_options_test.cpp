@@ -327,6 +327,23 @@ TEST_CASE("a listing row cannot pick the dialect its model is read through",
     CHECK(parsed[0].metadata.contains("model_info"));
 }
 
+TEST_CASE("a static model's metadata cannot pick the dialect its model is read through",
+          "[openai_options][variants]") {
+    // Review (SP m96): an entry without a dialect kept an operator-written
+    // stamp, so the variant params read a dialect's ladder for a model whose
+    // requests no dialect spells.
+    const nlohmann::json written = {{"provider-openai.dialect", "flag"}, {"kept", 1}};
+    nlohmann::json plain = {{"backend", "openai"}, {"models", {{"glm", {{"metadata", written}}}}}};
+    provider_openai::StampDialect(plain);
+    CHECK(plain["models"]["glm"]["metadata"] == nlohmann::json{{"kept", 1}});
+    // With a dialect, the entry's own stands over whatever was written.
+    nlohmann::json knob = plain;
+    knob["dialect"] = "knob";
+    knob["models"]["glm"]["metadata"] = written;
+    provider_openai::StampDialect(knob);
+    CHECK(knob["models"]["glm"]["metadata"]["provider-openai.dialect"] == "knob");
+}
+
 namespace {
 
 class LineSink final : public spdlog::sinks::base_sink<std::mutex> {

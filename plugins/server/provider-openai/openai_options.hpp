@@ -48,9 +48,10 @@ void ValidateOpenAiEntry(const nlohmann::json& entry, const std::string& where,
 // Names an openai entry's dialect in each of its static models' metadata
 // (kDialectMetadataKey), as a listing does for the models it lists: the
 // variant params see only a model's metadata, and a static model's rungs
-// are the dialect's to spell too (llama.cpp's @none). Any other entry, and
-// one without a dialect, is left alone; a model whose metadata is not an
-// object is core's to reject.
+// are the dialect's to spell too (llama.cpp's @none). An entry without a
+// dialect has the key dropped from its models' metadata instead (it is the
+// host's stamp, never the operator's); any other backend's entry is left
+// alone, and a model whose metadata is not an object is core's to reject.
 void StampDialect(nlohmann::json& entry);
 
 // ValidateOpenAiEntry and StampDialect as a providers.json translator.

@@ -120,20 +120,28 @@ void WarnOpenRouterParameters(const json& entry, const std::string& where, const
 
 void StampDialect(json& entry) {
     if (!entry.is_object() || entry.value("backend", json()) != "openai") return;
-    const auto dialect = entry.find("dialect");
-    if (dialect == entry.end() || !dialect->is_string() ||
-        dialect->get_ref<const std::string&>().empty()) {
-        return;
-    }
     const auto models = entry.find("models");
     if (models == entry.end() || !models->is_object()) return;
+    const auto dialect = entry.find("dialect");
+    const bool named = dialect != entry.end() && dialect->is_string() &&
+                       !dialect->get_ref<const std::string&>().empty();
+    const std::string key(kDialectMetadataKey);
     for (auto& [name, model] : models->items()) {
         if (!model.is_object()) continue;
+        // The host's stamp, never the operator's (ParseModelList's rule): one
+        // written into an entry without a dialect is dropped, or the variant
+        // params would read a dialect's ladder the requests never speak.
+        if (!named) {
+            if (const auto metadata = model.find("metadata");
+                metadata != model.end() && metadata->is_object()) {
+                metadata->erase(key);
+            }
+            continue;
+        }
         json& metadata = model["metadata"];
         if (metadata.is_null()) metadata = json::object();
         if (!metadata.is_object()) continue;
-        // The host's stamp, never the operator's (ParseModelList's rule).
-        metadata[std::string(kDialectMetadataKey)] = *dialect;
+        metadata[key] = *dialect;
     }
 }
 
