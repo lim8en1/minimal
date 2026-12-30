@@ -701,7 +701,7 @@ The bash tool's `detach: true` is the same command through the same gate with a 
 **Three lifetime-safe handles on `ToolContext` make this possible without exposing session internals to the plugin:**
 
 ```cpp
-std::function<bool(llm::Message)> schedule_injection;   // false = session terminating
+std::function<bool(llm::Message)> schedule_injection;   // false = terminating or queue full
 std::weak_ptr<const void> session_lifetime;             // expires with the session
 std::function<void(const BackgroundTaskEvent&)> emit_task_event;
 ```

@@ -73,7 +73,7 @@ void TaskRegistry::Finish(TaskState& task, const WatchHandles& handles,
         try {
             staged = handles.schedule_injection(
                 llm::MakeTaskResultMessage(handles.tool_use_id, is_error, result_text));
-            if (!staged) dropped("session already terminating");
+            if (!staged) dropped("the session is terminating or its queue is full");
         } catch (const std::exception& e) {
             try {
                 if (handles.logger) {
