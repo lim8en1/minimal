@@ -16,9 +16,19 @@ bool IsTerminal(State state) { return state != State::kStarted; }
 }  // namespace
 
 std::string LabelLine(const std::string& label) {
-    const std::string_view first = std::string_view(label).substr(0, label.find('\n'));
-    std::string cut = common::TruncateCodePoints(first, kWaitLabelChars);
-    if (cut.size() < label.size()) cut += "...";
+    // The first line with something on it; its controls (a CR, an escape)
+    // fold to spaces, or they would break the row too.
+    constexpr std::string_view kBlank = " \t\r\n";
+    std::string_view rest(label);
+    const std::size_t start = rest.find_first_not_of(kBlank);
+    rest = start == std::string_view::npos ? std::string_view() : rest.substr(start);
+    const std::string_view first = rest.substr(0, rest.find('\n'));
+    const std::string_view after = rest.substr(first.size());
+    std::string cut = common::FoldControls(common::TruncateCodePoints(first, kWaitLabelChars));
+    while (!cut.empty() && cut.back() == ' ') cut.pop_back();
+    // "..." only when something was left out: more of the line, or more lines.
+    const bool line_cut = common::CountCodePoints(first) > kWaitLabelChars;
+    if (line_cut || after.find_first_not_of(kBlank) != std::string_view::npos) cut += "...";
     return cut;
 }
 
