@@ -118,6 +118,21 @@ TEST_CASE("CommandCatalogCache: a failed fetch keeps the last list and retries a
     CHECK(NamesOf(cache.Get({}, "/repo")) == std::vector<std::string>{"help", "new"});
 }
 
+TEST_CASE("CommandCatalogCache: the seed lists only its own scope", "[command_catalog][regression]") {
+    ManualFetch fetch;
+    FakeClock clock;
+    CommandCatalogCache cache({}, fetch.fn(), std::chrono::seconds(2), clock.fn());
+    cache.Seed({}, "/repo", Named({"help"}));
+    CHECK(cache.Listed({}, "/repo"));
+    // Another project answers from the seed meanwhile, but a name missing
+    // from it may be that project's own command: not yet "unknown".
+    CHECK(NamesOf(cache.Get({}, "/other")) == std::vector<std::string>{"help"});
+    CHECK_FALSE(cache.Listed({}, "/other"));
+    REQUIRE(fetch.requests.size() == 1);
+    fetch.requests[0].done(Named({"help", "deploy"}));
+    CHECK(cache.Listed({}, "/other"));
+}
+
 TEST_CASE("CommandCatalogCache: a completion landing after the cache is gone is dropped",
           "[command_catalog]") {
     ManualFetch fetch;

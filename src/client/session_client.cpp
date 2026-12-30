@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <random>
+#include <system_error>
 #include <utility>
 
 #include <grpcpp/create_channel.h>
@@ -433,6 +434,9 @@ grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
                          ? grpc::Status(grpc::StatusCode::UNAVAILABLE,
                                         "the server ended this client's presence at once")
                          : presence.status;
+        } else if (presence.ended && !presence.status.ok()) {
+            // Confirmed, then ended with an error before this woke: not held.
+            answer = presence.status;
         }
     }
     if (answer.ok()) presence_ = std::move(started);
@@ -750,7 +754,17 @@ SubscribeOutcome SessionClient::RunStream(Open open,
     }
     Message message;
     while (reader->Read(&message)) {
-        if (on_message && !on_message(message)) {
+        bool keep = true;
+        try {
+            keep = !on_message || on_message(message);
+        } catch (...) {
+            // The call ends before the throw leaves: the reader must not be
+            // destroyed mid-call, unfinished.
+            context.TryCancel();
+            (void)reader->Finish();
+            throw;
+        }
+        if (!keep) {
             context.TryCancel();
             const grpc::Status cancel_status = reader->Finish();
             if (status != nullptr) *status = cancel_status;
@@ -849,9 +863,16 @@ std::shared_ptr<SessionClient::TurnControl> SessionClient::PublishTurnControl(
     // before the stream was stored and latched cancel_pending instead of
     // no-op'ing. Deliver it now, BEFORE the first Read(), so the interrupt
     // cannot be lost to the publication window.
-    if (control->cancel_pending && !stream->Write(control->cancel_event)) {
-        minimal::common::DefaultLogger().warn(
-            "deferred turn cancel could not be written (stream already dead)");
+    // Recorded as written, as Cancel() records its own: a second Cancel()
+    // must not write the same interrupt again.
+    if (control->cancel_pending) {
+        if (stream->Write(control->cancel_event)) {
+            control->cancel_written.store(static_cast<int>(control->cancel_event.payload_case()),
+                                          std::memory_order_release);
+        } else {
+            minimal::common::DefaultLogger().warn(
+                "deferred turn cancel could not be written (stream already dead)");
+        }
     }
     if (control->terminate_pending) {
         stream->Write(control->terminate_event);
@@ -1482,8 +1503,36 @@ void SessionClient::Stream::Resume() {
     // (nothing in them can block on launch_mtx_), so this can't deadlock --
     // and it closes the narrower race where Close()/Detach() could otherwise
     // observe kRunning before writer_/reader_ are actually assigned.
-    LaunchReaderThread();
-    LaunchWriterThread();
+    //
+    // A launch can fail (std::system_error under thread exhaustion). Each
+    // thread's exit flag is then latched for the one that never ran, so
+    // nothing waits on it: the reader waits out the writer before its
+    // Finish, and Close/Detach wait on both. The call is cancelled, so a
+    // reader already running sees its Read() end, and Send() refuses.
+    const auto abandon = [this](bool reader_running) {
+        {
+            std::lock_guard lk(qmtx_);
+            closing_ = true;
+            writer_exited_ = true;
+            if (!reader_running) reader_exited_ = true;
+        }
+        context_.TryCancel();
+        send_cv_.notify_all();
+        writer_cv_.notify_all();
+        reader_cv_.notify_all();
+    };
+    try {
+        LaunchReaderThread();
+    } catch (const std::system_error&) {
+        abandon(/*reader_running=*/false);
+        throw;
+    }
+    try {
+        LaunchWriterThread();
+    } catch (const std::system_error&) {
+        abandon(/*reader_running=*/true);
+        throw;
+    }
 }
 
 void SessionClient::Stream::SetOnClosed(std::function<void(const grpc::Status&)> cb) {
@@ -1497,11 +1546,15 @@ bool SessionClient::Stream::Send(const v1::ClientEvent& event) {
     {
         std::lock_guard lk(qmtx_);
         if (closing_.load()) return false;
-        if (send_queue_.size() >= kStreamSendQueueCap) return false;   // stalled stream: refuse
         // A watching stream's first write: the promotion goes out ahead of
         // it, on the same stream, so the server takes the write from a
         // driver. Under qmtx_ with the push: two racing writes promote once.
-        if (IsWrite(event) && observing_.load(std::memory_order_acquire)) {
+        // The cap counts both entries.
+        const bool promote = IsWrite(event) && observing_.load(std::memory_order_acquire);
+        if (send_queue_.size() + (promote ? 2 : 1) > kStreamSendQueueCap) {
+            return false;   // stalled stream: refuse
+        }
+        if (promote) {
             send_queue_.push_back(Promotion(session_id_));
             observing_.store(false, std::memory_order_release);
         }

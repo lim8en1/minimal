@@ -76,7 +76,8 @@ public:
     bool Submit(Job job, bool must_run = false);
 
     // Wakes the worker with no more work coming and joins it. Idempotent.
-    // Jobs still queued when Stop() runs are DISCARDED, not drained -- the
+    // Jobs still queued when Stop() runs are DISCARDED unless the queue was
+    // constructed with drain_on_stop. The TUI's is not -- the
     // caller state they'd mutate (AppState/SessionState) may already be
     // torn down by the time Stop() is reachable (RunTui calls it right
     // after the pump joins, before CloseAllTabs).

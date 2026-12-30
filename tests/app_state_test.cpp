@@ -466,6 +466,19 @@ TEST_CASE("HostUi::RequestRedraw bumps the UI version while attached, not after 
     CHECK(app.UiVersion() == detached);
 }
 
+TEST_CASE("HostUi::RequestRedrawAfter saturates a huge delay rather than wrapping",
+          "[app_state][host_seams]") {
+    auto provider = minimal::client::plugins::MakeHostFocusProvider();
+    minimal::client::plugins::HostUi& ui = *provider;
+    // The sum overflowed (undefined behaviour); in practice it wrapped to a
+    // due time in the past, and the "far future" redraw was due at once.
+    ui.RequestRedrawAfter(std::chrono::milliseconds::max());
+    CHECK_FALSE(provider->TakeRedrawDue());
+    // An earlier request still wins over it.
+    ui.RequestRedrawAfter(std::chrono::milliseconds(0));
+    CHECK(provider->TakeRedrawDue());
+}
+
 TEST_CASE("HostUi view requests queue from any thread and drain in order",
           "[app_state][host_seams]") {
     // Plugins call these from their own threads; the UI thread applies them.
@@ -808,6 +821,61 @@ TEST_CASE("an unnamed tab's display name is empty, not core's placeholder", "[ap
     REQUIRE(tabs.size() == 1);
     CHECK(tabs.front().tab_id == tab);
     CHECK(tabs.front().display_name.empty());
+}
+
+TEST_CASE("a watch whose callback throws ends its call, and the throw reaches the caller",
+          "[app_state][watch]") {
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    const auto created = fixture.client->CreateSession(fixture.Options("watched"));
+    REQUIRE(created.status.ok());
+    v1::WatchSessionsRequest request;
+    request.set_root_session_id(created.session_id);
+    grpc::Status status;
+    CHECK_THROWS_AS(fixture.client->Watch(
+                        request,
+                        [](const v1::SessionStatusEvent&) -> bool {
+                            throw std::runtime_error("callback failed");
+                        },
+                        &status),
+                    std::runtime_error);
+    // The server saw the call end: nothing is left watching.
+    CHECK(testing::WaitForDeadline(10s, [&] {
+        return fixture.sessions->status_hub().watcher_count() == 0;
+    }));
+}
+
+TEST_CASE("a run-mode or pause switch leaves no pending marker once confirmed",
+          "[app_state][pause][run_mode]") {
+    // The desired state was recorded after the send: a confirmation read
+    // before the send returned had nothing to retire, and the marker set
+    // after it stayed pending for good.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    const auto created = fixture.client->CreateSession(fixture.Options("switches"));
+    REQUIRE(created.status.ok());
+    AppState app(fixture.client);
+    const auto tab = app.AttachTab(created.session_id);
+    REQUIRE_FALSE(tab.empty());
+    app.SetFocusedTab(tab);
+
+    for (int round = 0; round < 20; ++round) {
+        const bool pause = round % 2 == 0;
+        app.SendSetRunMode(created.session_id, pause ? v1::PERMISSION_RUN_MODE_BYPASS
+                                                     : v1::PERMISSION_RUN_MODE_NORMAL);
+        app.SendSetPaused(created.session_id, pause);
+        // Asked for and not yet confirmed, or confirmed: never the old state.
+        const auto details = app.GetDetails(tab);
+        CHECK(details.desired_paused.value_or(details.paused) == pause);
+        REQUIRE(minimal::testing::WaitForDeadline(10s, [&] {
+            const auto now = app.GetDetails(tab);
+            return now.paused == pause && !now.desired_paused &&
+                   now.desired_permission_mode.empty() &&
+                   now.permission_mode == (pause ? "bypass" : "normal");
+        }));
+    }
 }
 
 TEST_CASE("RequestPaused toggles the focused session's pause state", "[app_state][pause]") {

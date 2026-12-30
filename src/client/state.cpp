@@ -115,6 +115,7 @@ void SessionState::FillCommonLocked(Snapshot& s) const {
     s.desired_model = desired_model_;
     s.desired_agent_preset = desired_agent_;
     s.desired_permission_mode = desired_permission_mode_;
+    s.desired_paused = desired_paused_;
     s.permission_mode = permission_mode_;
     s.paused = paused_;
     s.context_window_tokens = context_window_tokens_;
@@ -157,8 +158,13 @@ std::string SessionState::FlatThinkingText() const {
 
 void SessionState::SetBounds(int scrollback_max_messages, int tool_output_buffer_bytes) {
     std::lock_guard lk(mtx_);
-    window_.SetMaxMessages(scrollback_max_messages);
-    tools_.SetOutputCap(tool_output_buffer_bytes);
+    // Floored here as ui.json's reader floors them: a zero or negative bound
+    // would empty the window or break the head+marker+tail split.
+    window_.SetMaxMessages(std::max(1, scrollback_max_messages));
+    const int output_cap = std::max(kMinToolOutputBufferBytes, tool_output_buffer_bytes);
+    tools_.SetOutputCap(output_cap);
+    // A command's script streams output as a tool does: the same cap.
+    command_runs_.SetOutputCap(output_cap);
 }
 
 SessionState::Snapshot SessionState::TakeSnapshot() {
@@ -252,6 +258,9 @@ void SessionState::OnSessionMetadata(const v1::SessionMetadataEvent& metadata) {
     // partial renames fill it in too), so it applies unconditionally; there
     // is no partial event that leaves it stale.
     paused_ = metadata.paused();
+    // Retired only by the state it asked for, as the run mode is: a rename's
+    // emission between two presses carries the old state.
+    if (desired_paused_ && *desired_paused_ == paused_) desired_paused_.reset();
     // Only a full emission carries the class (a rename's partial event has
     // none); an empty field is "not stated", not "no class".
     if (!metadata.retention_class().empty()) {
@@ -285,6 +294,16 @@ void SessionState::SetDesiredAgentPreset(std::string preset_name) {
 void SessionState::SetDesiredPermissionMode(std::string mode) {
     std::lock_guard lk(mtx_);
     desired_permission_mode_ = std::move(mode);
+}
+
+void SessionState::SetDesiredPaused(std::optional<bool> paused) {
+    std::lock_guard lk(mtx_);
+    desired_paused_ = paused;
+}
+
+std::optional<bool> SessionState::DesiredPaused() const {
+    std::lock_guard lk(mtx_);
+    return desired_paused_;
 }
 
 std::string SessionState::DesiredModel() const {
@@ -649,7 +668,10 @@ SessionState::CancelAim SessionState::RequestCancel() {
             cancel_requested_ = true;   // held until the turn actually ends
             break;
         default:
-            break;   // nothing in flight to interrupt
+            // A /-command sent and not yet answered is in flight on an idle
+            // tab: the cancel goes out for it, and says so.
+            if (!commands_in_flight_.empty()) cancel_requested_ = true;
+            break;
     }
     // Decided under the same hold as the hint: a turn ending between the two
     // reads would otherwise turn a cancel for it into one for whatever runs.
@@ -736,6 +758,7 @@ void SessionState::OnError(const std::string& error_message) {
     // change it advertised. The confirming path (OnSessionMetadata) is the
     // normal retirement; this is the failure path.
     desired_permission_mode_.clear();
+    desired_paused_.reset();
     // The turn failed before any page apply could retire the echo; nothing
     // will, so drop it here rather than leaving a ghost of an unacknowledged
     // message above the error.
@@ -817,7 +840,7 @@ void SessionState::OnResyncRequired(const std::string& reason,
                                     std::optional<bool> turn_in_flight,
                                     const v1::ResyncSnapshot* snapshot,
                                     std::optional<std::uint64_t> running_turn_id) {
-    std::lock_guard lk(mtx_);
+    std::unique_lock lk(mtx_);
     // The streamed material on hand may be missing pieces -- drop the live
     // half (the persisted transcript has the authoritative record) and mark
     // the content changed so the frame pump's newest-slice refresh fires.
@@ -899,7 +922,11 @@ void SessionState::OnResyncRequired(const std::string& reason,
     MaybeGoIdleLocked();
     ++transcript_version_;
     ++fetch_generation_;
-    common::DefaultLogger().info("session {}: resync required ({})", session_id_, reason);
+    // Logged after the unlock: the log is file I/O, and the render thread
+    // takes this lock every frame.
+    const std::string session_id = session_id_;
+    lk.unlock();
+    common::DefaultLogger().info("session {}: resync required ({})", session_id, reason);
 }
 
 // SessionRewoundEvent (proto/minimal/v1): the transcript tail was cut (rewind)
@@ -3442,30 +3469,37 @@ void AppState::SendCancelQueuedTurnByTab(const std::string& tab_id, std::uint64_
 }
 
 void AppState::SendSetRunMode(const std::string& session_id, v1::PermissionRunMode mode) {
-    if (!SendOnStream(session_id, "switch permission mode", [&](v1::ClientEvent& ev) {
-            ev.mutable_set_run_mode()->set_run_mode(mode);
-            return true;
-        })) {
-        return;
-    }
     // The server applies the change immediately (an atomic flip, like
     // SetPaused) and confirms with a metadata event; until that lands, the
     // requested mode is the tab's desired state -- what the status bar
     // renders with a pending marker and what the next shift+tab advances
-    // from.
-    if (auto state = GetState(session_id)) {
-        state->SetDesiredPermissionMode(PermissionModeName(mode));
+    // from. Recorded BEFORE the send, like OnCommandSent: a confirmation
+    // read before the send returned found nothing to retire, and the
+    // marker set after it stayed pending for good.
+    const auto state = GetState(session_id);
+    const std::string previous = state ? state->DesiredPermissionMode() : std::string();
+    if (state) state->SetDesiredPermissionMode(PermissionModeName(mode));
+    if (!SendOnStream(session_id, "switch permission mode", [&](v1::ClientEvent& ev) {
+            ev.mutable_set_run_mode()->set_run_mode(mode);
+            return true;
+        })) {
+        if (state) state->SetDesiredPermissionMode(previous);
     }
 }
 
 void AppState::SendSetPaused(const std::string& session_id, bool paused) {
-    // No desired-state marker: the server applies this on its reader thread
-    // (an atomic flip, no turn-boundary wait), and the confirming metadata
-    // event is already in flight.
-    SendOnStream(session_id, paused ? "pause" : "resume", [&](v1::ClientEvent& ev) {
-        ev.mutable_set_paused()->set_paused(paused);
-        return true;
-    });
+    // The desired state, as for the run mode and recorded before the send
+    // for the same reason: the next alt+p toggles from it until the
+    // confirming metadata event lands.
+    const auto state = GetState(session_id);
+    const std::optional<bool> previous = state ? state->DesiredPaused() : std::nullopt;
+    if (state) state->SetDesiredPaused(paused);
+    if (!SendOnStream(session_id, paused ? "pause" : "resume", [&](v1::ClientEvent& ev) {
+            ev.mutable_set_paused()->set_paused(paused);
+            return true;
+        })) {
+        if (state) state->SetDesiredPaused(previous);
+    }
 }
 
 std::size_t AppState::SendBackgroundTools(const std::string& session_id) {
@@ -3927,9 +3961,9 @@ std::optional<std::chrono::milliseconds> AppState::FocusedTabFastestRunningToolE
 }
 
 bool AppState::AnyTabBusy() const {
-    // Copy the state pointers under mtx_, query them after releasing it: the
-    // same ordering FocusedTabHasRunningTool keeps (never SessionState's lock
-    // under the app lock).
+    // Copy the state pointers under mtx_, query them after releasing it, as
+    // FocusedTabHasRunningTool does: a per-frame poll keeps every state's
+    // lock out from under the app lock (the order itself is mtx_ first).
     std::vector<std::shared_ptr<SessionState>> states;
     {
         std::lock_guard lk(mtx_);
