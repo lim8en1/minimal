@@ -735,8 +735,10 @@ struct SessionServiceImpl::StreamBinding {
     bool drained = false;
     // A promotion was refused on the ended instance, and the stream was told
     // to open the session again: the end stands, and FollowResume binds no
-    // resumed instance a later "open it again" would contradict.
-    bool promotion_refused = false;
+    // resumed instance that would contradict it, nor waits for one. Set
+    // under `mu`, with the refusal queued in the same section; read bare by
+    // the wait.
+    std::atomic<bool> promotion_refused{false};
 
     std::pair<std::shared_ptr<agent::Session>, std::shared_ptr<StreamAttachment>> Current() {
         std::lock_guard<std::mutex> lock(mu);
@@ -745,6 +747,10 @@ struct SessionServiceImpl::StreamBinding {
     // Targets this stream alone, whichever instance it is bound to now.
     void PublishToStream(v1::ServerEvent event) {
         std::lock_guard<std::mutex> lock(mu);
+        PublishToStreamLocked(std::move(event));
+    }
+    // `mu` held.
+    void PublishToStreamLocked(v1::ServerEvent event) {
         if (attachment != nullptr && attachment->PublishTo(event)) return;
         if (drained || pending.size() >= kObserverPendingMax) return;
         pending.push_back(std::move(event));
@@ -790,8 +796,10 @@ bool SessionServiceImpl::FollowResume(StreamBinding& binding, const std::string&
     // Waited for WITHOUT the binding's lock: the reader (a promotion, a
     // refusal) is never held up by a resume's construction.
     auto successor = sessions_.AwaitReopened(
-        session_id, previous.first.get(), kObserverFollowWait, kObserverFollowPoll,
-        [&binding] { return binding.closing.load(std::memory_order_acquire); });
+        session_id, previous.first.get(), kObserverFollowWait, kObserverFollowPoll, [&binding] {
+            return binding.closing.load(std::memory_order_acquire) ||
+                   binding.promotion_refused.load(std::memory_order_acquire);
+        });
     if (successor == nullptr) return false;
     std::shared_ptr<StreamAttachment> next;
     try {
@@ -815,7 +823,8 @@ bool SessionServiceImpl::FollowResume(StreamBinding& binding, const std::string&
         // Promoted meanwhile, or its promotion failed on the ended instance
         // and was refused, or unwinding: the end stands.
         if (binding.closing.load(std::memory_order_acquire) || binding.attachment != previous.second ||
-            !binding.attachment->observer() || binding.promotion_refused) {
+            !binding.attachment->observer() ||
+            binding.promotion_refused.load(std::memory_order_acquire)) {
             next->Detach();
             return false;
         }
@@ -1046,23 +1055,20 @@ grpc::Status SessionServiceImpl::OpenSession(
                 // driver, and no mode changes nothing.
                 const auto mode = event.attach().mode();
                 if (mode == v1::Attach::DRIVER && current_attachment->observer()) {
-                    bool promoted = false;
-                    {
-                        std::lock_guard<std::mutex> lock(binding.mu);
-                        promoted = binding.attachment->Promote();
-                        // Under the same lock: a follow between the refusal
-                        // and its publish would land "open it again" on a
-                        // stream watching the resumed instance.
-                        if (!promoted) binding.promotion_refused = true;
-                    }
-                    if (!promoted) {
-                        v1::ServerEvent error;
-                        error.set_session_id(session_id);
-                        error.mutable_error()->set_message(
-                            "session " + session_id +
-                            " is no longer running here (it ended, or a resume is reopening "
-                            "it); open it again");
-                        binding.PublishToStream(std::move(error));
+                    v1::ServerEvent error;
+                    error.set_session_id(session_id);
+                    error.mutable_error()->set_message(
+                        "session " + session_id +
+                        " is no longer running here (it ended, or a resume is reopening "
+                        "it); open it again");
+                    // The refusal is recorded and queued in the promotion's
+                    // own section: a follow between them would land "open it
+                    // again" on a stream watching the resumed instance, and
+                    // an end taking what is owed between them would drop it.
+                    std::lock_guard<std::mutex> lock(binding.mu);
+                    if (!binding.attachment->Promote()) {
+                        binding.promotion_refused.store(true, std::memory_order_release);
+                        binding.PublishToStreamLocked(std::move(error));
                     }
                 } else if (mode == v1::Attach::OBSERVER && !current_attachment->observer()) {
                     v1::ServerEvent error;
