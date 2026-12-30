@@ -491,6 +491,13 @@ void ModelCatalogService::RefillPendingListings(const std::function<bool()>& sto
             outcome.models.reserve(record->models.size());
             for (const auto& [id, model] : record->models) outcome.models.push_back(model);
             FillFromMetadata(*entry, hooks, outcome);
+            // A ladder PublishLocked turns into variants: one rung it knows.
+            const auto ladder_publishes = [&outcome](const std::string& id) {
+                const auto it = outcome.catalog_efforts.find(id);
+                return it != outcome.catalog_efforts.end() &&
+                       std::any_of(it->second.begin(), it->second.end(),
+                                   [](const std::string& word) { return IsKnownEffortName(word); });
+            };
             // Still waiting, and nothing new: nothing to publish (a publish
             // drops what the provider's models built, and is announced).
             const auto filled_anew = [&] {
@@ -499,8 +506,8 @@ void ModelCatalogService::RefillPendingListings(const std::function<bool()>& sto
                     if (was == record->models.end() ||
                         model.context_window_tokens != was->second.context_window_tokens ||
                         model.max_tokens != was->second.max_tokens ||
-                        (outcome.catalog_efforts.count(model.id) != 0 &&
-                         record->variants_by_model.count(model.id) == 0)) {
+                        (record->variants_by_model.count(model.id) == 0 &&
+                         ladder_publishes(model.id))) {
                         return true;
                     }
                 }
@@ -1770,9 +1777,10 @@ namespace {
 // One catalog request serves every entry it would be identical for: same
 // backend, url and dialect, the same credentials (SecretHandle compares the
 // reference's identity in memory -- nothing of it is kept), headers,
-// options and the timeouts a listing request runs under (the first member's
-// are the group's). Two entries over one endpoint (a capped and an uncapped
-// view of one server) then cost one fetch, not one each -- and one 429 less.
+// options and the timeouts a catalog may give its request (the bundled ones
+// take the connect timeout): the first member's connection is the group's.
+// Two entries over one endpoint (a capped and an uncapped view of one
+// server) then cost one fetch, not one each -- and one 429 less.
 bool SameEndpoint(const ProviderEntry& a, const ProviderEntry& b) {
     return a.backend == b.backend && a.connection.base_url == b.connection.base_url &&
            a.connection.dialect == b.connection.dialect &&

@@ -204,8 +204,9 @@ public:
     // Resolves through ResolveCached: no catalog fetch.
     std::optional<config::ModelRef> DefaultModel() const override;
     // The same rule over a listing ListModels already took (`refs`,
-    // ModelRefs()): DefaultModel() is ListedDefaultModel(ModelRefs()), so the
-    // default the picker advertises is the one a session starts on.
+    // ModelRefs()): DefaultModel() answers as ListedDefaultModel(ModelRefs())
+    // would, so the default the picker advertises is the one a session
+    // starts on.
     std::optional<config::ModelRef> ListedDefaultModel(const std::vector<std::string>& refs) const;
     // The same rule for the agent preset of a new session: settings.json
     // default_agent_preset when it names a resolvable preset, else the only
