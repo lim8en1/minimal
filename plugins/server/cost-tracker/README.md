@@ -400,10 +400,9 @@ pass the chunk size, they are sealed into a new chunk first.
 
 - The auto-refresh worker and the totals push worker are joined at server
   teardown (the plugin's shutdown hook, after every session has ended and
-  before plugin storage is destroyed). An idle exit never
-  finds it running (the pending task holds the server until it is done); a
-  stop by signal abandons the download in flight, so the join does not wait
-  it out.
+  before plugin storage is destroyed). An idle exit never finds the refresh
+  running (its pending task holds the server until it is done); a stop by
+  signal abandons the download in flight, so the join does not wait it out.
 
 ## Config check
 
