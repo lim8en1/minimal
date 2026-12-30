@@ -265,8 +265,11 @@ TEST_CASE("McpClientManager: ChannelNames omits a channel colliding with an enab
           "[mcp][signals]") {
     minimal::tools::ToolRegistry registry;
     minimal::mcp::ChannelWiring wiring;
-    wiring.config = minimal::config::ParseChannelsConfig(
-        nlohmann::json{{"dup", {{"mode", "extended"}, {"command", kFakeChannel}}}});
+    // `quiet` collides with nothing and is disabled: still a channel (the
+    // signals lint and RegisterChannels both read this list).
+    wiring.config = minimal::config::ParseChannelsConfig(nlohmann::json{
+        {"dup", {{"mode", "extended"}, {"command", kFakeChannel}}},
+        {"quiet", {{"mode", "extended"}, {"command", kFakeChannel}, {"enabled", false}}}});
 
     const std::string mcps_path =
         "/tmp/minimal_mcp_channel_test_" + std::to_string(getpid()) + "_collide.json";
@@ -286,6 +289,7 @@ TEST_CASE("McpClientManager: ChannelNames omits a channel colliding with an enab
 
     const auto names = manager.ChannelNames();
     CHECK(std::find(names.begin(), names.end(), "dup") == names.end());
+    CHECK(std::find(names.begin(), names.end(), "quiet") != names.end());
 }
 
 // A channel name matching a DISABLED mcps.json entry IS still a real

@@ -767,7 +767,7 @@ TEST_CASE("the mcp model names signal rules no signal can match",
     check(model->LintSlices(nullptr, {{"signals", signals}}));
 }
 
-TEST_CASE("the mcp signals lint names a tool server, which is no channel",
+TEST_CASE("the mcp lint tells channels and tool servers apart",
           "[permission_model][mcp][regression]") {
     // Channels and servers share the locality lookup, which answers for both:
     // a rule naming the tool server `fs` passed the lint and governs no signal.
@@ -787,6 +787,17 @@ TEST_CASE("the mcp signals lint names a tool server, which is no channel",
         CHECK(findings[1] ==
               "signal rule 'fs/changed' names 'fs', which is not a configured channel");
     }
+    // The other way round: a channel registers no tools, so a tool or server
+    // rule naming one governs nothing.
+    const auto tool_findings =
+        model->LintSlices({{"tools", {{"mcp__ci__run", "allow"}, {"mcp__fs__read", "allow"}}}},
+                          nullptr);
+    REQUIRE(tool_findings.size() == 1);
+    CHECK(tool_findings[0].find("'ci'") != std::string::npos);
+    const auto server_findings =
+        model->LintSlices(nullptr, {{"servers", {{"ci", "allow"}, {"fs", "allow"}}}});
+    REQUIRE(server_findings.size() == 1);
+    CHECK(server_findings[0] == "server 'ci' is not configured");
     // With no channel set the lint checks only a key's shape.
     CHECK(mcp::MakeMcpPermissionModel(locality)
               ->LintSlices({{"signals", {{"gone", "deny"}, {"ci/*", "deny"}}}}, nullptr)

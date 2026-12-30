@@ -158,7 +158,8 @@ void minimal_plugin_register_permission_models(minimal::tools::PermissionModelRe
         [manager](std::string_view server) -> std::optional<std::string> {
             return manager != nullptr ? manager->LocalityOf(std::string(server)) : std::nullopt;
         },
-        // The signals lint's: channels share the locality lookup with servers.
+        // Which names are channels: LocalityOf answers for channels and tool
+        // servers alike, so the lint asks the manager's channel list.
         [manager](std::string_view name) {
             if (manager == nullptr) return false;
             const auto channels = manager->ChannelNames();
