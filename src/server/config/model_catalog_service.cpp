@@ -490,6 +490,18 @@ void ModelCatalogService::RefillPendingListings(const std::function<bool()>& sto
             outcome.validators = record->validators;
             outcome.models.reserve(record->models.size());
             for (const auto& [id, model] : record->models) outcome.models.push_back(model);
+            // The ladders it published stand unless the catalog answers one
+            // anew: a model the catalog cannot answer now keeps its rungs
+            // when another model's fill republishes the listing. (Where the
+            // listing advertises its own, PublishLocked reads that first.)
+            if (!entry->variants_declared) {
+                for (const auto& [id, variants] : record->variants_by_model) {
+                    std::vector<std::string> ladder;
+                    ladder.reserve(variants.size());
+                    for (const auto& variant : variants) ladder.push_back(variant.name);
+                    outcome.catalog_efforts.emplace(id, std::move(ladder));
+                }
+            }
             FillFromMetadata(*entry, hooks, outcome);
             // A ladder PublishLocked turns into variants: one rung it knows.
             const auto ladder_publishes = [&outcome](const std::string& id) {

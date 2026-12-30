@@ -224,8 +224,8 @@ public:
     // it touches only mutex-guarded mutable cache state. Each fetch runs holding only its providers' fetch gates --
     // never the global mutex -- so refreshing a slow catalog does not stall
     // other config readers. Endpoints are fetched in parallel, one fetch per
-    // endpoint (entries sharing url, backend, dialect, credentials, headers
-    // and options share it), so a refresh costs the slowest catalog. A call
+    // endpoint (entries sharing url, backend, dialect, credentials, headers,
+    // options and timeouts share it), so a refresh costs the slowest catalog. A call
     // while another refresh is in flight joins it instead of fetching again,
     // then fetches only what that one skipped. Good results are persisted;
     // a failed fetch keeps the previous good listing, in memory and on disk.

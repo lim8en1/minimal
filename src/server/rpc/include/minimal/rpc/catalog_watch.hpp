@@ -23,11 +23,11 @@
 // destroyed object.
 //
 // Nothing here fetches a listing, and the metadata catalogs are asked only
-// about the models they were asked about before (ReconsultMetadata): a
-// headless run, whose sessions never ask a catalog and which fetches no
-// listing, has none, so its tasks ending (the price list at start) cost it
-// nothing. A catalog asked may still start its own due refresh in the
-// background, as any lookup would.
+// about the models this process asked them about before (ReconsultMetadata;
+// a listing read from the discovery cache is not filled here): a headless
+// run, whose sessions never ask a catalog, has none, so its tasks ending
+// (the price list at start) cost it nothing. A catalog asked may still
+// start its own due refresh in the background, as any lookup would.
 
 #include <chrono>
 #include <cstdint>

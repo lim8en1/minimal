@@ -327,7 +327,8 @@ void minimal_plugin_register_tool_sources(minimal::tools::ToolSourceRegistry&,
 // `backend` selects both how to chat and how to list. A catalog serves
 // "discover": true entries: List() is fetched by a refresh (of the stale
 // listings at an interactive start, or the model picker's ctrl+r) or by a
-// resolve nothing cached answers -- a session start never waits on it. The
+// resolve nothing cached answers (again, a backoff later, while a listing
+// still waits on a metadata catalog) -- a session start never waits on it. The
 // last good listing is persisted to the discovery cache in the data
 // directory, never written back to providers.json, and a failed fetch is
 // negative-cached and degrades to the entry's last good listing, else its
