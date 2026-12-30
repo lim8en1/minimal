@@ -53,6 +53,8 @@ LoadedFile LoadWholeFile(const std::filesystem::path& path, std::int64_t max_byt
         int fd;
         ~Closer() { ::close(fd); }
     } closer{fd};
+    // The stat's size: one allocation for a file that does not grow.
+    loaded.content.reserve(static_cast<std::size_t>(size));
     // The size check above is a stat taken BEFORE the open; a file still
     // being appended to (a live log) can be past the cap by the time it is
     // read. The read itself is bounded, and crossing the cap rejects the
@@ -185,7 +187,7 @@ EditOutcome FileEditor::Replace(const std::filesystem::path& path, std::string_v
         return outcome;
     }
 
-    const auto loaded = LoadWholeFile(path, max_bytes);
+    auto loaded = LoadWholeFile(path, max_bytes);
     if (!loaded.ok) {
         outcome.error = loaded.error;
         return outcome;
@@ -267,7 +269,8 @@ EditOutcome FileEditor::Replace(const std::filesystem::path& path, std::string_v
 
     outcome.ok = true;
     outcome.summary = "Replaced " + Occurrences(to_replace);
-    outcome.before = loaded.content;
+    // Moved, not copied: a large file is held as before and after only.
+    outcome.before = std::move(loaded.content);
     outcome.after = std::move(updated);
     return outcome;
 }
