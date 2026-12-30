@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <unordered_set>
 #include <utility>
@@ -83,6 +84,10 @@ bool StaysInside(const std::filesystem::path& path, const std::filesystem::path&
                .first == boundary.end();
 }
 
+// `*` and `@...` are the access selectors' names (`*`, `@learned`): a skill
+// under one would be governed by the selector, not by its own entry.
+bool IsReservedSkillName(std::string_view name) { return name == "*" || name.starts_with('@'); }
+
 // Evaluates one candidate under skills/. Never throws: every failure mode
 // becomes an entry with loaded=false and the reason a human (or the model, via
 // SkillTool) can act on. A project candidate carries its repository's
@@ -97,9 +102,7 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate,
     const std::filesystem::path skill_md = candidate / "SKILL.md";
     meta.body_path = skill_md;
 
-    // `*` and `@...` are the access selectors' names (`*`, `@learned`): a
-    // skill under one would be governed by the selector, not by its own entry.
-    if (meta.name == "*" || meta.name.starts_with('@')) {
+    if (IsReservedSkillName(meta.name)) {
         meta.load_error = "the name is reserved: `*` and names starting with `@` select skills "
                           "in permissions";
         return meta;
@@ -468,7 +471,11 @@ std::size_t CountProjectSkills(const std::filesystem::path& project_root) {
             }
             if (ec) continue;
             for (const auto& entry : entries) {
-                if (seen.insert(entry.filename().string()).second && HasLoadableShape(entry, boundary)) {
+                // A reserved name takes its place like any entry, and never
+                // loads.
+                if (seen.insert(entry.filename().string()).second &&
+                    !IsReservedSkillName(entry.filename().string()) &&
+                    HasLoadableShape(entry, boundary)) {
                     ++count;
                 }
             }
