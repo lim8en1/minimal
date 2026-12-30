@@ -483,21 +483,10 @@ private:
     void Toggle(const std::string& id, const nlohmann::json& rows) {
         if (id.rfind(kServerPrefix, 0) == 0) {
             const std::string name = id.substr(2);
-            // A second press before the list moved reads the first one's
-            // value, not the snapshot's: it flips back rather than re-sending
-            // the same value. A newer list carries the truth.
-            if (feed_->list_generation() != server_toggled_generation_) {
-                server_toggled_.clear();
-                server_toggled_generation_ = feed_->list_generation();
-            }
             for (const auto& row : rows) {
                 if (row.value("name", "") != name) continue;
-                const auto pending = server_toggled_.find(name);
-                const bool enabled = pending != server_toggled_.end()
-                                         ? pending->second
-                                         : row.value("enabled_in_file", row.value("enabled", false));
+                const bool enabled = row.value("enabled_in_file", row.value("enabled", false));
                 client_outcome_newer_ = false;
-                server_toggled_[name] = !enabled;
                 feed_->Toggle(name, !enabled);
             }
             return;
@@ -564,10 +553,6 @@ private:
         std::uint64_t generation = 0;
     };
     std::shared_ptr<Refusal> client_refused_ = std::make_shared<Refusal>();
-    // Server plugin toggles sent since the list generation beside them
-    // (name -> on in the file): what a second press flips from.
-    std::map<std::string, bool> server_toggled_;
-    std::uint64_t server_toggled_generation_ = 0;
     std::uint64_t seen_refusal_ = 0;
     std::string client_outcome_;
     bool client_outcome_newer_ = false;   // newer than the feed's (server) outcome

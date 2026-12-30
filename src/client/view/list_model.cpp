@@ -289,6 +289,10 @@ void ListModel::Move(int delta) {
             Anchor();
             Pump();
             target = selected_;
+            // Not landed yet (a worker's page): stay, the next key goes on
+            // into it -- stepping on would pass it for the row below.
+            const auto after = static_cast<std::size_t>(target) + 1;
+            if (after < lines_.size() && lines_[after].kind != Line::Kind::Row) break;
             next = FirstSelectable(target + step, step);
         }
         if (next < 0) break;

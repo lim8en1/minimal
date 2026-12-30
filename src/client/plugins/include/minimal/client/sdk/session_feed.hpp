@@ -41,8 +41,9 @@
 // keeps current only the open tabs' sessions and the SetFocus one; any other
 // id it is asked for is dropped at the next heartbeat and not fetched again.
 //
-// REDRAW: the host is asked for a frame only when the cache changed -- a
-// heartbeat that changes nothing repaints nothing.
+// REDRAW: on the stream, the host is asked for a frame only when the cache
+// changed -- a heartbeat that changes nothing repaints nothing. Each
+// fallback poll asks for one.
 //
 // STARTUP: the worker starts on the first SetFocus/Session call naming a
 // session. Until a tab has one there is nothing to show, and a segment hidden
@@ -204,6 +205,8 @@ private:
             } catch (const std::exception& error) {
                 minimal::common::DefaultLogger().warn("{}: list polling threw: {}",
                                                       wire_.log_name, error.what());
+                // The stale marks above are news: no poll drew them.
+                RequestRedraw();
                 // Not straight back into a stream that may throw again.
                 std::unique_lock<std::mutex> lock(mtx_);
                 cv_.wait_for(lock, timing_.poll_interval, [this] { return stop_; });

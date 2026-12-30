@@ -89,7 +89,8 @@ private:
     // A gap in the stream (an overflow resync). Before the run's turn ended
     // it ends the run (ended_in_gap): the edges it may have swallowed cannot
     // be told apart. After it, the notice's running turn says whether one of
-    // the run's wake turns runs.
+    // the run's wake turns runs. A run already over -- refused, withdrawn or
+    // its session ended -- keeps that end: a gap after it changes nothing.
     void Repair(const v1::ResyncRequiredEvent& resync);
     // An event outside the run's turns that is the run's all the same: on a
     // session of its own, anything while no other client's turn runs.

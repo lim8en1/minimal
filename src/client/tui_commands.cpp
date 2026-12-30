@@ -160,16 +160,17 @@ void TuiApp::RegisterClientCommands() {
                 }
                 return true;
             }
+            // Said, not dropped: `/model local/a local/b` staged the first
+            // and read as if the line had been taken whole. Before any tab
+            // is made: a refused line opens none.
+            if (parsed.positional.size() > 1) {
+                FocusedNotice(std::string(is_agent ? "/agent" : "/model") +
+                              " takes one name (or none, for the picker)");
+                return true;
+            }
             const std::string& value = parsed.positional.front();
             const std::string tab = FocusedOrNewTab();
             if (tab.empty()) return true;
-            // Said, not dropped: `/model local/a local/b` staged the first
-            // and read as if the line had been taken whole.
-            if (parsed.positional.size() > 1) {
-                app_->TabNotice(tab, std::string(is_agent ? "/agent" : "/model") +
-                                         " takes one name (or none, for the picker)");
-                return true;
-            }
             if (is_agent) {
                 app_->StageAgentPreset(tab, value);
             } else if (value == "default") {

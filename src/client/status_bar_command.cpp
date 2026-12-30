@@ -163,7 +163,10 @@ int RunStatusBarCommand(const std::vector<std::string>& args) {
                                    "\", \"order\": " + std::to_string(placed.placement->order) + " }"
                              : "false";
         // The id as a JSON string: the line is pasted into ui.json.
-        std::printf("  %s: %s%s\n", nlohmann::json(placed.id).dump().c_str(), value.c_str(),
+        // Replace, not throw: a plugin's id is not checked to be UTF-8.
+        const std::string id = nlohmann::json(placed.id).dump(
+            -1, ' ', false, nlohmann::json::error_handler_t::replace);
+        std::printf("  %s: %s%s\n", id.c_str(), value.c_str(),
                     i + 1 < bar.segments.size() ? "," : "");
     }
     std::printf("}\n");

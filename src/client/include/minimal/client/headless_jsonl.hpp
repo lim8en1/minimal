@@ -9,8 +9,9 @@
 // kind this build does not know yet prints as {"type": "event"}, so a newer
 // server never breaks the stream. The line before the first event,
 // {"type": "session_created"}, is the headless client's own (headless.cpp).
-// A /command that needs no session creates none: its run prints only its
-// command_result line, with an empty session_id.
+// A /command that needs no session, run without --resume, creates none: its
+// run prints only its command_result line, with an empty session_id (unless
+// the command list could not be read, when it runs in a new session).
 //
 // The stream is for scripts: what the client receives, it prints -- token
 // usage per turn (turn_completed.usage) and per provider round
