@@ -190,6 +190,22 @@ TEST_CASE("ask_user enforces its input schema before asking anyone anything", "[
         const auto result = tool->execute(input, ctx);
         CHECK(result.is_error);
     }
+    SECTION("an unknown or misplaced field is named, not dropped") {
+        // Regression: `multiSelect` on a question, or `value` on an option,
+        // was ignored and the question asked without it.
+        nlohmann::json input = OneQuestion();
+        input["questions"][0]["multiSelect"] = true;
+        auto result = tool->execute(input, ctx);
+        CHECK(result.is_error);
+        CHECK(result.content_text.find("question has no field \"multiSelect\"") !=
+              std::string::npos);
+        input = OneQuestion();
+        input["questions"][0]["options"][0]["value"] = "x";
+        result = tool->execute(input, ctx);
+        CHECK(result.is_error);
+        CHECK(result.content_text.find("option has no field \"value\" (its fields: label, "
+                                       "description)") != std::string::npos);
+    }
     SECTION("duplicate option labels") {
         nlohmann::json input = OneQuestion();
         input["questions"][0]["options"][1]["label"] = "rewrite";
@@ -453,6 +469,8 @@ TEST_CASE("the advertised input schema is well-formed at every object level", "[
     REQUIRE(option_item.at("properties").is_object());
     CHECK(option_item.at("properties").contains("label"));
     CHECK(option_item.at("properties").contains("description"));
+    CHECK(question_item.at("additionalProperties") == false);
+    CHECK(option_item.at("additionalProperties") == false);
 }
 
 // The answer arrives from a client, so the tool reads it fail-closed per slot:
