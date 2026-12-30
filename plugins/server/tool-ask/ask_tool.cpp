@@ -56,7 +56,6 @@ tools::ToolSpec MakeSpec() {
     option_schema["properties"]["description"]["description"] =
         "One line on what choosing it means. May be empty.";
     option_schema["required"] = nlohmann::json::array({"label"});
-    option_schema["additionalProperties"] = false;
 
     nlohmann::json question_schema = nlohmann::json::object();
     question_schema["type"] = "object";
@@ -80,7 +79,6 @@ tools::ToolSpec MakeSpec() {
         "true (default): the user may type an answer instead of picking options. false: "
         "the user can only pick from the options.";
     question_schema["required"] = nlohmann::json::array({"question", "options"});
-    question_schema["additionalProperties"] = false;
 
     nlohmann::json schema = nlohmann::json::object();
     schema["type"] = "object";
@@ -144,7 +142,9 @@ std::string OneLineOf(const std::string& text);
 // and a description keep their line breaks.
 // A key the schema does not have, named with the ones it does: a misplaced
 // or misspelled field (`multiSelect`, `label` on the question) would
-// otherwise be dropped and the question asked without it.
+// otherwise be dropped and the question asked without it. Checked here, not
+// by additionalProperties on the nested schemas: the refusal names the
+// field, and those keywords would cost every request their bytes.
 std::optional<std::string> UnknownField(const nlohmann::json& object, const char* what,
                                         std::initializer_list<std::string_view> fields) {
     for (const auto& [key, unused] : object.items()) {
@@ -162,6 +162,7 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
     if (!input.is_object() || !input.contains("questions") || !input.at("questions").is_array()) {
         return std::string("ask_user requires \"questions\" as an array");
     }
+    if (auto error = UnknownField(input, "input", {"questions"})) return error;
     const auto& questions = input.at("questions");
     if (questions.empty()) {
         return std::string("ask_user requires at least one question");

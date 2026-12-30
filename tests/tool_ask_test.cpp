@@ -469,8 +469,6 @@ TEST_CASE("the advertised input schema is well-formed at every object level", "[
     REQUIRE(option_item.at("properties").is_object());
     CHECK(option_item.at("properties").contains("label"));
     CHECK(option_item.at("properties").contains("description"));
-    CHECK(question_item.at("additionalProperties") == false);
-    CHECK(option_item.at("additionalProperties") == false);
 }
 
 // The answer arrives from a client, so the tool reads it fail-closed per slot:
