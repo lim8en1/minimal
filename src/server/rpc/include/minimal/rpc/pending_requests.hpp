@@ -226,8 +226,10 @@ public:
     // Wakes every waiter with nullopt, now and forever. Registrations made after
     // this return immediately rather than blocking, so a worker that reaches a
     // permission gate during teardown does not park on a reader that has already
-    // stopped. Idempotent, and deliberately irreversible -- a session that is
-    // terminating never comes back.
+    // stopped. Drops every slot, prompt included, at once rather than as each
+    // waiter unwinds: none can be answered any more, so a late Resolve is
+    // refused like an unknown id. Idempotent, and deliberately irreversible --
+    // a session that is terminating never comes back.
     void Shutdown();
 
     bool shut_down() const;
