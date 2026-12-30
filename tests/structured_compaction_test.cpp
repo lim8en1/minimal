@@ -481,6 +481,16 @@ TEST_CASE("MakeStructuredCompactionStrategy: same cut selection as summarize, st
     for (int i = 0; i < 10; ++i) history.push_back(LocalUserText("msg"));
     CHECK(structured.cut_selector(history, 0) == summarize.cut_selector(history, 0));
     CHECK(structured.cut_selector(history, 0) == 5);
+    CHECK(structured.request_tools.size() == 1);
+    CHECK_FALSE(structured.stray_call_reply.empty());
+
+    // Regression: with its instruction file missing or blank the strategy
+    // runs as free text, yet record_summary was still offered on every
+    // request.
+    const auto free_text = MakeStructuredCompactionStrategy(" \n");
+    CHECK(free_text.request_tools.empty());
+    CHECK(free_text.stray_call_reply.empty());
+    REQUIRE(free_text.summarize != nullptr);
 }
 
 TEST_CASE("the structured strategy end-to-end through its registry entry", "[structured]") {
