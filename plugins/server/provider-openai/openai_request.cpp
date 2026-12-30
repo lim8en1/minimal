@@ -3,6 +3,7 @@
 #include <charconv>
 #include <set>
 #include <stdexcept>
+#include <limits>
 #include <string_view>
 #include <variant>
 
@@ -156,12 +157,20 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
         if (n->is_number()) {
             count = n->get<double>();
         } else if (n->is_string()) {
-            const auto& text = n->get_ref<const std::string&>();
-            const char* begin = text.data();
+            // Spaces and a '+' are what a coercing backend skips; a count
+            // too large to parse is above one all the same.
+            std::string_view text = n->get_ref<const std::string&>();
+            while (!text.empty() && text.front() == ' ') text.remove_prefix(1);
+            while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
+            if (!text.empty() && text.front() == '+') text.remove_prefix(1);
             long long parsed = 0;
-            const auto [end, error] = std::from_chars(begin, begin + text.size(), parsed);
-            if (error == std::errc() && end == begin + text.size()) {
-                count = static_cast<double>(parsed);
+            const auto [end, error] =
+                std::from_chars(text.data(), text.data() + text.size(), parsed);
+            if (end == text.data() + text.size() && !text.empty()) {
+                if (error == std::errc()) count = static_cast<double>(parsed);
+                if (error == std::errc::result_out_of_range && text.front() != '-') {
+                    count = static_cast<double>(std::numeric_limits<long long>::max());
+                }
             }
         }
         if (count > 1.0) {
