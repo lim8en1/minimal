@@ -226,19 +226,31 @@ TEST_CASE("models.dev: substring matching catches dated and prefixed ids",
 
 TEST_CASE("models.dev: a note names remote ids bounded and without control characters",
           "[metadata_modelsdev]") {
-    // Two tables disagree on one id; each candidate's name is the document's.
+    // Two tables disagree on one id; each candidate's name is the document's,
+    // and the queried id a listing's -- remote too (review SP m61).
     const std::string long_id(4096, 'x');
+    const std::string queried = long_id + "\x1b[2J";
     json doc = json::object();
-    doc["t\x1b[31m"]["models"][long_id] = json{{"id", long_id}, {"limit", {{"context", 1}}}};
-    doc["u\u0085"]["models"][long_id] = json{{"id", long_id}, {"limit", {{"context", 2}}}};
+    doc["t\x1b[31m"]["models"][queried] = json{{"id", queried}, {"limit", {{"context", 1}}}};
+    doc["u\u0085"]["models"][queried] = json{{"id", queried}, {"limit", {{"context", 2}}}};
     const auto index = ModelsDevIndex::FromModelsDev(doc);
-    const auto ambiguous = index.Lookup(Query(long_id), llm::MetadataMatch::Full);
+    const auto ambiguous = index.Lookup(Query(queried), llm::MetadataMatch::Full);
     REQUIRE_FALSE(ambiguous.answer.has_value());
     CHECK_THAT(ambiguous.note, ContainsSubstring("several different"));
     CHECK(ambiguous.note.find('\x1b') == std::string::npos);
     CHECK(ambiguous.note.find("\u0085") == std::string::npos);
-    // Two names of at most kMaxNotedNameBytes each, beside the query's own id.
-    CHECK(ambiguous.note.size() < long_id.size() + 2 * kMaxNotedNameBytes + 512);
+    // Three names of at most kMaxNotedNameBytes each: the query's and two.
+    CHECK(ambiguous.note.size() < 3 * kMaxNotedNameBytes + 512);
+
+    // A pin models.dev does not have names the operator's provider and pin
+    // the same way.
+    auto pinned = Query("m");
+    pinned.provider_name = "local\x1b[31m";
+    pinned.metadata_provider = "nowhere\x07";
+    const auto unknown = index.Lookup(pinned, llm::MetadataMatch::Full);
+    CHECK_THAT(unknown.note, ContainsSubstring("does not have"));
+    CHECK(unknown.note.find('\x1b') == std::string::npos);
+    CHECK(unknown.note.find('\x07') == std::string::npos);
 }
 
 TEST_CASE("models.dev: the stored copy answers exactly as the download did",
