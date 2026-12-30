@@ -61,6 +61,10 @@ private:
     // not leave the SINK with dangling open blocks either.
     // False when the sink refused a stop (the call is cancelled).
     bool EmitStopsForOpenBlocks(const llm::StreamEventSink& sink);
+    // Marks block `index` stopped and emits its stop -- first, for a tool
+    // call whose input came only on its start, that input as its delta.
+    // False when the sink refused.
+    bool StopBlock(std::size_t index, const llm::StreamEventSink& sink);
 
     // FeedFrame's switch on the parsed frame.
     bool Dispatch(const nlohmann::json& event, std::string_view data,

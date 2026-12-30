@@ -16,11 +16,11 @@ namespace minimal::provider_anthropic {
 namespace {
 
 // Anthropic's error body is always {"type":"error","error":{"type":...,
-// "message":...}}. The inner `error.type` is a closed, documented set, so
-// classifying by it is more precise than guessing from the HTTP status --
-// unlike provider-openai, whose OpenAI-shaped gateways each spell their
-// error type/code their own way (it reads the spellings it knows and falls
-// back to the status, or to sniffing an SSE error's message text).
+// "message":...}}. The inner `error.type` is a closed, documented set. An
+// HTTP failure is classified by its status, which the type refines only where
+// it says more (rate_limit_error, authentication/permission errors) -- the
+// rule provider-openai follows too. A streamed "error" event has no status,
+// so there the type decides.
 struct ParsedError {
     bool ok = false;
     std::string type;

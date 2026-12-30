@@ -549,6 +549,17 @@ TEST_CASE("AnthropicStreamReassembler: content a block's start carries is kept",
     CHECK(As<llm::ThinkingDeltaEvent>(events, 0).text == "hm ");
     REQUIRE(Has<llm::TextDeltaEvent>(events, 2));
     CHECK(As<llm::TextDeltaEvent>(events, 2).text == "Hel");
+    // The start's input reaches the sink when its block stops with nothing
+    // streamed: the sink sees the input the response holds.
+    const std::size_t before_stop = events.size();
+    REQUIRE(reassembler.FeedFrame(R"({"type":"content_block_stop","index":2})", sink));
+    REQUIRE(Has<llm::ToolUseInputDeltaEvent>(events, before_stop));
+    CHECK(As<llm::ToolUseInputDeltaEvent>(events, before_stop).partial_json ==
+          R"({"path":"a"})");
+    REQUIRE(reassembler.FeedFrame(R"({"type":"content_block_stop","index":3})", sink));
+    CHECK(Has<llm::ContentBlockStopEvent>(events, events.size() - 1));
+    // The streamed input won: no start input reaches the sink for it.
+    CHECK_FALSE(Has<llm::ToolUseInputDeltaEvent>(events, events.size() - 2));
 
     const auto response = reassembler.Finalize();
     REQUIRE(response.content.size() == 4);
