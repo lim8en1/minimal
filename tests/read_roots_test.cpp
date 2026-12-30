@@ -288,6 +288,19 @@ TEST_CASE("the built skills and memory plugins register their roots, and none wh
     const fs::path project = dir.path() / "proj";
     fs::create_directories(project);
 
+    // Copies of the built modules, loaded from here: a loaded plugin is never
+    // unloaded, and each builds its state once per process from the config
+    // dir of the first load. Another case in this process that loaded the
+    // built file first (with its own config dir) would hand that state to
+    // this one. A copy at a path of its own is an image of its own.
+    const fs::path modules = dir.path() / "modules";
+    for (const char* name : {"skills", "memory"}) {
+        const std::string file = std::string(name) + ".so";
+        fs::create_directories(modules / name);
+        fs::copy_file(fs::path(MINIMAL_BUNDLED_SERVER_PLUGIN_DIR) / name / file,
+                      modules / name / file);
+    }
+
     const auto load = [&](bool enabled) {
         auto registry = std::make_unique<tools::ToolRegistry>();
         plugins::HostRegistries host;
@@ -296,8 +309,7 @@ TEST_CASE("the built skills and memory plugins register their roots, and none wh
         std::vector<common::PluginFileCandidate> candidates;
         for (const char* name : {"skills", "memory"}) {
             common::PluginFileCandidate candidate;
-            candidate.file = fs::path(MINIMAL_BUNDLED_SERVER_PLUGIN_DIR) / name /
-                             (std::string(name) + ".so");
+            candidate.file = modules / name / (std::string(name) + ".so");
             candidate.provenance = common::PluginProvenance::Bundled;
             candidate.enabled = enabled;
             candidates.push_back(candidate);
