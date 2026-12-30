@@ -784,14 +784,16 @@ private:
         const std::string text =
             child_id.empty() ? result.text
                              : result.text + ContinueLine(spawn.continue_prefix, child_id);
-        if (spawn.schedule_injection &&
-            spawn.schedule_injection(
-                llm::MakeTaskResultMessage(spawn.tool_use_id, result.is_error, text))) {
+        // The result goes nowhere unless staged; say why.
+        if (!spawn.schedule_injection) {
+            logger.warn("subagent {} finished ({}); result dropped: the parent has no injection "
+                        "channel",
+                        child_id, result.is_error ? "error" : "ok");
+        } else if (spawn.schedule_injection(
+                       llm::MakeTaskResultMessage(spawn.tool_use_id, result.is_error, text))) {
             logger.info("subagent {} finished ({}); result queued for its parent", child_id,
                         result.is_error ? "error" : "ok");
         } else {
-            // Refused: the parent is terminating, or its staging queue is
-            // full. Either way the result goes nowhere; say so.
             logger.warn("subagent {} finished ({}); parent refused injection "
                         "(terminating or queue full), result dropped",
                         child_id, result.is_error ? "error" : "ok");
