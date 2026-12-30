@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -23,6 +26,7 @@
 #include "spend.hpp"
 #include "temp_dir.hpp"
 
+#include "../plugins/server/cost-tracker/fair_shared_mutex.hpp"
 #include "../plugins/server/cost-tracker/in_flight.hpp"
 #include "../plugins/server/cost-tracker/policy.hpp"
 
@@ -318,47 +322,147 @@ TEST_CASE("a read racing a rewrite sees one whole history, never a missing chunk
     for (std::int64_t i = 0; i < 3000; ++i) large.turns.push_back(TurnAt(i, "large", 1));
     harness.store.Save("s1", small);
 
-    std::atomic<bool> stop{false};
-    std::atomic<int> saves{0};
+    // The reader reads without pause, so every Save contends with a read
+    // (no hook pins where in the Save it lands: 50 Saves vary it); the
+    // writer waits for a read to finish before its next Save, which keeps
+    // this test about torn reads, not about the lock's order (the
+    // FairSharedMutex tests below cover that).
+    constexpr int kSaves = 50;
+    std::mutex mu;
+    std::condition_variable cv;
+    int reads = 0;  // guarded by mu
+    std::atomic<bool> writer_done{false};
     std::atomic<int> writer_failures{0};
     std::thread writer([&] {
-        for (int i = 0; !stop.load(); ++i) {
+        int reads_seen = 0;
+        for (int i = 0; i < kSaves; ++i) {
+            {
+                std::unique_lock<std::mutex> lock(mu);
+                cv.wait(lock, [&] { return reads > reads_seen; });
+                reads_seen = reads;
+            }
             try {
                 harness.store.Save("s1", i % 2 == 0 ? large : small);
-                saves.fetch_add(1);
             } catch (const std::exception&) {
                 writer_failures.fetch_add(1);
             }
         }
+        writer_done.store(true);
     });
-    // Reads until the writer has replaced the history many times over, so
-    // the two have run side by side whatever the scheduling.
-    constexpr int kMinReads = 100;
-    constexpr int kMinSaves = 50;
-    int reads = 0;
     int torn = 0;
     int failed = 0;
-    while (reads < kMinReads || saves.load() < kMinSaves) {
-        ++reads;
+    while (!writer_done.load()) {
         try {
             const auto turns = harness.store.Load("s1").turns;
-            const std::size_t expected =
-                turns.empty() ? 0
-                : turns.front().model == "small" ? small.turns.size()
-                                                 : large.turns.size();
-            const bool whole =
-                turns.size() == expected &&
-                std::all_of(turns.begin(), turns.end(),
-                            [&](const TurnRecord& t) { return t.model == turns.front().model; });
-            if (!whole) ++torn;
+            // Never empty: a history is stored before the writer starts.
+            const auto is_whole = [&](const SessionHistory& one) {
+                return turns.size() == one.turns.size() &&
+                       std::all_of(turns.begin(), turns.end(), [&](const TurnRecord& t) {
+                           return t.model == one.turns.front().model;
+                       });
+            };
+            if (!is_whole(small) && !is_whole(large)) ++torn;
         } catch (const std::exception&) {
             ++failed;
         }
+        {
+            const std::lock_guard<std::mutex> lock(mu);
+            ++reads;
+        }
+        cv.notify_one();
     }
-    stop.store(true);
     writer.join();
-    CHECK(saves.load() >= kMinSaves);
+    CHECK(reads >= kSaves);
     CHECK(torn == 0);
     CHECK(failed == 0);
     CHECK(writer_failures.load() == 0);
+}
+
+namespace {
+
+// Holds `mu` the way `holder` says, queues `first` then `second` behind it,
+// releases, and returns the order the two were admitted in.
+template <typename Hold, typename Release, typename First, typename Second>
+std::vector<std::string> AdmissionOrder(FairSharedMutex& mu, Hold hold, Release release,
+                                        First first, Second second) {
+    std::mutex order_mu;
+    std::vector<std::string> order;
+    const auto record = [&](const char* who) {
+        const std::lock_guard<std::mutex> lock(order_mu);
+        order.emplace_back(who);
+    };
+    const auto queued = [&](std::uint64_t n) {
+        while (mu.queued_for_testing() < n) std::this_thread::yield();
+    };
+    hold();
+    std::thread a([&] { first(record); });
+    queued(1);
+    std::thread b([&] { second(record); });
+    queued(2);
+    release();
+    a.join();
+    b.join();
+    return order;
+}
+
+}  // namespace
+
+TEST_CASE("the history lock admits a writer before a reader that came after it",
+          "[cost_tracker][storage][lock]") {
+    // A reader arriving while others read must not slip past a waiting
+    // writer: overlapping reads would then hold the appends off for good
+    // (glibc's std::shared_mutex lets it in).
+    FairSharedMutex mu;
+    const auto order = AdmissionOrder(
+        mu, [&] { mu.lock_shared(); }, [&] { mu.unlock_shared(); },
+        [&](auto record) {
+            const std::unique_lock<FairSharedMutex> lock(mu);
+            record("writer");
+        },
+        [&](auto record) {
+            const std::shared_lock<FairSharedMutex> lock(mu);
+            record("reader");
+        });
+    CHECK(order == std::vector<std::string>{"writer", "reader"});
+}
+
+TEST_CASE("the history lock admits a reader before a writer that came after it",
+          "[cost_tracker][storage][lock]") {
+    // A writer arriving behind a waiting reader must not go first: a run
+    // of writes would then hold the reads off for as long as it lasts
+    // (libc++'s std::shared_mutex lets it in).
+    FairSharedMutex mu;
+    const auto order = AdmissionOrder(
+        mu, [&] { mu.lock(); }, [&] { mu.unlock(); },
+        [&](auto record) {
+            const std::shared_lock<FairSharedMutex> lock(mu);
+            record("reader");
+        },
+        [&](auto record) {
+            const std::unique_lock<FairSharedMutex> lock(mu);
+            record("writer");
+        });
+    CHECK(order == std::vector<std::string>{"reader", "writer"});
+}
+
+TEST_CASE("readers queued back to back hold the history lock together",
+          "[cost_tracker][storage][lock]") {
+    FairSharedMutex mu;
+    mu.lock();
+    std::atomic<int> inside{0};
+    const auto read = [&] {
+        const std::shared_lock<FairSharedMutex> lock(mu);
+        // Each waits for the other inside: two readers that could not
+        // share would never both get here, and never leave.
+        inside.fetch_add(1);
+        while (inside.load() < 2) std::this_thread::yield();
+    };
+    std::thread a(read);
+    while (mu.queued_for_testing() < 1) std::this_thread::yield();
+    std::thread b(read);
+    while (mu.queued_for_testing() < 2) std::this_thread::yield();
+    mu.unlock();
+    a.join();
+    b.join();
+    CHECK(inside.load() == 2);
 }

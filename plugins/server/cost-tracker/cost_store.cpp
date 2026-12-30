@@ -356,7 +356,7 @@ void CostStore::AppendTurn(const std::string& session_id, const std::string& par
         // forgot its id. Same guard checklist_store applies.
         throw std::runtime_error("cost-tracker: no session to record the turn under");
     }
-    const std::unique_lock<std::shared_mutex> lock(shared_->mu);
+    const std::unique_lock<FairSharedMutex> lock(shared_->mu);
     std::optional<Head> stored = ReadHead(*storage_, session_id);
     Head head = stored ? std::move(*stored) : Head{};
     // A corrupt stored turn refuses the append, as Load refuses the read:
@@ -397,7 +397,7 @@ void CostStore::AppendTurn(const std::string& session_id, const std::string& par
 
 void CostStore::Save(const std::string& session_id, const SessionHistory& history) {
     if (storage_ == nullptr) return;  // degraded: no storage seam, no history
-    const std::unique_lock<std::shared_mutex> lock(shared_->mu);
+    const std::unique_lock<FairSharedMutex> lock(shared_->mu);
     // The generation being replaced. A head that cannot be read throws:
     // guessed at, its generation could be the one written below, over the
     // chunks it counts, before the new head commits.
@@ -443,7 +443,7 @@ void CostStore::Save(const std::string& session_id, const SessionHistory& histor
 
 SessionHistory CostStore::Load(const std::string& session_id) const {
     if (storage_ == nullptr) return {};
-    const std::shared_lock<std::shared_mutex> lock(shared_->mu);
+    const std::shared_lock<FairSharedMutex> lock(shared_->mu);
     const auto head = ReadHead(*storage_, session_id);
     if (!head) return {};
     SessionHistory history = head->fields;
@@ -461,7 +461,7 @@ SessionHistory CostStore::Load(const std::string& session_id) const {
 
 SessionHistory CostStore::LoadFields(const std::string& session_id) const {
     if (storage_ == nullptr) return {};
-    const std::shared_lock<std::shared_mutex> lock(shared_->mu);
+    const std::shared_lock<FairSharedMutex> lock(shared_->mu);
     auto head = ReadHead(*storage_, session_id);
     return head ? std::move(head->fields) : SessionHistory{};
 }

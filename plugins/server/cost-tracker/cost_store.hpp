@@ -43,7 +43,10 @@
 // THREADING. Writes (the observer thread) and reads (handler threads, the
 // budget gate, the push hub) take one reader/writer lock per storage, shared
 // by every CostStore over it: a read sees a whole history, never a head
-// whose chunks a Save is replacing.
+// whose chunks a Save is replacing. The lock admits in arrival order
+// (fair_shared_mutex.hpp): a caller waits only for those that came before
+// it, so a stream of reads cannot hold the appends off, nor a run of
+// writes the reads.
 //
 // LIFETIME. Histories survive session termination and are deliberately NOT
 // purged on OnSessionEnded (a resumed session keeps its history), nor on
@@ -66,11 +69,11 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
-#include <shared_mutex>
 #include <string>
 #include <vector>
 
 #include "cost_model.hpp"
+#include "fair_shared_mutex.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 
 namespace minimal::cost_tracker {
@@ -141,7 +144,7 @@ public:
     // name it.
     struct Shared {
         std::atomic<std::uint64_t> generation{0};
-        std::shared_mutex mu;  // histories: shared to read, exclusive to write
+        FairSharedMutex mu;  // histories: shared to read, exclusive to write
     };
 
 private:
