@@ -511,6 +511,9 @@ TEST_CASE("the trust prompt counts project skills by their shape, each name once
     // still counts.
     config.Write("proj/.claude/skills/broken/SKILL.md", "no frontmatter\n");
     CHECK(CountProjectSkills(config.dir / "proj") == 3);
+    // A reserved name never loads, so it is not counted.
+    config.Write("proj/.claude/skills/@learned/SKILL.md", "---\ndescription: r.\n---\nR.\n");
+    CHECK(CountProjectSkills(config.dir / "proj") == 3);
 
     CHECK(CountProjectSkills(config.dir / "elsewhere") == 0);
 }
