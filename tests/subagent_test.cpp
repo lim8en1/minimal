@@ -1066,6 +1066,7 @@ TEST_CASE("a refused spawn leaves nothing counted", "[subagent][limit][regressio
         auto parent = fixture.CreateParent();
         tools::ToolContext ctx{common::DefaultLogger()};
         ctx.session_id = parent->info().session_id;
+        ctx.schedule_injection = AcceptInjection;  // refused at admission, not before
         ctx.tool_use_id = "tu-" + std::to_string(i);
         const auto result = fixture.Spawn(
             ctx, {{"task", "task"}, {"agent_preset", "nonexistent"}, {"blocking", false}});

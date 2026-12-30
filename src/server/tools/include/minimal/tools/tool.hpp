@@ -155,6 +155,8 @@ struct ToolContext {
     // No agent-layer type crosses here.
 
     // Stages a message for injection at the session's next turn boundary.
+    // Empty when the session has no injection channel: a tool whose result
+    // would arrive later refuses that mode up front.
     // False means the session is terminating or its queue is full (a bounded
     // count of staged messages), and the message was NOT staged -- log the
     // loss, never retry. The message must be wire-valid where it lands
