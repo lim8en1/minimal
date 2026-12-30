@@ -213,9 +213,7 @@ bool AnthropicStreamReassembler::Dispatch(const nlohmann::json& event, std::stri
 
     if (type == "content_block_stop") {
         const std::size_t index = CheckedBlockIndex(IndexOr(event, "index"));
-        if (index < blocks_.size()) blocks_[index].stopped = true;
-        if (sink && !sink(llm::ContentBlockStopEvent{static_cast<int>(index)})) return false;
-        return true;
+        return StopBlock(index, sink);
     }
 
     if (type == "message_delta") {
@@ -270,12 +268,25 @@ bool AnthropicStreamReassembler::Dispatch(const nlohmann::json& event, std::stri
     return true;
 }
 
+bool AnthropicStreamReassembler::StopBlock(std::size_t index, const llm::StreamEventSink& sink) {
+    if (index < blocks_.size()) {
+        Block& block = blocks_[index];
+        block.stopped = true;
+        // A tool input carried on the start is the block's input only when
+        // none streamed (Finalize): known now, and given to the sink as the
+        // delta it would otherwise never see.
+        if (block.kind == Block::Kind::ToolUse && block.input_json.empty() &&
+            !block.start_input.empty() && sink &&
+            !sink(llm::ToolUseInputDeltaEvent{static_cast<int>(index), block.start_input})) {
+            return false;
+        }
+    }
+    return !sink || sink(llm::ContentBlockStopEvent{static_cast<int>(index)});
+}
+
 bool AnthropicStreamReassembler::EmitStopsForOpenBlocks(const llm::StreamEventSink& sink) {
     for (std::size_t i = 0; i < blocks_.size(); ++i) {
-        if (!blocks_[i].stopped) {
-            blocks_[i].stopped = true;
-            if (sink && !sink(llm::ContentBlockStopEvent{static_cast<int>(i)})) return false;
-        }
+        if (!blocks_[i].stopped && !StopBlock(i, sink)) return false;
     }
     return true;
 }
