@@ -556,6 +556,10 @@ TEST_CASE("AnthropicStreamReassembler: content a block's start carries is kept",
     REQUIRE(Has<llm::ToolUseInputDeltaEvent>(events, before_stop));
     CHECK(As<llm::ToolUseInputDeltaEvent>(events, before_stop).partial_json ==
           R"({"path":"a"})");
+    // A duplicate stop does not send the start's input twice.
+    REQUIRE(reassembler.FeedFrame(R"({"type":"content_block_stop","index":2})", sink));
+    CHECK(Has<llm::ContentBlockStopEvent>(events, events.size() - 1));
+    CHECK_FALSE(Has<llm::ToolUseInputDeltaEvent>(events, events.size() - 2));
     REQUIRE(reassembler.FeedFrame(R"({"type":"content_block_stop","index":3})", sink));
     CHECK(Has<llm::ContentBlockStopEvent>(events, events.size() - 1));
     // The streamed input won: no start input reaches the sink for it.
