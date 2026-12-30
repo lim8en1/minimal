@@ -824,6 +824,9 @@ void SessionState::OnSessionEnded() {
     cancel_requested_ = false;
     prompts_.ClearAll();
     window_.ClearEchoes();   // same rule as OnError: nothing will retire it
+    // Nor will any metadata event retire a pending switch.
+    desired_permission_mode_.clear();
+    desired_paused_.reset();
     state_ = SessionStateKind::Done;
     ended_ = true;
 }

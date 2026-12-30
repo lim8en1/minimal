@@ -429,14 +429,13 @@ grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
                 lock, timeout, [&presence] { return presence.confirmed || presence.ended; })) {
             answer = grpc::Status(grpc::StatusCode::DEADLINE_EXCEEDED,
                                   "the server did not confirm this client's presence in time");
-        } else if (!presence.confirmed) {
+        } else if (presence.ended) {
+            // Ended before this woke -- confirmed first or not: not held. A
+            // clean end is the server draining, which a caller hands over on.
             answer = presence.status.ok()
                          ? grpc::Status(grpc::StatusCode::UNAVAILABLE,
                                         "the server ended this client's presence at once")
                          : presence.status;
-        } else if (presence.ended && !presence.status.ok()) {
-            // Confirmed, then ended with an error before this woke: not held.
-            answer = presence.status;
         }
     }
     if (answer.ok()) presence_ = std::move(started);

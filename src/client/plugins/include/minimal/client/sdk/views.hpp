@@ -158,7 +158,7 @@ public:
     virtual ftxui::Component component() = 0;
 
     // Called after the theme is loaded (views register before it), and again
-    // on every /theme switch -- the same push ChatSurface gets. Without it the interface's own "colors come
+    // on every /theme switch. Without it the interface's own "colors come
     // from theme roles" contract (see plugin_abi.h's View docs) is
     // unimplementable: a view has no other route to the resolved theme.
     // Default no-op so views that hardcode styles keep compiling. A throw

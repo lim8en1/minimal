@@ -690,6 +690,30 @@ TEST_CASE("list: the keyboard steps into an unfolded node's next page, not past 
     REQUIRE(model.SelectedRow()->id == "a-kid1");
     model.Move(1);   // its node's next page, not a-leaf below it
     CHECK(model.SelectedRow()->id == "a-kid2");
+
+    // A page that lands later: the cursor waits on the last loaded row.
+    std::deque<std::function<void()>> queue;
+    auto options = Paged(2);
+    options.post = [&queue](std::function<void()> job) { queue.push_back(std::move(job)); };
+    ListModel queued(source, std::move(options));
+    const auto drain = [&] {
+        queued.Pump();   // asks for what is wanted
+        while (!queue.empty()) {
+            queue.front()();
+            queue.pop_front();
+        }
+        queued.Pump();
+    };
+    drain();
+    queued.Unfold();
+    drain();
+    queued.Move(2);
+    REQUIRE(queued.SelectedRow()->id == "a-kid1");
+    queued.Move(1);
+    CHECK(queued.SelectedRow()->id == "a-kid1");
+    drain();
+    queued.Move(1);
+    CHECK(queued.SelectedRow()->id == "a-kid2");
 }
 
 TEST_CASE("list: a node whose first page failed asks again when it is opened again",

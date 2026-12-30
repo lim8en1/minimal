@@ -260,16 +260,19 @@ std::string Remaining(std::int64_t unix_ms) {
 // a run record, else the class and the time left.
 std::string RetentionBadge(const v1::SessionSummary& row) {
     if (row.pruned_at_unix_ms() > 0) return "rec";
-    if (row.retention_unknown()) return "?" + row.retention_class();
-    if (row.retention_class().empty() || row.retention_class() == "keep") return "";
-    if (row.expires_at_unix_ms() == 0) return row.retention_class();
-    return row.retention_class() + " " + Remaining(row.expires_at_unix_ms());
+    const std::string retention_class = StripControlChars(row.retention_class());
+    if (row.retention_unknown()) return "?" + retention_class;
+    if (retention_class.empty() || retention_class == "keep") return "";
+    if (row.expires_at_unix_ms() == 0) return retention_class;
+    return retention_class + " " + Remaining(row.expires_at_unix_ms());
 }
 
 std::string QualifiedGroup(const std::string& name, const std::string& home,
                            const std::string& current) {
     if (name.empty()) return {};
-    return home == current || home.empty() ? name : name + "@" + home;
+    // Stripped here: every list and `show` prints it as is.
+    const std::string clean = StripControlChars(name);
+    return home == current || home.empty() ? clean : clean + "@" + StripControlChars(home);
 }
 
 // A group as lists show it: its display title with the name people type
@@ -490,7 +493,8 @@ int SessionsShow(SessionClient& client, const Args& args) {
         return kOk;
     }
     const auto& s = row.summary;
-    std::printf("session    %s%s\n", s.session_id().c_str(), s.is_live() ? "  (live)" : "");
+    std::printf("session    %s%s\n", StripControlChars(s.session_id()).c_str(),
+                s.is_live() ? "  (live)" : "");
     std::printf("name       %s\n", DisplayName(s).c_str());
     // Every stored string goes out stripped, as the name and group do: this
     // is plain stdout, and a control character in a row (a hand-edited
@@ -501,7 +505,7 @@ int SessionsShow(SessionClient& client, const Args& args) {
                 Counted(s.message_count(), "message").c_str(),
                 Counted(s.outcome().turn_count(), "turn").c_str());
     if (!s.launched_by_session_id().empty()) {
-        std::printf("started from %s%s\n", s.launched_by_session_id().c_str(),
+        std::printf("started from %s%s\n", StripControlChars(s.launched_by_session_id()).c_str(),
                     s.depth() > 0 ? "  (a child session)" : "");
     }
     if (!s.group_id().empty()) {
@@ -509,7 +513,7 @@ int SessionsShow(SessionClient& client, const Args& args) {
                     GroupLabel(s.group_title(),
                                QualifiedGroup(s.group_name(), s.group_project_root(), current))
                         .c_str(),
-                    s.group_id().c_str());
+                    StripControlChars(s.group_id()).c_str());
     }
     if (s.pruned_at_unix_ms() > 0) {
         std::printf("retention  run record since %s (transcript purged)\n",
@@ -523,9 +527,9 @@ int SessionsShow(SessionClient& client, const Args& args) {
         const std::string source = s.retention_source() == s.retention_class() ||
                                            s.retention_source().empty()
                                        ? ""
-                                       : " (" + s.retention_source() + ")";
-        std::printf("retention  %s%s -- %s\n", s.retention_class().c_str(), source.c_str(),
-                    when.c_str());
+                                       : " (" + StripControlChars(s.retention_source()) + ")";
+        std::printf("retention  %s%s -- %s\n", StripControlChars(s.retention_class()).c_str(),
+                    source.c_str(), when.c_str());
     }
     if (!s.outcome().stop_reason().empty()) {
         const std::string failure = StripControlChars(s.outcome().failure());
@@ -899,6 +903,10 @@ int RunSessionsCommand(const std::vector<std::string>& args) {
     }
     const Args parsed = ParseSubArgs(args, 1, valued, switches);
     if (!parsed.error.empty()) return Usage(kSessionsUsage, parsed.error);
+    // Read as the default socket otherwise: a mistake, not that request.
+    if (parsed.Has("--server") && parsed.Value("--server").empty()) {
+        return Usage(kSessionsUsage, "--server needs a target");
+    }
     // Every usage error before any connection: a malformed command exits 64
     // without dialling (or spawning) a server.
     const std::size_t positional = parsed.positional.size();
@@ -974,6 +982,9 @@ int RunGroupCommand(const std::vector<std::string>& args) {
     }
     const Args parsed = ParseSubArgs(args, 1, valued, switches);
     if (!parsed.error.empty()) return Usage(kGroupUsage, parsed.error);
+    if (parsed.Has("--server") && parsed.Value("--server").empty()) {
+        return Usage(kGroupUsage, "--server needs a target");
+    }
     // Every usage error before any connection (see RunSessionsCommand).
     const std::size_t positional = parsed.positional.size();
     if (verb == "create" && positional != 0) {

@@ -432,7 +432,8 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     if (binary.empty()) {
         // Said here: the caller's own message ("start one with ...") does not
         // tell a missing install from a server that failed.
-        say("could not find minimal-server next to this client or on PATH");
+        say("could not find minimal-server next to this client; set MINIMAL_SERVER_BIN to "
+            "its path");
         return false;
     }
 
@@ -553,7 +554,7 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
     const auto spent = [&left] { return left() < kServerSpawnPollInterval; };
     const auto budget_text = [&options] {
         return std::to_string(
-            std::chrono::duration_cast<std::chrono::seconds>(options.startup_timeout).count());
+            std::chrono::ceil<std::chrono::seconds>(options.startup_timeout).count());
     };
     const auto socket_path = SocketPathOf(target);
     HeldConnection out;

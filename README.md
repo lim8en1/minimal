@@ -146,8 +146,9 @@ A flag value that starts with `-` uses the `--flag=value` form.
 
 A headless run prints the session id it used — `[session <id>]` on stderr in
 text mode, a `session_created` line first in `jsonl` — so scripts can chain
-turns and open the result in the TUI. A `/command` that needs no session
-creates none: its run prints only the `command_result` line. After it, `jsonl` prints one object per
+turns and open the result in the TUI. A `/command` that needs no session,
+run without `--resume`, creates none: its run prints only the
+`command_result` line. After it, `jsonl` prints one object per
 server event, each with `type` and `session_id`: `text_delta`,
 `tool_execution` (with the tool's `input` when it starts, `is_error`/`summary`
 when it ends), `usage` per provider round, `session_metadata` (model, preset),

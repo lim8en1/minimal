@@ -4286,6 +4286,23 @@ TEST_CASE("minimal watch takes --no-autospawn=true|false and nothing else", "[he
     CHECK(run.err.find("--no-autospawn= expects true or false") != std::string::npos);
 }
 
+TEST_CASE("an empty --server is refused by watch, sessions and group too", "[headless][regression]") {
+    // ResolveServerTarget reads "" as the default socket: each read a typo
+    // as a request for some other server.
+    HeadlessFixture fixture;
+    fixture.Start();
+    for (const auto& [args, words] :
+         std::vector<std::pair<std::vector<std::string>, std::vector<std::string>>>{
+             {{"01ID", "--server", ""}, {"watch"}},
+             {{"--server", ""}, {"sessions", "list"}},
+             {{"g", "--server", ""}, {"group", "show"}}}) {
+        INFO(words[0]);
+        const auto run = RunClient(fixture, args, 30s, {}, {}, {}, words);
+        CHECK(run.exit_code == 64);
+        CHECK(run.err.find("--server needs a target") != std::string::npos);
+    }
+}
+
 TEST_CASE("minimal watch streams a session read-only and exits when it ends",
           "[headless][watch]") {
     HeadlessFixture fixture;

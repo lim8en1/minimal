@@ -483,7 +483,9 @@ public:
 //
 // THREADING: callable from any thread (a plugin's background poller reads
 // focus between fetches and refetches when it changed). Cheap and
-// non-blocking: the host answers from in-memory state, never over the wire.
+// non-blocking: the host answers from in-memory state, never over the wire
+// -- under the host's own locks, so never call it holding a lock of yours
+// that a host callback (a redraw, a render) may also take.
 struct TabInfo {
     std::string tab_id{};        // the UI's tab handle (AppState's tab id)
     std::string session_id{};    // the member its chat shows; "" while the tab has no session

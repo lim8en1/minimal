@@ -1176,6 +1176,8 @@ int RunWatch(const std::vector<std::string>& args) {
         } else if (name == "--server") {
             const auto server = take_value();
             if (!server) return WatchUsage("--server needs a value");
+            // ResolveServerTarget reads "" as the default socket.
+            if (server->empty()) return WatchUsage("--server needs a target");
             try {
                 target = minimal::client::ResolveServerTarget(*server);
             } catch (const std::exception& error) {
