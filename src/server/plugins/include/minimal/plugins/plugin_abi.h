@@ -325,10 +325,13 @@ void minimal_plugin_register_tool_sources(minimal::tools::ToolSourceRegistry&,
 // OPTIONAL, additive: contributes a model catalog, keyed by the SAME kind
 // string the provider factory registry uses -- a providers.json entry's
 // `backend` selects both how to chat and how to list. A catalog serves
-// "discover": true entries: List() is fetched lazily at first resolve (never
-// at startup), results are runtime-only and never written back to
-// providers.json, and a failed fetch is negative-cached and degrades to the
-// entry's static models.
+// "discover": true entries: List() is fetched by a refresh (of the stale
+// listings at an interactive start, or the model picker's ctrl+r) or by a
+// resolve nothing cached answers -- a session start never waits on it. The
+// last good listing is persisted to the discovery cache in the data
+// directory, never written back to providers.json, and a failed fetch is
+// negative-cached and degrades to the entry's last good listing, else its
+// static models.
 void minimal_plugin_register_model_catalogs(minimal::llm::ModelCatalogRegistry&,
                                              const minimal::plugins::PluginRegistrationContext&);
 

@@ -168,7 +168,7 @@ private:
     void Persist(const ProviderEntry& entry, const CatalogRuntime::ProviderDiscovery& record,
                  const DiscoveryOutcome& outcome) const;
     // One fetch for `members` -- entries that share an endpoint (backend,
-    // url, dialect, credentials, headers, options) -- published to each,
+    // url, dialect, credentials, headers, options, timeouts) -- published to each,
     // holding every member's gate (taken in name order). A failed fetch
     // keeps a member's previous good listing. Never throws.
     std::vector<DiscoveryRefreshOutcome> RefreshGroup(

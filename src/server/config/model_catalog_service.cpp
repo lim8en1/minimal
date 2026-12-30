@@ -1696,15 +1696,18 @@ namespace {
 
 // One catalog request serves every entry it would be identical for: same
 // backend, url and dialect, the same credentials (SecretHandle compares the
-// reference's identity in memory -- nothing of it is kept), headers and
-// options. Two entries over one endpoint (a capped and an uncapped view of
-// one server) then cost one fetch, not one each -- and one 429 less.
+// reference's identity in memory -- nothing of it is kept), headers,
+// options and the timeouts a listing request runs under (the first member's
+// are the group's). Two entries over one endpoint (a capped and an uncapped
+// view of one server) then cost one fetch, not one each -- and one 429 less.
 bool SameEndpoint(const ProviderEntry& a, const ProviderEntry& b) {
     return a.backend == b.backend && a.connection.base_url == b.connection.base_url &&
            a.connection.dialect == b.connection.dialect &&
            a.connection.api_key == b.connection.api_key &&
            a.connection.headers == b.connection.headers &&
-           a.connection.options == b.connection.options;
+           a.connection.options == b.connection.options &&
+           a.connection.connect_timeout == b.connection.connect_timeout &&
+           a.connection.request_timeout == b.connection.request_timeout;
 }
 
 }  // namespace

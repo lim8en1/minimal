@@ -57,7 +57,8 @@ public:
     // A revalidation found the stored listing unchanged: restarts its age
     // and updates its validators by the response's (per field: one the
     // response leaves out stands), keeping its rows. Rewrites the file; a
-    // record stored for another fingerprint is left alone.
+    // record stored for another fingerprint is left alone, and one the file
+    // could not take keeps its previous age and validators.
     void Revalidated(const std::string& provider, const std::string& fingerprint,
                      std::chrono::system_clock::time_point fetched_at,
                      const llm::CatalogValidators& validators);
@@ -73,9 +74,11 @@ public:
     const std::filesystem::path& path() const { return path_; }
 
 private:
-    // False only when the records are past the file's size bound, so
-    // nothing was written: the caller drops what it just added, or every
-    // later write -- any provider's -- would stay past it too.
+    // False when the records could not be serialized or are past the file's
+    // size bound, so nothing was written: the caller drops what it just
+    // changed, or every later write -- any provider's -- would stay past it
+    // too. True once written, or once a write the filesystem refused was
+    // warned (the records fit; the next write tries again).
     bool WriteLocked() const;
 
     const std::filesystem::path path_;
