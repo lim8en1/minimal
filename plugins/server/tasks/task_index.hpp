@@ -54,8 +54,9 @@ struct TaskView {
 // "timed_out", "killed") -- the endpoint's and the /tasks listing's.
 const char* StateName(State state);
 
-// A task's label on one line: its first line, cut to kWaitLabelChars with
-// "..." when anything was left out -- wait_tasks' and /tasks' quote of it.
+// A task's label on one line: its first non-blank line, controls folded, cut
+// to kWaitLabelChars, with "..." when anything was left out -- wait_tasks'
+// and /tasks' quote of it.
 std::string LabelLine(const std::string& label);
 
 nlohmann::json TaskJson(const TaskView& task);

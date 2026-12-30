@@ -9,7 +9,6 @@
 #include <string>
 #include <vector>
 
-#include "minimal/common/utf8.hpp"
 #include "policy.hpp"
 
 namespace minimal::tasks {

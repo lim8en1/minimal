@@ -302,6 +302,15 @@ TEST_CASE("/tasks opens the panel and lists the session's tasks", "[tasks]") {
           std::string::npos);
     CHECK(result.message.find(std::string(tasks::kWaitLabelChars + 1, 'x')) == std::string::npos);
 
+    // The cut itself: the first line with something on it, controls folded,
+    // "..." only when something was left out.
+    CHECK(tasks::LabelLine("make test\n") == "make test");
+    CHECK(tasks::LabelLine("\n\n  make test") == "make test");
+    CHECK(tasks::LabelLine("a\rb\x1b[2Jc") == "a b [2Jc");
+    CHECK(tasks::LabelLine(std::string(tasks::kWaitLabelChars, 'y')) ==
+          std::string(tasks::kWaitLabelChars, 'y'));
+    CHECK(tasks::LabelLine("") == "");
+
     // Read-only: it answers while a turn is in flight.
     CHECK(fixture.Run("tasks", {}, /*busy=*/true).status == commands::CommandResult::Status::kOk);
 }
