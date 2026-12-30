@@ -132,7 +132,11 @@ SweepResult SweepOrphanedLists(ChecklistStore& store, agent::SessionSupportServi
         return result;
     }
     for (const auto& id : orphans) {
-        if (store.Remove(id)) result.swept.push_back(id);
+        if (store.Remove(id)) {
+            result.swept.push_back(id);
+        } else {
+            result.retry = true;  // left behind: the next session tries again
+        }
     }
     if (!result.swept.empty()) {
         minimal::common::DefaultLogger().info(
