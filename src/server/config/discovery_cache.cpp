@@ -181,9 +181,15 @@ void DiscoveryCacheFile::Revalidated(const std::string& provider, const std::str
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = records_.find(provider);
     if (it == records_.end() || it->second.fingerprint != fingerprint) return;
+    const auto kept_at = it->second.fetched_at;
+    const llm::CatalogValidators kept_validators = it->second.outcome.validators;
     it->second.fetched_at = fetched_at;
     it->second.outcome.validators.Update(validators);
-    WriteLocked();
+    if (WriteLocked()) return;
+    // Not written: the record stays what the file on disk holds, as Store's
+    // does -- memory never runs ahead of the file it stands for.
+    it->second.fetched_at = kept_at;
+    it->second.outcome.validators = kept_validators;
 }
 
 void DiscoveryCacheFile::Retain(const std::map<std::string, std::string>& current) {
@@ -212,7 +218,8 @@ bool DiscoveryCacheFile::WriteLocked() const {
     } catch (const std::exception& error) {
         common::DefaultLogger().warn("model discovery cache {} not written: {}", path_.string(),
                                      error.what());
-        return true;
+        // Nothing was written: the caller drops what it just changed.
+        return false;
     }
     // The reader refuses a file past this bound as unreadable, so writing
     // one would cost every later server a cold start: the file on disk (an

@@ -3644,6 +3644,22 @@ TEST_CASE("a refresh fetches endpoints in parallel and a shared endpoint once",
     CHECK(local->max_tokens == std::nullopt);
 }
 
+TEST_CASE("entries over one endpoint with different timeouts are fetched each under its own",
+          "[providers][discover]") {
+    // Review: grouping ignored the timeouts, so the second entry's listing
+    // ran under the first one's -- a long request_ms for a slow server cut
+    // short by a sibling's default.
+    EndpointHook hook;
+    auto config = ParseProvidersConfig(nlohmann::json::parse(R"({"providers": {
+        "local": {"backend": "openai", "url": "http://localhost:8000/v1", "discover": true},
+        "patient": {"backend": "openai", "url": "http://localhost:8000/v1", "discover": true,
+                    "timeouts": {"request_ms": 600000}}}})"));
+    config.SetDiscoveryHook(hook.Hook());
+
+    for (const auto& outcome : config.RefreshDiscovery()) CHECK(outcome.ok);
+    CHECK(hook.calls["http://localhost:8000/v1"] == 2);
+}
+
 TEST_CASE("a ctrl+r during a background refresh joins it instead of fetching again",
           "[providers][discover]") {
     EndpointHook hook;
@@ -4326,6 +4342,38 @@ TEST_CASE("the discovery cache file: bounded, validated, and what it keeps",
         DiscoveryCacheFile reread(path);
         CHECK(reread.Find("p", "fp").has_value());
         CHECK(reread.Find("r", "fp").has_value());
+    }
+
+    SECTION("a revalidation the file cannot take keeps the record as the file holds it") {
+        // Review: the age and validators moved in memory while the write was
+        // refused, so memory ran ahead of the file it stands for.
+        const auto blob_of = [](std::size_t size) {
+            return llm::DiscoveredModel{"m", 1000, nlohmann::json{{"blob", std::string(size, 'x')}},
+                                        std::nullopt};
+        };
+        // Grown to a few bytes under the bound: a longer ETag tips it over.
+        const auto stored_at = std::chrono::system_clock::now() - std::chrono::hours(1);
+        const auto sized = [&](std::size_t blob) {
+            auto record = record_of({blob_of(blob)});
+            record.fetched_at = stored_at;
+            record.outcome.validators.etag = "\"v1\"";
+            return record;
+        };
+        const std::size_t probe = kMaxDiscoveryCacheBytes - 4096;
+        DiscoveryCacheFile cache(path);
+        cache.Store("p", sized(probe));
+        const std::size_t slack = kMaxDiscoveryCacheBytes - read_text().size();
+        cache.Store("p", sized(probe + slack - 8));
+        REQUIRE(read_text().size() == kMaxDiscoveryCacheBytes - 8);
+
+        minimal::testing::LogCapture capture;
+        cache.Revalidated("p", "fp", std::chrono::system_clock::now(),
+                          llm::CatalogValidators{"\"" + std::string(64, 'e') + "\"", ""});
+        CHECK(capture.Count("past the") == 1);
+        const auto kept = cache.Find("p", "fp");
+        REQUIRE(kept.has_value());
+        CHECK(kept->outcome.validators.etag == "\"v1\"");
+        CHECK(kept->fetched_at == stored_at);
     }
 
     SECTION("a stored window or cap no listing could report reads as absent") {
