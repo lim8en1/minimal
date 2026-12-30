@@ -9,8 +9,15 @@
 // already gone. Kill every descendant at process exit so the pipes close.
 
 #include <catch2/catch_session.hpp>
+#include <catch2/catch_test_case_info.hpp>
+#include <catch2/reporters/catch_reporter_event_listener.hpp>
+#include <catch2/reporters/catch_reporter_registrars.hpp>
 
 #include "log_capture.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
 
 #include <cerrno>
 #include <csignal>
@@ -131,6 +138,40 @@ void KillLingeringChildren() {
 
 }  // namespace
 
+namespace {
+
+// Set when a test case ended with the capture hub gone from the default
+// logger: the run fails, whatever its cases reported.
+std::atomic<bool> g_logger_leaked{false};
+
+// A test that replaces spdlog's default logger and does not put it back
+// leaves every LATER LogCapture in the process throwing -- in some other
+// test, in whatever order the run picked, and never under ctest's one case
+// per process. Checked as each case ends instead, so the leak fails the run
+// naming the case that leaked it; the hub is put back for the cases after.
+class LoggerLeakListener final : public Catch::EventListenerBase {
+public:
+    using Catch::EventListenerBase::EventListenerBase;
+
+    void testCaseEnded(const Catch::TestCaseStats& stats) override {
+        const auto& sinks = spdlog::default_logger()->sinks();
+        if (std::find(sinks.begin(), sinks.end(), minimal::testing::LogCaptureHub()) !=
+            sinks.end()) {
+            return;
+        }
+        g_logger_leaked.store(true);
+        std::fprintf(stderr,
+                     "test case \"%s\" replaced spdlog's default logger without restoring it "
+                     "(LogCapture needs the hub the test main installed)\n",
+                     stats.testInfo->name.c_str());
+        minimal::testing::InstallLogCaptureHub();
+    }
+};
+
+}  // namespace
+
+CATCH_REGISTER_LISTENER(LoggerLeakListener)
+
 int main(int argc, char* argv[]) {
     // The disposition both production binaries set first thing (minimal-server's
     // main, the client's app.cpp): a write into a pipe whose reader is gone --
@@ -141,7 +182,8 @@ int main(int argc, char* argv[]) {
     // Before any test (and any thread): LogCapture never swaps the default
     // logger, it hangs off this hub (log_capture.hpp).
     minimal::testing::InstallLogCaptureHub();
-    const int result = Catch::Session().run(argc, argv);
+    int result = Catch::Session().run(argc, argv);
     KillLingeringChildren();
+    if (result == 0 && g_logger_leaked.load()) result = 1;
     return result;
 }
