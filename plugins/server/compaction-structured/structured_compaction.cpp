@@ -324,6 +324,17 @@ std::optional<CompactionResult> compact_messages_structured(
             where);
         return std::nullopt;
     }
+    // A filtered or refused reply is no summary either, whatever it carries
+    // (a partial record_summary call, or the refusal's text, which the
+    // free-text fallback below would take as the summary): folding it in
+    // loses the compacted half for good. compact_messages' rule.
+    if (response.stop_reason == llm::StopReason::ContentFilter ||
+        response.stop_reason == llm::StopReason::Refusal) {
+        logger.error("{}compaction stopped by {}; skipping", where,
+                     response.stop_reason == llm::StopReason::ContentFilter ? "a content filter"
+                                                                            : "a refusal");
+        return std::nullopt;
+    }
 
     const auto call = std::find_if(response.content.begin(), response.content.end(),
                                    [](const llm::ContentBlock& block) {
