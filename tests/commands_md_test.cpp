@@ -1300,6 +1300,12 @@ TEST_CASE("ParseCommandFile: a malformed declaration is a load error, never sile
     // A list or map where one value goes dropped the per-turn override.
     CHECK_THROWS(write("model_list.md", "---\nmodel: [p/m]\n---\nbody\n"));
     CHECK_THROWS(write("agent_map.md", "---\nagent: {a: b}\n---\nbody\n"));
+    // Regression: an output that is not a map, or a field of the wrong type,
+    // failed with yaml-cpp's bare "bad conversion", naming no source.
+    CHECK_THROWS_WITH(write("output_scalar.md", "---\n" + source + "    output: json\n---\n{s}\n"),
+                      Catch::Matchers::ContainsSubstring("source 's' output must be a map"));
+    CHECK_THROWS_WITH(write("timeout_word.md", "---\n" + source + "    timeout: soon\n---\n{s}\n"),
+                      Catch::Matchers::ContainsSubstring("source 's': a field has the wrong type"));
     // Sources that are not a map loaded a command with none.
     CHECK_THROWS(write("sources_list.md", "---\nsources: [summary]\n---\n{summary}\n"));
     // A name {name} can never match.
