@@ -185,7 +185,8 @@ std::string AmbiguousNote(const llm::MetadataQuery& query, llm::MetadataMatch ma
         remedies.push_back("set the entry's metadata_provider to the models.dev provider to read");
     }
     if (match == llm::MetadataMatch::Substring) remedies.push_back("set metadata_match to \"full\"");
-    std::string note = "'" + query.model_id + "' of provider '" + query.provider_name +
+    std::string note = "'" + ForNote(query.model_id) + "' of provider '" +
+                       ForNote(query.provider_name) +
                        "' matches several different models.dev models (" + NameList(names) +
                        "); no metadata for it";
     for (std::size_t i = 0; i < remedies.size(); ++i) {
@@ -310,8 +311,9 @@ LookupResult ModelsDevIndex::Lookup(const llm::MetadataQuery& query,
     if (!query.metadata_provider.empty()) {
         const auto pinned = tables_.find(query.metadata_provider);
         if (pinned == tables_.end()) {
-            return {std::nullopt, "provider '" + query.provider_name + "' pins metadata_provider '" +
-                                      query.metadata_provider +
+            return {std::nullopt, "provider '" + ForNote(query.provider_name) +
+                                      "' pins metadata_provider '" +
+                                      ForNote(query.metadata_provider) +
                                       "', which models.dev does not have; no metadata for its "
                                       "models"};
         }
