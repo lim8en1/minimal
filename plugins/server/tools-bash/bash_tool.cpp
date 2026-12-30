@@ -1078,6 +1078,12 @@ private:
         if (!task) return refuse(error);
         // Only now: a refusal keeps draining into the same spill.
         FinishSpill(outcome, spill);
+        // The note calls the file "the full output", but it holds only what
+        // ran before the move: the mirror of the task's own spill note.
+        if (spill.started() && spill.ok()) {
+            outcome.output += "\n[the saved file ends where the command moved to the background; "
+                              "the rest comes with the task's result]";
+        }
         ctx.logger.info("bash[{}] moved to background ({}) as {} after {} ms: '{}' (pid {}, {} ms "
                         "left)",
                         ctx.session_id, by_user ? "the user" : "auto-detach", task->id,

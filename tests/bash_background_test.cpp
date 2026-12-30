@@ -871,3 +871,26 @@ TEST_CASE("a ctrl+alt+b-moved command's own spill says where it starts",
     CHECK(completion.text.find("[the saved file starts where the command moved to the "
                                "background") != std::string::npos);
 }
+
+TEST_CASE("a ctrl+alt+b move after the foreground part spilled says where its file ends",
+          "[tools_bash][background][handoff]") {
+    // The call's own spill holds only what ran before the move, yet its note
+    // called it "the full output": the rest is the task's, in its result.
+    Harness h;
+    h.settings.max_output_bytes = 1024;
+    const auto ack = RunForegroundAndPress(
+        h, "yes before-press | head -c 5000; echo pressed-here; sleep 1; echo after-press",
+        "pressed-here");
+    INFO(ack.content_text);
+    REQUIRE(ack.content_text.find("moved to the background by the user") != std::string::npos);
+    // The press waits for the marker, so all of the foreground part was read.
+    CHECK(ack.content_text.find("cut to 1024 of 5013 bytes") != std::string::npos);
+    const auto spilled = SpillNamedIn(h, ack.content_text);
+    CHECK(spilled.filename() == "tu-bg.txt");
+    CHECK(std::filesystem::file_size(spilled) == 5013);
+    CHECK(ack.content_text.find("[the saved file ends where the command moved to the "
+                                "background") != std::string::npos);
+
+    REQUIRE(WaitFor([&] { return SingleCompletion(h).present; }));
+    CHECK(SingleCompletion(h).text.find("after-press") != std::string::npos);
+}
