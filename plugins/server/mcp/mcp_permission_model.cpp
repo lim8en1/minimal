@@ -61,7 +61,8 @@ const nlohmann::json& Member(const nlohmann::json& slice, const char* key) {
 
 class McpPermissionModel final : public tools::PermissionModel {
 public:
-    explicit McpPermissionModel(McpLocalityFn locality_of) : locality_of_(std::move(locality_of)) {}
+    McpPermissionModel(McpLocalityFn locality_of, McpChannelFn is_channel)
+        : locality_of_(std::move(locality_of)), is_channel_(std::move(is_channel)) {}
 
     bool Claims(std::string_view permission_key) const override {
         return !McpServerOf(permission_key).empty();
@@ -162,9 +163,8 @@ public:
         // The grammar signal_mode reads: `*`, `<channel>` or
         // `<channel>/<signal>`, each name in the router's charset. Anything
         // else (`ci/*`, `a/b/c`, `CI`) is a key no signal ever matches.
-        // Channels share the servers' lookup: a name configured as neither
-        // is named; a tool server's name passes, the lookup not telling the
-        // two apart.
+        // The channel must be a channels.json channel: a tool server's name,
+        // or a channel skipped for colliding with one, governs no signal.
         const auto lint_signals = [&](const nlohmann::json& slice) {
             const nlohmann::json& signals = Member(slice, "signals");
             if (!signals.is_object()) return;
@@ -178,9 +178,9 @@ public:
                      !agent::IsValidSignalName(std::string_view(key).substr(slash + 1)))) {
                     out.push_back("signal rule '" + key +
                                   "' is not <channel>/<signal>, <channel> or *");
-                } else if (!known(channel)) {
-                    out.push_back("signal rule '" + key + "' names channel '" + channel +
-                                  "', which is not configured");
+                } else if (is_channel_ && !is_channel_(channel)) {
+                    out.push_back("signal rule '" + key + "' names '" + channel +
+                                  "', which is not a configured channel");
                 }
             }
         };
@@ -329,6 +329,7 @@ private:
     }
 
     McpLocalityFn locality_of_;
+    McpChannelFn is_channel_;
 };
 
 }  // namespace
@@ -422,8 +423,10 @@ PermissionMode ResolveMcpToolMode(const McpPermissionPolicy& mcp_policy,
     return mode;
 }
 
-std::shared_ptr<const tools::PermissionModel> MakeMcpPermissionModel(McpLocalityFn locality_of) {
-    return std::make_shared<const McpPermissionModel>(std::move(locality_of));
+std::shared_ptr<const tools::PermissionModel> MakeMcpPermissionModel(McpLocalityFn locality_of,
+                                                                     McpChannelFn is_channel) {
+    return std::make_shared<const McpPermissionModel>(std::move(locality_of),
+                                                      std::move(is_channel));
 }
 
 tools::BoundPermissionModel BindMcpPermissionModel(McpPermissionPolicy policy) {

@@ -741,11 +741,12 @@ TEST_CASE("the mcp model skips comment keys and names rules that govern nothing"
 TEST_CASE("the mcp model names signal rules no signal can match",
           "[permission_model][mcp][regression]") {
     // A signals key of the wrong shape, or naming a channel that is not
-    // configured, was accepted and did nothing. Channels share the servers'
-    // lookup.
-    const auto model = mcp::MakeMcpPermissionModel([](std::string_view name) {
-        return name == "ci" ? std::optional<std::string>("remote") : std::nullopt;
-    });
+    // configured, was accepted and did nothing.
+    const auto model = mcp::MakeMcpPermissionModel(
+        [](std::string_view name) {
+            return name == "ci" ? std::optional<std::string>("remote") : std::nullopt;
+        },
+        [](std::string_view name) { return name == "ci"; });
     const nlohmann::json signals = {
         {"//", "note"},   {"*", "ask"},     {"ci", "allow"}, {"ci/build.done", "deny"},
         {"gone", "deny"}, {"gone/x", "deny"}, {"ci/*", "deny"}, {"a/b/c", "deny"},
@@ -758,10 +759,36 @@ TEST_CASE("the mcp model names signal rules no signal can match",
                              "signal rule '" + std::string(key) +
                                  "' is not <channel>/<signal>, <channel> or *") == 1);
         }
-        CHECK(findings[5] == "signal rule 'gone' names channel 'gone', which is not configured");
+        CHECK(findings[5] == "signal rule 'gone' names 'gone', which is not a configured channel");
         CHECK(findings[6] ==
-              "signal rule 'gone/x' names channel 'gone', which is not configured");
+              "signal rule 'gone/x' names 'gone', which is not a configured channel");
     };
     check(model->LintSlices({{"signals", signals}}, nullptr));
     check(model->LintSlices(nullptr, {{"signals", signals}}));
+}
+
+TEST_CASE("the mcp signals lint names a tool server, which is no channel",
+          "[permission_model][mcp][regression]") {
+    // Channels and servers share the locality lookup, which answers for both:
+    // a rule naming the tool server `fs` passed the lint and governs no signal.
+    // So does a channel skipped for colliding with a server (absent from the
+    // channel set, its name answered by the server's locality).
+    const auto locality = [](std::string_view name) -> std::optional<std::string> {
+        if (name == "ci" || name == "fs") return std::string("local");
+        return std::nullopt;
+    };
+    const nlohmann::json signals = {{"ci", "allow"}, {"fs", "deny"}, {"fs/changed", "deny"}};
+    const auto model =
+        mcp::MakeMcpPermissionModel(locality, [](std::string_view name) { return name == "ci"; });
+    for (const auto& findings : {model->LintSlices({{"signals", signals}}, nullptr),
+                                 model->LintSlices(nullptr, {{"signals", signals}})}) {
+        REQUIRE(findings.size() == 2);
+        CHECK(findings[0] == "signal rule 'fs' names 'fs', which is not a configured channel");
+        CHECK(findings[1] ==
+              "signal rule 'fs/changed' names 'fs', which is not a configured channel");
+    }
+    // With no channel set the lint checks only a key's shape.
+    CHECK(mcp::MakeMcpPermissionModel(locality)
+              ->LintSlices({{"signals", {{"gone", "deny"}, {"ci/*", "deny"}}}}, nullptr)
+              .size() == 1);
 }

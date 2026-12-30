@@ -28,6 +28,7 @@
 #include "minimal/common/plugin_config_schema.hpp"
 #include "minimal/plugins/plugin_abi.h"
 
+#include <algorithm>
 #include <memory>
 
 #include "mcp_channels.hpp"
@@ -156,6 +157,12 @@ void minimal_plugin_register_permission_models(minimal::tools::PermissionModelRe
     registry.Register(minimal::mcp::MakeMcpPermissionModel(
         [manager](std::string_view server) -> std::optional<std::string> {
             return manager != nullptr ? manager->LocalityOf(std::string(server)) : std::nullopt;
+        },
+        // The signals lint's: channels share the locality lookup with servers.
+        [manager](std::string_view name) {
+            if (manager == nullptr) return false;
+            const auto channels = manager->ChannelNames();
+            return std::find(channels.begin(), channels.end(), name) != channels.end();
         }));
 }
 
