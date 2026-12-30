@@ -79,7 +79,8 @@ public:
     // 1 MB each) landing on an IDLE parent with wake_on_injection off, which
     // flushes only at the next turn. Over the limit is a REFUSAL, never a
     // queue: the caller logs the loss, the same contract Close has. Bounded by
-    // message count (kMaxPendingInjections).
+    // message count (kMaxPendingInjections), shared with the steered turns
+    // PushSteered stages.
 
     // False means the message was NOT staged -- the owning session has
     // terminated (Close ran) or the staging bound is hit. The caller logs the
