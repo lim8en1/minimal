@@ -896,6 +896,15 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
 
         if (!options.jsonl && !options.result_only) std::fputc('\n', stdout);
 
+        // In result mode the result is the whole output -- printed even when
+        // the run then failed (a later wake turn's provider error, a broken
+        // stream, an interrupt): the result was produced, and the exit code
+        // says what came after it.
+        if (options.result_only && outcome.result) {
+            const std::string line = *outcome.result + "\n";
+            std::fwrite(line.data(), 1, line.size(), stdout);
+            std::fflush(stdout);
+        }
         if (!status.ok()) {
             std::fprintf(stderr, "stream ended with an error: %s\n",
                          status.error_message().c_str());
@@ -912,21 +921,12 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             }
             return outcome.exit_code;
         };
-        if (options.result_only) {
-            // The result is the whole output -- printed even when the run
-            // then failed (a later wake turn's provider error): the result
-            // was produced, and the exit code says what came after it.
-            if (outcome.result) {
-                const std::string line = *outcome.result + "\n";
-                std::fwrite(line.data(), 1, line.size(), stdout);
-                std::fflush(stdout);
-            } else if (!verdict) {
-                // Its absence is a failure of the run's contract even when
-                // the turn itself ended cleanly (a preset without
-                // tool_choice: required that answered in prose).
-                std::fprintf(stderr, "the turn produced no structured result\n");
-                return outcome.exit_code == kOk ? kNoResult : stopped_short();
-            }
+        if (options.result_only && !outcome.result && !verdict) {
+            // Its absence is a failure of the run's contract even when the
+            // turn itself ended cleanly (a preset without tool_choice:
+            // required that answered in prose).
+            std::fprintf(stderr, "the turn produced no structured result\n");
+            return outcome.exit_code == kOk ? kNoResult : stopped_short();
         }
         if (verdict) return *verdict;
         return stopped_short();
@@ -972,6 +972,10 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                 std::this_thread::sleep_for(kHeadlessCancelPoll);
             }
             if (!turn_handle_ready.load(std::memory_order_acquire)) return;   // nothing to cancel
+            // The run's outcome is decided already: a signal now is past the
+            // run, not an interrupt of it, and must not turn a finished run
+            // into a cancelled one or end its session.
+            if (run_over.load(std::memory_order_acquire)) return;
             // Cancel the running turn, then end the session: detached work
             // it still runs dies with it (SIGTERM first), rather than keeping
             // this process waiting for results nobody wants. Terminate, not a
@@ -1158,8 +1162,11 @@ int RunWatch(const std::vector<std::string>& args) {
             }
             return std::nullopt;
         };
-        if (name == "--no-autospawn") {   // as sessions and group take it, value or not
-            autospawn = false;
+        if (name == "--no-autospawn") {   // as sessions and group take it: =true or =false
+            if (value && *value != "true" && *value != "false") {
+                return WatchUsage("--no-autospawn= expects true or false, got '" + *value + "'");
+            }
+            autospawn = value && *value == "false";
         } else if (name == "--allow-version-mismatch") {   // as the TUI and run take it
             if (value && *value != "true" && *value != "false") {
                 return WatchUsage("--allow-version-mismatch= expects true or false, got '" +

@@ -52,7 +52,8 @@ struct HeadlessOptions {
     // Set when the prompt was a /-command rather than text.
     std::optional<CommandInvocationText> command;
     // Non-empty means resume this stored session instead of creating a new one.
-    // Mutually exclusive with agent_preset: the stored session keeps its preset.
+    // With agent_preset or model, `minimal run` switches the resumed session
+    // first; the TUI refuses the pair.
     std::string resume_session_id;
     // Signal subscriptions for the session, comma-separated selectors
     // ("ci/build.completed", "reminder", "sessions"). Validated server-side at

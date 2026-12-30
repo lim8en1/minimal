@@ -409,9 +409,11 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             until - std::chrono::steady_clock::now());
     };
+    // Rounded up: a handover passes what is left of its budget, and a
+    // sub-second remainder read "within 0s".
     const auto budget_text = [&options] {
         return std::to_string(
-            std::chrono::duration_cast<std::chrono::seconds>(options.startup_timeout).count());
+            std::chrono::ceil<std::chrono::seconds>(options.startup_timeout).count());
     };
 
     // First probe: the common case is a server already running, and no spawn
@@ -427,7 +429,12 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     if (!options.enabled) return false;
 
     const std::string binary = LocateServerBinary();
-    if (binary.empty()) return false;
+    if (binary.empty()) {
+        // Said here: the caller's own message ("start one with ...") does not
+        // tell a missing install from a server that failed.
+        say("could not find minimal-server next to this client or on PATH");
+        return false;
+    }
 
     // The log's parent has to exist before the grandchild's open(O_CREAT),
     // and the socket's before the spawn lock beside it: the server would
@@ -541,6 +548,9 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
                             deadline - std::chrono::steady_clock::now()),
                         std::chrono::milliseconds::zero());
     };
+    // Less than one poll left is none: an attempt in it spawns a server it
+    // cannot wait for, and reports the wrong reason.
+    const auto spent = [&left] { return left() < kServerSpawnPollInterval; };
     const auto budget_text = [&options] {
         return std::to_string(
             std::chrono::duration_cast<std::chrono::seconds>(options.startup_timeout).count());
@@ -587,7 +597,7 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
         if (!gone || !socket_path || handovers >= kMaxServerHandovers) return out;
         // Turned away with nothing left of the budget to wait in: the server
         // did not finish leaving in time -- not the stale refusal.
-        if (left().count() == 0) return shutdown_timed_out();
+        if (spent()) return shutdown_timed_out();
         // An exiting server holds the spawn lock until it is gone: once the
         // lock is ours, the socket names nothing or the next server, and
         // EnsureServerRunning reaches or starts it.
@@ -611,12 +621,12 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
             say("the server at " + target + " still listens; waiting for it to close");
         }
         while (still_exiting()) {
-            if (left().count() == 0) return shutdown_timed_out();
+            if (spent()) return shutdown_timed_out();
             std::this_thread::sleep_for(std::min(left(), kServerSpawnPollInterval));
         }
         // Gone at the last moment: no budget is left to reach the next one,
         // and an attempt without any would only misreport why.
-        if (left().count() == 0) {
+        if (spent()) {
             return handover_timed_out("the server at " + target +
                                       " shut down, but no time was left of the " +
                                       budget_text() + "s to reach the next one");

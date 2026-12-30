@@ -240,3 +240,44 @@ TEST_CASE("a plugin's stop carries its stable code on the error and turn_complet
     CHECK(minimal::client::QualifiedStopCode("", "x").empty());
     CHECK(minimal::client::QualifiedStopCode("p", "") == "p");
 }
+
+TEST_CASE("the lines carry the ids and positions a script correlates by", "[headless_jsonl]") {
+    SECTION("a refusal, a command's result and an acceptance name their submission") {
+        v1::ServerEvent error;
+        error.mutable_error()->set_request_id("r-1");
+        CHECK(ServerEventToJsonLine(error).at("request_id") == "r-1");
+        v1::ServerEvent result;
+        result.mutable_command_result()->set_request_id("r-2");
+        CHECK(ServerEventToJsonLine(result).at("request_id") == "r-2");
+        v1::ServerEvent queued;
+        queued.mutable_turn_queued()->set_request_id("r-3");
+        CHECK(ServerEventToJsonLine(queued).at("request_id") == "r-3");
+        // None given, none printed.
+        CHECK_FALSE(ServerEventToJsonLine(v1::ServerEvent{}).contains("request_id"));
+    }
+    SECTION("a plugin prompt carries its payload") {
+        v1::ServerEvent event;
+        event.mutable_plugin_prompt()->set_payload_json(R"({"q":1})");
+        CHECK(ServerEventToJsonLine(event).at("payload_json") == R"({"q":1})");
+    }
+    SECTION("a resync says what was running") {
+        v1::ServerEvent event;
+        auto* resync = event.mutable_resync_required();
+        resync->set_reason("overflow");
+        resync->set_turn_in_flight(true);
+        resync->set_running_turn_id(7);
+        resync->set_turns_completed(3);
+        const auto line = ServerEventToJsonLine(event);
+        CHECK(line.at("turn_in_flight") == true);
+        CHECK(line.at("running_turn_id") == 7);
+        CHECK(line.at("turns_completed") == 3);
+    }
+    SECTION("a compaction says where it folded") {
+        v1::ServerEvent event;
+        event.mutable_compaction()->set_at_seq(40);
+        event.mutable_compaction()->set_boundary_seq(31);
+        const auto line = ServerEventToJsonLine(event);
+        CHECK(line.at("at_seq") == 40);
+        CHECK(line.at("boundary_seq") == 31);
+    }
+}

@@ -2246,6 +2246,39 @@ TEST_CASE("minimal run: a failure the wake turn then recovers from exits 0 with 
     CHECK(fixture.provider_attempts->load() == 2);
 }
 
+TEST_CASE("an interrupted minimal run --output-format result still prints its result",
+          "[headless][background][interrupt]") {
+    // The turn submitted its result and left detached work; a Ctrl-C while
+    // the run waits on it exits cancelled -- but the result was produced,
+    // and result mode prints it after any failure, an interrupt included.
+    HeadlessFixture fixture;
+    // One spec for both tools: specs are one per owner, so a second one
+    // (UseBash registers its own) would be refused.
+    fixture.tools.Register(tools_bash::MakeBashTool(tools_bash::BashSettings{},
+                                                    fixture.bash_store, fixture.background_tasks));
+    auto submit = std::make_unique<testing::FakeTool>("submit_result", "submitted");
+    submit->set_turn_result({{"ok", true}});
+    fixture.tools.Register(std::move(submit));
+    fixture.permission_models.RegisterSpec(tools::PermissionSpec{
+        .tools = {{"bash", tools::PermissionMode::AlwaysAllow, tools::PatternSubjectKind::kCommand},
+                  {"submit_result", tools::PermissionMode::AlwaysAllow}}});
+    llm::ChatResponse round = testing::ToolUseResponse(
+        "call-1", "bash", {{"command", "sleep 60"}, {"detach", true}});
+    round.content.push_back(llm::ToolUseBlock{"call-2", "submit_result", {{"ok", true}}});
+    fixture.Script(round, {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
+                           llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}});
+    fixture.attach_guard = 1s;
+    fixture.Start();
+
+    const auto run = RunClient(fixture, {"run", "go", "--output-format", "result"}, 60s,
+                               [&fixture](pid_t pid, const std::filesystem::path&) {
+                                   REQUIRE(WaitForFirstTurnDone(fixture));
+                                   kill(pid, SIGINT);
+                               });
+    CHECK(run.exit_code == 4);
+    CHECK(nlohmann::json::parse(run.out, nullptr, false) == nlohmann::json{{"ok", true}});
+}
+
 TEST_CASE("an interrupted minimal run ends its session and exits cancelled",
           "[headless][background]") {
     // Ctrl-C while the run waits on detached work: the session is terminated
@@ -3064,6 +3097,42 @@ TEST_CASE("`minimal sessions show` survives a damaged row: a far year, a result 
     CHECK(run.out.find("activity   10000-01-0") != std::string::npos);
 }
 
+TEST_CASE("`minimal sessions show` prints stored strings stripped and names cut by columns",
+          "[headless][sessions][e2e]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    // 30 CJK characters: 60 columns, 90 bytes.
+    std::string wide;
+    for (int i = 0; i < 30; ++i) wide += "\xE5\xAD\x97";
+    const auto row = fixture.db->CreateSession(wide, Work(fixture), "main");
+    fixture.db->RecordOutcome(row.session_id, "end_turn", "boom\x1b]0;owned\x07",
+                              "{\"a\":\"\x1b[2J\"}");
+    const auto run = RunClient(fixture, {row.session_id}, 30s, {}, {}, {}, {"sessions", "show"});
+    REQUIRE(run.exit_code == 0);
+    INFO(run.out);
+    CHECK(run.out.find('\x1b') == std::string::npos);
+    CHECK(run.out.find('\x07') == std::string::npos);
+    CHECK(run.out.find("last turn  end_turn: boom]0;owned") != std::string::npos);
+    // Cut to the column: 23 wide characters (46 columns) and the ellipsis,
+    // within the 48 the list reserves -- not 15, as a byte cut left.
+    std::string kept;
+    for (int i = 0; i < 23; ++i) kept += "\xE5\xAD\x97";
+    CHECK(run.out.find("name       " + kept + "\xE2\x80\xA6\n") != std::string::npos);
+}
+
+TEST_CASE("`minimal sessions|group <verb> --help` prints the usage and exits 0",
+          "[headless][sessions][e2e]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    for (const auto& words : std::vector<std::vector<std::string>>{
+             {"sessions", "list"}, {"group", "show"}}) {
+        INFO(words[0] + " " + words[1]);
+        const auto run = RunClient(fixture, {"--help"}, 30s, {}, {}, {}, words);
+        CHECK(run.exit_code == 0);
+        CHECK(run.out.find("minimal " + words[0]) != std::string::npos);
+    }
+}
+
 TEST_CASE("`minimal sessions list` shows when a group started and an unfinished run as such",
           "[headless][sessions][groups][e2e]") {
     HeadlessFixture fixture;
@@ -3769,17 +3838,21 @@ struct SpawnedClient {
 };
 
 // `words` follow the binary, then --server/--no-autospawn (unless
-// `leading_subcommand`, whose word must come first), then `extra`. No
+// `leading_subcommand`, whose word must come first; not at all without
+// `common_flags`, for a subcommand that takes none), then `extra`. No
 // --agent: a run on a live session switches to a named preset first.
 std::unique_ptr<SpawnedClient> StartClient(const HeadlessFixture& fixture, const std::string& tag,
                                            const std::vector<std::string>& extra,
-                                           const std::string& subcommand = {}) {
+                                           const std::string& subcommand = {},
+                                           bool common_flags = true) {
     auto spawned = std::make_unique<SpawnedClient>();
     spawned->out = fixture.dir / (tag + ".out");
     spawned->err = fixture.dir / (tag + ".err");
     std::vector<std::string> args = {MINIMAL_HEADLESS_CLIENT};
     if (!subcommand.empty()) args.push_back(subcommand);
-    args.insert(args.end(), {"--server", fixture.socket.string(), "--no-autospawn"});
+    if (common_flags) {
+        args.insert(args.end(), {"--server", fixture.socket.string(), "--no-autospawn"});
+    }
     args.insert(args.end(), extra.begin(), extra.end());
     std::vector<char*> argv;
     for (auto& arg : args) argv.push_back(arg.data());
@@ -4204,6 +4277,15 @@ TEST_CASE("a run waiting on its detached work reports its own turns, not a joini
     }
 }
 
+TEST_CASE("minimal watch takes --no-autospawn=true|false and nothing else", "[headless][watch]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    const auto run = RunClient(fixture, {"01ID", "--no-autospawn=maybe"}, 30s, {}, {}, {},
+                               {"watch"});
+    CHECK(run.exit_code == 64);
+    CHECK(run.err.find("--no-autospawn= expects true or false") != std::string::npos);
+}
+
 TEST_CASE("minimal watch streams a session read-only and exits when it ends",
           "[headless][watch]") {
     HeadlessFixture fixture;
@@ -4503,4 +4585,14 @@ TEST_CASE("Ctrl-C of a run queued on a live session withdraws its turn and leave
     CHECK(tui.Count(v1::ServerEvent::kTurnStarted) == 1);
     CHECK_FALSE(session->terminated());
     CHECK(session->has_subscribers());
+}
+
+TEST_CASE("minimal status-bar refuses a --width past any terminal", "[headless][status_bar]") {
+    HeadlessFixture fixture;
+    // A typo's huge width was allocated as a gap string: bad_alloc, exit 70.
+    auto spawned = StartClient(fixture, "status-bar", {"--width", "2000000000"}, "status-bar",
+                               /*common_flags=*/false);
+    const auto run = AwaitClient(*spawned);
+    CHECK(run.exit_code == 64);
+    CHECK(run.err.find("--width wants a number from 1 to") != std::string::npos);
 }
