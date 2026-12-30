@@ -1306,6 +1306,9 @@ TEST_CASE("ParseCommandFile: a malformed declaration is a load error, never sile
                       Catch::Matchers::ContainsSubstring("source 's' output must be a map"));
     CHECK_THROWS_WITH(write("timeout_word.md", "---\n" + source + "    timeout: soon\n---\n{s}\n"),
                       Catch::Matchers::ContainsSubstring("source 's': a field has the wrong type"));
+    CHECK_THROWS_WITH(write("source_key_list.md",
+                            "---\nsources:\n  ? [a, b]\n  : {run: [echo]}\n---\nbody\n"),
+                      Catch::Matchers::ContainsSubstring("is not a plain name"));
     // Sources that are not a map loaded a command with none.
     CHECK_THROWS(write("sources_list.md", "---\nsources: [summary]\n---\n{summary}\n"));
     // A name {name} can never match.

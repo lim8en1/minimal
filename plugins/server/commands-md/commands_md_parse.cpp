@@ -296,6 +296,10 @@ MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatte
         }
         if (sources) {
             for (const auto& entry : sources) {
+                if (!entry.first.IsScalar()) {
+                    throw std::runtime_error("command '" + spec.name + "': a source name (" +
+                                             KeyText(entry.first) + ") is not a plain name");
+                }
                 spec.sources.push_back(
                     DecodeSource(entry.first.as<std::string>(), entry.second, command));
             }
