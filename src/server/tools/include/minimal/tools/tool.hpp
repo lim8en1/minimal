@@ -155,8 +155,9 @@ struct ToolContext {
     // No agent-layer type crosses here.
 
     // Stages a message for injection at the session's next turn boundary.
-    // False means the session is terminating and the message was NOT staged --
-    // log the loss, never retry. The message must be wire-valid where it lands
+    // False means the session is terminating or its queue is full (a bounded
+    // count of staged messages), and the message was NOT staged -- log the
+    // loss, never retry. The message must be wire-valid where it lands
     // (a user message, or a tool-result keyed to a tool_use the history
     // already carries).
     std::function<bool(llm::Message)> schedule_injection;
