@@ -1,6 +1,5 @@
 #include "glob_matcher.hpp"
 
-#include <algorithm>
 
 #include <cctype>
 
@@ -278,9 +277,13 @@ bool GlobToRegexImpl(std::string_view glob, GlobFlags flags, int depth, std::str
 }  // namespace
 
 std::optional<std::string> GlobToRegex(std::string_view glob, GlobFlags flags) {
+    // A pattern longer than its translation may be is refused before any of
+    // it is translated: a segment is translated whole before the cap is
+    // checked, so an oversized one would be allocated first (`*` grows
+    // five-fold).
+    if (glob.size() > kMaxTranslatedBytes) return std::nullopt;
     std::string out;
-    // Bounded: a pattern past the cap is refused below, not allocated for.
-    out.reserve(std::min(glob.size() * 2, kMaxTranslatedBytes + 1));
+    out.reserve(glob.size() * 2);
     if (!GlobToRegexImpl(glob, flags, 0, out)) return std::nullopt;
     return out;
 }
