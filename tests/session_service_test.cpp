@@ -4937,6 +4937,14 @@ TEST_CASE("observers see every tool call and the turn's tool list",
     REQUIRE(stream->Write(ChatTurn(session_id, "read it")));
     REQUIRE(WaitForTurnCompleted(*stream));
     (void)DrainAndFinish(stream);
+    // The worker sends the wire's TurnCompleted, THEN queues OnTurnCompleted
+    // on the observer dispatcher, then goes idle. Seeing TurnCompleted is no
+    // proof the notification is queued; the worker going idle is. (Idle,
+    // not terminated: a terminated session also ends the wait.)
+    const auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    REQUIRE(session->WaitForIdleForTesting(5s));
+    REQUIRE_FALSE(session->terminated());
     fixture.observers->WaitForIdleForTesting();
 
     std::lock_guard<std::mutex> lock(recorder->mu);
