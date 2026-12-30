@@ -202,9 +202,15 @@ void PendingRequests::CancelAll() {
 }
 
 void PendingRequests::Shutdown() {
+    // Freed outside the lock. The block outlives the session for as long as a
+    // watch holds it, and no slot can be answered from here on: a waiter
+    // reads "no answer" either way, and a late Resolve finds nothing to win
+    // (no dismissal into streams that are closing).
+    std::unordered_map<std::string, Slot> dropped;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         shutdown_ = true;
+        dropped.swap(slots_);
     }
     cv_.notify_all();
     NotifyChanged();

@@ -143,6 +143,25 @@ TEST_CASE("shutdown is permanent, so a late waiter does not park", "[pending_req
     CHECK_FALSE(waiter.Get().has_value());
 }
 
+TEST_CASE("shutdown drops every slot while its registration still lives", "[pending_requests]") {
+    // The transport block outlives the session for as long as a watch holds
+    // it; an unanswerable prompt must not stay in it until its waiter unwinds.
+    PendingRequests pending;
+    minimal::v1::ServerEvent prompt;
+    prompt.mutable_confirmation_request()->set_request_id("req-1");
+    auto registration = pending.Register("req-1", prompt);
+    REQUIRE(pending.pending_count() == 1);
+
+    pending.Shutdown();
+
+    CHECK(pending.pending_count() == 0);
+    int won = 0;
+    CHECK_FALSE(pending.Resolve("req-1", ConfirmationAnswer{"late"}, [&] { ++won; }));
+    CHECK(won == 0);
+    CHECK(registration.Abandoned());
+    CHECK_FALSE(registration.AwaitResponse().has_value());
+}
+
 TEST_CASE("cancellation is NOT permanent: the next waiter still blocks and is answerable",
           "[pending_requests]") {
     // The counterpart to the shutdown case above, and the reason the two are
