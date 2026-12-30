@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "minimal/agent/signal_service.hpp"
 #include "minimal/mcp/naming.hpp"
 
 namespace minimal::mcp {
@@ -127,10 +128,11 @@ public:
         return tools::PermissionAnswer{mode, std::move(why.text), std::move(why.model)};
     }
 
-    // A rule naming a server that is not configured, or a tool key that is
-    // no MCP tool name, governs nothing: resolution never meets it, so the
-    // startup check names it. Tools are discovered at runtime, so only their
-    // server is checked. Malformed slices are BuildLayer's to reject.
+    // A rule naming a server or channel that is not configured, or a tool or
+    // signal key of no valid shape, governs nothing: resolution never meets
+    // it, so the startup check names it. Tools are discovered at runtime, so
+    // only their server is checked. Malformed slices are BuildLayer's to
+    // reject.
     std::vector<std::string> LintSlices(const nlohmann::json& operator_slice,
                                         const nlohmann::json& preset_slice) const override {
         std::vector<std::string> out;
@@ -157,11 +159,37 @@ public:
                 }
             }
         };
+        // The grammar signal_mode reads: `*`, `<channel>` or
+        // `<channel>/<signal>`, each name in the router's charset. Anything
+        // else (`ci/*`, `a/b/c`, `CI`) is a key no signal ever matches.
+        // Channels share the servers' lookup, so it says whether one is
+        // configured.
+        const auto lint_signals = [&](const nlohmann::json& slice) {
+            const nlohmann::json& signals = Member(slice, "signals");
+            if (!signals.is_object()) return;
+            for (const auto& [key, mode] : signals.items()) {
+                (void)mode;
+                if (IsComment(key) || key == "*") continue;
+                const auto slash = key.find('/');
+                const std::string channel = key.substr(0, slash);
+                if (!agent::IsValidSignalName(channel) ||
+                    (slash != std::string::npos &&
+                     !agent::IsValidSignalName(std::string_view(key).substr(slash + 1)))) {
+                    out.push_back("signal rule '" + key +
+                                  "' is not <channel>/<signal>, <channel> or *");
+                } else if (!known(channel)) {
+                    out.push_back("signal rule '" + key + "' names channel '" + channel +
+                                  "', which is not configured");
+                }
+            }
+        };
         if (preset_slice.is_null()) {
             lint_tools(operator_slice);
+            lint_signals(operator_slice);
             return out;
         }
         lint_tools(preset_slice);
+        lint_signals(preset_slice);
         const nlohmann::json& servers = Member(preset_slice, "servers");
         if (servers.is_object()) {
             for (const auto& [server, mode] : servers.items()) {
