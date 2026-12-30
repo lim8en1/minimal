@@ -2927,7 +2927,8 @@ registered kind); a preset's
 `tools:`/`plugins:` entry matching nothing registered; a preset whose
 permission slice does not fit the owning plugin (that preset does not
 resolve); a `plugins.d` `permissions` member for a plugin that governs no
-tools; a plugin model's lint (an MCP server or skill a slice names that does
-not exist); a registered tool no plugin declares permissions for (it asks);
+tools; a plugin model's lint (an MCP server, channel or skill a slice names
+that does not exist, or an MCP `signals` key that is not `<channel>/<signal>`,
+`<channel>` or `*`); a registered tool no plugin declares permissions for (it asks);
 unclaimed `tool_config` namespaces; dangling aliases; a **user** plugin
 failing to load.

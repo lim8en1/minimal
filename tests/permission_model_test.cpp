@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -735,4 +736,32 @@ TEST_CASE("the mcp model skips comment keys and names rules that govern nothing"
         model->LintSlices(nullptr, {{"servers", {{"fs", "ask"}, {"gh", "allow"}}}});
     REQUIRE(preset_findings.size() == 1);
     CHECK(preset_findings[0] == "server 'gh' is not configured");
+}
+
+TEST_CASE("the mcp model names signal rules no signal can match",
+          "[permission_model][mcp][regression]") {
+    // A signals key of the wrong shape, or naming a channel that is not
+    // configured, was accepted and did nothing. Channels share the servers'
+    // lookup.
+    const auto model = mcp::MakeMcpPermissionModel([](std::string_view name) {
+        return name == "ci" ? std::optional<std::string>("remote") : std::nullopt;
+    });
+    const nlohmann::json signals = {
+        {"//", "note"},   {"*", "ask"},     {"ci", "allow"}, {"ci/build.done", "deny"},
+        {"gone", "deny"}, {"gone/x", "deny"}, {"ci/*", "deny"}, {"a/b/c", "deny"},
+        {"CI", "deny"},   {"/x", "deny"},   {"ci/", "deny"}};
+    const auto check = [](const std::vector<std::string>& findings) {
+        // nlohmann orders keys: "/x", "CI", "a/b/c", "ci/", "ci/*", "gone", "gone/x".
+        REQUIRE(findings.size() == 7);
+        for (const char* key : {"/x", "CI", "a/b/c", "ci/", "ci/*"}) {
+            CHECK(std::count(findings.begin(), findings.end(),
+                             "signal rule '" + std::string(key) +
+                                 "' is not <channel>/<signal>, <channel> or *") == 1);
+        }
+        CHECK(findings[5] == "signal rule 'gone' names channel 'gone', which is not configured");
+        CHECK(findings[6] ==
+              "signal rule 'gone/x' names channel 'gone', which is not configured");
+    };
+    check(model->LintSlices({{"signals", signals}}, nullptr));
+    check(model->LintSlices(nullptr, {{"signals", signals}}));
 }
