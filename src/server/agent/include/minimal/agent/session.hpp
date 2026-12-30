@@ -772,9 +772,10 @@ public:
     bool terminated() const { return terminated_.load(std::memory_order_acquire); }
     bool idle() const;
     // idle(), and nothing staged that the worker will wake for on its own: no
-    // background result while wake-on-injection is on, no steering text. What
-    // a SessionIdleEvent means, minus the live tasks and children the registry
-    // checks (it owns the child map).
+    // background result while wake-on-injection is on -- staged, or due from
+    // a task that just ended (SessionChannels::ResultDue) -- no steering
+    // text. What a SessionIdleEvent means, minus the live tasks and children
+    // the registry checks (it owns the child map).
     bool settled() const;
     // Counts the worker's busy spans: bumped each time it leaves idle for a
     // work item or a wake turn. The registry's idle announcement compares it
