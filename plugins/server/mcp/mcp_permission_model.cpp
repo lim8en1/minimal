@@ -137,7 +137,10 @@ public:
     std::vector<std::string> LintSlices(const nlohmann::json& operator_slice,
                                         const nlohmann::json& preset_slice) const override {
         std::vector<std::string> out;
+        // A tool server: the locality lookup answers for channels too, and a
+        // channel registers no tools.
         const auto known = [this](const std::string& server) {
+            if (is_channel_ && is_channel_(server)) return false;
             return !locality_of_ || locality_of_(server).has_value();
         };
         const auto lint_tools = [&](const nlohmann::json& slice) {
