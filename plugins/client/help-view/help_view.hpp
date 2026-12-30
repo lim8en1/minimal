@@ -34,7 +34,7 @@ inline constexpr const char* kCommandsViewId = "help.commands";
 // contains `filter` (case-insensitively), a header per group, in the order
 // the host gives (core's groups and curated order, then views by id); the
 // key in a column of its own.
-std::vector<client::MenuRow> BuildKeymapRows(std::vector<plugins::KeyBindingInfo> bindings,
+std::vector<client::MenuRow> BuildKeymapRows(const std::vector<plugins::KeyBindingInfo>& bindings,
                                              const std::string& filter);
 
 // The commands overlay's rows: "/name  summary", with what kind it is.

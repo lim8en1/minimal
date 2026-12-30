@@ -208,7 +208,8 @@ void Pane::Copy(const std::optional<ChatView::CopySource>& source, const std::st
         case Route::kTerminal:
             // Nothing confirms it: say where it went, so a terminal that
             // ignores OSC 52 is recognisable as the reason.
-            Notice("sent " + what + " to the terminal's clipboard (OSC 52)" + hint);
+            Notice("sent " + what + " to the terminal's clipboard (OSC 52) -- unconfirmed: "
+                   "some terminals ignore it" + hint);
             break;
         case Route::kFailed:
             Notice("could not copy " + what + ": " + outcome.detail);
@@ -227,9 +228,10 @@ void Pane::CopyCode(std::optional<std::size_t> number) {
         Notice("no code block in the " + source->what);
         return;
     }
-    // Pressed again on the same text: the next block, wrapping. Keyed on
-    // the text itself, so a new reply (or another row) starts at its first.
-    const std::size_t key = std::hash<std::string>{}(source->text);
+    // Pressed again on the same row and text: the next block, wrapping.
+    // Keyed on both, so a new reply, another row -- even one with the same
+    // text -- or this row grown since starts at its first.
+    const std::size_t key = std::hash<std::string>{}(source->id + '\n' + source->text);
     std::size_t index = 0;
     if (number) {
         if (*number < 1 || *number > blocks.size()) {

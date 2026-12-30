@@ -215,6 +215,19 @@ TEST_CASE("session-export: .txt is plain text with the same content", "[session_
     CHECK_FALSE(IsPlainText("/tmp/x"));
 }
 
+TEST_CASE("session-export: a notice the server wrote is headed System, not User",
+          "[session_export][regression]") {
+    Transcript transcript;
+    transcript.messages = {UserText(0, "go"),
+                           UserText(1, "<turn-end>the turn stopped: budget</turn-end>")};
+    ExportOptions options;
+    options.plain_text = true;
+    options.session_id = "abc";
+    const std::string doc = Render(transcript, options).document;
+    CHECK(Contains(doc, "=== User ===\n"));
+    CHECK(Contains(doc, "=== System ===\n"));
+}
+
 TEST_CASE("session-export: a fence outgrows the backticks inside it", "[session_export]") {
     Transcript transcript;
     transcript.messages = {ToolResult(1, "has ``` inside and ```` too")};

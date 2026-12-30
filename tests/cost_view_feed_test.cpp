@@ -426,3 +426,26 @@ TEST_CASE("a malformed polled reply's stale mark is drawn at once", "[cost_view]
     feed.SetHostUi(nullptr);
     host.feed = nullptr;
 }
+
+TEST_CASE("figures for a session no open tab shows are dropped on a heartbeat",
+          "[cost_view][regression]") {
+    // The stream pushes every session the server's turns touch; each was
+    // cached for good, so a long-running TUI grew without bound.
+    class OneTab final : public plugins::FocusProvider {
+    public:
+        std::string FocusedSessionId() const override { return "s1"; }
+        std::vector<plugins::TabInfo> Tabs() const override { return {{"t1", "s1", "one"}}; }
+    } focus;
+    StreamApi api;
+    TotalsFeed feed(&api, kFastTiming, &focus);
+    feed.SetFocus("s1");
+    api.Push(TotalsPush("elsewhere", 2.0));
+    api.Push(TotalsPush("s1", 1.0));
+    REQUIRE(WaitFor([&] { return !feed.Render("s1", TotalsField::kCost).empty(); }));
+    std::this_thread::sleep_for(100ms);   // heartbeats
+    // Read once: Render is also the focus hint, so the read itself is the
+    // only thing that may focus it.
+    CHECK(feed.Render("elsewhere", TotalsField::kCost).empty());
+    feed.SetFocus("s1");
+    CHECK_FALSE(feed.Render("s1", TotalsField::kCost).empty());
+}

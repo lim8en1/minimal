@@ -4,8 +4,10 @@
 #include <filesystem>
 #include <system_error>
 #include <sstream>
+#include <string>
 #include <utility>
 
+#include <ftxui/screen/terminal.hpp>
 #include <nlohmann/json.hpp>
 
 #include "minimal/client/sdk/json_fields.hpp"
@@ -143,12 +145,21 @@ private:
                                s.error.empty() ? s.description : "unreadable: " + s.error)) |
                            bold);
             rows.push_back(widgets_->ModalRule(theme));
-            std::istringstream lines(client::StripControlChars(entry->body));
-            std::vector<std::string> body;
-            for (std::string line; std::getline(lines, line);) body.push_back(line);
+            // Split once per body, not per frame; and only what a screen can
+            // show from the scroll position is laid out.
+            if (entry->body != split_source_) {
+                split_source_ = entry->body;
+                split_lines_.clear();
+                std::istringstream lines(client::StripControlChars(entry->body));
+                for (std::string line; std::getline(lines, line);) split_lines_.push_back(line);
+            }
+            const auto& body = split_lines_;
             line_count_ = static_cast<int>(body.size());
             scroll_ = std::clamp(scroll_, 0, std::max(0, line_count_ - 1));
-            for (std::size_t i = static_cast<std::size_t>(scroll_); i < body.size(); ++i) {
+            const std::size_t visible =
+                static_cast<std::size_t>(std::max(1, ftxui::Terminal::Size().dimy));
+            const std::size_t first = static_cast<std::size_t>(scroll_);
+            for (std::size_t i = first; i < body.size() && i - first < visible; ++i) {
                 rows.push_back(paragraph(body[i].empty() ? " " : body[i]));
             }
             pinned.push_back(text(client::StripControlChars(entry->path)) | muted);
@@ -223,6 +234,9 @@ private:
     EntryKey key_;
     int scroll_ = 0;
     int line_count_ = 0;
+    // The open entry's body split into lines, and the body it was split from.
+    std::string split_source_;
+    std::vector<std::string> split_lines_;
 };
 
 }  // namespace

@@ -32,6 +32,11 @@
 // without cost-tracker is not hammered. A server that only offers the older
 // ".rpc" path keeps working through the polls.
 //
+// EVICTION: the stream pushes every session the server's turns touch, this
+// client's or not. On each heartbeat, figures for a session no open tab shows
+// (and not the focused one) are dropped -- with a FocusProvider; without one
+// nothing is evicted. A closed tab's are dropped at once (Forget).
+//
 // TEARDOWN: the subscription can only end from its payload callback, so
 // Stop() waits for the next payload -- bounded by the server's heartbeat --
 // or for one in-flight PluginCall (5 s deadline). Bounded either way; never
@@ -41,6 +46,7 @@
 #include <chrono>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -64,9 +70,11 @@ public:
         std::chrono::milliseconds max_fallback_period = client::kPluginFeedMaxFallbackPeriod;
     };
 
-    // Borrowed; may be null: nothing ever fills.
-    TotalsFeed(plugins::ClientApi* api, Timing timing);
-    explicit TotalsFeed(plugins::ClientApi* api) : TotalsFeed(api, Timing{}) {}
+    // Borrowed; either may be null. No ClientApi: nothing ever fills. No
+    // FocusProvider: nothing is evicted (EVICTION above).
+    TotalsFeed(plugins::ClientApi* api, Timing timing, plugins::FocusProvider* focus = nullptr);
+    explicit TotalsFeed(plugins::ClientApi* api, plugins::FocusProvider* focus = nullptr)
+        : TotalsFeed(api, Timing{}, focus) {}
     ~TotalsFeed();
 
     TotalsFeed(const TotalsFeed&) = delete;
@@ -108,7 +116,12 @@ private:
     }
     std::optional<nlohmann::json> Fetch(const std::string& session_id) const;
 
+    // The open tabs' sessions plus the focused one. Calls the FocusProvider
+    // (host code), so never under mtx_.
+    std::set<std::string> WantedSessions() const;
+
     plugins::ClientApi* api_;
+    plugins::FocusProvider* focus_;
     // Atomic: set after the constructor has already started the worker.
     std::atomic<plugins::HostUi*> ui_{nullptr};
     Timing timing_;

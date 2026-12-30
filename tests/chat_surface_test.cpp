@@ -278,6 +278,24 @@ TEST_CASE("chat-view /copy: the focused tab's newest or N-th reply", "[chat_surf
     CHECK(host.copied.size() == 2);
 }
 
+TEST_CASE("chat pane: chat.copy_code on a new reply with the same text starts at its first block",
+          "[chat_surface]") {
+    FakeChatHost host;
+    chat_view::Surface surface({}, nullptr, nullptr, host.Copier());
+    auto pane = surface.Make(host, "tab-a", TestTheme());
+    const std::string two_blocks = "```\na\n```\n```\nb\n```";
+    RenderElement(pane->Render(FrameOf({UserText(1, "go"), AssistantText(2, two_blocks)})), 60, 20);
+    pane->OnAction("chat.copy_code");
+    plugins::ChatFrame again =
+        FrameOf({UserText(1, "go"), AssistantText(2, two_blocks), UserText(3, "again"),
+                 AssistantText(4, two_blocks)});
+    again.transcript_version = 2;
+    RenderElement(pane->Render(again), 60, 20);
+    pane->OnAction("chat.copy_code");
+    // Keyed on the text alone, the new reply went on at the old one's next.
+    CHECK(host.copied == std::vector<std::string>{"a", "a"});
+}
+
 TEST_CASE("chat pane: chat.copy_code copies the reply's code blocks in turn", "[chat_surface]") {
     FakeChatHost host;
     chat_view::Surface surface({}, nullptr, nullptr, host.Copier());

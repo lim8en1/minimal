@@ -1295,6 +1295,7 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
                         ? RenderLiveWithPlugin(ChatRow{.kind = ChatRowKind::ToolActivity,
                                                        .tool_name = tool->name,
                                                        .tool_input = *tool->input,
+                                                       .tool_summary = tool->summary,
                                                        .tool_is_error = tool->failed,
                                                        .tool_pending = tool->running})
                         : nullptr;
@@ -1506,6 +1507,12 @@ std::optional<int> ChatView::RowCursorOffsetFromBottom() const {
         if (row_index >= row_boxes_.size() || row_boxes_[row_index].empty()) {
             return std::nullopt;
         }
+        // Outside the last windowed layout: its boxes are an older frame's
+        // (RowIndexAt's rule). The next frame forces the row into the window.
+        if (!last_assembly_full_ &&
+            (row_index < last_window_first_ || row_index > last_window_last_)) {
+            return std::nullopt;
+        }
         // The row's full vertical extent, from the boxes the last layout
         // pass recorded (screen coordinates -- RowBoxSpy runs under the
         // scroll offset, exactly like the click hit-test's assumption).
@@ -1602,10 +1609,25 @@ std::optional<ChatView::CopySource> NonEmpty(ChatView::CopySource source) {
     return source;
 }
 
+std::optional<ChatView::CopySource> WithId(std::optional<ChatView::CopySource> source,
+                                           std::string id) {
+    if (source) source->id = std::move(id);
+    return source;
+}
+
 }  // namespace
 
 std::optional<ChatView::CopySource> ChatView::RowCopySource(std::size_t index) const {
     if (index >= materialized_rows_.size()) return std::nullopt;
+    std::string id;
+    if (index < row_keys_.size()) {
+        id = "row:" + std::to_string(row_keys_[index].first) + ":" +
+             std::to_string(row_keys_[index].second);
+    }
+    return WithId(RowCopyText(index), std::move(id));
+}
+
+std::optional<ChatView::CopySource> ChatView::RowCopyText(std::size_t index) const {
     const ChatRow& row = materialized_rows_[index];
     switch (row.kind) {
         case ChatRowKind::UserText:       return NonEmpty({row.text, "message"});
@@ -1622,6 +1644,12 @@ std::optional<ChatView::CopySource> ChatView::RowCopySource(std::size_t index) c
 
 std::optional<ChatView::CopySource> ChatView::LiveCopySource(std::size_t index) const {
     if (index >= live_copy_.size()) return std::nullopt;
+    return WithId(LiveCopyText(index),
+                  index < live_order_.size() ? "live:" + std::to_string(live_order_[index])
+                                             : std::string());
+}
+
+std::optional<ChatView::CopySource> ChatView::LiveCopyText(std::size_t index) const {
     const LiveCopy& live = live_copy_[index];
     const std::string text = live.text ? *live.text : std::string();
     switch (live.kind) {
@@ -1661,15 +1689,17 @@ std::optional<ChatView::CopySource> ChatView::CopySourceAt(int screen_y) const {
 std::optional<ChatView::CopySource> ChatView::ReplyCopySource(int n) const {
     if (n < 1) return std::nullopt;
     // Newest first: the turn in flight, then the transcript.
-    for (auto it = live_copy_.rbegin(); it != live_copy_.rend(); ++it) {
-        if (it->kind != plugins::ChatLiveSegment::Kind::Text || !it->text || it->text->empty()) {
+    for (std::size_t i = live_copy_.size(); i-- > 0;) {
+        const LiveCopy& live = live_copy_[i];
+        if (live.kind != plugins::ChatLiveSegment::Kind::Text || !live.text || live.text->empty()) {
             continue;
         }
-        if (--n == 0) return CopySource{*it->text, "reply"};
+        if (--n == 0) return LiveCopySource(i);
     }
-    for (auto it = materialized_rows_.rbegin(); it != materialized_rows_.rend(); ++it) {
-        if (it->kind != ChatRowKind::AgentMarkdown || it->text.empty()) continue;
-        if (--n == 0) return CopySource{it->text, "reply"};
+    for (std::size_t i = materialized_rows_.size(); i-- > 0;) {
+        const ChatRow& row = materialized_rows_[i];
+        if (row.kind != ChatRowKind::AgentMarkdown || row.text.empty()) continue;
+        if (--n == 0) return RowCopySource(i);
     }
     return std::nullopt;
 }
