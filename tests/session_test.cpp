@@ -393,6 +393,93 @@ TEST_CASE("a claimed task result is taken out of the session's injection queue",
     CHECK(injected[1].find("tool_use_id=\"tu-b\"") != std::string::npos);
 }
 
+// Starts a background task and keeps its producer's handles, so the test
+// plays the watcher: it reports the end, then stages the result, one step at
+// a time.
+class TaskProbeTool : public tools::Tool {
+public:
+    TaskProbeTool() {
+        spec_.name = "task_probe";
+        spec_.definition.name = "task_probe";
+        spec_.definition.description = "task probe";
+        spec_.definition.input_schema = nlohmann::json::object();
+    }
+    const tools::ToolSpec& spec() const override { return spec_; }
+    tools::ToolResult execute(const nlohmann::json&, tools::ToolContext& ctx) override {
+        if (!ctx.emit_task_event || !ctx.schedule_injection) return {true, "no seam", {}};
+        emit = ctx.emit_task_event;
+        stage = ctx.schedule_injection;
+        Report(tools::BackgroundTaskEvent::State::kStarted);
+        return tools::ToolResult{false, "started bg-1", {}};
+    }
+    void Report(tools::BackgroundTaskEvent::State state) const {
+        tools::BackgroundTaskEvent event;
+        event.task_id = "bg-1";
+        event.state = state;
+        event.command = "make";
+        emit(event);
+    }
+    std::function<void(const tools::BackgroundTaskEvent&)> emit;
+    std::function<bool(llm::Message)> stage;
+
+private:
+    tools::ToolSpec spec_;
+};
+
+TEST_CASE("a task that ended keeps the session unsettled until its result is staged",
+          "[session][background][idle]") {
+    // A producer reports a task's end before it stages the result. In
+    // between, the session read settled -- no task live, nothing queued --
+    // and a sweep there announced idle: a `minimal run --until-idle` ended
+    // before the turn the result woke.
+    SessionFixture fixture;
+    fixture.wake_on_injection = true;
+    auto tool = std::make_unique<TaskProbeTool>();
+    auto* probe = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "task_probe", nlohmann::json::object()));
+    fixture.Script(testing::TextResponse("launched"));
+    fixture.Script(testing::TextResponse("woken"));
+    fixture.Start();
+
+    fixture.session->SubmitTurn("start it");
+    REQUIRE(WaitForCallCount(*fixture.provider, 2));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    REQUIRE(probe->emit);
+    CHECK(fixture.session->background_tasks_live() == 1);
+
+    probe->Report(tools::BackgroundTaskEvent::State::kCompleted);
+    CHECK(fixture.session->background_tasks_live() == 0);
+    CHECK_FALSE(fixture.session->settled());  // the result is still due
+
+    REQUIRE(probe->stage(llm::MakeTaskResultMessage("call-1", false, "built")));
+    REQUIRE(WaitForCallCount(*fixture.provider, 3));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(fixture.session->settled());
+}
+
+TEST_CASE("a task's result that never comes holds the session only for a grace",
+          "[session][background][idle]") {
+    // A producer that stages nothing after the end (a full queue, a throw)
+    // must not keep the session from ever settling.
+    SessionFixture fixture;
+    fixture.wake_on_injection = true;
+    auto tool = std::make_unique<TaskProbeTool>();
+    auto* probe = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "task_probe", nlohmann::json::object()));
+    fixture.Script(testing::TextResponse("launched"));
+    fixture.Start();
+
+    fixture.session->SubmitTurn("start it");
+    REQUIRE(WaitForCallCount(*fixture.provider, 2));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    REQUIRE(probe->emit);
+    probe->Report(tools::BackgroundTaskEvent::State::kFailed);
+    CHECK(testing::WaitForDeadline(30s, [&] { return fixture.session->settled(); }));
+    CHECK(fixture.provider->call_count() == 2);
+}
+
 TEST_CASE("session_lifetime expires at Terminate even while a tool holds its sinks",
           "[session]") {
     // A background watcher keeps schedule_injection (and the task-event and
@@ -3652,6 +3739,45 @@ TEST_CASE("the session's running tasks are the STARTED ones with no terminal eve
     // A duplicated terminal event changes nothing.
     channels.TrackTask(event("bash", "bg-1", State::kFailed, ""));
     CHECK(channels.RunningTasks().size() == 1);
+}
+
+TEST_CASE("a task's result is due from its end until it is pushed",
+          "[session][background][idle]") {
+    // SessionChannels::ResultDue: what keeps a session unsettled between a
+    // producer reporting the end and staging the result.
+    agent::SessionChannels channels;
+    using State = tools::BackgroundTaskEvent::State;
+    const auto event = [](std::string id, std::string tool_use_id, State state) {
+        tools::BackgroundTaskEvent e;
+        e.tool_name = "bash";
+        e.task_id = std::move(id);
+        e.state = state;
+        e.tool_use_id = std::move(tool_use_id);
+        return e;
+    };
+    const auto result = llm::MakeTaskResultMessage("tu-1", false, "done");
+    channels.TrackTask(event("bg-1", "tu-1", State::kStarted));
+    CHECK_FALSE(channels.ResultDue());  // running is not due
+    CHECK_FALSE(channels.DueResultOf(result).has_value());
+
+    channels.TrackTask(event("bg-1", "tu-1", State::kCompleted));
+    CHECK(channels.ResultDue());
+    CHECK(channels.DueResultOf(result) == std::optional<std::string>("tu-1"));
+    // Another task's result, or no task result at all, settles nothing.
+    CHECK_FALSE(channels.DueResultOf(llm::MakeTaskResultMessage("tu-2", false, "x")).has_value());
+    CHECK_FALSE(
+        channels.DueResultOf(llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}}).has_value());
+
+    channels.ResultArrived("tu-1");
+    CHECK_FALSE(channels.ResultDue());
+    // A duplicated terminal event does not make it due again.
+    channels.TrackTask(event("bg-1", "tu-1", State::kFailed));
+    CHECK_FALSE(channels.ResultDue());
+
+    // A killed task's session is ending: no result follows.
+    channels.TrackTask(event("bg-2", "tu-2", State::kStarted));
+    channels.TrackTask(event("bg-2", "tu-2", State::kKilled));
+    CHECK_FALSE(channels.ResultDue());
 }
 
 TEST_CASE("an overflow resync snapshots what is owed, queued and open, and replays the prompt",

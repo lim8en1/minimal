@@ -2456,7 +2456,12 @@ bool Session::settled() const {
     // The wake paths of WorkerShouldProceed that come from outside the worker.
     // The history-based ones are worker-only reads and only ever hold for the
     // instant between a turn's end and the worker's next wait.
-    if (params_.wake_on_injection && !channels_->injections.empty()) return false;
+    // A finished task's result not staged yet is one the worker will wake
+    // for as surely as a staged one.
+    if (params_.wake_on_injection &&
+        (!channels_->injections.empty() || channels_->ResultDue())) {
+        return false;
+    }
     return !channels_->injections.HasUserText() && !pause_.continuation_pending();
 }
 

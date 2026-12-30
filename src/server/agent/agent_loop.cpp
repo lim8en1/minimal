@@ -605,7 +605,7 @@ void AgentLoop::AwaitTurnWork() {
             // the end, so it is held for until it is here -- within the
             // grace from that end. A result already drained into the
             // history, or one that never came, holds nothing past it.
-            if (now < *entry.ended + kTurnWorkResultGrace &&
+            if (now < *entry.ended + kTaskResultGrace &&
                 !injections_->HasTaskResult(entry.task.tool_use_id)) {
                 settled = false;
             }

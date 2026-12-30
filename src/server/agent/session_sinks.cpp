@@ -62,7 +62,12 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
     // the queue or while it is full, and Wake reaches the worker only while the
     // session lives.
     context.injection_sink = [channels](llm::Message message) {
+        // A finished task's result: due until pushed (SessionChannels::
+        // ResultDue), and settled only after the push, so the session never
+        // reads settled with the result neither due nor queued.
+        const auto due = channels->DueResultOf(message);
         const bool staged = channels->injections.Push(std::move(message));
+        if (due) channels->ResultArrived(*due);
         if (staged) channels->Wake();
         return staged;
     };

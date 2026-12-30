@@ -1122,7 +1122,7 @@ TEST_CASE("a task whose result arrived rounds ago does not hold the last round",
     h.registry.Register(std::make_unique<CallbackTool>("settle", [&] {
         job->Finish("the early result");
         // Past the grace the wait gives a result after its task's end.
-        std::this_thread::sleep_for(agent::kTurnWorkResultGrace + 100ms);
+        std::this_thread::sleep_for(agent::kTaskResultGrace + 100ms);
     }));
     h.provider.PushResponse(ToolUseResponse("tu1", "bash"));
     h.provider.PushResponse(ToolUseResponse("tu2", "settle"));

@@ -10,9 +10,12 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "minimal/agent/injection_queue.hpp"
+#include "minimal/agent/policy.hpp"
+#include "minimal/llm/turn_notices.hpp"
 #include "minimal/tools/background_task_event.hpp"
 
 namespace minimal::agent {
@@ -79,17 +82,29 @@ struct SessionChannels {
     void ClearTaskObserver() { SetTaskObserver({}); }
     // The tasks behind background_tasks_live, by tool and id: STARTED adds,
     // a terminal state removes (ToolContext::running_tasks reads them).
-    // A start is also logged for TakeStartedTasks.
+    // A start is also logged for TakeStartedTasks, and an end other than a
+    // kill makes its result due (ResultDue).
     void TrackTask(const tools::BackgroundTaskEvent& event) {
         std::lock_guard<std::mutex> lock(running_mutex_);
         const auto key = std::make_pair(event.tool_name, event.task_id);
+        const auto now = std::chrono::steady_clock::now();
         if (event.state == tools::BackgroundTaskEvent::State::kStarted) {
             running_[key] = {key.second, key.first, event.command, event.tool_use_id};
             started_[key] = StartedTask{running_[key], std::nullopt};
         } else {
-            running_.erase(key);
+            // Only the end of a task still running: a duplicated terminal
+            // event would make a result due that was already staged.
+            if (const auto it = running_.find(key); it != running_.end()) {
+                // Killed means the session is ending: no result follows.
+                if (event.state != tools::BackgroundTaskEvent::State::kKilled &&
+                    !it->second.tool_use_id.empty()) {
+                    PruneDueLocked(now);
+                    results_due_[it->second.tool_use_id] = now;
+                }
+                running_.erase(it);
+            }
             if (const auto it = started_.find(key); it != started_.end() && !it->second.ended) {
-                it->second.ended = std::chrono::steady_clock::now();
+                it->second.ended = now;
             }
         }
         // Keyed by task, not counted per event: a decrement for a duplicated
@@ -115,6 +130,39 @@ struct SessionChannels {
         std::lock_guard<std::mutex> lock(running_mutex_);
         started_.clear();
     }
+    // A task has ended and its result is not staged yet. A producer reports
+    // the end BEFORE it stages the result, and in between the session would
+    // read settled -- no task live, nothing queued -- with a wake still owed:
+    // a SessionIdleEvent there ended a `minimal run --until-idle` before the
+    // turn the result wakes. Held for kTaskResultGrace from the end at most,
+    // so a result that never comes holds nothing for long.
+    bool ResultDue() {
+        std::lock_guard<std::mutex> lock(running_mutex_);
+        PruneDueLocked(std::chrono::steady_clock::now());
+        return !results_due_.empty();
+    }
+    // The task result `message` is for, when its task ended and the result
+    // is due: what the injection sink settles (ResultArrived) once the
+    // message is pushed. Matched before the push, which moves the message.
+    std::optional<std::string> DueResultOf(const llm::Message& message) const {
+        std::lock_guard<std::mutex> lock(running_mutex_);
+        if (results_due_.empty() || message.role != llm::Role::User ||
+            message.content.size() != 1) {
+            return std::nullopt;
+        }
+        const auto* text = std::get_if<llm::TextBlock>(&message.content.front());
+        if (text == nullptr) return std::nullopt;
+        for (const auto& [tool_use_id, ended] : results_due_) {
+            if (text->text.starts_with(llm::TaskResultOpening(tool_use_id))) return tool_use_id;
+        }
+        return std::nullopt;
+    }
+    // The result was pushed -- staged, or refused for good: due no longer.
+    // After the push, so the session reads it due or queued at every instant.
+    void ResultArrived(const std::string& tool_use_id) {
+        std::lock_guard<std::mutex> lock(running_mutex_);
+        results_due_.erase(tool_use_id);
+    }
     std::vector<tools::RunningBackgroundTask> RunningTasks() const {
         std::lock_guard<std::mutex> lock(running_mutex_);
         std::vector<tools::RunningBackgroundTask> out;
@@ -127,11 +175,20 @@ struct SessionChannels {
     }
 
 private:
+    void PruneDueLocked(std::chrono::steady_clock::time_point now) {
+        std::erase_if(results_due_,
+                      [now](const auto& due) { return now >= due.second + kTaskResultGrace; });
+    }
+
     std::mutex wake_mutex_;
     std::function<void()> wake_;
     mutable std::mutex running_mutex_;
     std::map<std::pair<std::string, std::string>, tools::RunningBackgroundTask> running_;  // by (tool, id)
     std::map<std::pair<std::string, std::string>, StartedTask> started_;  // since ClearStartedTasks
+    // When each task whose result is due ended, by the call that started it
+    // (its tool_use_id). Bounded: pruned past kTaskResultGrace as one is
+    // added and on each read.
+    std::map<std::string, std::chrono::steady_clock::time_point> results_due_;
     std::mutex task_observer_mutex_;
     std::function<void(const tools::BackgroundTaskEvent&)> task_observer_;
 };
