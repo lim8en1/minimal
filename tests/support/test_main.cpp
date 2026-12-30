@@ -160,7 +160,8 @@ public:
     using Catch::EventListenerBase::EventListenerBase;
 
     void testCaseEnded(const Catch::TestCaseStats& stats) override {
-        const auto& sinks = spdlog::default_logger()->sinks();
+        const std::shared_ptr<spdlog::logger> logger = spdlog::default_logger();
+        const auto& sinks = logger->sinks();
         if (std::find(sinks.begin(), sinks.end(), minimal::testing::LogCaptureHub()) !=
             sinks.end()) {
             return;
