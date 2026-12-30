@@ -2457,9 +2457,11 @@ bool Session::settled() const {
     // The history-based ones are worker-only reads and only ever hold for the
     // instant between a turn's end and the worker's next wait.
     // A finished task's result not staged yet is one the worker will wake
-    // for as surely as a staged one.
+    // for as surely as a staged one. Due before queued: the sink pushes and
+    // then settles the due entry, so a push between the two reads is seen
+    // by the second -- the other order missed it.
     if (params_.wake_on_injection &&
-        (!channels_->injections.empty() || channels_->ResultDue())) {
+        (channels_->ResultDue() || !channels_->injections.empty())) {
         return false;
     }
     return !channels_->injections.HasUserText() && !pause_.continuation_pending();
