@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <memory>
 
 #include <cerrno>
 #include <csignal>
@@ -143,12 +144,17 @@ namespace {
 // Set when a test case ended with the capture hub gone from the default
 // logger: the run fails, whatever its cases reported.
 std::atomic<bool> g_logger_leaked{false};
+// The default logger as the main installed it, hub and all: what a leak is
+// repaired with.
+std::shared_ptr<spdlog::logger> g_installed_logger;
 
 // A test that replaces spdlog's default logger and does not put it back
 // leaves every LATER LogCapture in the process throwing -- in some other
 // test, in whatever order the run picked, and never under ctest's one case
 // per process. Checked as each case ends instead, so the leak fails the run
-// naming the case that leaked it; the hub is put back for the cases after.
+// naming the case that leaked it; the installed logger is put back for the
+// cases after (a swap a thread the case left logging could race -- the run
+// has failed already).
 class LoggerLeakListener final : public Catch::EventListenerBase {
 public:
     using Catch::EventListenerBase::EventListenerBase;
@@ -164,7 +170,7 @@ public:
                      "test case \"%s\" replaced spdlog's default logger without restoring it "
                      "(LogCapture needs the hub the test main installed)\n",
                      stats.testInfo->name.c_str());
-        minimal::testing::InstallLogCaptureHub();
+        spdlog::set_default_logger(g_installed_logger);
     }
 };
 
@@ -182,6 +188,7 @@ int main(int argc, char* argv[]) {
     // Before any test (and any thread): LogCapture never swaps the default
     // logger, it hangs off this hub (log_capture.hpp).
     minimal::testing::InstallLogCaptureHub();
+    g_installed_logger = spdlog::default_logger();
     int result = Catch::Session().run(argc, argv);
     KillLingeringChildren();
     if (result == 0 && g_logger_leaked.load()) result = 1;
