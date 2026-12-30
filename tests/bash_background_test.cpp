@@ -829,6 +829,8 @@ TEST_CASE("a refused ctrl+alt+b keeps one spill file with the whole output",
         // The cap is the call's: each drain capped afresh showed up to twice
         // max_output_bytes.
         CHECK(result.content_text.find("cut to 1024 of 10000 bytes") != std::string::npos);
+        // Refused, so the file is the whole output: no "ends where it moved".
+        CHECK(result.content_text.find("[the saved file ends where") == std::string::npos);
         CHECK(result.content_text.find("[Output cut to") < 1024 + 2 * 64);  // + omission markers
         const auto spilled = SpillNamedIn(h, result.content_text);
         REQUIRE(std::filesystem::is_regular_file(spilled));
