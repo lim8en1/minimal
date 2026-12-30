@@ -11,6 +11,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -4760,6 +4761,42 @@ TEST_CASE("ReconsultMetadata fills a listing the catalog had no data for without
     CHECK(cap_of(later.ResolveCached(ModelRef{"mixed", "served"})) == 2048);
     CHECK(later_hook.Total() == 0);
     CHECK(later_metadata.calls == 0);
+}
+
+TEST_CASE("a refill keeps the ladder of a model the catalog cannot answer this time",
+          "[providers][metadata][fluid_metadata][discover]") {
+    // Review: the refill republished from the listing's models alone, so a
+    // model whose ladder the catalog had filled lost it when another
+    // model's fill republished the listing while the catalog could not
+    // answer for it.
+    auto config = DiscoverConfig();
+    CountingHook listing;
+    listing.models = {{"a", 8192, nlohmann::json::object(), std::nullopt},
+                      {"b", std::nullopt, nlohmann::json::object(), std::nullopt}};
+    config.SetDiscoveryHook([&listing](const std::string& kind, const llm::ProviderConfig& c) {
+        return listing.AsHook(kind, c);
+    });
+    std::map<std::string, llm::MetadataAnswer> answers = {
+        {"a", llm::MetadataAnswer{std::nullopt, std::nullopt, {"low", "high"}}}};
+    std::set<std::string> unavailable = {"b"};
+    config.SetMetadataHook([&](const llm::MetadataQuery& query, llm::MetadataMatch) {
+        if (unavailable.count(query.model_id) != 0) return llm::MetadataResult{std::nullopt, true};
+        const auto it = answers.find(query.model_id);
+        if (it == answers.end()) return llm::MetadataResult{};
+        return llm::MetadataResult{it->second, false};
+    });
+    (void)config.RefreshDiscovery();
+    REQUIRE(config.VariantsOf(ModelRef{"local", "a"}) == std::vector<std::string>{"low", "high"});
+    CHECK_FALSE(WindowOf(config.ResolveCached(ModelRef{"local", "b"})).has_value());
+
+    // Now "b" is answered and "a" is not: b is filled, a keeps its rungs.
+    answers["b"] = llm::MetadataAnswer{32768, std::nullopt, {}};
+    unavailable = {"a"};
+    const int listed = listing.calls;
+    config.ReconsultMetadata();
+    CHECK(WindowOf(config.ResolveCached(ModelRef{"local", "b"})) == 32768);
+    CHECK(config.VariantsOf(ModelRef{"local", "a"}) == std::vector<std::string>{"low", "high"});
+    CHECK(listing.calls == listed);
 }
 
 TEST_CASE("a change made inside another catalog's call is reported by its own catalog",
