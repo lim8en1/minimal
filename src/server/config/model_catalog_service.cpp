@@ -425,7 +425,8 @@ void ModelCatalogService::ReconsultMetadata(const std::function<bool()>& stop) c
         std::lock_guard<std::mutex> lock(runtime_.mutex_);
         // What the catalog answered: an enriched copy, or a recorded miss.
         // Only a non-discover entry's static models: a discover entry's
-        // overlay is its listing's, refilled at the listing's next refresh.
+        // overlay is its listing's, filled with the listing (below, or at
+        // its next refresh).
         const auto answered = [&](const std::string& key) {
             const auto model = catalog_.models_.find(key);
             if (model == catalog_.models_.end()) return;  // a variant sibling, or a listed model
@@ -443,6 +444,76 @@ void ModelCatalogService::ReconsultMetadata(const std::function<bool()>& stop) c
         try {
             Resolution resolution(*this, /*cached_only=*/false);
             resolution.Reconsult(ref);
+        } catch (...) {
+        }
+    }
+    RefillPendingListings(stop);
+}
+
+void ModelCatalogService::RefillPendingListings(const std::function<bool()>& stop) const {
+    // Only the gaps of a listing still waiting on the metadata catalog: a
+    // window or cap filled before stands, as a listed one would (the next
+    // fetch fills afresh). Its models were asked when it was fetched, so
+    // this asks about no model the catalog was not asked about before.
+    const auto waiting = [](const CatalogRuntime::ProviderDiscovery* record) {
+        return record != nullptr && record->ok && record->metadata_pending &&
+               !record->from_disk_cache;
+    };
+    std::vector<const ProviderEntry*> entries;
+    {
+        std::lock_guard<std::mutex> lock(runtime_.mutex_);
+        for (const auto& [name, entry] : catalog_.providers_) {
+            if (entry.discover && entry.metadata &&
+                waiting(runtime_.discovery_record(name).get())) {
+                entries.push_back(&entry);
+            }
+        }
+    }
+    for (const ProviderEntry* entry : entries) {
+        if (stop && stop()) return;
+        // One provider's failure is its own: its listing stands as it was.
+        try {
+            // Under the gate (lock order gate -> mutex_): no fetch of this
+            // provider publishes meanwhile, nor persists over what this does.
+            const std::lock_guard<std::mutex> gate(runtime_.gate_for(entry->name).mtx);
+            const FetchHooks hooks = SnapshotHooks();
+            std::shared_ptr<const CatalogRuntime::ProviderDiscovery> record;
+            {
+                std::lock_guard<std::mutex> lock(runtime_.mutex_);
+                record = runtime_.discovery_record(entry->name);
+            }
+            // A record from an older hook is refetched at its next resolve.
+            if (!waiting(record.get()) || record->generation != hooks.generation) continue;
+            DiscoveryOutcome outcome;
+            outcome.catalog_present = true;
+            outcome.ok = true;
+            outcome.validators = record->validators;
+            outcome.models.reserve(record->models.size());
+            for (const auto& [id, model] : record->models) outcome.models.push_back(model);
+            FillFromMetadata(*entry, hooks, outcome);
+            // Still waiting, and nothing new: nothing to publish (a publish
+            // drops what the provider's models built, and is announced).
+            const auto filled_anew = [&] {
+                for (const auto& model : outcome.models) {
+                    const auto was = record->models.find(model.id);
+                    if (was == record->models.end() ||
+                        model.context_window_tokens != was->second.context_window_tokens ||
+                        model.max_tokens != was->second.max_tokens ||
+                        (outcome.catalog_efforts.count(model.id) != 0 &&
+                         record->variants_by_model.count(model.id) == 0)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+            if (outcome.metadata_unavailable && !filled_anew()) continue;
+            std::shared_ptr<const CatalogRuntime::ProviderDiscovery> published;
+            {
+                std::lock_guard<std::mutex> lock(runtime_.mutex_);
+                if (runtime_.discovery_record(entry->name) != record) continue;
+                published = ReplaceLocked(*entry, outcome, record->generation, record->fetched_at);
+            }
+            Persist(*entry, *published, outcome);
         } catch (...) {
         }
     }
@@ -1251,7 +1322,7 @@ void ModelCatalogService::FillFromMetadata(const ProviderEntry& entry, const Fet
 
 std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::PublishLocked(
     const ProviderEntry& entry, const DiscoveryOutcome& outcome, std::uint64_t generation,
-    std::chrono::system_clock::time_point fetched_at) const {
+    std::chrono::system_clock::time_point fetched_at, bool from_disk_cache) const {
     // Built privately and published last, as an immutable record: readers that
     // copied the previous record's pointer keep a consistent view, and a
     // failure partway never leaves a half-filled record visible.
@@ -1280,6 +1351,7 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Pu
     cache.ok = true;
     cache.error.clear();
     cache.metadata_pending = outcome.metadata_unavailable;
+    cache.from_disk_cache = from_disk_cache;
     for (auto& model : outcome.models) {
         if (model.id.empty()) continue;  // unaddressable; not a config the caller wrote
         cache.models.insert_or_assign(model.id, std::move(model));
@@ -1457,7 +1529,7 @@ DiscoveryStatus ModelCatalogService::discovery_status(const std::string& provide
 
 std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::ReplaceLocked(
     const ProviderEntry& entry, const DiscoveryOutcome& outcome, std::uint64_t generation,
-    std::chrono::system_clock::time_point fetched_at) const {
+    std::chrono::system_clock::time_point fetched_at, bool from_disk_cache) const {
     // Evict and republish atomically, under one lock acquisition: the listing
     // switches to the fresh data the moment the lock is released, and readers
     // holding snapshots of the old overlays keep those objects alive --
@@ -1488,7 +1560,7 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Re
     auto evicted_ladders = extract_prefixed(runtime_.metadata_variants_);
     auto evicted_misses = extract_prefixed(runtime_.metadata_tombstones_);
     try {
-        auto published = PublishLocked(entry, outcome, generation, fetched_at);
+        auto published = PublishLocked(entry, outcome, generation, fetched_at, from_disk_cache);
         ++runtime_.content_version_;
         return published;
     } catch (...) {
@@ -1587,7 +1659,8 @@ void ModelCatalogService::UseDiscoveryCache(std::shared_ptr<DiscoveryCacheFile> 
             continue;
         }
         try {
-            (void)ReplaceLocked(entry, stored->outcome, runtime_.generation_, stored->fetched_at);
+            (void)ReplaceLocked(entry, stored->outcome, runtime_.generation_, stored->fetched_at,
+                                /*from_disk_cache=*/true);
         } catch (const std::exception& error) {
             common::DefaultLogger().warn(
                 "model discovery cache: '{}' not loaded ({}); it is fetched again", name,

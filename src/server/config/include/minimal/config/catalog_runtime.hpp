@@ -75,6 +75,12 @@ struct CatalogRuntime {
         // discovery_retry_backoff_ has elapsed, so no model keeps the gaps
         // the catalog would have filled.
         bool metadata_pending = false;
+        // Read from the discovery cache, not fetched by this process: the
+        // metadata catalog was asked about its gaps by the process that
+        // fetched it, and this one does not ask on its own (a headless
+        // run's catalog watch must not start a download) -- its next
+        // fetch here fills it (ModelCatalogService::RefillPendingListings).
+        bool from_disk_cache = false;
         // A good listing kept over a failed refetch (the resolve path's
         // generation refetch): it still serves, and is retried like a failed
         // record -- once discovery_retry_backoff_ has elapsed -- rather than

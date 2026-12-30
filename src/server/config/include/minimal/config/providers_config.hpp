@@ -253,7 +253,10 @@ public:
     // the variant siblings built from it), a model it no longer knows loses
     // what it filled. A catalog without data keeps what stands. A model it
     // has not answered is not asked: that question might start a download.
-    // Never fetches a listing. `stop` as for EnrichStaticModels.
+    // Then fills the gaps of each discover listing this process fetched
+    // while the catalog had no data (its models were asked then), and
+    // republishes and persists it. Never fetches a listing. `stop` as for
+    // EnrichStaticModels.
     void ReconsultMetadata(const std::function<bool()>& stop = {}) const;
 
     // Called whenever what this config answers may have changed: a refresh

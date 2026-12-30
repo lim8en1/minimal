@@ -126,6 +126,12 @@ private:
     // knobs: two entries sharing one endpoint may fill differently). No lock.
     static void FillFromMetadata(const ProviderEntry& entry, const FetchHooks& hooks,
                                  DiscoveryOutcome& outcome);
+    // ReconsultMetadata's half for discover entries: each listing this
+    // process fetched while the metadata catalog had no data
+    // (metadata_pending) gets its gaps filled from what the catalog holds
+    // now, and is republished and persisted -- never listed again. No lock
+    // held; takes each provider's gate. `stop` as for ReconsultMetadata.
+    void RefillPendingListings(const std::function<bool()>& stop) const;
     // Both, for one entry. `entry` points into catalog_.providers_, which is
     // parse-time only and never mutated after.
     struct Fetched {
@@ -136,9 +142,10 @@ private:
     // Builds the provider's new immutable discovery record from one outcome, swaps it in, and materializes every discovered
     // model into the overlay, so a later Resolve of any of them is a lookup,
     // never a rebuild. runtime_.mutex_ held. Only through ReplaceLocked.
+    // `from_disk_cache`: the outcome is the discovery cache's, not a fetch's.
     std::shared_ptr<const CatalogRuntime::ProviderDiscovery> PublishLocked(
         const ProviderEntry& entry, const DiscoveryOutcome& outcome, std::uint64_t generation,
-        std::chrono::system_clock::time_point fetched_at) const;
+        std::chrono::system_clock::time_point fetched_at, bool from_disk_cache) const;
     // Every publish: evicts the provider's overlay entries (models, enriched
     // twins and variant siblings built from the record being replaced), then
     // publishes -- so nothing keeps serving the old record's window or ladder
@@ -160,7 +167,7 @@ private:
         const DiscoveryOutcome& failed, std::uint64_t generation) const;
     std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ReplaceLocked(
         const ProviderEntry& entry, const DiscoveryOutcome& outcome, std::uint64_t generation,
-        std::chrono::system_clock::time_point fetched_at) const;
+        std::chrono::system_clock::time_point fetched_at, bool from_disk_cache = false) const;
     // Writes the good `record` published from `outcome` to the discovery
     // cache file, if one is in use (a not_modified outcome only re-stamps the
     // stored one). No lock held (takes runtime_.mutex_ briefly; the write is
