@@ -450,7 +450,8 @@ std::size_t CountProjectSkills(const std::filesystem::path& project_root) {
     // order, dot entries skipped, a directory that cannot be read through
     // contributing nothing, and the first entry seen taking a name even when
     // it is no skill (so it hides a farther one, as in a session). A name
-    // counts when that entry has a skill's shape. What stats cannot see:
+    // counts when that entry has a skill's shape and the name is not
+    // reserved (IsReservedSkillName: it never loads). What stats cannot see:
     // a SKILL.md whose frontmatter would not load, or that cannot be read,
     // counts here though trust would not load it.
     std::unordered_set<std::string> seen;
