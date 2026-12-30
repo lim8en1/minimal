@@ -83,7 +83,8 @@ private:
 // so a session created meanwhile -- listed, or with no list yet -- is never
 // swept. An empty listing is no answer (a host that cannot list) and sweeps
 // nothing; so does a null service. A listing that throws sweeps nothing and
-// asks for `retry`; a list that cannot be removed is left out of `swept`.
+// asks for `retry`; so does a list that cannot be removed, left out of
+// `swept`.
 struct SweepResult {
     std::vector<std::string> swept;
     bool retry = false;
