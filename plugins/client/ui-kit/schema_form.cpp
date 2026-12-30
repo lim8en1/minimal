@@ -482,6 +482,13 @@ private:
                 OpenEditor(none, edit_text_, EditorFor::kNewKey);
                 return;
             }
+            // As MapWithEntry refuses it: every config reader skips a "//"
+            // key as a comment, so the member would vanish on the next read.
+            if (edit_text_.rfind("//", 0) == 0) {
+                frame_error_ = "a name cannot start with //";
+                OpenEditor(none, edit_text_, EditorFor::kNewKey);
+                return;
+            }
             new_key_ = edit_text_;
             OpenEditor(none, {}, EditorFor::kNewValue);
             return;

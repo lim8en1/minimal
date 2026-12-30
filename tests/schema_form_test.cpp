@@ -1428,6 +1428,13 @@ TEST_CASE("schema form: a refused new member's name stays in its editor; an adde
     CHECK(frame.find("already there") != std::string::npos);
     CHECK(frame.find("new key: ") != std::string::npos);      // still editing
     for (int i = 0; i < 4; ++i) minimal_test::SendEvent(form, ftxui::Event::Backspace);
+    // A comment key would vanish on the next read: refused the same way.
+    Type(form, "//x");
+    minimal_test::SendEvent(form, ftxui::Event::Return);
+    frame = minimal_test::RenderFrame(form, 110, 30);
+    CHECK(frame.find("cannot start with //") != std::string::npos);
+    CHECK(frame.find("new key: ") != std::string::npos);
+    for (int i = 0; i < 3; ++i) minimal_test::SendEvent(form, ftxui::Event::Backspace);
     Type(form, "b");   // sorts between action and tags
     minimal_test::SendEvent(form, ftxui::Event::Return);
     Type(form, "1");
