@@ -146,13 +146,15 @@ void WatchBackgroundTask(TaskRegistry::TaskState& task,
             break;
         case BackgroundTaskEvent::State::kFailed: {
             is_error = true;
-            if (outcome.reap_error) {
+            // The read failure first, as the state above decided: the
+            // process it leaves is killed, and its signal is not the cause.
+            if (outcome.io_error) {
+                text = with_output("[background task " + task.id + " failed reading output]");
+            } else if (outcome.reap_error) {
                 text = with_output("[could not determine exit status (process already reaped)]");
             } else if (WIFSIGNALED(outcome.wait_status)) {
                 text = with_output(
                     SignalFooter(WTERMSIG(outcome.wait_status), settings, logger));
-            } else if (outcome.io_error) {
-                text = with_output("[background task " + task.id + " failed reading output]");
             } else {
                 const int code =
                     WIFEXITED(outcome.wait_status) ? WEXITSTATUS(outcome.wait_status) : -1;

@@ -68,7 +68,7 @@ struct ScanResult {
     // Redirects are not part of a stage (`> /dev/null rm -rf /` stages as
     // `rm -rf /`, `sh <<< "$s"` as `sh`): a rule names a program and its
     // words, and wherever a redirect sits it is judged on its own -- a write
-    // by `bash_redirect`, an input as nothing at all.
+    // by `bash_redirect`, a file read as one of read_targets.
     //
     // An env prefix IS part of the stage (`GIT_EXTERNAL_DIFF=x git diff`):
     // it changes what the program does -- that one makes git run x -- so an
@@ -92,9 +92,10 @@ struct ScanResult {
     // brace-expands a word (expands_braces); a read does not -- its files are
     // judged on their own (read_targets). An inert redirect stays
     // eligible: fd dups (`2>&1`, `2>&-`) carry no path, and `/dev/null` is
-    // not a file anyone wants a rule about. The bash tool re-admits a
-    // complete scan whose write targets are all known: bash_redirect judges
-    // them (BashTool::PatternAllowEligible).
+    // not a file anyone wants a rule about. The bash tool may re-admit a
+    // complete scan barred only by writes whose targets are all known --
+    // bash_redirect judges them; BashTool::PatternAllowEligible has the
+    // conditions.
     bool allow_eligible = true;
 
     bool complete = true;
