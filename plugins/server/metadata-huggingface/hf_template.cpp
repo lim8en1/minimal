@@ -126,11 +126,21 @@ std::vector<CodeBlock> CodeBlocks(std::string_view text) {
         }
         i = j + 2;
         if (block.statement && block.code == "raw") {
-            // Printed verbatim up to {% endraw %}: text, however code-like.
-            const std::size_t endraw = text.find("endraw", i);
-            const std::size_t after = endraw == std::string_view::npos ? endraw : text.find("%}", endraw);
+            // Printed verbatim up to the {% endraw %} tag: text, however
+            // code-like -- the word "endraw" in that text included.
+            std::size_t after = std::string_view::npos;
+            for (std::size_t tag = text.find("{%", i); tag != std::string_view::npos;
+                 tag = text.find("{%", tag + 2)) {
+                const std::size_t tag_end = text.find("%}", tag + 2);
+                if (tag_end == std::string_view::npos) break;
+                if (WithoutWhitespaceControl(text.substr(tag + 2, tag_end - (tag + 2))) ==
+                    "endraw") {
+                    after = tag_end + 2;
+                    break;
+                }
+            }
             if (after == std::string_view::npos) break;
-            i = after + 2;
+            i = after;
             continue;
         }
         blocks.push_back(block);
