@@ -25,9 +25,6 @@
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/dom/node.hpp>
 #include <ftxui/screen/screen.hpp>
-#include <spdlog/sinks/base_sink.h>
-#include <spdlog/sinks/stdout_color_sinks.h>
-#include <spdlog/spdlog.h>
 
 #include "minimal/client/keybindings.hpp"
 #include "minimal/client/plugins/client_plugin_loader.hpp"
@@ -49,6 +46,7 @@
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/client/sdk/chat_model.hpp"
 #include "minimal/client/sdk/rebuilding.hpp"
+#include "log_capture.hpp"
 #include "temp_dir.hpp"
 
 #ifndef MINIMAL_FIXTURE_DIR
@@ -1351,57 +1349,6 @@ TEST_CASE("client plugin discovery: a user-dir twin of a bundled basename is its
     CHECK(config.plugins[1].provenance == Provenance::User);
 }
 
-namespace {
-
-// Captures warn-level lines through the DefaultLogger's per-call spdlog
-// resolution -- the same path the production warning travels. Restored by the
-// RAII guard below so other tests keep the console default.
-class CapturingSink final : public spdlog::sinks::base_sink<std::mutex> {
-public:
-    bool Matches(const std::string& fragment) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto& line : lines) {
-            if (line.find(fragment) != std::string::npos) return true;
-        }
-        return false;
-    }
-
-protected:
-    void sink_it_(const spdlog::details::log_msg& msg) override {
-        spdlog::memory_buf_t buf;
-        formatter_->format(msg, buf);
-        lines.emplace_back(buf.data(), buf.size());
-    }
-    void flush_() override {}
-
-private:
-    std::vector<std::string> lines;
-};
-
-struct LogCapture {
-    std::shared_ptr<CapturingSink> sink = std::make_shared<CapturingSink>();
-    spdlog::sink_ptr previous;
-
-    LogCapture() {
-        // spdlog's default logger owns its sinks; grabbing the raw pointer is
-        // safe because the old logger object itself is kept alive by the
-        // registry until set_default_logger replaces it -- and we restore
-        // before this struct dies.
-        previous = spdlog::default_logger()->sinks().front();
-        auto capture = std::make_shared<spdlog::logger>(
-            "capture", std::static_pointer_cast<spdlog::sinks::sink>(sink));
-        spdlog::set_default_logger(capture);
-    }
-    ~LogCapture() {
-        auto restore = std::make_shared<spdlog::logger>("minimal", previous);
-        spdlog::set_default_logger(restore);
-    }
-
-    bool HasWarning(const std::string& fragment) { return sink->Matches(fragment); }
-};
-
-}  // namespace
-
 TEST_CASE("client plugin discovery: a stale persisted entry warns nothing once its "
           "file is gone",
           "[client_plugins][discovery][invariant]") {
@@ -1422,9 +1369,9 @@ TEST_CASE("client plugin discovery: a stale persisted entry warns nothing once i
 
     bool warned = false;
     {
-        LogCapture capture;
+        minimal::testing::LogCapture capture;
         DiscoverClientPlugins(dir.path() / "bundled", dir.path() / "user", config);
-        warned = capture.HasWarning("collide");
+        warned = capture.Count("collide") > 0;
     }
     CHECK_FALSE(warned);
 
@@ -1433,9 +1380,9 @@ TEST_CASE("client plugin discovery: a stale persisted entry warns nothing once i
     std::ofstream(dir.path() / "user/twin.so") << "stub";
     bool twin_warned = false;
     {
-        LogCapture capture;
+        minimal::testing::LogCapture capture;
         DiscoverClientPlugins(dir.path() / "bundled", dir.path() / "user", config);
-        twin_warned = capture.HasWarning("collide");
+        twin_warned = capture.Count("collide") > 0;
     }
     CHECK(twin_warned);
 }
