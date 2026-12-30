@@ -10,11 +10,13 @@ namespace minimal::client {
 // degraded automatically: authored once, mapped down at load time.
 enum class ColorDepth { None, Truecolor, Palette256, Palette16 };
 
-// Reads COLORTERM/TERM: truecolor iff COLORTERM is "truecolor" or "24bit", 256
-// iff TERM contains "256color", else 16. NO_COLOR (set and non-empty, the
-// de-facto standard) or TERM=dumb disable color entirely -- both used to be
-// ignored, so a piped/monochrome terminal still got SGR sequences. Checked
-// ONCE at startup, not per render.
+// Reads the environment, first rule that matches: NO_COLOR (set and
+// non-empty, the de-facto standard) or TERM=dumb disable color entirely;
+// COLORTERM "truecolor"/"24bit" is truecolor; so is a TERM naming a
+// truecolor terminal or a "-direct" entry (kitty, alacritty, wezterm, foot,
+// ghostty), or a TERM_PROGRAM that is one (iTerm.app, WezTerm, vscode, ...);
+// TERM containing "256color" is 256; else 16. Checked ONCE at startup, not
+// per render.
 ColorDepth DetectColorDepth();
 
 // The env-reading split out so the decision is testable without mutating the

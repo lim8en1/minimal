@@ -21,7 +21,8 @@
 //                       -> {<list_key>: [{"session_id": ..., <items>}, ...]}
 //                          sessions without items may be absent.
 // `parse` decodes <items> from a push or a list entry; nullopt = malformed
-// (the cache is left alone, like a transport failure).
+// (the cache is left alone, like a transport failure). A throw from it reads
+// as malformed too: the worker logs it and goes on.
 //
 // SEEDING: sessions the stream has not pushed since this client subscribed
 // (open tabs idle the whole time, the focus hint) are fetched with one
@@ -36,7 +37,12 @@
 // up to the same cap, so a server without the plugin is not hammered.
 //
 // EVICTION: on each heartbeat, sessions no open tab shows are dropped (only
-// with a FocusProvider; without one entries are never evicted).
+// with a FocusProvider; without one entries are never evicted). So Session()
+// keeps current only the open tabs' sessions and the SetFocus one; any other
+// id it is asked for is dropped at the next heartbeat and not fetched again.
+//
+// REDRAW: the host is asked for a frame only when the cache changed -- a
+// heartbeat that changes nothing repaints nothing.
 //
 // STARTUP: the worker starts on the first SetFocus/Session call naming a
 // session. Until a tab has one there is nothing to show, and a segment hidden
@@ -159,14 +165,25 @@ private:
                 if (stop_) return;
             }
             bool delivered = false;
-            api_->PluginSubscribe(wire_.plugin, "changes", "{}",
-                                  [this, &delivered](const std::string& payload) {
-                                      delivered = true;
-                                      return OnPayload(payload);
-                                  });
+            SubscribeOutcome outcome = SubscribeOutcome::kError;
+            try {
+                outcome = api_->PluginSubscribe(wire_.plugin, "changes", "{}",
+                                                [this, &delivered](const std::string& payload) {
+                                                    delivered = true;
+                                                    return OnPayload(payload);
+                                                });
+            } catch (const std::exception& error) {
+                // Contained: an escape ends the worker thread, and with it
+                // the client. Read as a failed stream.
+                minimal::common::DefaultLogger().warn("{}: change stream threw: {}",
+                                                      wire_.log_name, error.what());
+            }
             {
                 std::lock_guard<std::mutex> lock(mtx_);
                 if (stop_) return;
+                // The host cancelled its subscriptions: its teardown, not an
+                // outage to poll through.
+                if (outcome == SubscribeOutcome::kCancelled) return;
                 // Whatever ended the stream, nothing cached is kept current.
                 for (auto& [id, entry] : cache_) entry.stale = true;
             }
@@ -182,7 +199,26 @@ private:
             for (int i = 1; i < stream_failures && period < timing_.max_fallback_period; ++i) {
                 period *= 2;
             }
-            PollFallback(std::min(period, timing_.max_fallback_period));
+            try {
+                PollFallback(std::min(period, timing_.max_fallback_period));
+            } catch (const std::exception& error) {
+                minimal::common::DefaultLogger().warn("{}: list polling threw: {}",
+                                                      wire_.log_name, error.what());
+                // Not straight back into a stream that may throw again.
+                std::unique_lock<std::mutex> lock(mtx_);
+                cv_.wait_for(lock, timing_.poll_interval, [this] { return stop_; });
+            }
+        }
+    }
+
+    // wire_.parse, contained: a throw is a malformed payload.
+    std::optional<Items> Parse(const nlohmann::json& payload) const {
+        try {
+            return wire_.parse(payload);
+        } catch (const std::exception& error) {
+            minimal::common::DefaultLogger().warn("{}: a payload did not parse: {}",
+                                                  wire_.log_name, error.what());
+            return std::nullopt;
         }
     }
 
@@ -198,14 +234,16 @@ private:
                                      ? message.at("type").get<std::string>()
                                      : std::string();
 
+        bool changed = false;
         if (type == wire_.push_type && message.contains("session_id") &&
             message.at("session_id").is_string()) {
-            if (auto items = wire_.parse(message); items.has_value()) {
+            if (auto items = Parse(message); items.has_value()) {
                 const auto now = timing_.now();
                 std::lock_guard<std::mutex> lock(mtx_);
                 if (stop_) return false;
                 cache_[message.at("session_id").get<std::string>()] =
                     Entry{std::move(*items), now, false};
+                changed = true;
             }
         }
 
@@ -214,24 +252,26 @@ private:
             // under our own lock.
             const auto wanted = WantedSessions();
             std::lock_guard<std::mutex> lock(mtx_);
-            std::erase_if(cache_,
-                          [&wanted](const auto& item) { return !wanted.contains(item.first); });
+            changed = std::erase_if(cache_, [&wanted](const auto& item) {
+                          return !wanted.contains(item.first);
+                      }) > 0 || changed;
         }
 
-        Seed();
-        RequestRedraw();  // outside mtx_: the host's seam is host code
+        changed = Seed() || changed;
+        if (changed) RequestRedraw();  // outside mtx_: the host's seam is host code
 
         std::lock_guard<std::mutex> lock(mtx_);
         refresh_requested_ = false;
         return !stop_;
     }
 
-    void Seed() {
+    // True when it filled anything.
+    bool Seed() {
         const auto wanted = WantedSessions();
         std::set<std::string> missing;
         {
             std::lock_guard<std::mutex> lock(mtx_);
-            if (stop_ || std::chrono::steady_clock::now() < next_seed_at_) return;
+            if (stop_ || std::chrono::steady_clock::now() < next_seed_at_) return false;
             for (const auto& id : wanted) {
                 // Stale entries too: after a reconnect, whatever changed while
                 // the stream was down is only visible by asking.
@@ -239,23 +279,26 @@ private:
                 if (it == cache_.end() || it->second.stale) missing.insert(id);
             }
         }
-        if (missing.empty()) return;
+        if (missing.empty()) return false;
 
         auto lists = FetchLists(missing);
         const auto now = timing_.now();
         std::lock_guard<std::mutex> lock(mtx_);
         if (!lists.has_value()) {
             next_seed_at_ = std::chrono::steady_clock::now() + timing_.poll_interval;
-            return;
+            return false;
         }
         next_seed_at_ = {};
+        bool filled = false;
         for (auto& [id, items] : *lists) {
             // A push that landed while the call was in flight is newer than
             // this answer: keep it.
             const auto it = cache_.find(id);
             if (it != cache_.end() && !it->second.stale) continue;
             cache_[id] = Entry{std::move(items), now, false};
+            filled = true;
         }
+        return filled;
     }
 
     void PollFallback(std::chrono::milliseconds period) {
@@ -338,12 +381,13 @@ private:
                 !entry.at("session_id").is_string()) {
                 return std::nullopt;  // shape violation: trust none of it
             }
-            auto items = wire_.parse(entry);
-            if (!items.has_value()) return std::nullopt;
             // A server that ignores the filter answers every session: keep
-            // only what was asked for.
+            // only what was asked for, and parse only that.
             const auto it = out.find(entry.at("session_id").template get<std::string>());
-            if (it != out.end()) it->second = std::move(*items);
+            if (it == out.end()) continue;
+            auto items = Parse(entry);
+            if (!items.has_value()) return std::nullopt;
+            it->second = std::move(*items);
         }
         return out;
     }

@@ -88,14 +88,16 @@ public:
     virtual ~WidgetKit() = default;
 
     // A type-to-filter list in a modal window. `build_rows` runs on every
-    // keystroke and every rebuild: cheap and side-effect free.
+    // keystroke and every rebuild: cheap and side-effect free. A throw from it
+    // (or from SchemaForm's `source`) propagates to the view host, which
+    // contains it like any other throw from the view.
     virtual ftxui::Component FilterableMenuModal(
         std::function<std::vector<MenuRow>(const std::string& filter)> build_rows,
         const FilterableMenuSpec& spec, FilterableMenuCallbacks callbacks,
         const Theme& theme) const = 0;
 
     // A form over a config schema (SchemaFormState::describe). `source` is
-    // read on every render and event: cheap. The component implements
+    // read on every render and event: cheap (a throw: as build_rows's). The component implements
     // EscapeAware -- its inline editor wants Escape while it is open.
     virtual ftxui::Component SchemaForm(std::function<SchemaFormState()> source,
                                         SchemaFormCallbacks callbacks,

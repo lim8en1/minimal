@@ -8,11 +8,13 @@
 // assertion on its state spins with a deadline rather than sleeping a fixed
 // amount.
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -623,4 +625,56 @@ TEST_CASE("the checklist panel times each unanswered tab apart: a visit elsewher
     const std::string text = ToText(component->Render());
     CHECK(text.find("fetching") == std::string::npos);
     CHECK(text.find("checklist") != std::string::npos);
+}
+
+namespace {
+
+class CountingUi final : public plugins::HostUi {
+public:
+    void RequestRedraw() override { ++redraws; }
+    void RequestRedrawAfter(std::chrono::milliseconds) override {}
+    void ShowView(const std::string&) override {}
+    void CloseView(const std::string&) override {}
+    void SetPanelVisible(const std::string&, bool) override {}
+    void FocusPanel(const std::string&) override {}
+    std::vector<plugins::KeyBindingInfo> KeyBindings() const override { return {}; }
+    std::vector<minimal::client::CommandCatalogEntry> CommandCatalog() const override {
+        return {};
+    }
+    std::vector<std::string> ThemeNames() const override { return {}; }
+    std::atomic<int> redraws{0};
+};
+
+}  // namespace
+
+TEST_CASE("a heartbeat that changes nothing asks for no frame", "[checklist_view][feed]") {
+    StreamApi api;
+    CountingUi ui;
+    ChecklistFeed feed(&api, nullptr, kFastTiming);
+    feed.SetHostUi(&ui);
+    api.Push(ChecklistPush("s1", kThree));
+    REQUIRE(WaitFor([&] { return feed.Session("s1").known && ui.redraws.load() > 0; }));
+    const int after_push = ui.redraws.load();
+    std::this_thread::sleep_for(100ms);   // ten heartbeats
+    CHECK(ui.redraws.load() == after_push);
+}
+
+TEST_CASE("a feed whose parser throws skips that payload and keeps running",
+          "[checklist_view][feed]") {
+    StreamApi api;
+    plugins::SessionFeed<int>::Wire wire;
+    wire.plugin = "checklist";
+    wire.push_type = "checklist";
+    wire.list_key = "checklists";
+    wire.log_name = "test-feed";
+    wire.parse = [](const nlohmann::json& payload) -> std::optional<std::vector<int>> {
+        // .get<int>() on a string throws: a parser that trusts the wire.
+        return std::vector<int>{payload.at("items").get<int>()};
+    };
+    plugins::SessionFeed<int> feed(&api, nullptr, wire, {20ms, 100ms, 400ms});
+    (void)feed.Session("s1");   // starts the worker
+    api.Push(R"({"type":"checklist","session_id":"s1","items":"not a number"})");
+    api.Push(R"({"type":"checklist","session_id":"s1","items":7})");
+    REQUIRE(WaitFor([&] { return feed.Session("s1").known; }));
+    CHECK(feed.Session("s1").items == std::vector<int>{7});
 }

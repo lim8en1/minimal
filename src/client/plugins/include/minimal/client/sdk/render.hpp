@@ -139,6 +139,7 @@ struct RowRenderContext {
 
 // Everything a tool-result renderer draws FROM. One struct rather than a
 // parameter list, so a new field is not a signature sweep across plugins.
+// Valid only for the Render call: copy whatever you keep.
 struct ToolResultView {
     std::string_view tool_name;
     // The JSON the model sent with the call; empty object when unavailable.
@@ -151,6 +152,11 @@ struct ToolResultView {
 };
 
 // --- Tool-result renderers (keyed by tool name) -----------------------------
+//
+// A tool-result row tries, in order: the tool's renderer, the display kind's
+// renderer, the message-kind renderer, then the plain row. A renderer that
+// throws is contained (logged) and the row falls to the next tier; so does a
+// message-kind renderer's throw for any other row, straight to the plain row.
 
 // A renderer for one tool's RESULT row, for a tool and renderer shipped as a
 // pair. Rendering a CORE tool is as legitimate as a plugin tool: keyed by
@@ -171,7 +177,8 @@ public:
 // "Tool-result display payloads"). The tool decides WHAT its result is; this
 // decides how that kind looks, for every tool that emits it -- keyed by kind,
 // not tool name, because aliases rename tools and kinds are shared. Throw on a
-// payload you cannot draw: the host contains it and falls back to the text row.
+// payload you cannot draw: the host contains it and falls back to the
+// message-kind renderer, then the text row.
 class DisplayRenderer {
 public:
     virtual ~DisplayRenderer() = default;

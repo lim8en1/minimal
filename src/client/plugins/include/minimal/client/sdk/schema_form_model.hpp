@@ -68,7 +68,8 @@ FormAction ActionFor(const FormRow& row, bool can_pick = false);
 // kToggle / kCycle: the text that applies the change ("false", "slow").
 std::string NextValueText(const FormRow& row);
 
-// kEdit: the editor's starting text -- a string as is, anything else as JSON.
+// kEdit: the editor's starting text -- a string as is, anything else (and
+// any value of a `json` field, a string or null included) as JSON.
 // A secret starts empty: its literal is never put back on screen. So does a
 // value holding one (FormRow::holds_secret: a list whose items carry a key),
 // which the form refuses to open in the editor at all.

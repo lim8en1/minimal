@@ -28,7 +28,9 @@ std::optional<std::tuple<uint8_t, uint8_t, uint8_t>> TryParseHexColor(std::strin
 class Theme {
 public:
     // Loads <themes_dir>/<name>.json. Throws std::runtime_error naming the file
-    // and the offending key on unreadable or malformed content.
+    // and the offending key on unreadable or malformed content -- except a
+    // plugin section's value that is not a string (or a section that is not
+    // an object): tolerated, logged and skipped.
     static Theme Load(const std::filesystem::path& themes_dir, const std::string& name,
                       ColorDepth depth, const std::vector<std::string>* known_plugins = nullptr);
 

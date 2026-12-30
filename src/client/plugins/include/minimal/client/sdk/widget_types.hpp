@@ -39,10 +39,10 @@ struct MenuRow {
     std::string id;
     // A header row is a group label (the model picker's provider names):
     // rendered bold and never prefixed with the cursor, Enter on it is
-    // swallowed, and the cursor never RESTS on one -- ResolveSelectableRow
-    // (below) walks the selection to the nearest selectable row after every
-    // filter change and before every render, so FTXUI's Menu can keep owning
-    // the arrow keys without a header ever wearing (or hiding) the cursor.
+    // swallowed, and the cursor never RESTS on one -- the kit walks the
+    // selection to the nearest selectable row after every filter change and
+    // before every render, so FTXUI's Menu can keep owning the arrow keys
+    // without a header ever wearing (or hiding) the cursor.
     bool header = false;
     // Optional "#rrggbb" for the label (the agent picker's preset.color).
     // Anything unparseable renders as the theme default -- a picker row must
@@ -65,9 +65,9 @@ struct MenuContext {
 };
 
 struct FilterableMenuCallbacks {
-    // Return, with the highlighted row (rows is never empty when this
-    // fires -- Return is swallowed unconditionally on an empty list, same
-    // as the two pickers already did, so there is nothing to select).
+    // Return, with the highlighted row: fires only with a selectable
+    // (non-header) row highlighted -- Return on an empty list, or one of
+    // headers only, is swallowed.
     std::function<void(const MenuRow&)> on_select{};
     std::function<void()> on_close{}; // Escape
 
@@ -210,7 +210,8 @@ struct ModelSelectorSpec {
 };
 
 struct ModelSelectorCallbacks {
-    std::function<void(const std::string& ref)> on_select{};  // a ref, or leading_row_id
+    // A ref (a bare model name with choose_model_name), or leading_row_id.
+    std::function<void(const std::string& ref)> on_select{};
     std::function<void()> on_close{};                         // Escape
 };
 

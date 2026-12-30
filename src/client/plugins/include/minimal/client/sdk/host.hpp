@@ -342,9 +342,9 @@ public:
 
     // Keyset page over the session transcript -- the same call, cursor
     // semantics and bound core's scrollback uses (nullopt cursor = newest
-    // page). Bounded like core's own refresh (2 s deadline). nullopt return:
-    // the call failed or timed out -- a transient condition, not an error to
-    // surface.
+    // page). Bounded like core's own refresh (2 s deadline). Blocking, like
+    // ListModels. nullopt return: the call failed or timed out -- a transient
+    // condition, not an error to surface.
     virtual std::optional<MessagePage> GetMessages(const std::string& session_id,
                                                    std::optional<std::int64_t> before_seq,
                                                    int limit) = 0;
@@ -353,9 +353,9 @@ public:
     // a plugin's OWN data path, plugin-owned JSON both ways. `plugin_name`
     // names the server-side pair; core transports and never interprets.
 
-    // One call, one JSON answer. nullopt: refused, unknown pair, or endpoint
-    // failure -- the transport-level conditions. Plugin-level errors are
-    // plugin-owned JSON, not this nullopt.
+    // One call, one JSON answer. Blocking, like ListModels. nullopt: refused,
+    // unknown pair, or endpoint failure -- the transport-level conditions.
+    // Plugin-level errors are plugin-owned JSON, not this nullopt.
     virtual std::optional<std::string> PluginCall(const std::string& plugin_name,
                                                   const std::string& method,
                                                   const std::string& json_payload) = 0;
