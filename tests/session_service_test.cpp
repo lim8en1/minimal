@@ -1613,6 +1613,33 @@ TEST_CASE("ListCommands names a stored session's project commands, not only a li
     CHECK(listed);
 }
 
+TEST_CASE("ListCommands answers a failing project slice with INTERNAL and its reason",
+          "[session_service][commands]") {
+    // Review (ret m113): the project slice ran outside any try, so a throw
+    // (the trust stat, a plugin's fingerprint, an allocation) left the
+    // handler to gRPC's catch-all: UNKNOWN, the reason lost.
+    struct Throwing : commands::ProjectCommandProvider {
+        void RegisterProjectCommands(commands::CommandRegistry&,
+                                     const std::filesystem::path&) const override {}
+        std::string ProjectCommandsFingerprint(const std::filesystem::path&) const override {
+            throw std::runtime_error("the command files could not be read");
+        }
+    };
+    Throwing provider;
+    const commands::ProjectCommandSource source(provider);
+    ServiceFixture fixture;
+    fixture.project_commands = &source;
+    fixture.Start();
+
+    grpc::ClientContext context;
+    v1::ListCommandsRequest request;
+    request.set_project_root((fixture.dir / "work").string());
+    v1::ListCommandsResponse response;
+    const grpc::Status status = fixture.stub->ListCommands(&context, request, &response);
+    CHECK(status.error_code() == grpc::StatusCode::INTERNAL);
+    CHECK(status.error_message().find("could not be read") != std::string::npos);
+}
+
 TEST_CASE("an EndSession with an unset or unknown mode is refused, never read as TERMINATE",
           "[session_service][S5]") {
     // Regression (wire M22): the mode was tested `!= DETACH`, so an unset mode

@@ -733,6 +733,10 @@ struct SessionServiceImpl::StreamBinding {
     // the client.
     std::vector<v1::ServerEvent> pending;
     bool drained = false;
+    // A promotion was refused on the ended instance, and the stream was told
+    // to open the session again: the end stands, and FollowResume binds no
+    // resumed instance a later "open it again" would contradict.
+    bool promotion_refused = false;
 
     std::pair<std::shared_ptr<agent::Session>, std::shared_ptr<StreamAttachment>> Current() {
         std::lock_guard<std::mutex> lock(mu);
@@ -808,10 +812,10 @@ bool SessionServiceImpl::FollowResume(StreamBinding& binding, const std::string&
     }
     {
         std::lock_guard<std::mutex> lock(binding.mu);
-        // Promoted meanwhile (its promotion failed on the ended instance and
-        // was refused) or unwinding: the end stands.
+        // Promoted meanwhile, or its promotion failed on the ended instance
+        // and was refused, or unwinding: the end stands.
         if (binding.closing.load(std::memory_order_acquire) || binding.attachment != previous.second ||
-            !binding.attachment->observer()) {
+            !binding.attachment->observer() || binding.promotion_refused) {
             next->Detach();
             return false;
         }
@@ -831,7 +835,7 @@ bool SessionServiceImpl::FollowResume(StreamBinding& binding, const std::string&
 }
 
 grpc::Status SessionServiceImpl::OpenSession(
-    grpc::ServerContext*,
+    grpc::ServerContext* context,
     grpc::ServerReaderWriter<v1::ServerEvent, v1::ClientEvent>* stream) {
     const auto admission = Admit();
     if (!admission.ok()) return admission.status();
@@ -983,30 +987,43 @@ grpc::Status SessionServiceImpl::OpenSession(
         // An observer gets it too, for display: its answer is refused.
         attachment.ReplayOpenPrompts();
 
-        writer = std::thread([this, stream, &binding, &session_id] {
-            while (true) {
-                const auto attachment_now = binding.Current().second;
-                std::optional<v1::ServerEvent> ended;
-                while (auto event = attachment_now->Pop()) {
-                    // An observer's session ended: held back while a resume
-                    // elsewhere may be reopening it (ReleaseForResume closes
-                    // a finished run nobody drives) -- the stream then
-                    // follows the session instead of ending with it.
-                    if (event->has_session_ended() && attachment_now->observer()) {
-                        ended = std::move(event);
-                        break;
+        writer = std::thread([this, context, stream, &binding, &session_id] {
+            // Nothing may leave the thread (std::terminate): a throw (the
+            // follow's metadata or replay, an allocation) ends the stream --
+            // cancelled, so the client sees it end and opens it again rather
+            // than wait on a stream nothing writes to.
+            try {
+                while (true) {
+                    const auto attachment_now = binding.Current().second;
+                    std::optional<v1::ServerEvent> ended;
+                    while (auto event = attachment_now->Pop()) {
+                        // An observer's session ended: held back while a
+                        // resume elsewhere may be reopening it
+                        // (ReleaseForResume closes a finished run nobody
+                        // drives) -- the stream then follows the session
+                        // instead of ending with it.
+                        if (event->has_session_ended() && attachment_now->observer()) {
+                            ended = std::move(event);
+                            break;
+                        }
+                        if (!stream->Write(*event)) return;  // client went away
                     }
-                    if (!stream->Write(*event)) return;  // client went away
-                }
-                if (!ended) return;
-                if (!FollowResume(binding, session_id)) {
-                    // What the stream was owed while it waited, then the end.
-                    for (const auto& owed : binding.TakePending(/*last=*/true)) {
-                        if (!stream->Write(owed)) return;
+                    if (!ended) return;
+                    if (!FollowResume(binding, session_id)) {
+                        // What the stream was owed while it waited, then the end.
+                        for (const auto& owed : binding.TakePending(/*last=*/true)) {
+                            if (!stream->Write(owed)) return;
+                        }
+                        stream->Write(*ended);
+                        return;
                     }
-                    stream->Write(*ended);
-                    return;
                 }
+            } catch (const std::exception& e) {
+                logger_.warn("session {}: a stream's writer stopped: {}", session_id, e.what());
+                context->TryCancel();
+            } catch (...) {
+                logger_.warn("session {}: a stream's writer stopped", session_id);
+                context->TryCancel();
             }
         });
 
@@ -1033,6 +1050,10 @@ grpc::Status SessionServiceImpl::OpenSession(
                     {
                         std::lock_guard<std::mutex> lock(binding.mu);
                         promoted = binding.attachment->Promote();
+                        // Under the same lock: a follow between the refusal
+                        // and its publish would land "open it again" on a
+                        // stream watching the resumed instance.
+                        if (!promoted) binding.promotion_refused = true;
                     }
                     if (!promoted) {
                         v1::ServerEvent error;
@@ -1653,13 +1674,20 @@ grpc::Status SessionServiceImpl::ListCommands(grpc::ServerContext*,
             }
         }
     }
-    const std::shared_ptr<const commands::CommandRegistry> project_registry =
-        project_commands_ != nullptr && !project_root.empty()
-            ? project_commands_->For(project_root)
-            : nullptr;
-    for (const auto& entry :
-         commands::EffectiveCatalog(*commands_, project_registry.get())) {
-        append(entry);
+    try {
+        // The project slice stats the trust store and the command files and
+        // may rebuild through plugin hooks: a failure is this call's error,
+        // as the store's is above.
+        const std::shared_ptr<const commands::CommandRegistry> project_registry =
+            project_commands_ != nullptr && !project_root.empty()
+                ? project_commands_->For(project_root)
+                : nullptr;
+        for (const auto& entry :
+             commands::EffectiveCatalog(*commands_, project_registry.get())) {
+            append(entry);
+        }
+    } catch (const std::exception& e) {
+        return grpc::Status(grpc::StatusCode::INTERNAL, e.what());
     }
     return grpc::Status::OK;
 }
