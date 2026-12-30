@@ -9,6 +9,7 @@
 #include <string>
 
 #include <ftxui/screen/terminal.hpp>
+#include <nlohmann/json.hpp>
 
 #include "client_entry.hpp"
 #include "minimal/client/sdk/utf8.hpp"
@@ -82,15 +83,16 @@ int RunStatusBarCommand(const std::vector<std::string>& args) {
             try {
                 std::size_t used = 0;
                 const int width = std::stoi(args[i + 1], &used);
-                if (used == args[i + 1].size() && width > 0) {
+                if (used == args[i + 1].size() && width > 0 && width <= kStatusBarMaxWidth) {
                     widths.push_back(width);
                     ++i;
                     continue;
                 }
             } catch (const std::exception&) {
             }
-            std::fprintf(stderr, "minimal status-bar: --width wants a positive number, got '%s'\n",
-                         args[i + 1].c_str());
+            std::fprintf(stderr,
+                         "minimal status-bar: --width wants a number from 1 to %d, got '%s'\n",
+                         kStatusBarMaxWidth, args[i + 1].c_str());
             return app::kUsage;
         }
         std::fprintf(stderr, "minimal status-bar: unknown argument '%s'\n%s", args[i].c_str(), kUsage);
@@ -160,7 +162,8 @@ int RunStatusBarCommand(const std::vector<std::string>& args) {
             placed.placement ? "{ \"side\": \"" + SideName(placed.placement->side) +
                                    "\", \"order\": " + std::to_string(placed.placement->order) + " }"
                              : "false";
-        std::printf("  \"%s\": %s%s\n", placed.id.c_str(), value.c_str(),
+        // The id as a JSON string: the line is pasted into ui.json.
+        std::printf("  %s: %s%s\n", nlohmann::json(placed.id).dump().c_str(), value.c_str(),
                     i + 1 < bar.segments.size() ? "," : "");
     }
     std::printf("}\n");

@@ -288,10 +288,9 @@ std::string Counted(int n, const char* noun) {
 std::string DisplayName(const v1::SessionSummary& row) {
     std::string name = row.name().empty() ? "(unnamed)" : StripControlChars(row.name());
     if (name.empty()) name = "(unnamed)";
-    if (name.size() > kSessionListNameColumnChars) {
-        name = common::TruncateUtf8Bytes(name, kSessionListNameColumnChars - 1) + "…";
-    }
-    return name;
+    // Cut by display columns, not bytes: a CJK or emoji name cut by bytes
+    // ran past the column, or stopped far short of it.
+    return TruncateUtf8Columns(name, kSessionListNameColumnChars);
 }
 
 nlohmann::json SessionJson(const v1::SessionSummary& row, const std::string& current) {
@@ -493,8 +492,11 @@ int SessionsShow(SessionClient& client, const Args& args) {
     const auto& s = row.summary;
     std::printf("session    %s%s\n", s.session_id().c_str(), s.is_live() ? "  (live)" : "");
     std::printf("name       %s\n", DisplayName(s).c_str());
-    std::printf("project    %s\n", s.project_root().c_str());
-    std::printf("preset     %s\n", s.agent_preset().c_str());
+    // Every stored string goes out stripped, as the name and group do: this
+    // is plain stdout, and a control character in a row (a hand-edited
+    // database, a model-written failure) would drive the terminal.
+    std::printf("project    %s\n", StripControlChars(s.project_root()).c_str());
+    std::printf("preset     %s\n", StripControlChars(s.agent_preset()).c_str());
     std::printf("activity   %s  (%s, %s)\n", HumanTime(s.updated_at_unix_ms()).c_str(),
                 Counted(s.message_count(), "message").c_str(),
                 Counted(s.outcome().turn_count(), "turn").c_str());
@@ -526,12 +528,12 @@ int SessionsShow(SessionClient& client, const Args& args) {
                     when.c_str());
     }
     if (!s.outcome().stop_reason().empty()) {
-        std::printf("last turn  %s%s\n", s.outcome().stop_reason().c_str(),
-                    s.outcome().failure().empty() ? ""
-                                                  : (": " + s.outcome().failure()).c_str());
+        const std::string failure = StripControlChars(s.outcome().failure());
+        std::printf("last turn  %s%s%s\n", StripControlChars(s.outcome().stop_reason()).c_str(),
+                    failure.empty() ? "" : ": ", failure.c_str());
     }
     if (!s.outcome().result_json().empty()) {
-        std::printf("result     %s\n", s.outcome().result_json().c_str());
+        std::printf("result     %s\n", StripControlChars(s.outcome().result_json()).c_str());
     }
     if (!children.empty()) {
         std::printf("children\n");
@@ -888,6 +890,13 @@ int RunSessionsCommand(const std::vector<std::string>& args) {
     } else {
         return Usage(kSessionsUsage, "unknown sessions command: " + verb);
     }
+    // `minimal sessions <verb> --help` answers as the bare --help does.
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        if (args[i] == "--help" || args[i] == "-h") {
+            std::fputs(kSessionsUsage, stdout);
+            return kOk;
+        }
+    }
     const Args parsed = ParseSubArgs(args, 1, valued, switches);
     if (!parsed.error.empty()) return Usage(kSessionsUsage, parsed.error);
     // Every usage error before any connection: a malformed command exits 64
@@ -955,6 +964,13 @@ int RunGroupCommand(const std::vector<std::string>& args) {
         switches.push_back("--yes");
     } else if (verb != "add" && verb != "retention" && verb != "title") {
         return Usage(kGroupUsage, "unknown group command: " + verb);
+    }
+    // `minimal group <verb> --help` answers as the bare --help does.
+    for (std::size_t i = 1; i < args.size(); ++i) {
+        if (args[i] == "--help" || args[i] == "-h") {
+            std::fputs(kGroupUsage, stdout);
+            return kOk;
+        }
     }
     const Args parsed = ParseSubArgs(args, 1, valued, switches);
     if (!parsed.error.empty()) return Usage(kGroupUsage, parsed.error);

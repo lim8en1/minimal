@@ -987,3 +987,40 @@ TEST_CASE("the last --output-format wins", "[client_args]") {
     CHECK(result.headless.result_only);
     CHECK_FALSE(result.headless.jsonl);
 }
+
+TEST_CASE("an empty --server or --agent is refused, not read as the default",
+          "[client_args][invariant]") {
+    for (const auto& args : {std::vector<const char*>{"run", "x", "--server="},
+                             std::vector<const char*>{"run", "x", "--server", ""},
+                             std::vector<const char*>{"--server="}}) {
+        const auto parsed = Parse(args);
+        CHECK(parsed.action == ParsedArgs::Action::Error);
+        CHECK(parsed.error.find("--server needs a target") != std::string::npos);
+    }
+    for (const auto& args : {std::vector<const char*>{"run", "x", "--agent="},
+                             std::vector<const char*>{"run", "x", "--agent", ""}}) {
+        const auto parsed = Parse(args);
+        CHECK(parsed.action == ParsedArgs::Action::Error);
+        CHECK(parsed.error.find("--agent needs a preset name") != std::string::npos);
+    }
+}
+
+TEST_CASE("the version and help flags take no value", "[client_args]") {
+    for (const char* flag : {"--version=x", "--help=x"}) {
+        const auto parsed = Parse({flag});
+        CHECK(parsed.action == ParsedArgs::Action::Error);
+        CHECK(parsed.error.find("takes no value") != std::string::npos);
+    }
+}
+
+TEST_CASE("every flag value that becomes a proto3 string is sanitized",
+          "[client_args][invariant]") {
+    const auto parsed = Parse({"run", "x", "--resume", "caf\xE9", "--agent", "caf\xE9",
+                               "--model", "local/caf\xE9", "--signals", "caf\xE9,ok"});
+    REQUIRE(parsed.action == ParsedArgs::Action::Headless);
+    CHECK(parsed.headless.resume_session_id == "caf\xEF\xBF\xBD");
+    CHECK(parsed.headless.agent_preset == "caf\xEF\xBF\xBD");
+    CHECK(parsed.headless.model == "local/caf\xEF\xBF\xBD");
+    REQUIRE(parsed.headless.signals.size() == 2);
+    CHECK(parsed.headless.signals[0] == "caf\xEF\xBF\xBD");
+}

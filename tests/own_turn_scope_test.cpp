@@ -508,3 +508,36 @@ TEST_CASE("the run's turn run whole before its acceptance is done, not waited on
     CHECK(two.Observe(Queued(4, "mine")));
     CHECK(two.in_own_turn());
 }
+
+TEST_CASE("a gap after a refused or withdrawn end leaves that end as it was",
+          "[own_turn_scope]") {
+    SECTION("refused") {
+        OwnTurnScope scope("mine");
+        scope.Submitted();
+        REQUIRE(scope.Observe(Error("mine")));
+        scope.Observe(Gap(true, 2));
+        CHECK(scope.finished());
+        CHECK_FALSE(scope.ended_in_gap());
+    }
+    SECTION("withdrawn") {
+        OwnTurnScope scope("mine");
+        scope.Submitted();
+        REQUIRE(scope.Observe(Queued(3, "mine")));
+        v1::ServerEvent canceled;
+        canceled.mutable_turn_canceled()->set_turn_id(3);
+        canceled.mutable_turn_canceled()->set_removed(true);
+        REQUIRE(scope.Observe(canceled));
+        scope.Observe(Gap(false));
+        CHECK(scope.withdrawn());
+        CHECK_FALSE(scope.ended_in_gap());
+    }
+    SECTION("the session ended") {
+        OwnTurnScope scope("mine");
+        scope.Submitted();
+        v1::ServerEvent ended;
+        ended.mutable_session_ended();
+        REQUIRE(scope.Observe(ended));
+        scope.Observe(Gap(false));
+        CHECK_FALSE(scope.ended_in_gap());
+    }
+}

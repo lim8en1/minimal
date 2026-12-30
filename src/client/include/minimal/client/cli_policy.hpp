@@ -27,6 +27,9 @@ inline constexpr std::size_t kMaxHeadlessPromptBytes = 8 * common::kMiB;
 // terminal: a common terminal width, wide enough to show every segment of
 // the bundled layout.
 inline constexpr int kStatusBarSampleWidth = 120;
+// The widest --width a sample render takes: far past any terminal, and small
+// enough that a typo's huge number is refused rather than allocated.
+inline constexpr int kStatusBarMaxWidth = 1000;
 
 // --- `minimal -l` ---------------------------------------------------------------------
 

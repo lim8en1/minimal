@@ -213,7 +213,9 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
 
 void OwnTurnScope::Repair(const v1::ResyncRequiredEvent& resync) {
     // Nothing of the run's is out yet: nothing of it can have been lost.
-    if (!submitted_) return;
+    // Or its end is already known (refused, withdrawn, the session over): a
+    // later gap loses none of it, and must not turn that end into a lost one.
+    if (!submitted_ || refused_ || withdrawn_ || session_ended_) return;
     // A start the gap may have ended, or announced: none is claimable now.
     unclaimed_starts_.clear();
     // Before its turn's end was seen, the gap may hold any of its edges --

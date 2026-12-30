@@ -452,6 +452,11 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             if (run_only.empty()) run_only = name;
         };
 
+        // A value on a flag that takes none is a typo, not a request: exit
+        // non-zero rather than print and succeed.
+        if ((name == "--version" || name == "--help") && has_inline) {
+            return fail(std::string(name) + " takes no value");
+        }
         if (name == "--version") {
             parsed.action = ParsedArgs::Action::Version;
             return parsed;
@@ -484,6 +489,9 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         } else if (name == "--server") {
             const auto value = take_value(name);
             if (!value) return parsed;
+            // ResolveServerTarget reads "" as the default socket; on the
+            // command line an empty value is a mistake, not that request.
+            if (value->empty()) return fail("--server needs a target");
             try {
                 parsed.headless.server = ResolveServerTarget(*value);
             } catch (const std::exception& error) {
@@ -493,7 +501,7 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             const auto value = take_value(name);
             if (!value) return parsed;
             if (value->empty()) return fail("--resume needs a session id");
-            parsed.headless.resume_session_id = *value;
+            parsed.headless.resume_session_id = common::ScrubUtf8(*value);
         } else if (name == "--parent") {
             run_flag();
             const auto value = take_value(name);
@@ -528,7 +536,8 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
         } else if (name == "--agent") {
             const auto value = take_value(name);
             if (!value) return parsed;
-            parsed.headless.agent_preset = *value;
+            if (value->empty()) return fail("--agent needs a preset name");
+            parsed.headless.agent_preset = common::ScrubUtf8(*value);
         } else if (name == "--model") {
             const auto value = take_value(name);
             if (!value) return parsed;
@@ -539,7 +548,7 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 return fail("--model '" + std::string(*value) +
                             "' must be <provider>/<model>, e.g. local/qwen4");
             }
-            parsed.headless.model = *value;
+            parsed.headless.model = common::ScrubUtf8(*value);
         } else if (name == "--output-format") {
             run_flag();
             const auto value = take_value(name);
@@ -597,7 +606,8 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 if (begin == end) {
                     return fail("--signals has an empty selector: '" + std::string(*value) + "'");
                 }
-                parsed.headless.signals.emplace_back(item.substr(begin, end - begin));
+                parsed.headless.signals.push_back(
+                    common::ScrubUtf8(item.substr(begin, end - begin)));
                 if (comma == std::string_view::npos) break;
                 rest = rest.substr(comma + 1);
             }

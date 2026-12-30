@@ -67,7 +67,9 @@ int RunPluginRpcCommand(const std::vector<std::string>& args) {
     const bool subscribe = args[0] == "subscribe";
     const std::string& plugin = args[1];
     const std::string& method = args[2];
-    const std::string payload = args.size() == 4 ? args[3] : "{}";
+    // An empty payload ("" from a script's unset variable) is no arguments,
+    // as a missing one is -- not a document that fails to parse.
+    const std::string payload = args.size() == 4 && !args[3].empty() ? args[3] : "{}";
     // Refused here rather than by the plugin: a shell-quoting slip should
     // read as one, not as whatever the plugin makes of a non-JSON body.
     if (nlohmann::json::parse(payload, nullptr, /*allow_exceptions=*/false).is_discarded()) {

@@ -127,6 +127,7 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
         case v1::ServerEvent::kCommandResult: {
             const auto& result = event.command_result();
             line["type"] = "command_result";
+            if (!result.request_id().empty()) line["request_id"] = result.request_id();
             line["status"] = v1::CommandStatus_Name(result.status());
             line["message"] = result.message();
             line["submitted_turn"] = result.submitted_turn();
@@ -179,6 +180,9 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
             line["message"] = error.message();
             line["category"] = v1::LlmErrorCategory_Name(error.category());
             line["retryable"] = error.is_retryable();
+            // A refusal names the submission it refuses; a script matches it
+            // to the turn_queued/command it sent.
+            if (!error.request_id().empty()) line["request_id"] = error.request_id();
             if (error.has_http_status()) line["http_status"] = error.http_status();
             if (!error.plugin().empty()) {
                 line["stop_code"] = QualifiedStopCode(error.plugin(), error.code());
@@ -229,10 +233,17 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
             // the session -- where a `minimal run` that started detached work ends.
             line["type"] = "session_idle";
             break;
-        case v1::ServerEvent::kResyncRequired:
+        case v1::ServerEvent::kResyncRequired: {
+            // The scalars only: the snapshot is the client's internal
+            // re-seed, too large for a line.
+            const auto& resync = event.resync_required();
             line["type"] = "resync_required";
-            line["reason"] = event.resync_required().reason();
+            line["reason"] = resync.reason();
+            if (resync.has_turn_in_flight()) line["turn_in_flight"] = resync.turn_in_flight();
+            line["running_turn_id"] = resync.running_turn_id();
+            line["turns_completed"] = resync.turns_completed();
             break;
+        }
         case v1::ServerEvent::kPromptResolved:
             line["type"] = "prompt_resolved";
             line["request_id"] = event.prompt_resolved().request_id();
@@ -244,12 +255,16 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
             line["type"] = "plugin_prompt";
             line["request_id"] = event.plugin_prompt().request_id();
             line["kind"] = event.plugin_prompt().kind();
+            line["payload_json"] = event.plugin_prompt().payload_json();
             break;
         case v1::ServerEvent::kTurnQueued:
             line["type"] = "turn_queued";
             line["turn_id"] = event.turn_queued().turn_id();
             line["text"] = event.turn_queued().text();
             line["steered"] = event.turn_queued().steered();
+            if (!event.turn_queued().request_id().empty()) {
+                line["request_id"] = event.turn_queued().request_id();
+            }
             break;
         case v1::ServerEvent::kTurnCanceled:
             line["type"] = "turn_canceled";
@@ -260,6 +275,8 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
             const auto& compaction = event.compaction();
             line["type"] = "compaction";
             line["trigger"] = compaction.trigger();
+            line["at_seq"] = compaction.at_seq();
+            line["boundary_seq"] = compaction.boundary_seq();
             line["folded_messages"] = compaction.folded_messages();
             line["tokens_before"] = compaction.tokens_before();
             line["tokens_after"] = compaction.tokens_after();
