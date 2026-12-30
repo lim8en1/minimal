@@ -1694,6 +1694,8 @@ grpc::Status SessionServiceImpl::ListCommands(grpc::ServerContext*,
         }
     } catch (const std::exception& e) {
         return grpc::Status(grpc::StatusCode::INTERNAL, e.what());
+    } catch (...) {
+        return grpc::Status(grpc::StatusCode::INTERNAL, "listing the project's commands failed");
     }
     return grpc::Status::OK;
 }
