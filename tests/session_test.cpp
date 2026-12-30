@@ -448,9 +448,15 @@ TEST_CASE("a task that ended keeps the session unsettled until its result is sta
     REQUIRE(probe->emit);
     CHECK(fixture.session->background_tasks_live() == 1);
 
+    const auto ended = std::chrono::steady_clock::now();
     probe->Report(tools::BackgroundTaskEvent::State::kCompleted);
     CHECK(fixture.session->background_tasks_live() == 0);
-    CHECK_FALSE(fixture.session->settled());  // the result is still due
+    const bool settled = fixture.session->settled();
+    // The result is still due -- for the grace; a test thread held past it
+    // proves nothing either way.
+    if (std::chrono::steady_clock::now() - ended < agent::kTaskResultGrace) {
+        CHECK_FALSE(settled);
+    }
 
     REQUIRE(probe->stage(llm::MakeTaskResultMessage("call-1", false, "built")));
     REQUIRE(WaitForCallCount(*fixture.provider, 3));
@@ -475,7 +481,10 @@ TEST_CASE("a task's result that never comes holds the session only for a grace",
     REQUIRE(WaitForCallCount(*fixture.provider, 2));
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
     REQUIRE(probe->emit);
+    const auto ended = std::chrono::steady_clock::now();
     probe->Report(tools::BackgroundTaskEvent::State::kFailed);
+    const bool held = !fixture.session->settled();
+    if (std::chrono::steady_clock::now() - ended < agent::kTaskResultGrace) CHECK(held);
     CHECK(testing::WaitForDeadline(30s, [&] { return fixture.session->settled(); }));
     CHECK(fixture.provider->call_count() == 2);
 }
@@ -3760,13 +3769,16 @@ TEST_CASE("a task's result is due from its end until it is pushed",
     CHECK_FALSE(channels.ResultDue());  // running is not due
     CHECK_FALSE(channels.DueResultOf(result).has_value());
 
+    const auto ended = std::chrono::steady_clock::now();
     channels.TrackTask(event("bg-1", "tu-1", State::kCompleted));
-    CHECK(channels.ResultDue());
     CHECK(channels.DueResultOf(result) == std::optional<std::string>("tu-1"));
     // Another task's result, or no task result at all, settles nothing.
     CHECK_FALSE(channels.DueResultOf(llm::MakeTaskResultMessage("tu-2", false, "x")).has_value());
     CHECK_FALSE(
         channels.DueResultOf(llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}}).has_value());
+    // Due for the grace; a test thread held past it proves nothing either way.
+    const bool due = channels.ResultDue();
+    if (std::chrono::steady_clock::now() - ended < agent::kTaskResultGrace) CHECK(due);
 
     channels.ResultArrived("tu-1");
     CHECK_FALSE(channels.ResultDue());
@@ -3774,10 +3786,11 @@ TEST_CASE("a task's result is due from its end until it is pushed",
     channels.TrackTask(event("bg-1", "tu-1", State::kFailed));
     CHECK_FALSE(channels.ResultDue());
 
-    // A killed task's session is ending: no result follows.
+    // A kill makes it due too: a cancelled subagent still reports its result.
     channels.TrackTask(event("bg-2", "tu-2", State::kStarted));
     channels.TrackTask(event("bg-2", "tu-2", State::kKilled));
-    CHECK_FALSE(channels.ResultDue());
+    CHECK(channels.DueResultOf(llm::MakeTaskResultMessage("tu-2", true, "cancelled")) ==
+          std::optional<std::string>("tu-2"));
 }
 
 TEST_CASE("an overflow resync snapshots what is owed, queued and open, and replays the prompt",

@@ -82,8 +82,8 @@ struct SessionChannels {
     void ClearTaskObserver() { SetTaskObserver({}); }
     // The tasks behind background_tasks_live, by tool and id: STARTED adds,
     // a terminal state removes (ToolContext::running_tasks reads them).
-    // A start is also logged for TakeStartedTasks, and an end other than a
-    // kill makes its result due (ResultDue).
+    // A start is also logged for TakeStartedTasks, and an end makes its
+    // result due (ResultDue).
     void TrackTask(const tools::BackgroundTaskEvent& event) {
         std::lock_guard<std::mutex> lock(running_mutex_);
         const auto key = std::make_pair(event.tool_name, event.task_id);
@@ -93,11 +93,11 @@ struct SessionChannels {
             started_[key] = StartedTask{running_[key], std::nullopt};
         } else {
             // Only the end of a task still running: a duplicated terminal
-            // event would make a result due that was already staged.
+            // event would make a result due that was already staged. A kill
+            // too: a cancelled subagent still reports its result (one killed
+            // with its session has no session left to hold).
             if (const auto it = running_.find(key); it != running_.end()) {
-                // Killed means the session is ending: no result follows.
-                if (event.state != tools::BackgroundTaskEvent::State::kKilled &&
-                    !it->second.tool_use_id.empty()) {
+                if (!it->second.tool_use_id.empty()) {
                     PruneDueLocked(now);
                     results_due_[it->second.tool_use_id] = now;
                 }
