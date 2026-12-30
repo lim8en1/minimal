@@ -125,7 +125,8 @@ Entry LoadFact(const std::filesystem::path& path, Scope scope) {
 }
 
 // nullopt: not a learned skill (a curated one, or not a skill at all) -- not
-// memory's to show, count or touch.
+// memory's to show or touch (the scan cap still counts its directory: see
+// ScanSkills).
 std::optional<Entry> LoadLearnedSkill(const std::filesystem::path& dir, Scope scope) {
     Entry entry;
     entry.type = EntryType::kSkill;
@@ -174,7 +175,12 @@ std::vector<std::filesystem::path> Candidates(const std::filesystem::path& dir, 
         if (keep(path)) paths.push_back(path);
     });
     if (paths.size() > kMaxEntriesScanned) {
-        std::partial_sort(paths.begin(), paths.begin() + kMaxEntriesScanned, paths.end());
+        // By file name -- the entry's name -- so the set kept is the first
+        // the listing shows.
+        std::partial_sort(paths.begin(), paths.begin() + kMaxEntriesScanned, paths.end(),
+                          [](const std::filesystem::path& a, const std::filesystem::path& b) {
+                              return a.filename().string() < b.filename().string();
+                          });
         not_loaded += paths.size() - kMaxEntriesScanned;
         paths.resize(kMaxEntriesScanned);
     }

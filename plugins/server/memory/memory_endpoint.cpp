@@ -8,6 +8,7 @@
 //
 //   list    {"session_id", "project_root"?} -> {"budget": {"used", "total"}, "project_root",
 //                               "project_trusted", "untrusted_entries",
+//                               "not_loaded" (only when > 0: entries past the scan cap),
 //                               "entries": [{"name", "type", "scope", "pinned",
 //                                            "tokens", "description", "preview",
 //                                            "error"}]}
