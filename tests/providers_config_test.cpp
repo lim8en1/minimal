@@ -4368,8 +4368,13 @@ TEST_CASE("the discovery cache file: bounded, validated, and what it keeps",
         REQUIRE(read_text().size() == kMaxDiscoveryCacheBytes - 8);
 
         minimal::testing::LogCapture capture;
+        // Not concatenated: GCC 13 at -O2 reads a concatenated temporary's
+        // buffer copy as out of bounds (-Warray-bounds).
+        std::string longer_etag(66, 'e');
+        longer_etag.front() = '"';
+        longer_etag.back() = '"';
         cache.Revalidated("p", "fp", std::chrono::system_clock::now(),
-                          llm::CatalogValidators{"\"" + std::string(64, 'e') + "\"", ""});
+                          llm::CatalogValidators{longer_etag, ""});
         CHECK(capture.Count("past the") == 1);
         const auto kept = cache.Find("p", "fp");
         REQUIRE(kept.has_value());

@@ -484,6 +484,10 @@ namespace {
 
 constexpr const char* kQwenSearch =
     "https://huggingface.co/api/models?search=Qwen3.5-4B&sort=downloads&direction=-1&limit=100";
+// The second search, of repositories that declare no base model.
+constexpr const char* kQwenBaseSearch =
+    "https://huggingface.co/api/models?search=Qwen3.5-4B&sort=downloads&direction=-1&limit=100"
+    "&base_model_relation=base";
 constexpr const char* kQwenInfo =
     "https://huggingface.co/api/models/Qwen/Qwen3.5-4B?expand%5B%5D=config";
 constexpr const char* kQwenEtag = "W/\"1e5c-qwen\"";
@@ -922,7 +926,7 @@ TEST_CASE("huggingface catalog: what the API refuses or garbles is no answer yet
         FakeApi api;
         // The base-only search finds nothing: only the case's own reply
         // decides between "unavailable" and "no repository".
-        api.replies[std::string(kQwenSearch) + "&base_model_relation=base"] = {200, "[]", ""};
+        api.replies[kQwenBaseSearch] = {200, "[]", ""};
         api.replies[url] = reply;
         const auto catalog = harness.Make(api);
         const auto result = Ask(*catalog, "Qwen3.5-4B-IQ4_XS");

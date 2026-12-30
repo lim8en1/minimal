@@ -229,7 +229,10 @@ TEST_CASE("models.dev: a note names remote ids bounded and without control chara
     // Two tables disagree on one id; each candidate's name is the document's,
     // and the queried id a listing's -- remote too (review SP m61).
     const std::string long_id(4096, 'x');
-    const std::string queried = long_id + "\x1b[2J";
+    // Appended to, not concatenated: GCC 13 at -O2 reads a concatenated
+    // temporary's buffer copy as out of bounds (-Warray-bounds).
+    std::string queried = long_id;
+    queried.append("\x1b[2J");
     json doc = json::object();
     doc["t\x1b[31m"]["models"][queried] = json{{"id", queried}, {"limit", {{"context", 1}}}};
     doc["u\u0085"]["models"][queried] = json{{"id", queried}, {"limit", {{"context", 2}}}};
@@ -280,7 +283,9 @@ TEST_CASE("models.dev: the stored copy answers exactly as the download did",
     CHECK_THROWS(ModelsDevIndex::FromStored(json::array()));
     // A damaged table is named as a note names one: it reaches the log.
     json bad_table = {{"format", 1}, {"tables", json::object()}};
-    bad_table["tables"]["t\x1b[2J" + std::string(4096, 'x')] = 3;
+    std::string bad_name = "t\x1b[2J";
+    bad_name.append(4096, 'x');
+    bad_table["tables"][bad_name] = 3;
     try {
         (void)ModelsDevIndex::FromStored(bad_table);
         FAIL("a table that is not an object is refused");
