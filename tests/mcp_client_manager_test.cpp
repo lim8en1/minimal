@@ -208,13 +208,13 @@ TEST_CASE("McpClientManager: a failed restart on a tool call leaves the reason t
     entry["env"] = {{"MCP_FAKE_MARKER", "${MINIMAL_TEST_RESTART_VAR}"}};
     Fixture fixture(nlohmann::json::array({entry}));
     // Set for the first start only: the restart must find it unset.
-    std::optional<minimal::test::ScopedEnv> restart_var;
-    restart_var.emplace("MINIMAL_TEST_RESTART_VAR", "set");
+    std::optional<minimal::test::ScopedEnv> restart_var(std::in_place,
+                                                        "MINIMAL_TEST_RESTART_VAR", "set");
     std::string error;
     REQUIRE(fixture.manager->EnsureAlive("fake", error));
     auto echo_tool = fixture.registry.Find("mcp__fake__echo");
     REQUIRE(echo_tool != nullptr);
-    restart_var.reset();
+    restart_var.emplace("MINIMAL_TEST_RESTART_VAR", nullptr);
 
     std::this_thread::sleep_for(std::chrono::milliseconds(2500));  // outlive the scripted death
     minimal::testing::LogCapture log;
@@ -532,12 +532,11 @@ TEST_CASE("McpClientManager: a server that connected restarts at once after a la
     nlohmann::json entry = StdioEntry("fake", "die_after_ms:1500");
     entry["env"] = {{"MCP_FAKE_MARKER", "${MINIMAL_TEST_COOLDOWN_VAR}"}};
     Fixture fixture(nlohmann::json::array({entry}));
-    std::optional<minimal::test::ScopedEnv> cooldown_var;
-    cooldown_var.emplace("MINIMAL_TEST_COOLDOWN_VAR", nullptr);
+    std::optional<minimal::test::ScopedEnv> cooldown_var(std::in_place,
+                                                         "MINIMAL_TEST_COOLDOWN_VAR", nullptr);
     std::string error;
     REQUIRE_FALSE(fixture.manager->EnsureAlive("fake", error));  // starts the cooldown
 
-    cooldown_var.reset();
     cooldown_var.emplace("MINIMAL_TEST_COOLDOWN_VAR", "set");
     REQUIRE(fixture.manager->SetEnabled("fake", true, error));
     const auto connected = fixture.manager->StatusOf("fake");
@@ -548,7 +547,6 @@ TEST_CASE("McpClientManager: a server that connected restarts at once after a la
     std::this_thread::sleep_for(std::chrono::milliseconds(2500));
     error.clear();
     const bool alive = fixture.manager->EnsureAlive("fake", error);
-    cooldown_var.reset();
     CAPTURE(error);
     CHECK(alive);
     CHECK(error.find("cooldown") == std::string::npos);
