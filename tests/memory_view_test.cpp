@@ -231,6 +231,12 @@ TEST_CASE("memory-view: the component lists, opens an entry and deletes after co
     auto* aware = dynamic_cast<minimal::client::EscapeAware*>(component.get());
     REQUIRE(aware != nullptr);
     CHECK(aware->WantsEscape());
+    // The body is its lines: one line down leaves the first behind.
+    CHECK(frame.find("Not GitHub Actions.") != std::string::npos);
+    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
+    frame = minimal_test::RenderFrame(component, 120, 30);
+    CHECK(frame.find("Not GitHub Actions.") == std::string::npos);
+    CHECK(frame.find("Buildkite since 2025.") != std::string::npos);
 
     // d asks; n goes back to the entry; d, y deletes and the list refreshes.
     minimal_test::SendEvent(component, ftxui::Event::Character('d'));

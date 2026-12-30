@@ -77,14 +77,18 @@ void TotalsFeed::RunLoop() {
             fresh_stream_ = true;
         }
         bool delivered = false;
-        api_->PluginSubscribe(kPluginName, kMethod, "{}",
-                              [this, &delivered](const std::string& payload) {
-                                  delivered = true;
-                                  return OnPayload(payload);
-                              });
+        const SubscribeOutcome outcome =
+            api_->PluginSubscribe(kPluginName, kMethod, "{}",
+                                  [this, &delivered](const std::string& payload) {
+                                      delivered = true;
+                                      return OnPayload(payload);
+                                  });
         {
             std::lock_guard<std::mutex> lock(mtx_);
             if (stop_) return;
+            // The host cancelled its subscriptions: its teardown, not an
+            // outage to poll through (a blocking poll Stop() would wait on).
+            if (outcome == SubscribeOutcome::kCancelled) return;
             // Whatever ended the stream, nothing cached is being kept
             // current any more.
             for (auto& [id, entry] : cache_) entry.stale = true;

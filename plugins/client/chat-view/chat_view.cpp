@@ -1507,12 +1507,6 @@ std::optional<int> ChatView::RowCursorOffsetFromBottom() const {
         if (row_index >= row_boxes_.size() || row_boxes_[row_index].empty()) {
             return std::nullopt;
         }
-        // Outside the last windowed layout: its boxes are an older frame's
-        // (RowIndexAt's rule). The next frame forces the row into the window.
-        if (!last_assembly_full_ &&
-            (row_index < last_window_first_ || row_index > last_window_last_)) {
-            return std::nullopt;
-        }
         // The row's full vertical extent, from the boxes the last layout
         // pass recorded (screen coordinates -- RowBoxSpy runs under the
         // scroll offset, exactly like the click hit-test's assumption).

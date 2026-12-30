@@ -150,8 +150,12 @@ private:
             if (entry->body != split_source_) {
                 split_source_ = entry->body;
                 split_lines_.clear();
-                std::istringstream lines(client::StripControlChars(entry->body));
-                for (std::string line; std::getline(lines, line);) split_lines_.push_back(line);
+                // Split first, then strip each line: stripping drops the
+                // newlines too, and the whole body became one line.
+                std::istringstream lines(entry->body);
+                for (std::string line; std::getline(lines, line);) {
+                    split_lines_.push_back(client::StripControlChars(line));
+                }
             }
             const auto& body = split_lines_;
             line_count_ = static_cast<int>(body.size());

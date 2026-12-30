@@ -434,7 +434,11 @@ TEST_CASE("figures for a session no open tab shows are dropped on a heartbeat",
     class OneTab final : public plugins::FocusProvider {
     public:
         std::string FocusedSessionId() const override { return "s1"; }
-        std::vector<plugins::TabInfo> Tabs() const override { return {{"t1", "s1", "one"}}; }
+        std::vector<plugins::TabInfo> Tabs() const override {
+            ++reads;   // once per heartbeat
+            return {{"t1", "s1", "one"}};
+        }
+        mutable std::atomic<int> reads{0};
     } focus;
     StreamApi api;
     TotalsFeed feed(&api, kFastTiming, &focus);
@@ -442,7 +446,10 @@ TEST_CASE("figures for a session no open tab shows are dropped on a heartbeat",
     api.Push(TotalsPush("elsewhere", 2.0));
     api.Push(TotalsPush("s1", 1.0));
     REQUIRE(WaitFor([&] { return !feed.Render("s1", TotalsField::kCost).empty(); }));
-    std::this_thread::sleep_for(100ms);   // heartbeats
+    // A heartbeat after both pushes has been handled once the next one is
+    // read: the stream delivers in order, one payload at a time.
+    const int seen = focus.reads.load();
+    REQUIRE(WaitFor([&] { return focus.reads.load() > seen + 1; }));
     // Read once: Render is also the focus hint, so the read itself is the
     // only thing that may focus it.
     CHECK(feed.Render("elsewhere", TotalsField::kCost).empty());
