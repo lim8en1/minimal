@@ -175,11 +175,15 @@ std::vector<std::filesystem::path> Candidates(const std::filesystem::path& dir, 
         if (keep(path)) paths.push_back(path);
     });
     if (paths.size() > kMaxEntriesScanned) {
-        // By file name -- the entry's name -- so the set kept is the first
-        // the listing shows.
+        // By the entry's name -- a fact's file stem, a skill's directory --
+        // so the set kept is the first the listing shows.
+        const auto name_of = [](const std::filesystem::path& path) {
+            return path.extension() == ".md" ? path.stem().string() : path.filename().string();
+        };
         std::partial_sort(paths.begin(), paths.begin() + kMaxEntriesScanned, paths.end(),
-                          [](const std::filesystem::path& a, const std::filesystem::path& b) {
-                              return a.filename().string() < b.filename().string();
+                          [&name_of](const std::filesystem::path& a,
+                                     const std::filesystem::path& b) {
+                              return name_of(a) < name_of(b);
                           });
         not_loaded += paths.size() - kMaxEntriesScanned;
         paths.resize(kMaxEntriesScanned);
