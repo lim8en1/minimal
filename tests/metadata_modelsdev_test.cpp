@@ -234,7 +234,9 @@ TEST_CASE("models.dev: a note names remote ids bounded and without control chara
     doc["t\x1b[31m"]["models"][queried] = json{{"id", queried}, {"limit", {{"context", 1}}}};
     doc["u\u0085"]["models"][queried] = json{{"id", queried}, {"limit", {{"context", 2}}}};
     const auto index = ModelsDevIndex::FromModelsDev(doc);
-    const auto ambiguous = index.Lookup(Query(queried), llm::MetadataMatch::Full);
+    auto query = Query(queried);
+    query.provider_name = "p\x1b[31m";
+    const auto ambiguous = index.Lookup(query, llm::MetadataMatch::Full);
     REQUIRE_FALSE(ambiguous.answer.has_value());
     CHECK_THAT(ambiguous.note, ContainsSubstring("several different"));
     CHECK(ambiguous.note.find('\x1b') == std::string::npos);
@@ -276,6 +278,17 @@ TEST_CASE("models.dev: the stored copy answers exactly as the download did",
     }
     CHECK_THROWS(ModelsDevIndex::FromStored(json::parse(R"({"format": 0, "tables": {}})")));
     CHECK_THROWS(ModelsDevIndex::FromStored(json::array()));
+    // A damaged table is named as a note names one: it reaches the log.
+    json bad_table = {{"format", 1}, {"tables", json::object()}};
+    bad_table["tables"]["t\x1b[2J" + std::string(4096, 'x')] = 3;
+    try {
+        (void)ModelsDevIndex::FromStored(bad_table);
+        FAIL("a table that is not an object is refused");
+    } catch (const std::runtime_error& error) {
+        const std::string what = error.what();
+        CHECK(what.find('\x1b') == std::string::npos);
+        CHECK(what.size() < kMaxNotedNameBytes + 64);
+    }
 
     // Read back under the download's rules: an empty record is dropped, a
     // repeated rung is one, a canonical id without its table is ignored.

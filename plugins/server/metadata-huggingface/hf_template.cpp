@@ -84,6 +84,23 @@ std::string_view WithoutWhitespaceControl(std::string_view code) {
     return code;
 }
 
+// Where the tag opening at `tag` ("{%") ends when it is {% endraw %} --
+// whitespace control and spaces allowed, nothing else -- else npos. Reads
+// only the tag's own few characters: a raw section of many "{%" costs one
+// pass.
+std::size_t EndRawTagEnd(std::string_view text, std::size_t tag) {
+    constexpr std::string_view kEndRaw = "endraw";
+    const auto mark = [](char c) { return c == '-' || c == '+'; };
+    std::size_t k = tag + 2;
+    if (k < text.size() && mark(text[k])) ++k;
+    while (k < text.size() && Space(text[k])) ++k;
+    if (text.substr(k, kEndRaw.size()) != kEndRaw) return std::string_view::npos;
+    k += kEndRaw.size();
+    while (k < text.size() && Space(text[k])) ++k;
+    if (k < text.size() && mark(text[k])) ++k;
+    return text.substr(k, 2) == "%}" ? k + 2 : std::string_view::npos;
+}
+
 struct CodeBlock {
     std::string_view code;
     bool statement = false;  // {% %}, not {{ }}
@@ -131,13 +148,8 @@ std::vector<CodeBlock> CodeBlocks(std::string_view text) {
             std::size_t after = std::string_view::npos;
             for (std::size_t tag = text.find("{%", i); tag != std::string_view::npos;
                  tag = text.find("{%", tag + 2)) {
-                const std::size_t tag_end = text.find("%}", tag + 2);
-                if (tag_end == std::string_view::npos) break;
-                if (WithoutWhitespaceControl(text.substr(tag + 2, tag_end - (tag + 2))) ==
-                    "endraw") {
-                    after = tag_end + 2;
-                    break;
-                }
+                after = EndRawTagEnd(text, tag);
+                if (after != std::string_view::npos) break;
             }
             if (after == std::string_view::npos) break;
             i = after;

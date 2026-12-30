@@ -258,12 +258,15 @@ ModelsDevIndex ModelsDevIndex::FromStored(const json& stored) {
     }
     ModelsDevIndex index;
     for (const auto& [name, table] : stored.at("tables").items()) {
-        if (!table.is_object()) throw std::runtime_error("table '" + name + "' is not an object");
+        // The name is the document's, and the message reaches the log.
+        if (!table.is_object()) {
+            throw std::runtime_error("table '" + ForNote(name) + "' is not an object");
+        }
         ProviderTable out;
         out.api = StringMember(table, "api");
         const auto models = table.find("models");
         if (models == table.end() || !models->is_object()) {
-            throw std::runtime_error("table '" + name + "' has no models object");
+            throw std::runtime_error("table '" + ForNote(name) + "' has no models object");
         }
         // Read back under the download's rules: a record past them (a store
         // written by hand, or damaged) is dropped like a malformed download's.
