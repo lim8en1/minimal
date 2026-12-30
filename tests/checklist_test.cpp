@@ -672,18 +672,25 @@ TEST_CASE("the first session created sweeps lists whose deletion notice was drop
 
     // No answer is no sweep: a host that cannot list, or a listing that fails.
     ListingSupport empty;
-    CHECK(checklist::SweepOrphanedLists(*f.store, &empty).empty());
+    CHECK(checklist::SweepOrphanedLists(*f.store, &empty).swept.empty());
+    CHECK_FALSE(checklist::SweepOrphanedLists(*f.store, &empty).retry);
     ListingSupport failing;
     failing.fail = true;
-    CHECK(checklist::SweepOrphanedLists(*f.store, &failing).empty());
-    CHECK(checklist::SweepOrphanedLists(*f.store, nullptr).empty());
+    CHECK(checklist::SweepOrphanedLists(*f.store, &failing).swept.empty());
+    CHECK(checklist::SweepOrphanedLists(*f.store, &failing).retry);
+    CHECK(checklist::SweepOrphanedLists(*f.store, nullptr).swept.empty());
     CHECK(f.store->SessionIds() == std::vector<std::string>{"kept", "orphan"});
 
-    // Through the observer: once, on the first session created.
+    // Through the observer: once, on the first session created -- a failed
+    // listing is tried again with the next one.
     plugins::ServiceRegistry services;
     services.Provide(agent::kSessionSupportServiceName, &support);
     checklist::ChecklistHub hub(*f.store);
     checklist::ChecklistHubOwner owner(hub, *f.store, &services);
+    support.fail = true;
+    owner.OnSessionCreated(agent::SessionInfo{"kept", "", "", 0, "", "", {}});
+    CHECK(f.store->SessionIds() == std::vector<std::string>{"kept", "orphan"});
+    support.fail = false;
     owner.OnSessionCreated(agent::SessionInfo{"kept", "", "", 0, "", "", {}});
     CHECK(f.store->SessionIds() == std::vector<std::string>{"kept"});
 

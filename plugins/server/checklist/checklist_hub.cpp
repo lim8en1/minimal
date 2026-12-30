@@ -108,41 +108,46 @@ void ChecklistHub::Run() {
     }
 }
 
-std::vector<std::string> SweepOrphanedLists(ChecklistStore& store,
-                                            agent::SessionSupportService* sessions) {
-    std::vector<std::string> swept;
-    if (sessions == nullptr || !store.available()) return swept;
+SweepResult SweepOrphanedLists(ChecklistStore& store, agent::SessionSupportService* sessions) {
+    SweepResult result;
+    if (sessions == nullptr || !store.available()) return result;
+    std::vector<std::string> orphans;
     try {
         const std::vector<std::string> stored = store.SessionIds();
-        if (stored.empty()) return swept;
+        if (stored.empty()) return result;
         agent::SessionListQuery query;
         query.live_only = false;  // every stored session, subagents included
         std::set<std::string> known;
         for (auto& row : sessions->ListSessions(query)) known.insert(std::move(row.session_id));
-        if (known.empty()) return swept;
+        if (known.empty()) return result;
         for (const auto& id : stored) {
-            if (known.contains(id)) continue;
-            store.Remove(id);
-            swept.push_back(id);
+            if (!known.contains(id)) orphans.push_back(id);
         }
     } catch (const std::exception& error) {
         minimal::common::DefaultLogger().warn(
-            "checklist: sweeping the lists of deleted sessions failed: {}", error.what());
+            "checklist: sweeping the lists of deleted sessions failed (tried again with the next "
+            "session): {}",
+            error.what());
+        result.retry = true;
+        return result;
     }
-    if (!swept.empty()) {
+    for (const auto& id : orphans) {
+        if (store.Remove(id)) result.swept.push_back(id);
+    }
+    if (!result.swept.empty()) {
         minimal::common::DefaultLogger().info(
-            "checklist: removed {} list(s) of sessions that no longer exist", swept.size());
+            "checklist: removed {} list(s) of sessions that no longer exist", result.swept.size());
     }
-    return swept;
+    return result;
 }
 
 void ChecklistHubOwner::OnSessionCreated(const agent::SessionInfo& /*info*/) {
-    std::call_once(swept_, [this] {
-        if (services_ == nullptr) return;
-        auto* sessions = static_cast<agent::SessionSupportService*>(
-            services_->Find(agent::kSessionSupportServiceName));
-        for (const auto& id : SweepOrphanedLists(store_, sessions)) hub_.MarkDirty(id);
-    });
+    if (swept_ || services_ == nullptr) return;
+    auto* sessions = static_cast<agent::SessionSupportService*>(
+        services_->Find(agent::kSessionSupportServiceName));
+    auto result = SweepOrphanedLists(store_, sessions);
+    swept_ = !result.retry;
+    for (const auto& id : result.swept) hub_.MarkDirty(id);
 }
 
 void ChecklistHubOwner::OnSessionDeleted(const std::string& session_id) {
