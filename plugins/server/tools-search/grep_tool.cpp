@@ -644,8 +644,9 @@ private:
         // O_NONBLOCK for the same race: a FIFO swapped in after the walker's
         // lstat would block this open (and every read) past the deadline
         // and any cancel. It changes nothing for the regular file read.
-        const int fd =
-            ::open(entry.absolute_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        // O_NOCTTY: a terminal swapped in must not become the server's.
+        const int fd = ::open(entry.absolute_path.c_str(),
+                              O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
         if (fd < 0) {
             // ELOOP is the symlink veto above and ENOENT a file deleted
             // mid-walk: neither hides content, so neither is counted. Any

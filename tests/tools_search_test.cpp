@@ -1193,6 +1193,18 @@ TEST_CASE("brace expansion is translation-capped, however deeply the model nests
     CHECK(elapsed < std::chrono::seconds(2));
 }
 
+TEST_CASE("a pattern longer than the translation cap is refused before it is translated",
+          "[tools_search][invariant]") {
+    // The answer is the cap's; what changed is the memory: a segment is
+    // translated whole before the cap is checked, so a long run of `*` grew
+    // the output five-fold first. A pattern within the cap still translates.
+    CHECK_FALSE(GlobToRegex(std::string(tools_search::kMaxTranslatedBytes + 1, '*'),
+                            GlobFlags::kNone)
+                    .has_value());
+    CHECK(GlobToRegex(std::string(tools_search::kMaxTranslatedBytes, 'a'), GlobFlags::kNone)
+              .has_value());
+}
+
 // --- permission disclosure ----------------------------------------------------
 //
 // Regression: the base Tool::Disclose default named only the tool
