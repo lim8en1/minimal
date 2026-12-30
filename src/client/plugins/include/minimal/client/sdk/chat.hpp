@@ -38,13 +38,18 @@ struct ChatPendingMessage {
 // One piece of the turn in flight, in arrival order: assistant text, a
 // thinking block, or a tool call.
 struct ChatLiveSegment {
+    static std::shared_ptr<const std::string> EmptyText() {
+        static const auto empty = std::make_shared<const std::string>();
+        return empty;
+    }
     enum class Kind { Text, Tool, Thinking };
     Kind kind = Kind::Text;
     // Stable for the segment's life and never reused: key per-segment state
     // (a markdown stream) on it.
     std::uint64_t segment_id = 0;
     // Text and Thinking: everything so far, shared and immutable. Never null.
-    std::shared_ptr<const std::string> text = std::make_shared<const std::string>();
+    // A Tool segment's is one shared empty string, not an allocation each.
+    std::shared_ptr<const std::string> text = EmptyText();
     bool text_truncated = false;  // the live text was capped; the transcript has it all
     // Tool: the call -- live, or its final state once the turn ended and the
     // transcript has not caught up yet. Unset: core holds no state for the

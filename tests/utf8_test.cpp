@@ -133,3 +133,19 @@ TEST_CASE("Utf8CharColumnWidth follows the renderer's table, emoji planes includ
     CHECK(Utf8CharColumnWidth(U'a') == 1);
     CHECK(Utf8CharColumnWidth(U'́') == 0);   // combining acute
 }
+
+TEST_CASE("Utf8PopGrapheme removes a skin-toned emoji and a keycap as one unit", "[utf8]") {
+    // U+1F44D THUMBS UP + U+1F3FD MEDIUM SKIN TONE.
+    CHECK(minimal::client::Utf8PopGrapheme("x\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD") == "x");
+    // 1 + U+FE0F + U+20E3 COMBINING ENCLOSING KEYCAP.
+    CHECK(minimal::client::Utf8PopGrapheme("x1\xEF\xB8\x8F\xE2\x83\xA3") == "x");
+}
+
+TEST_CASE("ExpandTabs counts a wide character's two columns toward the stop", "[utf8]") {
+    using minimal::client::ExpandTabs;
+    using minimal::client::kTabStopColumns;
+    // One CJK character (two columns), then a tab: padded to the stop.
+    const std::string expanded = ExpandTabs("\xE6\x97\xA5\tx");
+    CHECK(expanded == "\xE6\x97\xA5" + std::string(kTabStopColumns - 2, ' ') + "x");
+    CHECK(ExpandTabs("ab\tx") == "ab" + std::string(kTabStopColumns - 2, ' ') + "x");
+}

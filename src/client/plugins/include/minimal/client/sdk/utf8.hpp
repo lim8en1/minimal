@@ -102,14 +102,17 @@ inline std::size_t Utf8LastCodepointBytes(std::string_view text) {
 // zero-width joiner (families, skin-tone thumbs-up) or a variation selector
 // into visible fragments -- the delete key then needs several presses per
 // glyph and the intermediate states render as bare components. Heuristic,
-// not full UAX #29: handles ZWJ sequences, U+FE0E/U+FE0F selectors, and
-// combining marks (which contribute no column -- see Utf8CharColumnWidth).
+// not full UAX #29: handles ZWJ sequences, U+FE0E/U+FE0F selectors, skin-tone
+// modifiers (U+1F3FB..U+1F3FF), the keycap mark (U+20E3) and combining marks
+// (which contribute no column -- see Utf8CharColumnWidth).
 inline constexpr char32_t kZeroWidthJoiner = U'\u200D';
 
 inline std::string_view Utf8PopGrapheme(std::string_view text) {
     const auto is_glue = [](char32_t cp) {
         return cp == kZeroWidthJoiner || cp == U'\uFE0E' || cp == U'\uFE0F' ||
-               (cp >= U'\u0300' && cp <= U'\u036F') /* combining diacritical marks */;
+               (cp >= U'\u0300' && cp <= U'\u036F') /* combining diacritical marks */ ||
+               (cp >= U'\U0001F3FB' && cp <= U'\U0001F3FF') /* skin-tone modifiers */ ||
+               cp == U'\u20E3' /* combining enclosing keycap */;
     };
     std::size_t len = Utf8LastCodepointBytes(text);
     while (len > 0) {
@@ -177,9 +180,9 @@ inline std::string TruncateUtf8Columns(const std::string& text, std::size_t max_
 }
 
 // Tabs to spaces at kTabStopColumns stops, for text drawn through ftxui::text(),
-// which draws a tab as nothing. Columns restart at each newline; a UTF-8
-// sequence advances one column (continuation bytes do not count -- the
-// byte-counting copies this replaced put stops late after any non-ASCII).
+// which draws a tab as nothing. Columns restart at each newline; a code point
+// advances by its display width (Utf8CharColumnWidth: a wide CJK or emoji
+// character two, a combining mark none), so stops line up after them.
 // `strip_cr` drops carriage returns, which text() would draw as junk.
 inline std::string ExpandTabs(std::string_view text, bool strip_cr = true) {
     if (text.find('\t') == std::string_view::npos &&
@@ -189,19 +192,24 @@ inline std::string ExpandTabs(std::string_view text, bool strip_cr = true) {
     std::string out;
     out.reserve(text.size());
     std::size_t column = 0;
-    for (const char c : text) {
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const char c = text[i];
         if (c == '\t') {
             const std::size_t pad = kTabStopColumns - (column % kTabStopColumns);
             out.append(pad, ' ');
             column += pad;
+            ++i;
         } else if (c == '\n') {
             out += c;
             column = 0;
+            ++i;
         } else if (c == '\r' && strip_cr) {
-            continue;
+            ++i;
         } else {
-            out += c;
-            if (!common::IsUtf8Continuation(c)) ++column;
+            const std::size_t start = i;
+            column += Utf8CharColumnWidth(Utf8Decode(text, i));
+            out.append(text.substr(start, i - start));
         }
     }
     return out;

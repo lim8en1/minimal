@@ -297,6 +297,8 @@ public:
     void Page(int direction);
     // A click: the line at `index`, when it is a selectable row.
     bool SelectLine(int index);
+    // The row `id`: true when it is loaded and now selected. False otherwise:
+    // the id is remembered and takes the cursor when its row lands.
     bool SelectId(const std::string& id);
     // ←: an open row folds; a closed one (or a leaf) moves to its parent.
     void Fold();

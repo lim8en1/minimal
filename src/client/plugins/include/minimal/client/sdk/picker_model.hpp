@@ -8,6 +8,8 @@
 // network -- (sessions, filter, sort) -> rows, over the same
 // v1::SessionSummary list PickerController fetches.
 
+#include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <initializer_list>
@@ -30,8 +32,16 @@ namespace minimal::client {
 inline bool MatchesFilter(const std::string& lowered_filter,
                           std::initializer_list<std::string_view> fields) {
     if (lowered_filter.empty()) return true;
+    // Compared byte by byte, as ToLower folds: no lowered copy of every
+    // field on every keystroke.
+    const auto folds_to = [](char haystack, char needle) {
+        return std::tolower(static_cast<unsigned char>(haystack)) == static_cast<unsigned char>(needle);
+    };
     for (const auto& field : fields) {
-        if (ToLower(field).find(lowered_filter) != std::string::npos) return true;
+        if (std::search(field.begin(), field.end(), lowered_filter.begin(), lowered_filter.end(),
+                        folds_to) != field.end()) {
+            return true;
+        }
     }
     return false;
 }

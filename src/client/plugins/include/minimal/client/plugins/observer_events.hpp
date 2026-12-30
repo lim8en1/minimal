@@ -71,8 +71,8 @@ private:
 };
 
 // Calls every observer for each event, in order. A throw is caught and
-// logged; an observer that throws kMaxPluginThrows times is disabled for the
-// process.
+// logged; an observer that throws kMaxPluginThrows times in a row is disabled
+// for the process (a call that returns resets its count).
 class ObserverDispatcher {
 public:
     explicit ObserverDispatcher(const ObserverRegistry& registry) : registry_(registry) {}
