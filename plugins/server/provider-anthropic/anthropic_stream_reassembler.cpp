@@ -269,7 +269,9 @@ bool AnthropicStreamReassembler::Dispatch(const nlohmann::json& event, std::stri
 }
 
 bool AnthropicStreamReassembler::StopBlock(std::size_t index, const llm::StreamEventSink& sink) {
-    if (index < blocks_.size()) {
+    // A repeated stop (a duplicate frame, or one after EmitStopsForOpenBlocks)
+    // still reaches the sink as before, but the start's input goes once.
+    if (index < blocks_.size() && !blocks_[index].stopped) {
         Block& block = blocks_[index];
         block.stopped = true;
         // A tool input carried on the start is the block's input only when
