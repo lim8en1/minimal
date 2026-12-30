@@ -713,6 +713,21 @@ void ScriptDetached(HeadlessFixture& fixture, const std::string& command) {
     fixture.attach_guard = 1s;
 }
 
+// ScriptDetached whose task ends only once the returned gate file exists. A
+// test that opens it after the first turn gets a result that always wakes a
+// turn of its own: a task that ended before the first round's boundary has
+// its result answered inside the first turn, with nothing left to wake for.
+std::filesystem::path ScriptGatedDetached(HeadlessFixture& fixture) {
+    const auto gate = fixture.dir / "gate";
+    std::string command = "while [ ! -e '";
+    command += gate.string();
+    command += "' ]; do sleep 0.01; done; echo finished";
+    ScriptDetached(fixture, command);
+    return gate;
+}
+
+void OpenGate(const std::filesystem::path& gate) { std::ofstream(gate).put('\n'); }
+
 }  // namespace
 
 TEST_CASE("a headless turn returns the model's text", "[headless]") {
@@ -1724,7 +1739,7 @@ TEST_CASE("an until-idle run stays for the turn a detached task's result wakes",
     // while the result woke the session for a turn nobody saw. An until-idle
     // RunTurn receives that turn, then the server's SessionIdleEvent.
     HeadlessFixture fixture;
-    ScriptDetached(fixture, "echo finished");
+    const auto gate = ScriptGatedDetached(fixture);
     fixture.Start();
 
     client::SessionClient::CreateOptions options;
@@ -1748,7 +1763,8 @@ TEST_CASE("an until-idle run stays for the turn a detached task's result wakes",
             if (event.has_stream_event() && event.stream_event().has_text_delta()) {
                 text += event.stream_event().text_delta().text();
             }
-            if (event.has_turn_completed()) ++turns;
+            // The task ends after the first turn, so its result wakes a second.
+            if (event.has_turn_completed() && ++turns == 1) OpenGate(gate);
             if (event.has_session_idle()) {
                 turns_at_idle = turns;
                 return false;
@@ -1770,7 +1786,7 @@ TEST_CASE("an until-idle command follows its submitted turn's detached work to i
     // session for a turn nobody saw. An until-idle RunCommand stays for it.
     HeadlessFixture fixture;
     fixture.commands.Register(std::make_unique<SubmitsTurnCommand>());
-    ScriptDetached(fixture, "echo finished");
+    const auto gate = ScriptGatedDetached(fixture);
     fixture.Start();
 
     client::SessionClient::CreateOptions options;
@@ -1792,7 +1808,8 @@ TEST_CASE("an until-idle command follows its submitted turn's detached work to i
             if (event.has_stream_event() && event.stream_event().has_text_delta()) {
                 text += event.stream_event().text_delta().text();
             }
-            if (event.has_turn_completed()) ++turns;
+            // The task ends after the first turn, so its result wakes a second.
+            if (event.has_turn_completed() && ++turns == 1) OpenGate(gate);
             if (event.has_session_idle()) {
                 turns_at_idle = turns;
                 return false;
