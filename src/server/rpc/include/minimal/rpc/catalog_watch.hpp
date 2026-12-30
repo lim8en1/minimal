@@ -6,7 +6,8 @@
 // replaced, a price list fetched -- and the watch, on one worker thread:
 //   1. after a model-metadata fetch ended (core.pending_tasks,
 //      PendingTaskKind::kModelMetadata), asks the metadata catalogs again
-//      about the static models they answered (ProvidersConfig::
+//      about the static models they answered, and fills the listings this
+//      process fetched while a catalog had no data (ProvidersConfig::
 //      ReconsultMetadata): what was fetched may have changed their answers;
 //   2. builds the model list ListModels would answer and, when it differs
 //      from the last one, moves the catalog generation -- which every
@@ -22,10 +23,11 @@
 // destroyed object.
 //
 // Nothing here fetches a listing, and the metadata catalogs are asked only
-// about the models they answered before (ReconsultMetadata): a headless
-// run, whose sessions never ask a catalog, has none, so its tasks ending
-// (the price list at start) cost it nothing. A catalog asked may still
-// start its own due refresh in the background, as any lookup would.
+// about the models they were asked about before (ReconsultMetadata): a
+// headless run, whose sessions never ask a catalog and which fetches no
+// listing, has none, so its tasks ending (the price list at start) cost it
+// nothing. A catalog asked may still start its own due refresh in the
+// background, as any lookup would.
 
 #include <chrono>
 #include <cstdint>

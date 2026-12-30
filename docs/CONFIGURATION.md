@@ -1084,8 +1084,10 @@ lists all complete in the background; the status bar shows `fetching model
 metadata` meanwhile. When one lands, the server asks the catalogs again
 about the static models they answered before, on entries without
 `discover` (a changed answer replaces the old one, a model the catalog
-dropped loses what it filled; a `discover` entry's models are asked again
-at its listing's next refresh), an open `/model` picker lists again (its
+dropped loses what it filled), and fills what a `discover` entry's listing
+still lacks because a catalog had no data when it was fetched -- without
+listing it again (what was filled before is renewed at the listing's next
+refresh); an open `/model` picker lists again (its
 filter and selection kept), and every running session whose model's
 window, output cap, effort parameters or listed prices changed takes them
 at its next turn boundary -- at once when idle; a turn already running

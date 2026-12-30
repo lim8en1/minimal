@@ -4690,6 +4690,78 @@ TEST_CASE("ReconsultMetadata keeps answers through an outage and withdraws a mod
     CHECK(cold_hook.calls == 0);
 }
 
+TEST_CASE("ReconsultMetadata fills a listing the catalog had no data for without listing it again",
+          "[providers][metadata][fluid_metadata][discover][discovery_cache]") {
+    // A discover entry's fill used to wait for its listing's next refresh,
+    // though the catalog watch runs this pass once a catalog's download
+    // lands. The listing's gaps are filled from the catalog now, and
+    // persisted.
+    testing::TempDir dir;
+    const auto cache = dir.path() / "model-discovery.json";
+    const auto use = [](ProvidersConfig& config, CountingMetadataHook& metadata) {
+        config.SetMetadataHook([&metadata](const llm::MetadataQuery& q, llm::MetadataMatch m) {
+            return metadata.AsHook(q, m);
+        });
+    };
+    const auto cap_of = [](const std::shared_ptr<const ResolvedModel>& model) {
+        return model ? model->max_tokens : std::nullopt;
+    };
+    // "mixed" lists its models with a window and no cap: the cap is the
+    // catalog's to fill.
+    EndpointHook hook;
+    CountingMetadataHook metadata;
+    metadata.answers["served"] = llm::MetadataAnswer{std::nullopt, 2048, {}};
+    metadata.unavailable = true;
+    auto config = CachedConfig(hook, cache);
+    use(config, metadata);
+    for (const auto& outcome : config.RefreshDiscovery()) CHECK(outcome.ok);
+    REQUIRE(hook.Total() == 2);
+    CHECK_FALSE(cap_of(config.ResolveCached(ModelRef{"mixed", "served"})).has_value());
+    int changed = 0;
+    config.SetChangedHook([&changed] { ++changed; });
+
+    // Still no data: asked, and nothing is published.
+    const int unanswered = metadata.calls;
+    config.ReconsultMetadata();
+    CHECK(metadata.calls > unanswered);
+    CHECK(changed == 0);
+
+    // A process that read the waiting listing from the cache asks nothing
+    // for it -- a headless run's pass must not start a download; its own
+    // fetch fills it.
+    {
+        EndpointHook reader_hook;
+        CountingMetadataHook reader_metadata;
+        auto reader = CachedConfig(reader_hook, cache);
+        use(reader, reader_metadata);
+        reader.ReconsultMetadata();
+        CHECK(reader_metadata.calls == 0);
+        CHECK(reader_hook.Total() == 0);
+    }
+
+    // The data landed: filled from the catalog, the listing not fetched.
+    metadata.unavailable = false;
+    config.ReconsultMetadata();
+    CHECK(changed == 1);
+    CHECK(cap_of(config.ResolveCached(ModelRef{"mixed", "served"})) == 2048);
+    CHECK(hook.Total() == 2);
+
+    // Settled: the next pass asks nothing for it.
+    const int settled = metadata.calls;
+    config.ReconsultMetadata();
+    CHECK(metadata.calls == settled);
+    CHECK(changed == 1);
+
+    // Persisted: the next process serves the fill as read.
+    EndpointHook later_hook;
+    CountingMetadataHook later_metadata;
+    auto later = CachedConfig(later_hook, cache);
+    use(later, later_metadata);
+    CHECK(cap_of(later.ResolveCached(ModelRef{"mixed", "served"})) == 2048);
+    CHECK(later_hook.Total() == 0);
+    CHECK(later_metadata.calls == 0);
+}
+
 TEST_CASE("a change made inside another catalog's call is reported by its own catalog",
           "[providers][metadata][fluid_metadata]") {
     // Two catalogs live in one process at startup: a call on one nested in
