@@ -152,15 +152,24 @@ void minimal_plugin_register_tool_sources(minimal::tools::ToolSourceRegistry& re
 
 void minimal_plugin_register_permission_models(minimal::tools::PermissionModelRegistry& registry,
                                                const PluginRegistrationContext&) {
-    // The locality dimension asks the manager which transport a server uses.
-    minimal::mcp::McpClientManager* manager = state().manager.get();
+    // No manager (nothing configured it): no lookups, so the lint checks
+    // shapes only rather than calling every name unknown.
+    if (!state().manager) {
+        registry.Register(minimal::mcp::MakeMcpPermissionModel());
+        return;
+    }
+    // The manager is read at each call, never captured: the model outlives
+    // minimal_plugin_shutdown, which destroys it.
     registry.Register(minimal::mcp::MakeMcpPermissionModel(
-        [manager](std::string_view server) -> std::optional<std::string> {
+        // The locality dimension: which transport a server uses.
+        [](std::string_view server) -> std::optional<std::string> {
+            const auto* manager = state().manager.get();
             return manager != nullptr ? manager->LocalityOf(std::string(server)) : std::nullopt;
         },
         // Which names are channels: LocalityOf answers for channels and tool
-        // servers alike, so the lint asks the manager's channel list.
-        [manager](std::string_view name) {
+        // servers alike, so the lints ask the manager's channel list.
+        [](std::string_view name) {
+            const auto* manager = state().manager.get();
             if (manager == nullptr) return false;
             const auto channels = manager->ChannelNames();
             return std::find(channels.begin(), channels.end(), name) != channels.end();

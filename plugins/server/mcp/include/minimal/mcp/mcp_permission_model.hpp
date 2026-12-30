@@ -75,9 +75,11 @@ tools::PermissionMode ResolveMcpToolMode(const McpPermissionPolicy& mcp_policy,
 
 // `locality_of` answers a server's "local"/"remote" (the plugin passes its
 // manager's); without one the transport dimension never applies. It answers
-// for a channel too, so `is_channel` tells the two apart for the `signals`
-// lint (the manager's channels.json channels); without one the lint checks
-// only a key's shape.
+// for a channel too, so `is_channel` tells the two apart for the lint (the
+// manager's built channels, a channels.json entry skipped for a name
+// collision not among them): a `signals` key must name a channel, a `tools`
+// or `servers` rule must not. Without one the lint checks the signals keys'
+// shape only.
 using McpLocalityFn = std::function<std::optional<std::string>(std::string_view server)>;
 using McpChannelFn = std::function<bool(std::string_view name)>;
 std::shared_ptr<const tools::PermissionModel> MakeMcpPermissionModel(McpLocalityFn locality_of = {},
