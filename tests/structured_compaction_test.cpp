@@ -369,6 +369,27 @@ TEST_CASE("compact_messages_structured refuses a truncated summary before parsin
     CHECK_FALSE(compact_messages_structured(MixedHistory(), provider, Params(10), kInstruction).has_value());
 }
 
+TEST_CASE("compact_messages_structured refuses a filtered or refused reply",
+          "[structured][regression]") {
+    // Regression: a reply stopped by a content filter or a refusal was folded
+    // in -- its partial call as the summary, or its refusal text through the
+    // free-text fallback -- and the compacted half was lost.
+    for (const auto stop : {llm::StopReason::ContentFilter, llm::StopReason::Refusal}) {
+        FakeLlmProvider text_provider;
+        text_provider.PushResponse(TextResponse("I can't help with that.", stop));
+        CHECK_FALSE(compact_messages_structured(MixedHistory(), text_provider, Params(10),
+                                                kInstruction)
+                        .has_value());
+        FakeLlmProvider call_provider;
+        auto partial = SummaryResponse(nlohmann::json{{"current_task", "the ta"}});
+        partial.stop_reason = stop;
+        call_provider.PushResponse(partial);
+        CHECK_FALSE(compact_messages_structured(MixedHistory(), call_provider, Params(10),
+                                                kInstruction)
+                        .has_value());
+    }
+}
+
 TEST_CASE("compact_messages_structured: a model that did not call the tool degrades to the "
           "free-text head",
           "[structured][invariant]") {
