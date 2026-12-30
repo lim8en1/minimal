@@ -830,6 +830,8 @@ public:
             // Each drain's cap is its own: together they can pass it.
             rest.state_overflow = rest.state_overflow || outcome.state_overflow ||
                                   rest.state_payload.size() > kMaxStatePayloadBytes;
+            // Never adopted once over: not kept either, or it grew per press.
+            if (rest.state_overflow) rest.state_payload.clear();
             outcome = std::move(rest);
         }
         FinishSpill(outcome, spill);
