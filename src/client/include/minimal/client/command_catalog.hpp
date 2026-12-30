@@ -97,9 +97,9 @@ public:
     // Never null. See the header comment.
     Snapshot Get(const std::string& session_id, const std::string& project_root);
 
-    // Whether Get's answer for this scope reflects a real server list (its
-    // own or the seed's) -- false means client-side entries only, so a name
-    // missing from it proves nothing.
+    // Whether Get's answer for this scope is a server list for this scope
+    // (its own fetch, or the Seed made for it) -- false means the seed's or
+    // the client-side entries, so a name missing from it proves nothing.
     bool Listed(const std::string& session_id, const std::string& project_root);
 
 private:

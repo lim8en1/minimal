@@ -147,7 +147,10 @@ public:
         // discipline as the event callback: the owning tab must be registered
         // first so this can never be dispatched to something that doesn't exist.
         //
-        // The reader's Finish() status is handed TO the callback: the callback
+        // The reader's Finish() status is handed TO the callback. It must not
+        // block: Detach's bounded reader wait covers the reader's Read(), not
+        // this callback, so a blocking one holds Detach (and quit) with it.
+        // The callback
         // must never reach back into this Stream (a GetStream copy made here can
         // be the last owner while ~Stream is running, and the reader would then
         // join itself -- std::terminate).
@@ -160,9 +163,13 @@ public:
         // reading) -- the caller should surface that rather than retry blindly.
         bool Send(const v1::ClientEvent& event);
 
-    // Half-close our send side, drain remaining server output, then Finish(). Safe from
-    // any thread (idempotent via launch_state_'s kClosed latch). A bare close is read by
-    // the server as a DETACH: the session keeps running (EndSession{TERMINATE} ends it).
+    // Cancel the call, join the reader and writer, then Finish(). Safe from
+    // any thread and idempotent (launch_state_'s kClosed latch), but not a
+    // synchronization point: whichever of Close()/Detach() runs first tears
+    // down, and a second call returns at once, before that teardown is done
+    // (callers hold the Stream by shared_ptr). A bare close is read by the
+    // server as a DETACH: the session keeps running (EndSession{TERMINATE}
+    // ends it).
     //
     // The bidi context is CANCELLED before the joins: a writer blocked in
     // Write() (server stopped reading) or a reader blocked in Read() (wedged
@@ -202,10 +209,12 @@ public:
     // finish OK (cancelled past the bound, transport failure) may have lost
     // the EndSession, which the server would read as a detach: the
     // terminate is resent on a fresh, bounded call (TerminateOnFreshCall),
-    // so the user's "close anyway" is never silently downgraded. Safe from
-    // any thread, idempotent
+    // so the user's "close anyway" is never silently downgraded: any
+    // TERMINATE whose EndSession is not proven delivered -- not written, not
+    // finished OK, or riding a watcher promotion the server may refuse -- is
+    // resent. Safe from any thread, idempotent
     // (shares Close()'s launch_state_ kClosed latch -- whichever of the two
-    // runs first wins). A stream whose Resume() never ran before this fires
+    // runs first wins; a second call returns before the first is done). A stream whose Resume() never ran before this fires
     // is reaped directly (cancel + Finish()), not via the graceful path
     // below -- see the definition.
     void Detach(EndSessionMode mode = EndSessionMode::kDetach);
@@ -621,6 +630,13 @@ public:
                                 const std::string& json_payload,
                                 std::chrono::milliseconds deadline = kPluginCallDeadline);
 
+    // A plugin's push stream (PluginSubscribe in the proto). Blocks the
+    // calling thread for the subscription's life -- call it from a worker,
+    // never the UI thread -- handing each payload to `on_payload`. It ends
+    // when `on_payload` returns false (kCancelled), the plugin ends it
+    // (kEnded), the call fails (kError, `status` says why), or
+    // CancelSubscriptions runs (kError, CANCELLED; a call after it is not
+    // made: kCancelled). A throw from `on_payload` ends the call and leaves.
     SubscribeOutcome PluginSubscribe(const std::string& plugin_name, const std::string& method,
                                      const std::string& json_payload,
                                      const std::function<bool(const std::string& json_payload)>& on_payload,

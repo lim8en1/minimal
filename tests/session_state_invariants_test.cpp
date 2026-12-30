@@ -628,3 +628,17 @@ TEST_CASE("a resync replace drops compactions the gap's rewind cut",
     REQUIRE(snap.scrollback_page->size() == 1);
     CHECK(snap.scrollback_page->front().seq() == 2);
 }
+
+TEST_CASE("LiveTurnBuffer: a marker pushed between turns outlives the ended turn's clear",
+          "[session_state_invariants][regression]") {
+    minimal::client::LiveTurnBuffer live;
+    live.AppendText("done");
+    const std::uint64_t ended = live.turn_seq();
+    live.EndTurn();
+    // A background row reopened after the turn: live content for what comes next.
+    live.PushToolMarker("bg-1");
+    live.ClearIfTurn(ended);
+    const auto segments = live.CopySegments();
+    REQUIRE(segments.size() == 1);
+    CHECK(segments[0].tool_use_id == "bg-1");
+}

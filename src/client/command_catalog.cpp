@@ -95,7 +95,9 @@ CommandCatalogCache::Snapshot CommandCatalogCache::Get(const std::string& sessio
 bool CommandCatalogCache::Listed(const std::string& session_id, const std::string& project_root) {
     std::lock_guard<std::mutex> lock(state_->mutex);
     const auto it = state_->slots.find(ScopeKey(session_id, project_root));
-    return (it != state_->slots.end() && it->second.snapshot) || state_->seed != nullptr;
+    // The seed is another scope's list (Seed fills its own slot): a project
+    // command it lacks may exist here, so it proves nothing for this scope.
+    return it != state_->slots.end() && it->second.snapshot != nullptr;
 }
 
 }  // namespace minimal::client

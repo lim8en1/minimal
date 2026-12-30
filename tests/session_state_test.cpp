@@ -347,6 +347,27 @@ TEST_CASE("an error clears a pending desired permission mode", "[session_state][
     CHECK(state.TakeSnapshot().desired_permission_mode.empty());
 }
 
+TEST_CASE("desired pause state rides the snapshot until metadata confirms it",
+          "[session_state][pause]") {
+    SessionState state("s-1");
+    REQUIRE_FALSE(state.TakeSnapshot().desired_paused.has_value());
+    state.SetDesiredPaused(true);
+    CHECK(state.TakeLightSnapshot().desired_paused == std::optional<bool>(true));
+    // An emission carrying the old state (a rename between presses) keeps it.
+    v1::SessionMetadataEvent stale;
+    stale.set_paused(false);
+    state.OnSessionMetadata(stale);
+    CHECK(state.TakeSnapshot().desired_paused == std::optional<bool>(true));
+    v1::SessionMetadataEvent confirmed;
+    confirmed.set_paused(true);
+    state.OnSessionMetadata(confirmed);
+    CHECK_FALSE(state.TakeSnapshot().desired_paused.has_value());
+    // The failure path retires it too, as it does the run mode.
+    state.SetDesiredPaused(false);
+    state.OnError("connection lost");
+    CHECK_FALSE(state.TakeSnapshot().desired_paused.has_value());
+}
+
 TEST_CASE("permission/confirmation requests set Waiting and are shown one at a time",
           "[session_state]") {
     SessionState state("s-1");
@@ -2969,6 +2990,32 @@ v1::CommandResult ResultFor(const std::string& request_id, v1::CommandStatus sta
     return result;
 }
 }  // namespace
+
+TEST_CASE("a cancel for a /-command in flight on an idle tab shows as cancelling until it answers",
+          "[session_state][command_runs]") {
+    SessionState state("s-1");
+    state.OnCommandSent("r1");
+    REQUIRE(state.TakeSnapshot().state == SessionStateKind::Idle);
+    const auto aim = state.RequestCancel();
+    CHECK(aim.send);
+    CHECK(state.TakeSnapshot().cancel_requested);
+    state.OnCommandResult(ResultFor("r1", v1::COMMAND_STATUS_CANCELLED));
+    CHECK_FALSE(state.TakeSnapshot().cancel_requested);
+}
+
+TEST_CASE("a command's script output is capped at the configured tool output size",
+          "[session_state][command_runs]") {
+    SessionState state("s-1");
+    state.SetBounds(2000, /*tool_output_buffer_bytes=*/4096);
+    state.OnCommandSent("r1");
+    state.OnCommandRunStarted(CommandRun("r1", "chatty", /*started=*/true));
+    const std::string chunk(1024, 'x');
+    for (int i = 0; i < 16; ++i) state.OnToolOutputDelta("cmd:r1:chatty", chunk);
+    const auto snap = state.TakeSnapshot();
+    REQUIRE(snap.command_runs.size() == 1);
+    REQUIRE(snap.command_runs[0].buffered_output != nullptr);
+    CHECK(snap.command_runs[0].buffered_output->size() <= 4096);
+}
 
 // A /-command's source scripts can run for minutes before any turn exists;
 // they show as tool-shaped rows, but are not turn content.

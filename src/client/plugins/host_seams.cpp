@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <limits>
 #include <cerrno>
 #include <chrono>
 #include <stdexcept>
@@ -222,6 +223,9 @@ public:
         }
         v1::UpdateGroupRequest request;
         request.mutable_group()->set_ref(group_id);
+        // As DeleteGroup sends it: a group named rather than by id resolves
+        // in this project.
+        request.mutable_group()->set_project_root(CurrentProjectRootOrEmpty());
         request.set_retention_class(retention_class);
         const auto result = client_->UpdateGroup(request);
         if (!result.status.ok() && error != nullptr) *error = result.status.error_message();
@@ -436,7 +440,12 @@ std::int64_t SteadyNowMs() {
 }  // namespace
 
 void HostFocusProvider::RequestRedrawAfter(std::chrono::milliseconds delay) {
-    const std::int64_t due = SteadyNowMs() + std::max<std::int64_t>(delay.count(), 0);
+    // Saturated: a huge delay overflowed the sum (undefined behaviour); it
+    // means "never soon", which the largest due time says.
+    const std::int64_t now = SteadyNowMs();
+    const std::int64_t wait = std::clamp<std::int64_t>(
+        delay.count(), 0, std::numeric_limits<std::int64_t>::max() - now);
+    const std::int64_t due = now + wait;
     std::int64_t current = redraw_due_ms_.load();
     // Keep the earliest: a later request must not postpone an earlier one.
     while ((current == 0 || due < current) &&

@@ -912,7 +912,10 @@ bool LiveTurnBuffer::AppendThinking(std::string_view text) {
 }
 
 void LiveTurnBuffer::PushToolMarker(const std::string& tool_use_id) {
-    PushSegment(LiveTurnSegment::Kind::Tool, turn_seq_, tool_use_id);
+    // Between turns (a reopened background row) the marker is the next
+    // turn's, as AppendText stamps it: with the ended turn's seq, that turn's
+    // ClearIfTurn retired it.
+    PushSegment(LiveTurnSegment::Kind::Tool, turn_ended_ ? turn_seq_ + 1 : turn_seq_, tool_use_id);
     // Same count cap the delta paths enforce: a tool-only run would otherwise
     // grow the segments by one marker per call with no upper bound.
     Trim();

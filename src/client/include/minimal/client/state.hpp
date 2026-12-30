@@ -281,6 +281,11 @@ public:
         // cycle instead of repeating it. Empty = none pending / equal to
         // effective.
         std::string desired_permission_mode;
+        // The pause state the client asked for (alt+p, /pause) that the
+        // server's metadata has not confirmed yet: the next alt+p toggles
+        // from it, so two quick presses send pause then resume rather than
+        // the same state twice. nullopt = none pending.
+        std::optional<bool> desired_paused;
 
         // True when the LAST turn ended (TurnCompleted / Error) and no new
         // turn has begun. The frame's maintain pass fetches the newest
@@ -372,6 +377,7 @@ public:
     void SetDesiredModel(std::string model_ref, bool is_default = false);
     void SetDesiredAgentPreset(std::string preset_name);
     void SetDesiredPermissionMode(std::string mode);
+    void SetDesiredPaused(std::optional<bool> paused);
 
     // The tab's desired agent/model (unresolved refs, client-chosen; empty =
     // none). Read by ConnectSlot (create-options overlay) under the state's
@@ -384,6 +390,7 @@ public:
     bool DesiredModelIsDefault() const;
     std::string DesiredAgentPreset() const;
     std::string DesiredPermissionMode() const;
+    std::optional<bool> DesiredPaused() const;
 
     // The switches that would converge the session's EFFECTIVE agent/model
     // to the desired state right now -- the wire's core SetAgentPreset /
@@ -810,6 +817,7 @@ private:
     std::string desired_agent_;
     std::string permission_mode_;
     std::string desired_permission_mode_;  // shift+tab, sent but not yet confirmed
+    std::optional<bool> desired_paused_;   // alt+p, sent but not yet confirmed
     bool paused_ = false;
     int64_t context_window_tokens_ = 0;
     std::string retention_class_;
@@ -896,7 +904,7 @@ public:
         // too.
         std::string view_id;
         std::string session_id;        // the shown member's; empty while sessionless
-        bool has_session = false;      // what autocomplete / the /help overlay filter on
+        bool has_session = false;      // its session's stream is open (not merely an id)
         std::string display_name;      // the shown member's ("" until named)
         SessionStateKind state = SessionStateKind::Idle;
 
@@ -1212,15 +1220,17 @@ public:
     // the {permission_mode} status segment refreshes from. On an accepted
     // send the requested mode becomes the tab's desired state (see
     // Snapshot::desired_permission_mode): the pending marker and the next
-    // press's cycle source until that metadata event confirms it.
+    // press's cycle source until that metadata event confirms it. Recorded
+    // before the send, so a confirmation that beats the call's return finds
+    // it; a failed send puts the previous one back.
     void SendSetRunMode(const std::string& session_id, v1::PermissionRunMode mode);
 
     // session.pause (alt+p, /pause // /resume): a client-native wire event,
     // like SendSetRunMode -- no command, no confirmation (the keybinding IS
-    // the confirmation). Unlike the run-mode change this applies READER-SIDE
-    // (an atomic flip), so there is no turn-boundary wait and no desired-
-    // state marker: the confirming SessionMetadataEvent lands within
-    // milliseconds and the status bar's paused segment refreshes from it.
+    // the confirmation). Applied READER-SIDE (an atomic flip), so there is no
+    // turn-boundary wait; the requested state is the tab's desired_paused
+    // until the confirming SessionMetadataEvent lands, so a second alt+p
+    // before it toggles from what the first asked for.
     void SendSetPaused(const std::string& session_id, bool paused);
 
     // turn.background (alt+b): asks the server to move the session's running
@@ -1529,8 +1539,9 @@ public:
         return ui_version_.load(std::memory_order_acquire);
     }
 
-    // A hash of every tab's (id, SessionState::ToolsVersion) -- "did anything the
-    // running-tools panel renders change on ANY tab". The panel's render
+    // A hash of every slot's (id, SessionState::ToolsVersion) -- a group's
+    // members included -- "did anything the running-tools panel renders
+    // change on ANY tab". The panel's render
     // cache keys on this (plus the tab count and the theme epoch, see
     // frame_renderer.hpp) instead of UiVersion, so text/thinking deltas --
     // which bump UiVersion once per wire event but change nothing the panel
@@ -1672,6 +1683,10 @@ private:
     // modals) and the launch announcements.
     void DispatchToSlot(const std::shared_ptr<SessionState>& target, const v1::ServerEvent& event);
 
+    // Lock order: mtx_ before a SessionState's own lock, never the reverse
+    // (GetAllTabs, GetDetails and EndTabSessions read a state under mtx_). A
+    // per-frame poll still copies the state pointers out and reads them
+    // unlocked, so a slow state never holds the app lock.
     mutable std::mutex mtx_;
     std::vector<Tab> tabs_;             // render order
     std::list<SessionSlot> slots_;     // a list: a slot's address survives another's coming and going
