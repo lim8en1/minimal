@@ -208,6 +208,10 @@ public:
         const PermissionMode fallback = Fallback(spawn);
         out += std::string(any ? ", " : " ") + "other listed presets=" +
                std::string(tools::mode_name(fallback));
+        // A preset with no allow-list vouches for no target: its starts take
+        // the unlisted default, which is not the listed one.
+        out += ", from a preset with no allow-list=" +
+               std::string(tools::mode_name(Decide(spawn, "", false).mode));
         return out;
     }
 

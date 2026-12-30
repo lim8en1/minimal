@@ -467,7 +467,8 @@ TEST_CASE("the spawn permission is described per target, to the operator and the
         model->BuildLayer({{"targets", {{"general", "ask"}}}}, {{"targets", {{"explore", "deny"}}}},
                           true);
     CHECK(model->Describe(layer.get()) ==
-          "spawn_subagent: explore=deny general=ask, other listed presets=allow");
+          "spawn_subagent: explore=deny general=ask, other listed presets=allow, from a preset "
+          "with no allow-list=ask");
     const auto rules = model->DescribeForModel(layer.get());
     // The /config field: the slice whole, documented as layered.
     const auto field = model->DescribeSlice();
