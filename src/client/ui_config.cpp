@@ -159,9 +159,9 @@ bool UpdateUiJson(const std::filesystem::path& config_dir, const char* what,
             // Exists but could not be read: never treat that as "empty" --
             // the write below would otherwise replace the user's real
             // (merely unreadable) file with a fresh, near-empty document.
-            common::DefaultLogger().warn(
-                "ui.json exists but could not be read -- {} NOT persisted; "
-                "fix its permissions to enable persistence", what);
+            // The reason, not a guess: too large or an I/O error is not
+            // fixed by permissions.
+            common::DefaultLogger().warn("{} -- {} NOT persisted", read.error, what);
             return false;
         }
     }

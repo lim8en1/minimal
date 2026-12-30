@@ -519,7 +519,9 @@ std::string UnmappedKeyHint(const std::string& spec) {
             default: break;
         }
     }
-    const std::string& base = parts.back();
+    // "space" is the one named key that is a single byte: ESC+' ' opens a
+    // sequence too, and alt+space went unmapped with no reason.
+    const std::string base = parts.back() == "space" ? " " : parts.back();
     if (alt && base.size() == 1 && OpensEscapeSequence(base[0])) {
         return "after ESC, '" + base + "' starts a terminal escape sequence -- pick another key";
     }

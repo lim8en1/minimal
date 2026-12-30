@@ -281,9 +281,10 @@ void ListModel::Move(int delta) {
     int target = selected_;
     for (int i = 0; i < std::abs(delta); ++i) {
         int next = FirstSelectable(target + step, step);
-        if (next < 0 && step > 0 && FetchAfter(target)) {
-            // Past the last loaded row onto a node's "more": its page, and
-            // on into it once it lands (a source in memory: at once).
+        // A node's "more" before the next row (the last loaded child of an
+        // unfolded node, its parent's sibling below): its page, and on into
+        // it once it lands (a source in memory: at once) -- not past it.
+        if (step > 0 && FetchAfter(target)) {
             selected_ = target;
             Anchor();
             Pump();
@@ -414,6 +415,12 @@ void ListModel::FlipFold(const std::string& id) {
 void ListModel::Open(const std::string& id) {
     memory_.unfolded.insert(id);
     memory_.folded.erase(id);
+    // Its first page failed: opening it again asks again (Rebuild requests
+    // a node it does not hold). Only a full refresh retried it.
+    if (const auto it = nodes_.find(id); it != nodes_.end() && !it->second.error.empty() &&
+                                         it->second.rows.empty() && !it->second.loading) {
+        nodes_.erase(it);
+    }
 }
 
 void ListModel::Close(const ListRow& row) {

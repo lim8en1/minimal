@@ -887,10 +887,19 @@ AppState::CommandScope TuiApp::CommandScope() const {
 bool TuiApp::OpenRoleView(const std::string& role) {
     // By role, never by name: an alias renaming the view must not break
     // /agent, /model or a first message waiting on a choice.
+    bool registered = false;
     for (auto& entry : env_.plugin_views) {
         if (entry.view->spec().role != role) continue;
-        ShowPluginView(env_.plugin_views, entry, *plugin_modal_child_, show_plugin_modal_);
-        return true;
+        registered = true;
+        // Shown, or said why not: a true for a modal that never opened left
+        // a first message waiting on a picker no one could see.
+        if (ShowPluginView(env_.plugin_views, entry, *plugin_modal_child_, show_plugin_modal_)) {
+            return true;
+        }
+    }
+    if (registered) {
+        FocusedNotice("nothing to choose with: the '" + role + "' view could not open");
+        return false;
     }
     FocusedNotice("nothing to choose with: no view is registered as '" + role +
                   "' (a bundled plugin provides it -- is it disabled in client-plugins.json?)");
@@ -1088,8 +1097,10 @@ bool TuiApp::HeldForStartupResume(const std::string& text) {
     }
     // Put back AFTER the editor's own clear: it empties its buffer once the
     // submit returns, so a SetText here would be wiped.
+    // Into the editor shown when it runs: the resumed tab may have taken
+    // focus by then, and the pre-tab editor ("") is no longer on screen.
     screen_.Post([this, text] {
-        prompt_editors_.RestoreDraft("", text);
+        prompt_editors_.RestoreDraft(app_->FocusedTabId(), text);
     });
     FocusedNotice("still opening the resumed session -- send again in a moment");
     return true;

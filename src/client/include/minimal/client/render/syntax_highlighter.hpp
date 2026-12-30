@@ -44,8 +44,9 @@ public:
                                const std::vector<LanguageDefinition>& languages);
     ~SyntaxHighlighter();
 
-    // Categorized spans over the whole code block, in preorder traversal order
-    // (parents before their children). NOT a paint order: a parent's range
+    // Categorized spans over the whole code block, ancestors before their
+    // descendants (preorder for a fresh parse; after an incremental splice a
+    // cached span may follow a node it does not overlap). NOT a paint order: a parent's range
     // covers its descendants, and which one wins is ApplySpanOverrides's rule
     // (deeper wins) -- the reference consumer. Plain spans are informational:
     // named nodes not in the rule table. A language outside the set yields a

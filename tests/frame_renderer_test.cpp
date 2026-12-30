@@ -245,6 +245,10 @@ TEST_CASE("the status bar names only a tool that is still running", "[frame_rend
     tools = {row("read", false), row("grep", true), row("bash", true)};
     CHECK(RunningToolName(tools, command) == "grep");   // the first one still running
 
+    // Unnamed, it is "tool", as its row says -- not nothing running.
+    tools = {row("", true)};
+    CHECK(RunningToolName(tools, command) == "tool");
+
     // A background task outlives its turn; it is not what the turn is doing.
     tools = {row("bash", true, /*background=*/true)};
     CHECK(RunningToolName(tools, command).empty());

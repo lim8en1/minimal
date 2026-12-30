@@ -350,6 +350,9 @@ TEST_CASE("ParseKeySpec: Cmd/Super and malformed specs map to nothing, with a re
         CHECK_FALSE(minimal::client::UnmappedKeyHint(spec).empty());
     }
     CHECK(minimal::client::UnmappedKeyHint("alt+[").find("escape sequence") != std::string::npos);
+    CHECK(ParseKeySpec("alt+space").empty());
+    CHECK(minimal::client::UnmappedKeyHint("alt+space").find("escape sequence") !=
+          std::string::npos);
     CHECK(minimal::client::UnmappedKeyHint("hyper+j").find("hyper") != std::string::npos);
     CHECK(minimal::client::UnmappedKeyHint("alt+j").empty());
 }

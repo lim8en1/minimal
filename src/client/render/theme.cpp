@@ -228,10 +228,21 @@ Theme Theme::Parse(std::string_view json, ColorDepth depth,
                     "unreachable",
                     theme.name_, section);
             }
-            if (!roles.is_object()) continue;
+            // Tolerated, not fatal (colors are decoration), but said: a
+            // skipped role is otherwise a color that silently never applies.
+            if (!roles.is_object()) {
+                common::DefaultLogger().warn(
+                    "theme '{}': section '{}' is not an object of roles; skipped", theme.name_,
+                    section);
+                continue;
+            }
             for (const auto& [role, value] : roles.items()) {
-                if (!value.is_string()) continue;  // tolerate: plugin sections are not core config
                 const std::string full = section + "." + role;
+                if (!value.is_string()) {
+                    common::DefaultLogger().warn(
+                        "theme '{}': '{}' is not a \"#rrggbb\" string; skipped", theme.name_, full);
+                    continue;
+                }
                 // Only a FULL-key collision skips: the bare-role half of the
                 // old test dropped a plugin role whose NAME matched a core
                 // role -- even though it is stored under section.role and

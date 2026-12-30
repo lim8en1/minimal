@@ -58,8 +58,18 @@ struct Frame {
     // told by an empty `key` -- "" is a valid member name.
     bool whole_value = false;
     json draft;
+    // The draft as the level opened. Left unchanged, an existing item is not
+    // written back: its draft may be a stand-in (a map entry whose stored
+    // value is not an object opens as {}), and writing it replaced the value.
+    json opened;
     std::string crumb;       // this level's part of the title
 };
+
+// An item that does not exist yet: kept when left, even untouched.
+bool IsNewItem(const Frame& frame) {
+    return (frame.kind == FrameKind::kListItem && frame.index < 0) ||
+           (frame.kind == FrameKind::kMapEntry && frame.key.empty());
+}
 
 // What the editor's text will be: a field's value, or the two steps of
 // adding a member to a schema-less object (its name, then its value).
@@ -240,6 +250,7 @@ private:
         }
         frame.owner = top_row_;
         frame.draft = frame.kind == FrameKind::kNode ? row.value : ItemDraft(row);
+        frame.opened = frame.draft;
         // A new entry is kept when left, even untouched: the template is
         // something to keep, not a blank.
         top_original_ = row.add_item ? json() : top_;
@@ -257,6 +268,7 @@ private:
         frame.owner = row;
         frame.key = row.path;
         frame.draft = row.value;
+        frame.opened = frame.draft;
         frame.crumb = row.label;
         frames_.push_back(std::move(frame));
         ++frame_serial_;
@@ -307,9 +319,16 @@ private:
     // for its answer (Sync). Unchanged values are not sent.
     void LeaveFrame(const SchemaFormState& state) {
         std::string error;
+        const bool untouched = frames_.back().draft == frames_.back().opened &&
+                               !IsNewItem(frames_.back());
         if (frames_.size() > 1) {
             Frame done = std::move(frames_.back());
             frames_.pop_back();
+            if (untouched) {
+                frame_error_.clear();
+                RebuildFrameRows(/*keep_selection=*/false);
+                return;
+            }
             if (!WriteBack(done, frames_.back().draft, error)) {
                 frames_.push_back(std::move(done));
                 frame_error_ = std::move(error);
@@ -317,6 +336,10 @@ private:
             }
             frame_error_.clear();
             RebuildFrameRows(/*keep_selection=*/false);
+            return;
+        }
+        if (untouched) {
+            CloseFrames();
             return;
         }
         json next = top_;

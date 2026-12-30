@@ -129,8 +129,12 @@ std::string ItemSummary(const json& items, const json& item) {
     for (const auto& field : items) {
         if (!field.is_object()) continue;
         const std::string key = field.value("path", "");
-        const json value = item.is_object() && item.contains(key) ? item.at(key)
-                                                                  : field.value("default", json());
+        // A dotted item path reads through nested objects, as the item's own
+        // form rows read it (FieldRow).
+        const json* set = !item.is_object() ? nullptr
+                          : IsMember(field) ? MemberOf(item, key)
+                                            : common::ConfigGet(item, key);
+        const json value = set != nullptr ? *set : field.value("default", json());
         if (value.is_null() || (value.is_string() && value.get<std::string>().empty())) continue;
         std::string shown = common::DisplayValue(field, value);
         if (value.is_string() && shown == value.dump()) shown = value.get<std::string>();
@@ -274,6 +278,9 @@ std::string EditText(const FormRow& row) {
     // own row) would dump the literal key into the editor: the rows mask it,
     // so the editor must too.
     if (row.field.value("secret", false) || row.holds_secret) return {};
+    // A json field edits as JSON: an unquoted string (or an empty null) was
+    // text its own parser then refused, unchanged.
+    if (row.type == "json") return row.value.dump();
     if (row.value.is_string()) return row.value.get<std::string>();
     if (row.value.is_null()) return {};
     return row.value.dump();
@@ -465,6 +472,12 @@ bool MapWithEntry(json& map, const std::string& old_key, json draft, std::string
     draft.erase(std::string(kMapKeyField));
     if (key.empty()) {
         error = "give the entry a name";
+        return false;
+    }
+    // Every config reader skips a "//" key as a comment: the entry would
+    // vanish on the next read.
+    if (key.rfind("//", 0) == 0) {
+        error = "a name cannot start with //";
         return false;
     }
     if (key != old_key && map.contains(key)) {

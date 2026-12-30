@@ -674,3 +674,38 @@ TEST_CASE("list: a drop-down's choices are replaced in place; a choice that is g
     CHECK(model.Filter().ChoiceOf("scope") == "one");
     CHECK_FALSE(source->Take().empty());
 }
+
+TEST_CASE("list: the keyboard steps into an unfolded node's next page, not past it",
+          "[list_model]") {
+    auto source = std::make_shared<FakeSource>();
+    source->tree[""] = {Row("a-root", true), Row("a-leaf")};
+    source->tree["a-root"] = Numbered("a-kid", 3, /*children=*/false);
+    ListModel model(source, Paged(2));
+    model.Pump();
+    model.Unfold();
+    model.Pump();
+    REQUIRE(Ids(model) ==
+            std::vector<std::string>{"a-root", "  a-kid0", "  a-kid1", "<more>", "a-leaf"});
+    model.Move(2);   // a-kid1
+    REQUIRE(model.SelectedRow()->id == "a-kid1");
+    model.Move(1);   // its node's next page, not a-leaf below it
+    CHECK(model.SelectedRow()->id == "a-kid2");
+}
+
+TEST_CASE("list: a node whose first page failed asks again when it is opened again",
+          "[list_model]") {
+    auto source = std::make_shared<FakeSource>();
+    source->tree[""] = {Row("a-bad", true)};
+    source->tree["a-bad"] = {Row("a-kid")};
+    source->fail_parent = "a-bad";
+    ListModel model(source, Paged(10));
+    model.Pump();
+    model.FlipFold("a-bad");
+    model.Pump();
+    REQUIRE(Ids(model) == std::vector<std::string>{"a-bad", "<error boom>"});
+    source->fail_parent = "-";
+    model.FlipFold("a-bad");   // fold
+    model.FlipFold("a-bad");   // open: asked again
+    model.Pump();
+    CHECK(Ids(model) == std::vector<std::string>{"a-bad", "  a-kid"});
+}

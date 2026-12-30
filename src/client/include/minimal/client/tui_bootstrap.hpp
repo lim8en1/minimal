@@ -1,10 +1,10 @@
 #pragma once
 
-// The TUI's startup sequence, factored out of RunTui (app.cpp): ui.json load
-// -> vendored grammar registration -> client plugin discovery/load/collision
-// resolution -> theme load -> keybindings load/keymap parse -> status format
-// parse -> syntax highlighter/markdown renderer/engine wiring -> chat
-// surface wiring. ARCHITECTURE.md's "config + client plugins" ORDER MATTERS
+// The TUI's startup sequence, factored out of RunTui (app.cpp), in
+// tui_bootstrap.cpp's order: ui.json load -> client plugin discovery/load/
+// name resolution -> status bar composition -> theme load -> keybindings
+// load/keymap parse -> syntax grammar registration -> syntax highlighter ->
+// markdown engine and chat surface wiring -> the views' theme push. ARCHITECTURE.md's "config + client plugins" ORDER MATTERS
 // comment (tui_app.cpp) states the exact dependency chain; this file
 // performs it, outside RunTui.
 //
@@ -13,10 +13,8 @@
 // SAME TuiEnvironment: `attention_sink` captures `&attention_state`,
 // `highlighter` captures `theme` by reference AND captures `&languages`
 // (SyntaxHighlighter stores `const Theme&` and, in the grammar-table
-// constructor, a `const std::vector<LanguageDefinition>*`), `renderer`
-// captures `&*theme` and `&*highlighter` (MarkdownRenderer stores raw
-// pointers), and `engine` is a reference into `registries.markdown_engine`'s own
-// heap-owned MarkdownEngine. None of this is safe under a MOVE: if the whole
+// constructor, a `const std::vector<LanguageDefinition>*`), and `engine`
+// points into `registries.markdown_engine`'s own heap-owned MarkdownEngine. None of this is safe under a MOVE: if the whole
 // struct were ever returned by value or otherwise relocated, every one of
 // those captured addresses would go stale -- the exact "closures/pointers
 // outlive the object they point into" bug class documented throughout
@@ -30,9 +28,9 @@
 // BuildTuiEnvironment therefore takes `out` BY REFERENCE and fills it IN
 // PLACE rather than returning a TuiEnvironment by value: the caller must
 // declare `TuiEnvironment env;` as a plain local and never move, copy, or
-// return it. `theme`/`highlighter`/`renderer` are std::optional specifically
-// because SyntaxHighlighter/MarkdownRenderer are not default-constructible
-// (reference/pointer members) -- emplace() constructs them IN the optional's
+// return it. `theme`/`highlighter` are std::optional specifically
+// because they are built late and SyntaxHighlighter is not
+// default-constructible (a reference member) -- emplace() constructs them IN the optional's
 // own inline storage, which lives at a fixed offset within `out` for as long
 // as `out` itself is never relocated.
 
