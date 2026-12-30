@@ -6,8 +6,10 @@
 #include "minimal/common/utf8.hpp"
 
 #include <algorithm>
+#include <initializer_list>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace minimal::tool_ask {
@@ -54,6 +56,7 @@ tools::ToolSpec MakeSpec() {
     option_schema["properties"]["description"]["description"] =
         "One line on what choosing it means. May be empty.";
     option_schema["required"] = nlohmann::json::array({"label"});
+    option_schema["additionalProperties"] = false;
 
     nlohmann::json question_schema = nlohmann::json::object();
     question_schema["type"] = "object";
@@ -77,6 +80,7 @@ tools::ToolSpec MakeSpec() {
         "true (default): the user may type an answer instead of picking options. false: "
         "the user can only pick from the options.";
     question_schema["required"] = nlohmann::json::array({"question", "options"});
+    question_schema["additionalProperties"] = false;
 
     nlohmann::json schema = nlohmann::json::object();
     schema["type"] = "object";
@@ -138,6 +142,21 @@ std::string OneLineOf(const std::string& text);
 // prompt the client draws, the display record, the result and the answer
 // keys -- reads the one form. A header and a label are one line; a question
 // and a description keep their line breaks.
+// A key the schema does not have, named with the ones it does: a misplaced
+// or misspelled field (`multiSelect`, `label` on the question) would
+// otherwise be dropped and the question asked without it.
+std::optional<std::string> UnknownField(const nlohmann::json& object, const char* what,
+                                        std::initializer_list<std::string_view> fields) {
+    for (const auto& [key, unused] : object.items()) {
+        if (std::find(fields.begin(), fields.end(), key) != fields.end()) continue;
+        std::string list;
+        for (const auto field : fields) list += (list.empty() ? "" : ", ") + std::string(field);
+        return "ask_user " + std::string(what) + " has no field \"" + OneLineOf(key) +
+               "\" (its fields: " + list + ")";
+    }
+    return std::nullopt;
+}
+
 std::optional<std::string> ParseQuestions(const nlohmann::json& input,
                                           AskRequest& request) {
     if (!input.is_object() || !input.contains("questions") || !input.at("questions").is_array()) {
@@ -154,6 +173,10 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
     for (const auto& item : questions) {
         if (!item.is_object() || !NonEmptyString(item.value("question", nlohmann::json{}))) {
             return std::string("each question requires a non-empty \"question\" string");
+        }
+        if (auto error = UnknownField(item, "question",
+                                      {"question", "header", "options", "multiple", "allow_other"})) {
+            return error;
         }
         AskQuestion question;
         question.question = common::FoldControls(item.at("question").get<std::string>(),
@@ -177,6 +200,9 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
         for (const auto& option : item.at("options")) {
             if (!option.is_object() || !NonEmptyString(option.value("label", nlohmann::json{}))) {
                 return std::string("each option requires a non-empty \"label\" string");
+            }
+            if (auto error = UnknownField(option, "option", {"label", "description"})) {
+                return error;
             }
             AskOption parsed;
             parsed.label = OneLineOf(option.at("label").get<std::string>());
