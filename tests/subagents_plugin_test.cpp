@@ -765,6 +765,8 @@ TEST_CASE("spawn_subagent takes an optional sent as null as omitted", "[subagent
     CHECK(fx.children.last_preset == "worker");
     CHECK(fx.children.last_max_turns == std::nullopt);
     CHECK(fx.children.last_focus);  // blocking, the default
+    CHECK(fx.children.continued.empty());          // a new child, not a continue
+    CHECK_FALSE(fx.children.last_model.has_value());  // no model named
 }
 
 TEST_CASE("spawn_subagent hands core the child it means, and words the answer",
