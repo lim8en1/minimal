@@ -6,6 +6,8 @@
 #include <initializer_list>
 #include <limits>
 #include <stdexcept>
+#include <string>
+#include <unordered_set>
 
 #include "minimal/common/utf8.hpp"
 #include "minimal/llm/json_depth.hpp"
@@ -332,14 +334,15 @@ std::optional<std::vector<std::string>> OpenRouterDialect::EffortLadder(const js
     // no answer, so the metadata catalog is asked -- an empty ladder would be
     // a definite "no rungs" that silences it.
     if (!efforts->is_array()) return std::nullopt;
+    // A set beside the list: a remote array of thousands of rungs costs one
+    // pass, not a scan of the ladder per rung.
+    std::unordered_set<std::string> seen;
     for (const auto& effort : *efforts) {
         // A malformed rung is dropped, never guessed at; a repeated one is
         // one variant.
         if (!effort.is_string() || effort.get_ref<const std::string&>().empty()) continue;
-        std::string word = effort.get<std::string>();
-        if (std::find(ladder.begin(), ladder.end(), word) == ladder.end()) {
-            ladder.push_back(std::move(word));
-        }
+        const std::string& word = effort.get_ref<const std::string&>();
+        if (seen.insert(word).second) ladder.push_back(word);
     }
     if (ladder.empty() && !efforts->empty()) return std::nullopt;  // every rung malformed
     return ladder;
