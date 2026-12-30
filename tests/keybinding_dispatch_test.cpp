@@ -749,6 +749,31 @@ TEST_CASE("view requests: a server hint naming a role reaches the view that fill
     CHECK_FALSE(show_modal);
 }
 
+TEST_CASE("view requests: a modal that cannot open reports no change, and the next view of "
+          "the role still answers",
+          "[keybinding_dispatch][view_requests]") {
+    using Op = plugins::ViewRequest::Op;
+    static std::vector<std::unique_ptr<plugins::View>> store;
+    store.push_back(std::make_unique<ModalStubView>("broken", "pick"));
+    store.push_back(std::make_unique<ModalStubView>("working", "pick"));
+    std::vector<plugins::PluginViewEntry> views{
+        plugins::PluginViewEntry{store[store.size() - 2].get(), nullptr, false, false, "broken", {}}};
+    ftxui::Component slot;
+    bool show_modal = false;
+    // No component: refused, and said so -- a true here left a message
+    // waiting on a picker that never opened.
+    CHECK_FALSE(minimal::client::ShowPluginView(views, views[0], slot, show_modal));
+    CHECK_FALSE(minimal::client::ApplyViewRequest(views, {Op::kShow, "pick"}, slot, show_modal));
+    CHECK_FALSE(show_modal);
+
+    views.push_back(
+        plugins::PluginViewEntry{store.back().get(), nullptr, false, false, "working", {}});
+    views[1].component = ftxui::Renderer([] { return ftxui::text("working"); });
+    CHECK(minimal::client::ApplyViewRequest(views, {Op::kShow, "pick"}, slot, show_modal));
+    CHECK(show_modal);
+    CHECK(slot == views[1].component);
+}
+
 TEST_CASE("view requests: an aliased view answers to its surface, and to its own plugin by id",
           "[keybinding_dispatch][view_requests][names]") {
     // Two plugins' views share the canonical id "files"; client-plugins.json

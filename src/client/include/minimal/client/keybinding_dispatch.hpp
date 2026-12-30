@@ -260,7 +260,8 @@ void CyclePanelFocus(std::vector<plugins::PluginViewEntry>& views, bool forward)
 // up. A panel or side view -- newly shown or already showing -- takes focus
 // with `take_focus` (the default; a plugin showing its own panel does not
 // take the keyboard from the prompt). NotifyShown fires when it shows.
-void ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
+// Returns whether it showed: false only for the modal with no component.
+bool ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
                     plugins::PluginViewEntry& entry,
                     ftxui::Component& modal_slot, bool& show_modal, bool take_focus = true);
 
@@ -278,8 +279,8 @@ void PressViewKey(std::vector<plugins::PluginViewEntry>& views, plugins::PluginV
 
 // Applies one queued HostUi view request (host_seams.hpp) on the UI thread,
 // through the same helpers the keybinding path uses. Returns whether anything
-// changed; an id no entry answers to, or an op that does not fit the view's
-// placement, is a no-op.
+// changed; an id no entry answers to, or an op that fits no addressed view's
+// placement or state (a modal with no component cannot show), is a no-op.
 bool ApplyViewRequest(std::vector<plugins::PluginViewEntry>& views,
                       const plugins::ViewRequest& request, ftxui::Component& modal_slot,
                       bool& show_modal);

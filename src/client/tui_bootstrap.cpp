@@ -41,10 +41,9 @@ std::vector<plugins::PluginCandidate> DiscoverClientPluginCandidates(
             // (merely unreadable) file with a fresh default.
             plugin_config.malformed = true;
             std::fprintf(stderr,
-                         "minimal: warning: could not read %s -- it was NOT rewritten; "
-                         "fix its permissions or remove it to enable plugin config "
-                         "management\n",
-                         std::filesystem::path(config_path).c_str());
+                         "minimal: warning: %s -- it was NOT rewritten; fix or remove it to "
+                         "enable plugin config management\n",
+                         read.error.c_str());
         } else {
             contents = std::move(read.contents);
             plugin_config = plugins::ParseClientPluginConfig(contents);

@@ -21,7 +21,9 @@ public:
     void NoteKeystroke(Clock::time_point at) { last_key_ = at; }
 
     // Empty: show the modal for `request_id` now, recorded in `revealed_for`
-    // so later keys keep it shown. Otherwise when to ask again.
+    // so later keys keep it shown. Otherwise when to ask again. `request_id`
+    // is never empty: "" is what `revealed_for` starts as, so it would count
+    // as shown already (every caller passes a prefixed key).
     std::optional<Clock::time_point> HoldUntil(std::string& revealed_for,
                                                const std::string& request_id,
                                                Clock::time_point now) const {

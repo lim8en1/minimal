@@ -13,7 +13,10 @@ namespace minimal::client {
 std::string RunningToolName(const std::vector<ToolExecutionState>& tools,
                             const std::string& running_command) {
     for (const auto& tool : tools) {
-        if (tool.started && !tool.is_background) return tool.tool_name;
+        // Unnamed, it is "tool", as its row says: "" read as nothing running.
+        if (tool.started && !tool.is_background) {
+            return tool.tool_name.empty() ? "tool" : tool.tool_name;
+        }
     }
     return running_command;
 }

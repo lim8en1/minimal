@@ -1573,3 +1573,70 @@ TEST_CASE("schema form: a finding about the plugin as a whole is shown below the
     INFO(frame);
     CHECK(frame.find("the endpoint refused the key") != std::string::npos);
 }
+
+TEST_CASE("form rows: an item's dotted field shows its nested value in the item's line",
+          "[schema_form][object_list]") {
+    const json describe = json::parse(R"({
+      "name": "nested", "file": "plugins.d/nested.json",
+      "schema": {"file": "plugins.d/nested.json", "fields": [
+        {"path": "sources", "type": "object_list", "apply": "restart",
+         "items": [
+           {"path": "name", "type": "string"},
+           {"path": "auth.kind", "type": "string", "default": "none"}
+         ]}
+      ]},
+      "config": {"sources": [{"name": "a", "auth": {"kind": "bearer"}}]}
+    })");
+    const auto rows = client::BuildFormRows(describe);
+    REQUIRE(rows.size() >= 2);
+    REQUIRE(rows[1].item == 0);
+    // The default showed: the line read `auth.kind` as one literal key.
+    CHECK(rows[1].shown == "a  bearer");
+}
+
+TEST_CASE("schema form: a json field edits as JSON text its parser takes back",
+          "[schema_form]") {
+    client::FormRow row;
+    row.field = json::object();
+    row.type = "json";
+    row.value = "text";
+    CHECK(client::EditText(row) == "\"text\"");
+    row.value = nullptr;
+    CHECK(client::EditText(row) == "null");
+    row.type = "string";
+    row.value = "text";
+    CHECK(client::EditText(row) == "text");
+}
+
+TEST_CASE("schema form: a map entry's name cannot start with //", "[schema_form][object_map]") {
+    json map = json::object();
+    json draft = {{client::kMapKeyField, "//note"}, {"input", 1}};
+    std::string error;
+    CHECK_FALSE(client::MapWithEntry(map, "", draft, error));
+    CHECK(error.find("//") != std::string::npos);
+    CHECK(map.empty());
+}
+
+TEST_CASE("schema form: a map entry left untouched is not written back, whatever it holds",
+          "[schema_form][object_map]") {
+    // The stored value is not an object: the entry's form opens on a stand-in
+    // ({}), and leaving it untouched wrote that stand-in over the value.
+    const auto theme = TestTheme();
+    json describe = kStructuredDescribe;
+    describe["config"]["rates"] = {{"gpt-4.1", "legacy"}};
+    auto state = FormState("plugins.d/structured.json", describe);
+    std::vector<std::pair<std::string, json>> sets;
+    auto form = client::ui_kit::MakeSchemaForm(
+        [&] { return state; },
+        {.on_set = [&](const std::string& path, const std::string& text) {
+             sets.emplace_back(path, json::parse(text));
+             state.busy = true;
+         }},
+        theme);
+    (void)minimal_test::RenderFrame(form, 110, 30);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // gpt-4.1
+    minimal_test::SendEvent(form, ftxui::Event::Return);      // its form
+    REQUIRE(minimal_test::RenderFrame(form, 110, 30).find("rates › gpt-4.1") != std::string::npos);
+    minimal_test::SendEvent(form, ftxui::Event::Escape);      // leave it, untouched
+    CHECK(sets.empty());
+}

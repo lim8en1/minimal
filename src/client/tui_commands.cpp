@@ -129,8 +129,9 @@ void TuiApp::RegisterClientCommands() {
     // A TAB operation: end the unit's streams with EndSession{DETACH} and
     // erase the tab. The sessions keep running server-side and /sessions
     // reattaches them. No confirmation: nothing is destroyed.
+    // Not session-gated: on a sessionless tab it closes the tab (below).
     router.Add({"detach-session", "detach this tab and its runs; work keeps running, /sessions reattaches",
-                /*runs_beside_turn=*/true, true, [this](const CommandInvocationText&) {
+                /*runs_beside_turn=*/true, false, [this](const CommandInvocationText&) {
         const std::string focused_tab = app_->FocusedTabId();
         if (focused_tab.empty()) return true;
         if (app_->FocusedSessionId().empty()) {
@@ -162,6 +163,13 @@ void TuiApp::RegisterClientCommands() {
             const std::string& value = parsed.positional.front();
             const std::string tab = FocusedOrNewTab();
             if (tab.empty()) return true;
+            // Said, not dropped: `/model local/a local/b` staged the first
+            // and read as if the line had been taken whole.
+            if (parsed.positional.size() > 1) {
+                app_->TabNotice(tab, std::string(is_agent ? "/agent" : "/model") +
+                                         " takes one name (or none, for the picker)");
+                return true;
+            }
             if (is_agent) {
                 app_->StageAgentPreset(tab, value);
             } else if (value == "default") {

@@ -84,14 +84,14 @@ v1::PermissionRunMode NextPermissionRunMode(const std::string& current) {
 }
 
 void NotifyShown(const plugins::View& view) {
+    // Read before the call: the handlers must not call into the view again.
+    const std::string id(view.spec().id);
     try {
         view.OnShow();
     } catch (const std::exception& error) {
-        common::DefaultLogger().warn("plugin view '{}' OnShow threw: {}",
-                                     std::string(view.spec().id), error.what());
+        common::DefaultLogger().warn("plugin view '{}' OnShow threw: {}", id, error.what());
     } catch (...) {
-        common::DefaultLogger().warn("plugin view '{}' OnShow threw",
-                                     std::string(view.spec().id));
+        common::DefaultLogger().warn("plugin view '{}' OnShow threw", id);
     }
 }
 
@@ -108,7 +108,7 @@ void FocusPanelOnClose(plugins::PluginViewEntry& entry) {
     entry.focused = false;
 }
 
-void ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
+bool ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
                     plugins::PluginViewEntry& entry,
                     ftxui::Component& modal_slot, bool& show_modal, bool take_focus) {
     if (entry.view->spec().placement == plugins::ViewPlacement::Modal) {
@@ -118,7 +118,7 @@ void ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
             common::DefaultLogger().warn("plugin view '{}' has no component; modal not opened",
                                          entry.surface_id);
             entry.visible = false;
-            return;
+            return false;
         }
         for (auto& shown : views) {
             if (&shown != &entry &&
@@ -147,6 +147,7 @@ void ShowPluginView(std::vector<plugins::PluginViewEntry>& views,
         if (take_focus) FocusPanelOnOpen(views, entry);
     }
     NotifyShown(*entry.view);
+    return true;
 }
 
 void PressViewKey(std::vector<plugins::PluginViewEntry>& views, plugins::PluginViewEntry& entry,
@@ -205,9 +206,11 @@ bool ApplyViewRequest(std::vector<plugins::PluginViewEntry>& views,
         const bool is_panel = plugins::IsDocked(entry.view->spec().placement);
         const bool show = request.op == Op::kShow ||
                           (request.op == Op::kSetPanelVisible && request.visible);
-        if (request.op == Op::kSetPanelVisible && !is_panel) return false;
+        // An addressed view the op does not fit is skipped, not the end of
+        // the search: a role several views fill has the next one.
+        if (request.op == Op::kSetPanelVisible && !is_panel) continue;
         if (request.op == Op::kFocusPanel) {
-            if (!is_panel || !entry.visible) return false;
+            if (!is_panel || !entry.visible) continue;
             FocusPanelOnOpen(views, entry);
             return true;
         }
@@ -215,12 +218,14 @@ bool ApplyViewRequest(std::vector<plugins::PluginViewEntry>& views,
             // SetPanelVisible (a panel appearing on its own) does not take
             // the keyboard from the prompt -- kFocusPanel does that. ShowView
             // (a plugin's /-command, the user asking for its UI) does.
-            ShowPluginView(views, entry, modal_slot, show_modal,
-                           /*take_focus=*/request.op == Op::kShow);
-            return true;
+            if (ShowPluginView(views, entry, modal_slot, show_modal,
+                               /*take_focus=*/request.op == Op::kShow)) {
+                return true;
+            }
+            continue;   // a modal with no component did not open
         }
         // Close / hide.
-        if (!entry.visible) return false;
+        if (!entry.visible) continue;
         entry.visible = false;
         if (is_panel) {
             FocusPanelOnClose(entry);
@@ -667,7 +672,10 @@ bool DispatchBindings(KeyContext& ctx, const ftxui::Event& event, bool chat_has_
                                        "tab's first message");
                 return true;
             }
-            const bool current = ctx.app.GetDetails(sid).paused;
+            // From the state last asked for, while unconfirmed: toggling the
+            // applied one made two quick presses send the same state.
+            const auto details = ctx.app.GetDetails(sid);
+            const bool current = details.desired_paused.value_or(details.paused);
             ctx.app.SendSetPaused(session, !current);
         }
         return true;
