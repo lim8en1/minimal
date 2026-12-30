@@ -219,12 +219,15 @@ bool ReadResponse(const nlohmann::json& message, nlohmann::json* result, std::st
                     error_obj.at("message").is_string()
                 ? error_obj.at("message").get<std::string>()
                 : "unknown";
-        // Cut on a character boundary, and its controls folded: a terminal
-        // escape must not reach a log or the transcript as sent.
-        const bool cut = server_message.size() > common::kMaxQuotedErrorBytes;
-        server_message = common::FoldControls(
-            common::TruncateUtf8Bytes(server_message, common::kMaxQuotedErrorBytes));
-        if (cut) server_message += " …[truncated]";
+        // Folded, then cut on a character boundary: a terminal escape must
+        // not reach a log or the transcript as sent, and folding (a bad byte
+        // becomes a three-byte U+FFFD) comes first so the cap holds.
+        server_message = common::FoldControls(server_message);
+        if (server_message.size() > common::kMaxQuotedErrorBytes) {
+            server_message = common::TruncateUtf8Bytes(server_message,
+                                                       common::kMaxQuotedErrorBytes) +
+                             " …[truncated]";
+        }
         *error = "MCP server error: " + server_message;
         return false;
     }
@@ -881,8 +884,12 @@ private:
                 last_response_bytes_ = *frame_bytes;
             } else if (!common::IsSuccessStatus(*status)) {
                 *error = "MCP server returned HTTP " + std::to_string(*status) +
-                         (buffer->empty() ? std::string()
-                                  : ": " + buffer->substr(0, common::kMaxErrorSnippetBytes));
+                         (buffer->empty()
+                              ? std::string()
+                              : ": " + common::TruncateUtf8Bytes(
+                                           common::FoldControls(buffer->substr(
+                                               0, common::kMaxErrorSnippetBytes)),
+                                           common::kMaxErrorSnippetBytes));
                 return false;
             } else if (*is_sse) {
                 // The stream ended within the deadline but the matching frame
