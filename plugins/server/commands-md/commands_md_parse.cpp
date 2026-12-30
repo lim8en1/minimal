@@ -98,7 +98,8 @@ void RefuseUnknownKeys(const YAML::Node& map, const std::array<std::string_view,
 }
 
 // `command` names the command and its file, for the unknown-key refusal.
-Source DecodeSource(const std::string& name, const YAML::Node& node, const std::string& command) {
+Source DecodeSourceFields(const std::string& name, const YAML::Node& node,
+                          const std::string& command) {
     if (!node || !node.IsMap()) {
         throw std::runtime_error("command file: source '" + name + "' must be a map");
     }
@@ -128,6 +129,10 @@ Source DecodeSource(const std::string& name, const YAML::Node& node, const std::
 
     const YAML::Node output = node["output"];
     if (output) {
+        if (!output.IsMap()) {
+            throw std::runtime_error("command file: source '" + name +
+                                     "' output must be a map of type and fields");
+        }
         const std::string type = RequireScalar(output["type"], "source '" + name + "' output.type");
         if (type == "json") {
             source.output = SourceOutput::kJson;
@@ -202,6 +207,17 @@ Source DecodeSource(const std::string& name, const YAML::Node& node, const std::
         }
     }
     return source;
+}
+
+// A field of the wrong type (`timeout: soon`, `run: [[a]]`) surfaces from
+// yaml-cpp as "bad conversion" with no field named: said per source here.
+Source DecodeSource(const std::string& name, const YAML::Node& node, const std::string& command) {
+    try {
+        return DecodeSourceFields(name, node, command);
+    } catch (const YAML::Exception& error) {
+        throw std::runtime_error("command file: source '" + name +
+                                 "': a field has the wrong type (" + error.what() + ")");
+    }
 }
 
 // Every name that lands in the render map must mean one thing. Arguments and
