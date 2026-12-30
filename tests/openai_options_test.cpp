@@ -342,6 +342,19 @@ TEST_CASE("a static model's metadata cannot pick the dialect its model is read t
     knob["models"]["glm"]["metadata"] = written;
     provider_openai::StampDialect(knob);
     CHECK(knob["models"]["glm"]["metadata"]["provider-openai.dialect"] == "knob");
+    // No metadata, or a null one, stays as written without a dialect (core
+    // rules on null); another backend's entry is never touched.
+    nlohmann::json bare = {
+        {"backend", "openai"},
+        {"models", {{"a", nlohmann::json::object()}, {"b", {{"metadata", nullptr}}}}}};
+    const nlohmann::json bare_before = bare;
+    provider_openai::StampDialect(bare);
+    CHECK(bare == bare_before);
+    nlohmann::json other = {{"backend", "anthropic"}, {"dialect", "knob"},
+                            {"models", {{"glm", {{"metadata", written}}}}}};
+    const nlohmann::json other_before = other;
+    provider_openai::StampDialect(other);
+    CHECK(other == other_before);
 }
 
 namespace {
