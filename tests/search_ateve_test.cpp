@@ -63,6 +63,7 @@ TEST_CASE("ateve: POST {query, max_results} with a Bearer key", "[search_ateve]"
     CHECK(request.url == kUrl);
     CHECK(net::FindHeaderCI(request.headers, "Authorization") == "Bearer sk_test");
     CHECK(net::FindHeaderCI(request.headers, "Content-Type") == "application/json");
+    CHECK(net::FindHeaderCI(request.headers, "User-Agent") == "ateve-minimal/" MINIMAL_VERSION);
     // The reference's "minimal" request example.
     CHECK(nlohmann::json::parse(request.body) ==
           nlohmann::json{{"query", "hybrid search versus vector search"}, {"max_results", 3}});
@@ -250,6 +251,7 @@ TEST_CASE("web_search over ateve: the POST goes out, the rows come back", "[sear
     CHECK_THAT(request, ContainsSubstring("POST /v1/search "));
     CHECK_THAT(request, ContainsSubstring("Authorization: Bearer sk_test"));
     CHECK_THAT(request, ContainsSubstring("Content-Type: application/json"));
+    CHECK_THAT(request, ContainsSubstring("User-Agent: ateve-minimal/" MINIMAL_VERSION));
 
     const auto unpaid = tool->execute({{"query", "q"}}, ctx);
     CHECK(unpaid.is_error);

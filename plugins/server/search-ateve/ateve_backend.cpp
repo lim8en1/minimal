@@ -114,6 +114,7 @@ public:
         request.headers.push_back({"Authorization", "Bearer " + endpoint.key});
         request.headers.push_back({"Content-Type", "application/json"});
         request.headers.push_back({"Accept", "application/json"});
+        request.headers.push_back({"User-Agent", "ateve-minimal/" MINIMAL_VERSION});
         request.body = nlohmann::json{{"query", query.query},
                                       {"max_results", std::min(query.max_results, kApiMaxResults)}}
                            .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);

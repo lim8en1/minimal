@@ -61,3 +61,5 @@ Per Ateve's API reference (`api-reference/search.md`):
 For example: `web_search: the search API is rate limiting -- retry later
 (HTTP 429 rate_limit_exceeded, Retry-After: 3, X-Ateve-Limit-Scope:
 qpm, X-Request-Id: req_...)`.
+
+Search requests send `User-Agent: ateve-minimal/<minimal version>` so Ateve can attribute usage to this backend. The value uses the build version and contains no credentials.
