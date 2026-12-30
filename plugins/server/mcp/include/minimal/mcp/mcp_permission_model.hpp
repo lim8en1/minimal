@@ -74,9 +74,14 @@ tools::PermissionMode ResolveMcpToolMode(const McpPermissionPolicy& mcp_policy,
                                          std::optional<std::string_view> locality = std::nullopt);
 
 // `locality_of` answers a server's "local"/"remote" (the plugin passes its
-// manager's); without one the transport dimension never applies.
+// manager's); without one the transport dimension never applies. It answers
+// for a channel too, so `is_channel` tells the two apart for the `signals`
+// lint (the manager's channels.json channels); without one the lint checks
+// only a key's shape.
 using McpLocalityFn = std::function<std::optional<std::string>(std::string_view server)>;
-std::shared_ptr<const tools::PermissionModel> MakeMcpPermissionModel(McpLocalityFn locality_of = {});
+using McpChannelFn = std::function<bool(std::string_view name)>;
+std::shared_ptr<const tools::PermissionModel> MakeMcpPermissionModel(McpLocalityFn locality_of = {},
+                                                                     McpChannelFn is_channel = {});
 
 // This plugin's registry key: the model's name, and its slices' key.
 inline constexpr std::string_view kMcpPluginName = "mcp";
