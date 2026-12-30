@@ -219,15 +219,16 @@ bool ReadResponse(const nlohmann::json& message, nlohmann::json* result, std::st
                     error_obj.at("message").is_string()
                 ? error_obj.at("message").get<std::string>()
                 : "unknown";
-        // Folded, then cut on a character boundary: a terminal escape must
-        // not reach a log or the transcript as sent, and folding (a bad byte
-        // becomes a three-byte U+FFFD) comes first so the cap holds.
-        server_message = common::FoldControls(server_message);
-        if (server_message.size() > common::kMaxQuotedErrorBytes) {
-            server_message = common::TruncateUtf8Bytes(server_message,
-                                                       common::kMaxQuotedErrorBytes) +
-                             " …[truncated]";
-        }
+        // Cut on a character boundary, folded, and cut again: a terminal
+        // escape must not reach a log or the transcript as sent, the first
+        // cut bounds what folding allocates, and the second the cap a bad
+        // byte's three-byte U+FFFD could pass.
+        const bool cut = server_message.size() > common::kMaxQuotedErrorBytes;
+        server_message = common::TruncateUtf8Bytes(
+            common::FoldControls(
+                common::TruncateUtf8Bytes(server_message, common::kMaxQuotedErrorBytes)),
+            common::kMaxQuotedErrorBytes);
+        if (cut) server_message += " …[truncated]";
         *error = "MCP server error: " + server_message;
         return false;
     }
@@ -887,8 +888,8 @@ private:
                          (buffer->empty()
                               ? std::string()
                               : ": " + common::TruncateUtf8Bytes(
-                                           common::FoldControls(buffer->substr(
-                                               0, common::kMaxErrorSnippetBytes)),
+                                           common::FoldControls(common::TruncateUtf8Bytes(
+                                               *buffer, common::kMaxErrorSnippetBytes)),
                                            common::kMaxErrorSnippetBytes));
                 return false;
             } else if (*is_sse) {
