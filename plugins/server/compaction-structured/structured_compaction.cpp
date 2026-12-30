@@ -407,6 +407,10 @@ std::optional<CompactionResult> compact_messages_structured(
 
 CompactionStrategy MakeStructuredCompactionStrategy(std::string instruction) {
     CompactionStrategy strategy;
+    // Without its instruction the strategy runs as free text, and never asks
+    // for record_summary: advertising it on every request would only invite
+    // stray calls.
+    const bool structured = !IsBlank(instruction);
     // Identical to "summarize"'s cut selection: where to cut is orthogonal to
     // how to summarize, and duplicating the walk here would let the two drift.
     strategy.cut_selector = ProposeSummarizeCut;
@@ -415,6 +419,7 @@ CompactionStrategy MakeStructuredCompactionStrategy(std::string instruction) {
                              const CompactionRequest& request) {
         return compact_messages_structured(messages, provider, request, instruction);
     };
+    if (!structured) return strategy;
     strategy.request_tools = {MakeRecordSummaryToolDefinition()};
     strategy.stray_call_reply =
         "record_summary is only used when the harness asks for a context summary; nothing was "
