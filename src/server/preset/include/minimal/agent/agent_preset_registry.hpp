@@ -216,6 +216,9 @@ public:
     std::string DescribeAgentPresets(const std::filesystem::path& project_root = {}) const;
 
 private:
+    // settings.json default_model when a session could start on it, else
+    // nullopt: the first half of both rules above.
+    std::optional<config::ModelRef> ConfiguredDefaultModel() const;
     // The only model in `refs` (variants count once), else nullopt.
     static std::optional<config::ModelRef> OnlyModel(const std::vector<std::string>& refs);
 

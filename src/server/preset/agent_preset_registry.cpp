@@ -376,25 +376,30 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ScanPresets(
 }
 
 std::optional<config::ModelRef> AgentPresetRegistry::DefaultModel() const {
-    return ListedDefaultModel(providers_.ModelRefs());
+    // The listing is built only when the setting does not decide: a session
+    // start asks this, and a usable default_model needs no sorted ref list.
+    if (auto configured = ConfiguredDefaultModel()) return configured;
+    return OnlyModel(providers_.ModelRefs());
 }
 
 std::optional<config::ModelRef> AgentPresetRegistry::ListedDefaultModel(
     const std::vector<std::string>& refs) const {
+    if (auto configured = ConfiguredDefaultModel()) return configured;
+    return OnlyModel(refs);
+}
+
+std::optional<config::ModelRef> AgentPresetRegistry::ConfiguredDefaultModel() const {
     // One rule for both: what the picker advertises is what a session starts
     // on. The setting stands when a session could start on it -- decided by
     // ResolveCached, as a session start decides it (no fetch, no metadata
     // lookup, so a listing may ask it too), never by the listing's own
     // membership: the picker's whitelist/blacklist filter what it shows, not
     // what serves, and an @effort the listing cannot judge is ResolveCached's
-    // to accept or refuse. Else the only model the listing shows.
-    if (!settings_.default_model.empty()) {
-        if (const auto ref = config::SplitModelRef(settings_.default_model);
-            ref && providers_.ResolveCached(*ref) != nullptr) {
-            return ref;
-        }
-    }
-    return OnlyModel(refs);
+    // to accept or refuse. Else (the callers) the only model the listing shows.
+    if (settings_.default_model.empty()) return std::nullopt;
+    auto ref = config::SplitModelRef(settings_.default_model);
+    if (!ref || providers_.ResolveCached(*ref) == nullptr) return std::nullopt;
+    return ref;
 }
 
 std::optional<config::ModelRef> AgentPresetRegistry::OnlyModel(
