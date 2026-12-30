@@ -163,6 +163,9 @@ TEST_CASE("huggingface: what is not the variable's code says nothing", "[metadat
                               "{% endraw %}") == TemplateFacts{});
     CHECK(AnalyzeChatTemplate("{%- raw -%}x{%- endraw -%}{% if enable_thinking %}{% endif %}")
               .thinking_toggle);
+    // Review (SP m60): the section ends at the endraw tag, not at the word.
+    CHECK(AnalyzeChatTemplate("{% raw %}endraw %}{% if enable_thinking %}{% endif %}"
+                              "{% endraw %}") == TemplateFacts{});
     // A template that sets or binds the name itself does not read the
     // caller's switch.
     CHECK_FALSE(AnalyzeChatTemplate("{% set enable_thinking = true %}").thinking_toggle);
@@ -908,11 +911,18 @@ TEST_CASE("huggingface catalog: what the API refuses or garbles is no answer yet
         {"a search nested too deeply", kQwenSearch, {200, deep, ""}},
         {"model info that is not JSON", kQwenInfo, {200, "{\"config\": ", ""}},
         {"model info timed out", kQwenInfo, {408, "", ""}},
+        // Review (SP m59): JSON of the wrong shape read as an empty answer --
+        // a search with no results, model info with no template.
+        {"a search that is not a list", kQwenSearch, {200, "{\"error\": \"busy\"}", ""}},
+        {"model info that is not an object", kQwenInfo, {200, "[]", ""}},
     };
     for (const auto& [what, url, reply] : cases) {
         CAPTURE(what);
         Harness harness;
         FakeApi api;
+        // The base-only search finds nothing: only the case's own reply
+        // decides between "unavailable" and "no repository".
+        api.replies[std::string(kQwenSearch) + "&base_model_relation=base"] = {200, "[]", ""};
         api.replies[url] = reply;
         const auto catalog = harness.Make(api);
         const auto result = Ask(*catalog, "Qwen3.5-4B-IQ4_XS");

@@ -62,13 +62,19 @@ bool Gone(int status) {
            status == common::kHttpNotFound || status == common::kHttpGone;
 }
 
-json ParseBody(const std::string& body) {
+// `shape`: a search page is a list, a model's info an object. Anything else
+// is trouble, as unparseable JSON is -- read as an empty answer, it would
+// pass for "no repository of that name", a final miss.
+json ParseBody(const std::string& body, json::value_t shape) {
     if (!llm::JsonDepthWithinLimit(body)) throw std::runtime_error("a response nested too deeply");
+    json parsed;
     try {
-        return json::parse(body);
+        parsed = json::parse(body);
     } catch (const json::exception&) {
         throw std::runtime_error("a response that is not JSON");
     }
+    if (parsed.type() != shape) throw std::runtime_error("a response of the wrong shape");
+    return parsed;
 }
 
 // A stored validator goes back as a request header, which the transport
@@ -307,7 +313,7 @@ StoredAnswer HuggingFaceCatalog::Resolve(const std::string& name, const StoredAn
         if (common::IsSuccessStatus(info.status)) {
             next.repo = previous->repo;
             next.etag = info.validators.etag;
-            const json body = ParseBody(info.body);
+            const json body = ParseBody(info.body, json::value_t::object);
             // Changed, and still without a template: the copy that lent one
             // is checked on its own ETag before another is chosen.
             if (!ChatTemplateOf(body) && previous->template_repo != previous->repo) {
@@ -329,7 +335,7 @@ StoredAnswer HuggingFaceCatalog::Resolve(const std::string& name, const StoredAn
         if (!common::IsSuccessStatus(page.status)) {
             throw std::runtime_error("search: HTTP " + std::to_string(page.status));
         }
-        pages.push_back(ParseBody(page.body));
+        pages.push_back(ParseBody(page.body, json::value_t::array));
         repo = PickUpstream(name, pages);
         if (repo) break;
     }
@@ -348,7 +354,8 @@ StoredAnswer HuggingFaceCatalog::Resolve(const std::string& name, const StoredAn
     }
     next.repo = *repo;
     next.etag = info.validators.etag;
-    return FromUpstream(std::move(next), ParseBody(info.body), pages, true);
+    const json body = ParseBody(info.body, json::value_t::object);
+    return FromUpstream(std::move(next), body, pages, true);
 }
 
 StoredAnswer HuggingFaceCatalog::FromUpstream(StoredAnswer next, const json& info,
@@ -370,7 +377,7 @@ StoredAnswer HuggingFaceCatalog::FromCopy(StoredAnswer next, std::vector<json>& 
         if (!common::IsSuccessStatus(page.status)) {
             throw std::runtime_error("search: HTTP " + std::to_string(page.status));
         }
-        pages.push_back(ParseBody(page.body));
+        pages.push_back(ParseBody(page.body, json::value_t::array));
     }
     const std::optional<std::string> copy = PickGgufCopy(next.repo, pages);
     if (copy) {
@@ -378,7 +385,8 @@ StoredAnswer HuggingFaceCatalog::FromCopy(StoredAnswer next, std::vector<json>& 
         // A copy gone since the search lends nothing: none, chosen again
         // once this answer is stale.
         if (common::IsSuccessStatus(info.status)) {
-            if (const auto chat_template = CopyTemplateOf(ParseBody(info.body), next.repo)) {
+            const json copy_info = ParseBody(info.body, json::value_t::object);
+            if (const auto chat_template = CopyTemplateOf(copy_info, next.repo)) {
                 const TemplateFacts facts = AnalyzeChatTemplate(*chat_template);
                 next.template_repo = *copy;
                 next.template_etag = info.validators.etag;
@@ -410,7 +418,8 @@ std::optional<StoredAnswer> HuggingFaceCatalog::CheckCopy(const StoredAnswer& pr
         return next;
     }
     if (!common::IsSuccessStatus(info.status)) return std::nullopt;
-    const auto chat_template = CopyTemplateOf(ParseBody(info.body), next.repo);
+    const auto chat_template =
+        CopyTemplateOf(ParseBody(info.body, json::value_t::object), next.repo);
     if (!chat_template) return std::nullopt;
     next.template_etag = info.validators.etag;
     Apply(next, AnalyzeChatTemplate(*chat_template));
