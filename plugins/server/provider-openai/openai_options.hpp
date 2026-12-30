@@ -51,7 +51,8 @@ void ValidateOpenAiEntry(const nlohmann::json& entry, const std::string& where,
 // are the dialect's to spell too (llama.cpp's @none). An entry without a
 // dialect has the key dropped from its models' metadata instead (it is the
 // host's stamp, never the operator's); any other backend's entry is left
-// alone, and a model whose metadata is not an object is core's to reject.
+// alone, and a model whose metadata is set to neither an object nor null is
+// core's to reject.
 void StampDialect(nlohmann::json& entry);
 
 // ValidateOpenAiEntry and StampDialect as a providers.json translator.
