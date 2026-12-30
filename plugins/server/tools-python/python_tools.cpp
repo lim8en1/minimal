@@ -419,6 +419,13 @@ public:
                                 "interpreter. " +
                           StillRunning(ctx, /*interruptible=*/true) + advisory);
             case Interpreter::WaitOutcome::kCancelled:
+                // Without an injection channel no result comes later: say so
+                // rather than promise one.
+                if (!ctx.schedule_injection) {
+                    return Ok(*id + " was cancelled while waiting; it continues in the "
+                                    "interpreter, and its result is not delivered." +
+                              advisory);
+                }
                 return Ok(*id + " was cancelled while waiting; it continues in the "
                                 "interpreter. " +
                           StillRunning(ctx, /*interruptible=*/false) + advisory);
