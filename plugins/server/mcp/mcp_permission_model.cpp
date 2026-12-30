@@ -162,8 +162,9 @@ public:
         // The grammar signal_mode reads: `*`, `<channel>` or
         // `<channel>/<signal>`, each name in the router's charset. Anything
         // else (`ci/*`, `a/b/c`, `CI`) is a key no signal ever matches.
-        // Channels share the servers' lookup, so it says whether one is
-        // configured.
+        // Channels share the servers' lookup: a name configured as neither
+        // is named; a tool server's name passes, the lookup not telling the
+        // two apart.
         const auto lint_signals = [&](const nlohmann::json& slice) {
             const nlohmann::json& signals = Member(slice, "signals");
             if (!signals.is_object()) return;
