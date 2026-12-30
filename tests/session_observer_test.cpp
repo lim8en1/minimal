@@ -275,3 +275,46 @@ TEST_CASE("a wedged observer drops notifications instead of blocking its dispatc
 
     release.store(true);
 }
+
+TEST_CASE("a bulk delete is one notification of any size", "[session_observer]") {
+    // A task per id let a purge larger than the queue drop the excess while
+    // the dispatcher was busy: each plugin then kept that state until its own
+    // sweep. One task carries the whole batch.
+    constexpr std::size_t kQueue = 4;
+    std::atomic<bool> release{false};
+    std::atomic<int> entered{0};
+    agent::SessionObserverRegistry registry(common::DefaultLogger(), kQueue);
+
+    // Wedged in OnSessionCreated until released, so the queue holds what
+    // follows; then records the deletions, and throws on one of them.
+    struct Busy : agent::SessionObserver {
+        std::atomic<bool>* release;
+        std::atomic<int>* entered;
+        std::vector<std::string> deleted;
+        void OnSessionCreated(const agent::SessionInfo&) override {
+            entered->fetch_add(1);
+            while (!release->load()) std::this_thread::yield();
+        }
+        void OnSessionDeleted(const std::string& session_id) override {
+            deleted.push_back(session_id);
+            if (session_id == "d3") throw std::runtime_error("observer blew up");
+        }
+    };
+    auto observer = std::make_shared<Busy>();
+    observer->release = &release;
+    observer->entered = &entered;
+    registry.Register(observer);
+
+    registry.NotifySessionCreated(MakeInfo("s0"));
+    CHECK(testing::WaitForDeadline(30s, [&entered] { return entered.load() != 0; }));
+
+    std::vector<std::string> ids;
+    for (std::size_t i = 0; i < 3 * kQueue; ++i) ids.push_back("d" + std::to_string(i));
+    registry.NotifySessionsDeleted(ids);
+    CHECK(registry.dropped_notifications() == 0);
+
+    release.store(true);
+    registry.WaitForIdleForTesting();
+    // Every id, in order: the throw on d3 cost that id alone.
+    CHECK(observer->deleted == ids);
+}
