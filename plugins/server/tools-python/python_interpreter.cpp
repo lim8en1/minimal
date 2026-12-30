@@ -689,7 +689,9 @@ void Interpreter::InjectAsync(const Pending& p) {
                      p.id);
     } else if (!p.handles.schedule_injection(
                    llm::MakeTaskResultMessage(p.handles.tool_use_id, !ok, text))) {
-        logger_.warn("python[{}]: {} result dropped; session already terminating", pid_, p.id);
+        logger_.warn("python[{}]: {} result dropped; the session is terminating or its queue "
+                     "is full",
+                     pid_, p.id);
     }
 }
 
