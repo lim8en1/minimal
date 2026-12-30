@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <string>
 #include <utility>
 
 namespace minimal::agent {
@@ -192,14 +193,27 @@ void SessionObserverRegistry::NotifySessionEnded(SessionInfo info) {
 }
 
 void SessionObserverRegistry::NotifySessionsDeleted(std::vector<std::string> session_ids) {
-    // One notification per id: a throw on one is contained alone, and a full
-    // queue counts each it drops.
-    for (auto& id : session_ids) {
-        const std::string session_id = id;
-        Dispatch("OnSessionDeleted", session_id, [id = std::move(id)](SessionObserver& observer) {
-            observer.OnSessionDeleted(id);
-        });
+    // ONE task for the whole batch: a bulk purge is one event, and a task per
+    // id let a purge larger than the queue drop the excess on its own. Each
+    // id's call is still contained alone, so a throw on one does not cost an
+    // observer the rest; a full queue drops (and counts) the batch once.
+    if (session_ids.empty()) return;
+    std::string label = session_ids.front();
+    if (session_ids.size() > 1) {
+        label += " and " + std::to_string(session_ids.size() - 1) + " more";
     }
+    Dispatch("OnSessionDeleted", label,
+             [this, ids = std::move(session_ids)](SessionObserver& observer) {
+                 for (const auto& id : ids) {
+                     try {
+                         observer.OnSessionDeleted(id);
+                     } catch (const std::exception& e) {
+                         logger_.warn("session observer threw: {}", e.what());
+                     } catch (...) {
+                         logger_.warn("session observer threw a non-std exception");
+                     }
+                 }
+             });
 }
 
 void SessionObserverRegistry::WaitForIdleForTesting() { executor_.WaitForIdle(); }
