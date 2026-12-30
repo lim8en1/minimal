@@ -57,8 +57,8 @@ public:
     // A revalidation found the stored listing unchanged: restarts its age
     // and updates its validators by the response's (per field: one the
     // response leaves out stands), keeping its rows. Rewrites the file; a
-    // record stored for another fingerprint is left alone, and one the file
-    // could not take keeps its previous age and validators.
+    // record stored for another fingerprint is left alone, and one not
+    // written (WriteLocked false) keeps its previous age and validators.
     void Revalidated(const std::string& provider, const std::string& fingerprint,
                      std::chrono::system_clock::time_point fetched_at,
                      const llm::CatalogValidators& validators);

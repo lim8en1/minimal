@@ -1065,10 +1065,10 @@ model, or one the listing named); it never adds a model. It is asked once per
 static model and once per listing fetch, and a catalog with no answer (it
 does not know the model, the id is ambiguous) changes nothing. A catalog
 with no data yet (offline, a failed download) is asked again: a static model
-at its next resolve, a listed one by fetching the listing again at the next
-resolve of the provider's models (no more often than the discovery retry
-interval) -- a model resolved during an outage is not left without its
-metadata until a restart. The first lookup waits for the catalog's data (for
+at its next resolve, a listed one when a catalog's download lands (see below)
+or by fetching the listing again at the next resolve of the provider's models
+(no more often than the discovery retry interval) -- a model resolved during
+an outage is not left without its metadata until a restart. The first lookup waits for the catalog's data (for
 `metadata-modelsdev`, its first download, once per machine). Starting a
 session never asks the catalog: it runs on what an earlier lookup filled in,
 else on the model as configured (a known `@effort` word of a model whose
@@ -1085,9 +1085,10 @@ metadata` meanwhile. When one lands, the server asks the catalogs again
 about the static models they answered before, on entries without
 `discover` (a changed answer replaces the old one, a model the catalog
 dropped loses what it filled), and fills what a `discover` entry's listing
-still lacks because a catalog had no data when it was fetched -- without
-listing it again (what was filled before is renewed at the listing's next
-refresh); an open `/model` picker lists again (its
+still lacks because a catalog had no data when this server fetched it --
+without listing it again (what was filled before is renewed at the listing's
+next refresh; a listing read from the discovery cache waits for this server's
+own fetch of it); an open `/model` picker lists again (its
 filter and selection kept), and every running session whose model's
 window, output cap, effort parameters or listed prices changed takes them
 at its next turn boundary -- at once when idle; a turn already running

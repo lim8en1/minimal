@@ -166,8 +166,9 @@ void DiscoveryCacheFile::Store(const std::string& provider, Record record) {
     if (const auto it = records_.find(provider); it != records_.end()) previous = it->second;
     records_.insert_or_assign(provider, std::move(record));
     if (WriteLocked()) return;
-    // Too large to keep: the provider's previous record (what the file on
-    // disk still holds) stands, and the others' later writes go through.
+    // Not written (too large to keep, or not serializable): the provider's
+    // previous record (what the file on disk still holds) stands, and the
+    // others' later writes go through.
     if (previous) {
         records_.insert_or_assign(provider, std::move(*previous));
     } else {

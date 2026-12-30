@@ -3647,13 +3647,13 @@ TEST_CASE("a refresh fetches endpoints in parallel and a shared endpoint once",
 TEST_CASE("entries over one endpoint with different timeouts are fetched each under its own",
           "[providers][discover]") {
     // Review: grouping ignored the timeouts, so the second entry's listing
-    // ran under the first one's -- a long request_ms for a slow server cut
-    // short by a sibling's default.
+    // ran under the first one's -- a long connect_ms for a slow link cut
+    // short by a sibling's default (the bundled catalogs take it).
     EndpointHook hook;
     auto config = ParseProvidersConfig(nlohmann::json::parse(R"({"providers": {
         "local": {"backend": "openai", "url": "http://localhost:8000/v1", "discover": true},
         "patient": {"backend": "openai", "url": "http://localhost:8000/v1", "discover": true,
-                    "timeouts": {"request_ms": 600000}}}})"));
+                    "timeouts": {"connect_ms": 60000}}}})"));
     config.SetDiscoveryHook(hook.Hook());
 
     for (const auto& outcome : config.RefreshDiscovery()) CHECK(outcome.ok);
