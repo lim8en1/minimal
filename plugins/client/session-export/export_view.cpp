@@ -6,6 +6,9 @@
 #include <system_error>
 #include <utility>
 
+#include <pwd.h>
+#include <unistd.h>
+
 #include <ftxui/component/event.hpp>
 #include <ftxui/dom/node.hpp>
 #include <ftxui/screen/box.hpp>
@@ -355,9 +358,14 @@ std::filesystem::path ResolvePath(const std::string& typed, const std::filesyste
     if (first == std::string::npos) return {};
     std::string text = typed.substr(first, typed.find_last_not_of(" \t") - first + 1);
     if (text == "~" || text.starts_with("~/")) {
-        if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') {
-            text = std::string(home) + text.substr(1);
+        // HOME unset (a service, sudo -i): the account's own home, as a
+        // shell's tilde expansion falls back to.
+        const char* home = std::getenv("HOME");
+        if (home == nullptr || *home == '\0') {
+            const passwd* account = getpwuid(getuid());
+            home = account != nullptr ? account->pw_dir : nullptr;
         }
+        if (home != nullptr && *home != '\0') text = std::string(home) + text.substr(1);
     }
     std::filesystem::path path(text);
     if (path.is_relative()) path = start_dir / path;

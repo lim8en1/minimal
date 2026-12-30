@@ -39,6 +39,10 @@ ftxui::Element RenderOne(const CommandNotice& notice, const Theme& theme,
             hits->close_drawn = true;
         }
         lines.push_back(std::move(line));
+        // Past the cap nothing more shows: one line over keeps the scroll
+        // indicator saying so, and a long message is not laid out whole
+        // every frame.
+        if (lines.size() > static_cast<std::size_t>(kNoticeMaxHeight)) break;
         if (newline == std::string_view::npos) break;
         pos = newline + 1;
     } while (pos < remaining.size());

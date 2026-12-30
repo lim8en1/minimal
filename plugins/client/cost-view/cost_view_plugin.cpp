@@ -94,7 +94,7 @@ void minimal_client_plugin_register_status_segments(
     // shared_ptr: the LAST segment destroyed tears the feed (and its worker
     // thread) down -- the registry owns the segments, and neither outliving
     // nor underliving the other is expressible this way.
-    auto feed = std::make_shared<TotalsFeed>(context.client_api);
+    auto feed = std::make_shared<TotalsFeed>(context.client_api, context.focus);
     feed->SetHostUi(context.ui);
     shared_feed = feed;
     using minimal::client::cost_view::kCostOrder;

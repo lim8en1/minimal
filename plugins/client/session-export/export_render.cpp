@@ -16,6 +16,7 @@
 #include "minimal/client/sdk/tool_status.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/clock.hpp"
+#include "minimal/common/notice_tags.hpp"
 #include "minimal/proto/struct_json.hpp"
 #include "policy.hpp"
 #include "minimal/v1/session_service.pb.h"
@@ -353,8 +354,14 @@ bool OnlyToolResults(const v1::Message& message) {
 
 std::string Heading(const v1::StoredMessage& stored, bool plain) {
     const auto& message = stored.message();
+    // Text the server wrote into the user role (a task's result, a budget
+    // notice) is the harness's, as the chat shows it -- not the person's.
+    const bool notice = message.role() != v1::ROLE_ASSISTANT && message.content_size() > 0 &&
+                        message.content(0).has_text() &&
+                        common::IsServerNoticeText(message.content(0).text().text());
     std::string heading = message.role() == v1::ROLE_ASSISTANT ? "Assistant"
                           : OnlyToolResults(message)            ? "Tool"
+                          : notice                              ? "System"
                                                                 : "User";
     if (const std::string when = Stamp(stored.created_at_unix_ms()); !when.empty()) {
         heading += " · " + when;

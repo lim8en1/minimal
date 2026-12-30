@@ -16,8 +16,8 @@ constexpr char kMethod[] = "totals";
 
 }  // namespace
 
-TotalsFeed::TotalsFeed(plugins::ClientApi* api, Timing timing)
-    : api_(api), timing_(timing) {
+TotalsFeed::TotalsFeed(plugins::ClientApi* api, Timing timing, plugins::FocusProvider* focus)
+    : api_(api), focus_(focus), timing_(timing) {
     // Constructor BODY, not an initializer -- see background_poller.hpp.
     // Deferred to the first focus on a real session (SetFocus): with no
     // session there are no totals, and the subscription is not paid for
@@ -38,6 +38,18 @@ void TotalsFeed::SetFocus(const std::string& session_id) const {
     focused_session_id_ = session_id;
     refresh_requested_ = true;
     cv_.notify_all();
+}
+
+std::set<std::string> TotalsFeed::WantedSessions() const {
+    std::set<std::string> wanted;
+    if (focus_ != nullptr) {
+        for (const auto& tab : focus_->Tabs()) {
+            if (!tab.session_id.empty()) wanted.insert(tab.session_id);
+        }
+    }
+    std::lock_guard<std::mutex> lock(mtx_);
+    if (!focused_session_id_.empty()) wanted.insert(focused_session_id_);
+    return wanted;
 }
 
 void TotalsFeed::Forget(const std::string& session_id) {
@@ -104,6 +116,9 @@ bool TotalsFeed::OnPayload(const std::string& json_payload) {
     }
     const std::string type =
         message.is_object() ? SafeValue<std::string>(message, "type", "") : std::string();
+    // Read before the lock below: the provider is host code.
+    const std::optional<std::set<std::string>> wanted =
+        type == "heartbeat" && focus_ != nullptr ? std::optional(WantedSessions()) : std::nullopt;
 
     std::string focused;
     bool seed = false;
@@ -119,6 +134,13 @@ bool TotalsFeed::OnPayload(const std::string& json_payload) {
         if (type == "totals") {
             const auto session_id = SafeValue<std::string>(message, "session_id", "");
             if (!session_id.empty()) ApplyLocked(session_id, message);
+        }
+        // Every session the server's turns touch is pushed: without this
+        // the cache held one entry per session ever pushed, for good.
+        if (wanted.has_value()) {
+            std::erase_if(cache_, [&](const auto& entry) {
+                return !wanted->contains(entry.first) && entry.first != focused_session_id_;
+            });
         }
         focused = focused_session_id_;
         refresh_requested_ = false;

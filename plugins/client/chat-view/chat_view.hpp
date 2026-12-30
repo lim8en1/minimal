@@ -209,6 +209,9 @@ public:
     struct CopySource {
         std::string text;
         std::string what;
+        // Which row or live segment it is ("" for neither): two rows with
+        // the same text are still two sources (copy_code's cycle).
+        std::string id{};
     };
     // The row cursor's row; without a cursor, the newest reply. nullopt when
     // there is none, or the row has no text (a model-switch divider).
@@ -430,7 +433,9 @@ private:
     // A row's / a live segment's copy, by position in materialized_rows_ /
     // live_order_.
     std::optional<CopySource> RowCopySource(std::size_t index) const;
+    std::optional<CopySource> RowCopyText(std::size_t index) const;
     std::optional<CopySource> LiveCopySource(std::size_t index) const;
+    std::optional<CopySource> LiveCopyText(std::size_t index) const;
     // The persisted row under screen row `y` in the last layout, by its
     // position in materialized_rows_; nullopt off the viewport or a row.
     std::optional<std::size_t> RowIndexAt(int screen_y) const;

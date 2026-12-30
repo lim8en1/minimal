@@ -14,43 +14,47 @@
 
 namespace minimal::help_view {
 
-std::vector<client::MenuRow> BuildKeymapRows(std::vector<plugins::KeyBindingInfo> bindings,
+std::vector<client::MenuRow> BuildKeymapRows(const std::vector<plugins::KeyBindingInfo>& bindings,
                                              const std::string& filter) {
     const std::string needle = client::ToLower(filter);
-    std::erase_if(bindings, [&](const plugins::KeyBindingInfo& binding) {
-        return !client::MatchesFilter(needle, {binding.id, binding.key, binding.description});
-    });
+    // Pointers to the matches: a keystroke in the filter copied every binding.
+    std::vector<const plugins::KeyBindingInfo*> shown;
+    for (const auto& binding : bindings) {
+        if (client::MatchesFilter(needle, {binding.id, binding.key, binding.description})) {
+            shown.push_back(&binding);
+        }
+    }
     // Group by group, each once: groups in the order of their first entry,
     // entries by `order` within. Core's orders happen to be group-major, but
     // the contract is `order` within its group -- sorted by it alone, a
     // host that follows the contract interleaved the groups and repeated
     // their headers.
     std::map<std::string, int> group_first;
-    for (const auto& binding : bindings) {
-        const auto [at, inserted] = group_first.emplace(binding.group, binding.order);
-        if (!inserted) at->second = std::min(at->second, binding.order);
+    for (const auto* binding : shown) {
+        const auto [at, inserted] = group_first.emplace(binding->group, binding->order);
+        if (!inserted) at->second = std::min(at->second, binding->order);
     }
-    std::sort(bindings.begin(), bindings.end(), [&group_first](const auto& a, const auto& b) {
-        return std::tie(group_first.at(a.group), a.group, a.order, a.id) <
-               std::tie(group_first.at(b.group), b.group, b.order, b.id);
+    std::sort(shown.begin(), shown.end(), [&group_first](const auto* a, const auto* b) {
+        return std::tie(group_first.at(a->group), a->group, a->order, a->id) <
+               std::tie(group_first.at(b->group), b->group, b->order, b->id);
     });
     std::size_t key_width = 0;
-    for (const auto& binding : bindings) {
-        key_width = std::max(key_width, client::Utf8ColumnWidth(binding.key));
+    for (const auto* binding : shown) {
+        key_width = std::max(key_width, client::Utf8ColumnWidth(binding->key));
     }
     key_width = std::min(key_width, kKeyColumnCap);
 
     std::vector<client::MenuRow> rows;
     const std::string* group = nullptr;
-    for (const auto& binding : bindings) {
-        if (group == nullptr || *group != binding.group) {
-            group = &binding.group;
+    for (const auto* binding : shown) {
+        if (group == nullptr || *group != binding->group) {
+            group = &binding->group;
             // One space in from the frame; the menu indents the rows under it.
-            rows.push_back({" " + binding.group, "", /*header=*/true});
+            rows.push_back({" " + binding->group, "", /*header=*/true});
         }
-        std::string key = client::TruncateUtf8Columns(binding.key, key_width);
+        std::string key = client::TruncateUtf8Columns(binding->key, key_width);
         key += std::string(key_width - std::min(key_width, client::Utf8ColumnWidth(key)), ' ');
-        rows.push_back({key + "  " + binding.description, binding.id, /*header=*/false});
+        rows.push_back({key + "  " + binding->description, binding->id, /*header=*/false});
     }
     return rows;
 }
