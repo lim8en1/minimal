@@ -31,7 +31,7 @@ live beside them once copied, under names of their own.
 
 | File | Demonstrates |
 |---|---|
-| `reference.md` | **Every structural field, annotated**: `tools:` and `plugins:` entries with their permission slices (tools-fs patterns and `out_of_workdir`, tools-bash command patterns, skills, mcp, tools-web), `tool_sources` (MCP servers), `steps`, `tool_choice`, `retention`, `context_contributors`, `compaction_strategy`, `tool_config` (the subagents allow-list among it), `parameters:`. Start here |
+| `reference.md` | **Every structural field, annotated**: `tools:` and `plugins:` entries with their permission slices (tools-fs patterns and `out_of_workdir`, tools-bash command patterns, skills, mcp, tools-web), `tool_sources` (MCP servers), `steps`, `tool_choice`, `retention`, `context_contributors`, `compaction_strategy`, `tool_config` (the subagents allow-list and the memory scopes among it), `parameters:`. Start here |
 | `web-research.md` | Tool selection for non-coding work: `plugins: - tools-web: {default: allow}` (any host, no prompt); no write tools listed, so none exist |
 | `data-analyst.md` | `tool_config.python` (`packages:` ensured into the shared per-project venv), python tools alongside read-only fs tools |
 | `writer.md` | **Fail-closed zero tools**: no `tools:` and no `plugins:` means no tools; `parameters: {temperature: ...}` is a provider request parameter |

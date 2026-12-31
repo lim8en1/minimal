@@ -2594,6 +2594,28 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   to load with the new spelling and `minimal-server --migrate-config`, which
   rewrites it.
 
+- **`tool_config: {memory: {scopes: {global: ..., project: ...}}}`** —
+  what this preset's sessions do with each memory scope, the `memory`
+  plugin's slice: `off` (the scope's facts and learned skills are not in the
+  session's memory at all -- not shown, read, saved or forgotten, and left
+  out of the skill tool's list), `read` (shown and read, never saved or
+  forgotten) or `read_write` (the default for both). Each memory tool's
+  `scope` enum lists only the scopes it may use; a tool left with none is
+  withheld (`read` everywhere: no `memory_save` or `memory_forget`; `off`
+  everywhere: no memory tools and no Memory section), and a call naming
+  another scope is refused. The memory and skills directories stay read
+  roots per project, whatever a preset says, and `/memory` still shows
+  everything. An unknown key or scope, or another value, fails the preset's
+  resolve, naming it. See the [memory README](../plugins/server/memory/README.md#scopes-per-preset).
+
+  ```yaml
+  tool_config:
+    memory:
+      scopes:
+        global: read        # off | read | read_write
+        project: read_write
+  ```
+
 - **Preset-scoped tool definitions** — a plugin may ship a per-preset
   definition for its tool: a builder registered through
   `minimal_plugin_register_preset_extensions` runs ONCE per resolved preset
@@ -2692,7 +2714,8 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   `{<namespace>: {...}}` addressed by the namespace a plugin's tools declare
   (`Tool::config_namespace()`: `python` for the tools-python plugin, `node`
   for the node plugin's `input_schema`/`output_schema`/`description`,
-  `subagents` for the spawn allow-list above). Structural: never passed through to the provider. A namespace no
+  `subagents` for the spawn allow-list above, `memory` for the memory
+  scopes above). Structural: never passed through to the provider. A namespace no
   registered tool claims warns at startup (typo, or the providing plugin is
   disabled); two plugins claiming one namespace is fatal. The plugin owns its
   slice's schema — see the tools-python section below for the `python` slice

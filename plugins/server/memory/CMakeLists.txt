@@ -5,6 +5,7 @@ minimal_add_plugin(memory
     memory_runtime.cpp
     memory_tools.cpp
     memory_section.cpp
+    memory_scopes.cpp
     memory_command.cpp
     memory_endpoint.cpp
     USES skills)

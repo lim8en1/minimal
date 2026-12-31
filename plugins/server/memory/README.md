@@ -101,6 +101,58 @@ length.
 
 All three run without a prompt by default (see Permissions). The bundled `build`/`helper` presets take all three
 (`plugins: [memory]`); `general`/`plan`/`review`/`explore` take `memory_read`.
+A preset can narrow each scope ([Scopes per preset](#scopes-per-preset)).
+
+## Scopes per preset
+
+A preset can narrow what its sessions do with each scope, in its own
+frontmatter under `tool_config`:
+
+```yaml
+tool_config:
+  memory:
+    scopes:
+      global: read        # off | read | read_write
+      project: read_write
+```
+
+| Value | The scope's facts and learned skills |
+|---|---|
+| `off` | not in the session's memory: not shown, not read, saved or forgotten, not counted against the budget, and not in the skill tool's list |
+| `read` | shown and read (`memory_read`, the skill tool), never saved or forgotten |
+| `read_write` | the default for both: shown, read, saved and forgotten |
+
+The model meets the result, never the setting. Each tool's `scope` takes only
+the scopes it may use there: `memory_read` the ones read, `memory_save` and
+`memory_forget` the ones written. A tool left with no scope is not offered at
+all -- `read` everywhere drops `memory_save` and `memory_forget`, `off`
+everywhere drops all three, and there is no Memory section. A call naming
+another scope anyway (a direct call, a stale schema) is refused. The section
+shows only the scopes read and, when the session saves to one scope only,
+says that nothing new can be saved to the other ("Entries marked (global) are
+read-only in this session, and nothing new can be saved for every project.");
+`memory_save`'s description says the same. With only `global` writable, its
+scope description keeps the rule that global holds nothing about the current
+project.
+
+An untrusted project's entries are not loaded and its saves fail (Trust,
+below), so `global: off` there leaves a session no memory: the section says
+so plainly, and points the user at `/trust-directory`.
+
+Some things stay per project, not per preset:
+
+- **Read roots** (Permissions, below) are asked for by project alone, so a
+  scope a preset turns off stays readable by path to a file tool, without the
+  outside-the-project ask. `off` hides the entries from the session's memory;
+  it does not hide the files.
+- **The skill tool's gate:** the skill tool's list leaves out a learned skill
+  in an `off` scope, but its gate rules by the skills plugin's own access
+  selectors, so a call naming such a skill directly still loads it. To keep
+  learned skills out entirely, deny `@learned` in the preset's `skills` slice.
+- **`/memory`** is the user's view of everything, whatever the preset.
+
+A malformed slice (an unknown key or scope, a value other than the three)
+fails the preset's resolve with an error naming the preset and the key.
 
 ## Trust
 

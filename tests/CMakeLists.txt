@@ -161,6 +161,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     checklist_test.cpp
     tool_shape_conformance_test.cpp
     memory_test.cpp
+    memory_scopes_test.cpp
     checklist_view_test.cpp
     tasks_view_test.cpp
     color_downsample_test.cpp
