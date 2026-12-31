@@ -79,7 +79,7 @@ std::string Preamble(const std::vector<Piece>& shown, const OfferedMemoryTools& 
                                  : "Facts and skills saved in earlier sessions.";
     // No rule for pins when none is pinned, no summary line when every fact
     // is pinned.
-    if (pinned) out += " Pinned facts are standing rules: follow them.";
+    if (pinned) out += " Pinned facts are standing rules: follow them unless the user says otherwise.";
     if (facts) {
         out += !pinned ? " Each fact is shown as its one-line summary"
                        : " Every other fact is shown as its one-line summary";

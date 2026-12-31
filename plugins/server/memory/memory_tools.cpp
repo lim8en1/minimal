@@ -207,8 +207,8 @@ public:
                {{"type", "string"},
                 {"enum", {"fact", "skill"}},
                 {"description",
-                 "fact: something to know. skill: step-by-step instructions for a task, loaded "
-                 "on demand with the {tool:skill} tool."}}},
+                 "fact: something to know. skill: a workflow -- step-by-step instructions for a "
+                 "task, loaded on demand with the {tool:skill} tool."}}},
               {"scope",
                {{"type", "string"},
                 {"enum", {"project", "global"}},
@@ -216,10 +216,10 @@ public:
                 // choice and project facts leaked into every other project.
                 {"description",
                  "project: anything about or depending on the current project -- its content, "
-                 "conventions, commands, decisions, people, state of work. global: only what "
-                 "holds wherever the user works -- their own preferences, facts about them, "
-                 "know-how not tied to any one project. If it names or depends on this "
-                 "project, it is project. When unsure, project."}}},
+                 "conventions, commands, decisions, people. global: only what holds wherever "
+                 "the user works -- their own preferences, facts about them, know-how not "
+                 "tied to any one project. If it names or depends on this project, it is "
+                 "project. When unsure, project."}}},
               {"name",
                {{"type", "string"},
                 {"description",
@@ -239,7 +239,8 @@ public:
               {"body",
                {{"type", "string"},
                 {"description",
-                 "The full text: a fact's details and reasons, or a skill's steps."}}},
+                 "A fact's details and reasons -- at least the reason or source when its "
+                 "description says it all -- or a skill's steps."}}},
               {"pinned",
                {{"type", "boolean"},
                 {"description",
@@ -343,14 +344,18 @@ public:
             }
             return Error("the name " + entry.name + " is taken by a " + TypeName(existing.type) +
                          " (" + ScopeName(existing.scope) +
-                         "): choose another name, or memory_forget that entry first");
+                         "): choose another name, or forget that entry first" +
+                         ctx.ResolveToolReferences(" ({tool:memory_forget}, if you have it)"));
         }
         if (entry.type == EntryType::kSkill) {
             if (auto taken = SkillNameTaken(rt, entry, replaced, ctx.project_root)) {
                 return Error(*taken);
             }
         }
-        if (auto over = OverBudget(visible, entry, settings->budget_tokens)) return Error(*over);
+        if (auto over = OverBudget(visible, entry, settings->budget_tokens,
+                                   ctx.ResolveToolReferences("{tool:memory_forget}"))) {
+            return Error(*over);
+        }
 
         std::string error;
         if (!WriteEntry(entry, error)) return Error("memory_save: " + error);
