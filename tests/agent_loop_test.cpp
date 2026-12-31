@@ -1009,8 +1009,9 @@ namespace {
 
 // Starts one background task the way every producer does (bash after its
 // foreground wait, python, a subagent started without waiting): the call
-// returns an ack, the task reports STARTED, and Finish() later reports the
-// end and THEN stages the result -- the order the loop's wait must allow for.
+// returns an ack, the task reports STARTED, and Finish() later stages the
+// result and THEN reports the end -- the producer contract
+// (ToolContext::schedule_injection).
 class BackgroundJobTool : public tools::Tool {
 public:
     BackgroundJobTool(std::string name, std::string task_id) : task_id_(std::move(task_id)) {
@@ -1031,11 +1032,11 @@ public:
         return result;
     }
     void Finish(const std::string& text) {
-        End();
         Stage(text);
+        End();
     }
-    // A producer's two steps, apart: the end is reported first, the result
-    // staged after it.
+    // A producer's two steps, apart: the result is staged first, the end
+    // reported after it.
     void End() {
         std::lock_guard lock(mu_);
         emit_(Event(tools::BackgroundTaskEvent::State::kCompleted));
@@ -1113,17 +1114,14 @@ private:
 TEST_CASE("a task whose result arrived rounds ago does not hold the last round",
           "[agent_loop][background][max_turns]") {
     // The started-task log spans the turn: a task that ended and delivered
-    // early is in it too, and must not cost the last round a grace period.
+    // early is in it too, and must not hold the last round at all.
     Harness h;
     h.channels = agent::MakeSessionChannels();
     auto owned = std::make_unique<BackgroundJobTool>("bash", "bg-1");
     auto* job = owned.get();
     h.registry.Register(std::move(owned));
-    h.registry.Register(std::make_unique<CallbackTool>("settle", [&] {
-        job->Finish("the early result");
-        // Past the grace the wait gives a result after its task's end.
-        std::this_thread::sleep_for(agent::kTaskResultGrace + 100ms);
-    }));
+    h.registry.Register(
+        std::make_unique<CallbackTool>("settle", [&] { job->Finish("the early result"); }));
     h.provider.PushResponse(ToolUseResponse("tu1", "bash"));
     h.provider.PushResponse(ToolUseResponse("tu2", "settle"));
     h.provider.PushResponse(TextResponse("done"));
@@ -1223,11 +1221,11 @@ TEST_CASE("a result staged just before the wait still precedes the last round",
     CHECK(FindMessage(last, common::kFinalRoundTag) == first.messages.size() + 3);
 }
 
-TEST_CASE("a task that ended before the wait first looked is still waited on for its result",
+TEST_CASE("a result staged while its task still runs waits for the task's end",
           "[agent_loop][background][max_turns]") {
-    // A producer reports the end, then stages the result: a wait that first
-    // looks between the two sees nothing running, and only the turn's own
-    // record of the tasks it started says a result is still on its way.
+    // A producer stages the result, then reports the end: a wait that looks
+    // between the two still sees the task running and holds the last round
+    // for it, and the flush after the wait carries the result.
     Harness h;
     h.channels = agent::MakeSessionChannels();
     auto owned = std::make_unique<BackgroundJobTool>("bash", "bg-1");
@@ -1239,14 +1237,14 @@ TEST_CASE("a task that ended before the wait first looked is still waited on for
     h.before_running_poll = [&] {
         if (h.provider.call_count() != 1) return;
         ++polls;
-        if (polls == 1) job->End();
-        if (polls == 2) job->Stage("the late result");
+        if (polls == 1) job->Stage("the late result");
+        if (polls == 2) job->End();
     };
     h.Build({}, BoundedTo(2));
 
     h.loop->RunTurn(UserText("go"));
 
-    CHECK(polls >= 2);
+    CHECK(polls == 2);
     REQUIRE(h.provider.call_count() == 2);
     const auto& first = h.provider.requests()[0];
     const auto& last = h.provider.requests()[1];

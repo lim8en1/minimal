@@ -583,40 +583,25 @@ std::optional<RoundGateRegistry::Refusal> AgentLoop::CheckRoundGates(
 
 void AgentLoop::AwaitTurnWork() {
     if (!session_.started_tasks) return;
-    using Clock = std::chrono::steady_clock;
     bool logged = false;
     // Polled in the cancel slice, like a retry's backoff: a finished task is
     // seen within one, and so is a cancel or a pause -- nothing here needs a
     // wake-up channel of its own, and nothing spends a token while it waits.
     while (!Cancelled() && !Paused()) {
-        // Every task the turn started, from the log: one that ended before
-        // this wait first looked is awaited too, for its result.
+        // Every task the turn started, from the log -- not the session's
+        // running set, which holds earlier turns' work too. A task reports
+        // its end only after staging its result, so one that has ended owes
+        // the flush after this wait nothing more.
         const auto started = session_.started_tasks();
-        const auto now = Clock::now();
-        std::size_t running = 0;
-        bool settled = true;
-        for (const auto& entry : started) {
-            if (!entry.ended) {
-                ++running;
-                settled = false;
-                continue;
-            }
-            // Ended: its producer stages the result right after reporting
-            // the end, so it is held for until it is here -- within the
-            // grace from that end. A result already drained into the
-            // history, or one that never came, holds nothing past it.
-            if (now < *entry.ended + kTaskResultGrace &&
-                !injections_->HasTaskResult(entry.task.tool_use_id)) {
-                settled = false;
-            }
-        }
-        if (running > 0 && !logged) {
+        const auto running = static_cast<std::size_t>(std::count_if(
+            started.begin(), started.end(), [](const StartedTask& entry) { return !entry.ended; }));
+        if (running == 0) break;
+        if (!logged) {
             logged = true;
             session_.logger.info("session {}: the last round of the turn waits for {} background "
                                  "task(s) the turn started",
                                  session_.session_id, running);
         }
-        if (settled) break;
         std::this_thread::sleep_for(common::kCancelPollSlice);
     }
 }
