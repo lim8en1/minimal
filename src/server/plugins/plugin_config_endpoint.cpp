@@ -63,6 +63,7 @@ PluginConfigEndpoint::PluginConfigEndpoint(std::filesystem::path config_dir,
         entry.schema = std::move(core.schema);
         entry.validate = std::move(core.validate);
         entry.plugin_choices = std::move(core.plugin_choices);
+        entry.core_reconfigure = std::move(core.reconfigure);
         try {
             entry.applied = ReadFile(entry);
         } catch (const std::exception&) {
@@ -487,15 +488,24 @@ json PluginConfigEndpoint::Apply(Entry& entry, const json& file) {
     }
     // Live only when the plugin is running, every changed field is live, and
     // it takes the new config; anything else waits for a restart.
-    if (entry.loaded && change.all_live && entry.symbols.reconfigure != nullptr) {
+    const bool reconfigurable =
+        entry.core ? static_cast<bool>(entry.core_reconfigure) : entry.symbols.reconfigure != nullptr;
+    if (entry.loaded && change.all_live && reconfigurable) {
         std::string error;
         bool ok = false;
-        // The plugin's parser never meets core's `permissions` member: the
-        // loader strips it at startup, and so does every other door here.
-        json own = file;
-        if (own.is_object()) own.erase(kPluginPermissionsMember);
         try {
-            ok = entry.symbols.reconfigure(own, error);
+            if (entry.core) {
+                // A core file is read whole: its own `permissions` section
+                // is settings, not a plugin's slice.
+                ok = entry.core_reconfigure(file, error);
+            } else {
+                // The plugin's parser never meets core's `permissions`
+                // member: the loader strips it at startup, and so does every
+                // other door here.
+                json own = file;
+                if (own.is_object()) own.erase(kPluginPermissionsMember);
+                ok = entry.symbols.reconfigure(own, error);
+            }
         } catch (const std::exception& e) {
             error = e.what();
         }

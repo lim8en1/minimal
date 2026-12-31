@@ -1984,6 +1984,61 @@ TEST_CASE("the plugins endpoint edits settings.json as a core entry",
               .contains("error"));
 }
 
+TEST_CASE("the plugins endpoint applies settings.json's live defaults without a restart",
+          "[plugin_loader][config_endpoint][core_config][hot_reload]") {
+    // The default agent and model are chosen from the UI (/config): they
+    // reach the next session at once, while the rest of the file still
+    // waits for a restart.
+    TempDir config_dir;
+    std::ofstream(config_dir.path() / "settings.json")
+        << R"({"default_model": "a/one", "permissions": {"default_run_mode": "normal"}})";
+    std::vector<nlohmann::json> taken;
+    auto core = SettingsCoreFile(config_dir.path());
+    core.reconfigure = [&taken](const nlohmann::json& file, std::string&) {
+        taken.push_back(file);
+        return true;
+    };
+    plugins::PluginConfigEndpoint endpoint(config_dir.path(), {}, {}, {}, nullptr, {core});
+
+    auto described = CallJson(endpoint, "describe", {{"name", "settings.json"}});
+    std::map<std::string, nlohmann::json> fields;
+    for (const auto& field : described.at("schema").at("fields")) fields[field.at("path")] = field;
+    CHECK(fields.at("default_model").at("apply") == "live");
+    CHECK(fields.at("default_model").at("format") == "model_ref");
+    CHECK(fields.at("default_agent_preset").at("apply") == "live");
+
+    auto answer = CallJson(endpoint, "set", {{"name", "settings.json"},
+                                             {"key", "default_model"},
+                                             {"text", "b/two"}});
+    CHECK(answer.at("applied") == "live");
+    REQUIRE(taken.size() == 1);
+    // The whole file: settings.json's own permissions section is settings.
+    CHECK(taken[0].at("default_model") == "b/two");
+    CHECK(taken[0].at("permissions").at("default_run_mode") == "normal");
+    CHECK(CallJson(endpoint, "describe", {{"name", "settings.json"}}).at("pending").empty());
+
+    // A restart-only field is not handed over.
+    answer = CallJson(endpoint, "set", {{"name", "settings.json"},
+                                        {"key", "permissions.default_run_mode"},
+                                        {"text", "bypass"}});
+    CHECK(answer.at("applied") == "restart");
+    CHECK(taken.size() == 1);
+
+    // A refusal is a restart, with the reason.
+    std::ofstream(config_dir.path() / "settings.json") << R"({"default_model": "a/one"})";
+    plugins::CoreConfigFile refusing = SettingsCoreFile(config_dir.path());
+    refusing.reconfigure = [](const nlohmann::json&, std::string& error) {
+        error = "the server is still starting";
+        return false;
+    };
+    plugins::PluginConfigEndpoint early(config_dir.path(), {}, {}, {}, nullptr, {refusing});
+    answer = CallJson(early, "set", {{"name", "settings.json"},
+                                     {"key", "default_agent_preset"},
+                                     {"text", "plan"}});
+    CHECK(answer.at("applied") == "restart");
+    CHECK(answer.at("reconfigure_error") == "the server is still starting");
+}
+
 TEST_CASE("the plugins endpoint keeps a settings.json advisor no plugin provides choosable",
           "[plugin_loader][config_endpoint][core_config]") {
     TempDir config_dir;

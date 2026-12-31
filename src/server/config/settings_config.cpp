@@ -312,7 +312,23 @@ PermissionSettings ParsePermissions(Reader& root) {
 SettingsConfig ParseSettingsConfig(const nlohmann::json& doc) {
     SettingsConfig config;
     Reader root(doc, "settings.json");
+    // Live: the preset registry takes both from /config without a restart
+    // (AgentPresetRegistry::SetDefaults); a session already running keeps
+    // what it started with.
+    root.Describe("default_agent_preset",
+                  {.doc = "The agent a new session starts with when none was picked. A pick "
+                          "you made for this project (remembered per project) still comes "
+                          "first.",
+                   .apply = ApplyPolicy::kLive,
+                   .empty_label = "the only agent there is; else you pick"});
     config.default_agent_preset = root.String("default_agent_preset", config.default_agent_preset);
+    root.Describe("default_model",
+                  {.doc = "The model a new session starts on when none was picked (/model "
+                          "default returns to it). A pick you made for this project "
+                          "(remembered per project) still comes first.",
+                   .apply = ApplyPolicy::kLive,
+                   .format = FieldFormat::kModelRef,
+                   .empty_label = "the only model there is; else you pick"});
     config.default_model = root.String("default_model", config.default_model);
     // Renamed, not dropped: the error names the new key and the migration
     // that moves it.

@@ -756,6 +756,13 @@ static int RunServer(int argc, char** argv) {
     };
     // Core files edited beside the plugins': settings.json, so the advisor
     // a plugin provides can be selected where the plugin is enabled.
+    //
+    // Its live fields (the default agent and model) go to the preset
+    // registry, which does not exist yet: the endpoint calls through this
+    // slot, filled once the registry and the catalog watch are up and
+    // emptied before they go. A save before then waits for a restart.
+    using SettingsReconfigure = std::function<bool(const nlohmann::json&, std::string&)>;
+    auto settings_reconfigure = std::make_shared<SettingsReconfigure>();
     std::vector<minimal::plugins::CoreConfigFile> core_config_files;
     core_config_files.push_back({
         .name = "settings.json",
@@ -763,6 +770,14 @@ static int RunServer(int argc, char** argv) {
         .schema = minimal::config::DescribeSettingsConfig(),
         .validate = minimal::config::ValidateSettingsConfig,
         .plugin_choices = {{"permissions.advisor", "advisor"}},
+        .reconfigure =
+            [settings_reconfigure](const nlohmann::json& file, std::string& error) {
+                if (!*settings_reconfigure) {
+                    error = "the server is still starting";
+                    return false;
+                }
+                return (*settings_reconfigure)(file, error);
+            },
     });
     // Every plugins.d file's "permissions" member: the plugin's spec (or
     // model) supplies its form field and its check.
@@ -1313,6 +1328,27 @@ static int RunServer(int argc, char** argv) {
     // An early exit (a failed bind, a throw) stops the plugins through
     // plugin_teardown, before this frame reaches the struct above.
     plugin_teardown.before_plugins_stop = [&catalog_watch_unhook] { catalog_watch_unhook.Run(); };
+
+    // settings.json's live fields, from /config: the default agent and model
+    // every new session starts with. The catalog generation moves with the
+    // advertised default, so an open picker lists it again. Emptied before
+    // the registry goes (the RPC server, declared below, stops first).
+    *settings_reconfigure = [&presets, changed = catalog_watch.ChangedHook()](
+                                const nlohmann::json& file, std::string& error) {
+        try {
+            const auto settings = minimal::config::ParseSettingsConfig(file);
+            presets->SetDefaults(settings.default_agent_preset, settings.default_model);
+        } catch (const std::exception& e) {
+            error = e.what();
+            return false;
+        }
+        changed();
+        return true;
+    };
+    struct SettingsReconfigureReset {
+        std::shared_ptr<SettingsReconfigure> slot;
+        ~SettingsReconfigureReset() { *slot = nullptr; }
+    } settings_reconfigure_reset{settings_reconfigure};
 
     minimal::rpc::SessionServiceImpl::Options service_options;
     service_options.project_commands = &project_commands;
