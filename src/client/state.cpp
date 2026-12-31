@@ -2788,10 +2788,16 @@ void AppState::EndTabSessions(const std::vector<std::string>& tab_ids, EndSessio
                 // which its connect would otherwise send -- creating, and
                 // running, what the user just ended. Destroyed outside the
                 // lock (a closure's captures may take locks of their own).
+                // A root whose connect is already out ends the session that
+                // connect makes, the way a connected root is terminated.
                 if (mode == EndSessionMode::kTerminate) {
                     std::move(slot.pending.begin(), slot.pending.end(),
                               std::back_inserter(dropped));
                     slot.pending.clear();
+                    if (root && slot.ensuring) {
+                        slot.pending.push_back(
+                            [this](const std::string& sid) { TerminateAttached(sid); });
+                    }
                 }
                 continue;
             }
