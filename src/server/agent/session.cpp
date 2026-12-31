@@ -252,6 +252,13 @@ Session::Session(SessionParams params, AgentPreset preset,
         std::move(stream_event_sink), Compactor{}, std::move(seed),
         std::move(params_.project_context), params_.environment.compaction_strategies);
 
+    if (params_.system_prefix && !params_.system_prefix->empty()) {
+        loop_->SetSystemPrefix(std::move(*params_.system_prefix));
+    }
+    params_.system_prefix.reset();
+    render_context_ = std::move(params_.render_context);
+    launched_sessions_ = std::move(params_.launched_sessions);
+
     // Borrowed process-wide wiring; see SessionParams.
     presets_ = params_.environment.presets;
     commands_ = params_.environment.commands;
@@ -552,20 +559,22 @@ bool Session::SubmitCommand(QueuedCommand command) {
     return true;
 }
 
-bool Session::SubmitCompaction(QueuedCommand command) {
+bool Session::SubmitFenced(QueuedCommand command, bool compaction) {
     std::optional<std::string> refusal;
     bool raised = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (terminated_.load(std::memory_order_acquire)) {
             refusal = "session already terminated";
-        } else if (compaction_pending_) {
+        } else if (compaction && compaction_pending_) {
             refusal = "/" + command.name + " is already scheduled";
         } else if (work_.full()) {
             refusal = "session backlog is full";
         } else {
-            compaction_pending_ = true;
-            command.compactions_at_submit = loop_->CompactionCount();
+            if (compaction) {
+                compaction_pending_ = true;
+                command.compactions_at_submit = loop_->CompactionCount();
+            }
             // Only a busy session is paused: an idle one runs the command
             // next anyway, and has no turn to stop.
             const bool busy = !work_.empty() || worker_activity_ != WorkerActivity::kIdle;
@@ -828,6 +837,13 @@ std::string Session::ApplyPreset(AgentPreset preset) {
         }
     }
 
+    // The context tail follows the preset: its sections describe the
+    // preset's tools and rules (the permissions brief) and the project's
+    // files as they are now. Rendered before anything commits; a contributor
+    // that throws is skipped, as at creation.
+    std::optional<std::string> tail;
+    if (render_context_) tail = render_context_(preset, run_mode());
+
     // Worker thread, between turns: the loop is provably not inside a provider
     // call, so the swap is safe. It takes mutex_ because preset_snapshot() and
     // ProviderSnapshot() read these off the worker (command pool, titler).
@@ -864,6 +880,7 @@ std::string Session::ApplyPreset(AgentPreset preset) {
     // now. The policies DO follow the preset, or /agent would change the
     // prompt and tools while the old preset's gates stayed in force.
     ApplyEffective(preset_, *provider_);
+    if (tail) loop_->SetProjectContext(std::move(*tail));
     // The new preset may allow different tool-source members. Runs on the
     // worker at a turn boundary (the same blocking contract as a preset
     // swap): a dead member in the new list is surfaced here, never
@@ -1102,7 +1119,7 @@ void Session::RunOneCommand(const QueuedCommand& command) {
         ExecuteCommand(command, /*busy=*/false);
     }
     if (!command.resume_if_pause_epoch) return;
-    // Lift the pause SubmitCompaction raised, whatever the command's
+    // Lift the pause SubmitFenced raised, whatever the command's
     // outcome -- but only while it is still the compaction's pause: once
     // anyone paused (even redundantly), resumed or cancelled, the epoch moved
     // and the pause is theirs to keep or already gone. No explicit kick: the

@@ -224,6 +224,9 @@ public:
     // task has finished, its tab still open, is no longer owned.
     std::size_t ChildCount(const std::string& owner_id) const;
     std::vector<std::string> OwnedBy(const std::string& owner_id) const;
+    // The live sessions `launcher_id` launched -- owned or not -- by name
+    // (their id when unnamed).
+    std::vector<std::string> LaunchedBy(const std::string& launcher_id) const;
 
     // Terminates and forgets, and then -- a CASCADE -- every live session it
     // owns, and theirs: an owned task has nobody to report to once its owner
@@ -385,7 +388,22 @@ private:
     // One notice to a new top-level session whose project's own agents, skills
     // and commands are being ignored for want of /trust-directory.
     void AnnounceIgnoredProjectContent(Session& session) const;
+    // Runs every registered reloadable cache's refresh for a session rooted
+    // at `project_root`, logging what each found.
+    void RefreshReloadables(const std::filesystem::path& project_root) const;
     void AssembleContext(SessionParams& params, const AgentPreset& preset) const;
+    // What a session's context tail is rendered from besides its preset and
+    // run mode: fixed for the session.
+    struct ContextTailInputs {
+        std::string session_id;
+        std::string launched_by_session_id;
+        std::filesystem::path project_root;
+        bool resume = false;
+        std::vector<std::string> withheld_tools;
+        std::optional<RenderedContextSection> signal_section;
+    };
+    std::string RenderContextTail(const ContextTailInputs& inputs, const AgentPreset& preset,
+                                  tools::PermissionRunMode run_mode) const;
     // `pending_repair`, when set on return, is a synthesized tool-result
     // repair message already folded into the returned seed's history but NOT
     // yet persisted -- the caller appends it through the session's store

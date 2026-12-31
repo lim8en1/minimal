@@ -18,6 +18,7 @@
 #include "minimal/agent/mention_resolver.hpp"
 #include "minimal/agent/preset_extensions.hpp"
 #include "minimal/agent/round_gate.hpp"
+#include "minimal/agent/reload_registry.hpp"
 #include "minimal/agent/round_guard.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
 #include "minimal/agent/stream_guard.hpp"
@@ -384,6 +385,10 @@ void PluginLoader::BuildTargets() {
               registries_.round_guards,
               [](const agent::RoundGuardRegistry& registry, const std::string& plugin) {
                   return Repeat(registry.CountOwnedBy(plugin), "tool round guard");
+              });
+    AddTarget(targets_, "minimal_plugin_register_reloadables", "reload", registries_.reloadables,
+              [](const agent::ReloadRegistry& registry, const std::string& plugin) {
+                  return registry.OwnedBy(plugin);
               });
     AddTarget(targets_, "minimal_plugin_register_mention_resolver", "mention", registries_.mention_resolvers,
               [](const agent::MentionResolverRegistry& registry, const std::string& plugin) {

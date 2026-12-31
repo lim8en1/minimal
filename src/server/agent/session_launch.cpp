@@ -536,6 +536,9 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     params.launched_by_session_id = stored->launched_by_session_id.value_or("");
     params.root_session_id = stored->root_session_id.value_or("");
     params.depth = stored->depth;
+    // A child's prefix, by the name its row keeps: read again from disk by
+    // the funnel, so a resumed child starts with the prompt as it is now.
+    params.system_prefix_prompt = stored->system_prefix_prompt;
     params.name = stored->name;
     params.agent_preset = request.agent_preset.empty() ? stored->agent_preset : request.agent_preset;
     params.project_root = stored->project_root;

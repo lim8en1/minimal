@@ -25,7 +25,7 @@
 // Start does, in order:
 //
 //   1. resolves the child's preset (the parent's own when none is named) for
-//      the parent's project, with the model rule below, and prepends the
+//      the parent's project, with the model rule below, and reads the
 //      system prefix;
 //   2. hands it to `prepare`, which may refuse it or rewrite the task;
 //   3. activates its tool-source members (one that cannot come up refuses
@@ -88,7 +88,7 @@ struct ChildOutcome {
 // Valid only during the prepare call it is handed to.
 struct ChildPlan {
     const std::string& preset_key;  // the resolved preset's key (file stem)
-    const AgentPreset& preset;      // resolved, the system prefix prepended
+    const AgentPreset& preset;      // resolved; the system prefix is the session's, not in it
     std::optional<int> max_turns;   // the effective round bound; nullopt: none
 };
 
@@ -109,7 +109,13 @@ struct ChildSpec {
     // `steps` stays a ceiling: this may lower it, never raise it. nullopt (or
     // a value below 1): the preset's.
     std::optional<int> max_turns;
-    std::string system_prefix;  // prepended to the preset's system prompt; "" none
+    // The bare name of a prompt under the config dir's prompts/ (plain
+    // Markdown) the child's system prompt starts with, ahead of its preset's;
+    // "" none. A property of the child session, kept on its row: read from
+    // disk at the start and again whenever the child's prompt is rebuilt (a
+    // resume, /reload in its tab), and kept across /agent there. An absent
+    // file is no prefix; an unreadable one refuses the start (kUnavailable).
+    std::string system_prefix_prompt;
     // Declared tool names the child is never offered and may not run
     // (LoopConfig::withheld_tools). Not the parent's: role is not inherited.
     std::vector<std::string> withheld_tools;
@@ -199,9 +205,10 @@ public:
     // Start gives a new child one: the spec means what it means there (the
     // preset that runs the task -- a different one SWITCHES the child to it,
     // sticky, in the same context; the model, by the same rule; the round
-    // bound; the prefix; prepare, on_started and on_finished; title and
+    // bound; prepare, on_started and on_finished; title and
     // focus, announced again in SessionLaunchedEvent), consumed as Start
     // consumes it, and the child is owned by the parent until the task ends.
+    // The prefix is the child's own, from its start: a Continue's is ignored.
     // A stored child is reopened first, through the resume path, at its
     // stored place (link, root, depth). `withheld_tools` applies to a child
     // reopened here; a live one keeps its own. A child whose task is running

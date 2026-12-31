@@ -179,6 +179,19 @@ public:
     }
 };
 
+// A fencing command that is not an LLMCommand (/reload's shape).
+class RecordingFencedCommand : public commands::HarnessCommand {
+public:
+    std::string_view Name() const override { return "fencerecord"; }
+    std::string_view Summary() const override { return "a fencing command that records"; }
+    std::string_view Usage() const override { return "/fencerecord"; }
+    bool FencesTurn() const override { return true; }
+    commands::CommandResult Execute(commands::CommandContext&,
+                                    const commands::CommandArgs&) override {
+        return commands::CommandResult::Ok("fence recorded");
+    }
+};
+
 class RecordingCommand : public commands::HarnessCommand {
 public:
     std::string_view Name() const override { return "record"; }

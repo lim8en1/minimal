@@ -128,6 +128,12 @@ public:
         (void)args;
         return RunsBesideTurn();
     }
+    // Typed while a turn runs, the command PAUSES it at its next tool-call
+    // return, runs at that boundary, and lets the turn continue -- rather
+    // than waiting for the turn to end (Session::SubmitFenced). For a
+    // command whose point is lost once the turn has moved on: /compact
+    // (every LLMCommand), /reload. Meaningless with RunsBesideTurn().
+    virtual bool FencesTurn() const { return false; }
 
     // True when the arguments may carry a credential (/secret set). The
     // client keeps such a line out of its persisted prompt history.
@@ -193,6 +199,7 @@ class HarnessCommand : public Command {};
 class LLMCommand : public Command {
 public:
     bool RunsBesideTurn() const final { return false; }
+    bool FencesTurn() const final { return true; }
 };
 
 // Submits an interpolated prompt AS THE USER TURN -- its own Execute enqueues

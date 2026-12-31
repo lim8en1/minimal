@@ -112,6 +112,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     tool_pool_test.cpp
     tool_registry_test.cpp
     tool_references_test.cpp
+    reload_registry_test.cpp
     skill_registry_test.cpp
     project_dirs_test.cpp
     project_context_test.cpp

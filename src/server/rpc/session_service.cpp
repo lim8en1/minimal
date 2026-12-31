@@ -654,20 +654,21 @@ void SessionServiceImpl::RouteCommand(
         return;
     }
 
-    // AN LLMCommand (/compact) IS EXCLUSIVE, and mid-turn it PAUSES THE TURN
-    // rather than queueing behind it or being refused. Plain queueing would
-    // run /compact minutes later against a context that had moved on;
-    // refusing made the user pause, wait and resume by hand.
-    // SubmitCompaction does exactly that sequence -- the turn stops at its
-    // next tool-call return, the command runs at that boundary, the pause it
-    // raised is lifted so the turn continues -- and refuses a second one
-    // while the first is still pending.
+    // A FENCING command (/compact, /reload: Command::FencesTurn) PAUSES THE
+    // TURN mid-turn rather than queueing behind it or being refused. Plain
+    // queueing would run /compact minutes later against a context that had
+    // moved on; refusing made the user pause, wait and resume by hand.
+    // SubmitFenced does exactly that sequence -- the turn stops at its next
+    // tool-call return, the command runs at that boundary, the pause it
+    // raised is lifted so the turn continues -- and, for an LLMCommand
+    // (/compact), refuses a second one while the first is still pending.
     //
-    // AN LLMCommand, not merely one that waits for a boundary: a mutating
-    // HarnessCommand (`/agent`, `/model`) queues for the next boundary with
-    // the turn left running -- that is what the shared work queue is for.
-    if (dynamic_cast<const commands::LLMCommand*>(command) != nullptr) {
-        session.SubmitCompaction(std::move(queued));
+    // Only a fencing command: a mutating HarnessCommand (`/agent`, `/model`)
+    // queues for the next boundary with the turn left running -- that is
+    // what the shared work queue is for.
+    if (command != nullptr && command->FencesTurn()) {
+        session.SubmitFenced(std::move(queued),
+                             dynamic_cast<const commands::LLMCommand*>(command) != nullptr);
         return;
     }
     // An unknown command is answered now too. Queueing it to be told "unknown

@@ -20,7 +20,7 @@ namespace minimal::commands {
 // `busy` is "a turn is in flight". An LLMCommand needs the provider and the
 // history to itself, so it is refused here. Production never reaches that:
 // the reader (SessionServiceImpl::DispatchCommand) pauses the turn and queues
-// the command for the boundary (Session::SubmitCompaction), so the worker
+// the command for the boundary (Session::SubmitFenced), so the worker
 // always dispatches with busy == false.
 //
 // `project_registry`, when given, is consulted BEFORE `registry` -- see

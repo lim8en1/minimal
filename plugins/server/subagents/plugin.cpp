@@ -12,11 +12,9 @@
 #include "minimal/agent/session_observer.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
 #include "minimal/commands/command_registry.hpp"
-#include "minimal/common/config_paths.hpp"
 #include "minimal/common/live_value.hpp"
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
-#include "minimal/common/read_file.hpp"
 #include "minimal/plugins/config_check.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/tools/permission_model.hpp"
@@ -100,15 +98,6 @@ void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
     deps.config = LiveConfig();
     deps.tree = Tree();
     deps.choices = ChoicesFor(context);
-    // Optional: an absent -- or unreadable -- file is no prefix, never a
-    // plugin that fails to load.
-    try {
-        deps.system_prefix = minimal::common::ReadFileOrEmpty(minimal::common::ConfigDir() /
-                                                              "prompts" / "subagent.md");
-    } catch (const std::exception& e) {
-        minimal::common::DefaultLogger().warn("subagents: prompts/subagent.md not read: {}",
-                                              e.what());
-    }
     deps.started = StartedPoint();
     deps.completed = CompletedPoint();
     registry.Register(minimal::subagents::MakeSpawnTool(std::move(deps)));

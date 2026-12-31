@@ -83,7 +83,13 @@ RequestBuilder::SystemAndTools RequestBuilder::BuildSystemAndTools() const {
 
 RequestBuilder::SystemAndTools RequestBuilder::ComputeSystemAndTools() const {
     SystemAndTools out;
-    if (!preset_.system_prompt.empty()) out.system = preset_.system_prompt;
+    // The starter's prefix leads (a child's "you are a subagent"), then the
+    // preset's own text: the prefix is the session's, so a switch keeps it.
+    if (!system_prefix_.empty()) {
+        out.system = system_prefix_ + "\n" + preset_.system_prompt;
+    } else if (!preset_.system_prompt.empty()) {
+        out.system = preset_.system_prompt;
+    }
     // Project context appends AFTER the preset body: both are constant within
     // the session, so the request's prefix -- which the provider's prompt cache
     // keys on -- is stable either way, but appending keeps the preset's own

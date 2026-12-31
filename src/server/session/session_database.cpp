@@ -457,6 +457,14 @@ const std::vector<Migration>& DefaultMigrationsImpl() {
          {
              "ALTER TABLE messages ADD COLUMN sent_by TEXT;",
          }},
+        // A child's system prefix: the name of the prompt its starter put
+        // ahead of its preset (prompts/<name>.md), so a resume and /agent in
+        // its tab keep it. '' = none: every pre-v19 row (a child resumed
+        // from one runs without the prefix, as it did before).
+        {19,
+         {
+             "ALTER TABLE sessions ADD COLUMN system_prefix_prompt TEXT NOT NULL DEFAULT '';",
+         }},
     }};
     // The invariant the version arithmetic depends on, checked where the list
     // is built: kSchemaVersion is the TARGET of ApplyMigrations, so it must
@@ -713,7 +721,8 @@ SessionSummary ReadSummaryRow(sqlite3_stmt* stmt) {
 }
 
 // The kSessionsPageSql column list for one row by id, plus last_result_json
-// (column 26), which only the detail read carries.
+// and system_prefix_prompt (columns 26, 27), which only the detail read
+// carries.
 constexpr const char* kGetSessionSql =
     "SELECT s.id, s.root_session_id, s.name, s.name_source, s.project_root,"
     " s.agent_preset, s.created_at, s.updated_at, s.message_count,"
@@ -724,7 +733,7 @@ constexpr const char* kGetSessionSql =
     " (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id),"
     " (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id"
     "  AND c.root_session_id IS NULL),"
-    " g.title, s.depth, s.last_result_json"
+    " g.title, s.depth, s.last_result_json, s.system_prefix_prompt"
     " FROM sessions s LEFT JOIN groups g ON g.id = s.group_id WHERE s.id = ?;";
 
 // One groups row plus its member aggregates. Column order is shared by every
@@ -1213,8 +1222,8 @@ SessionSummary SessionDatabase::CreateSession(std::string name, std::string proj
         db_,
         "INSERT INTO sessions (id, root_session_id, name, name_source, project_root,"
         " agent_preset, created_at, updated_at, model, origin, retention_class,"
-        " retention_source, launched_by_session_id, group_id, depth)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+        " retention_source, launched_by_session_id, group_id, depth, system_prefix_prompt)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
         "failed to create session");
     sqlite3_bind_text(insert.stmt, 1, id.c_str(), -1, SQLITE_TRANSIENT);
     BindOptionalText(insert.stmt, 2, root_session_id);
@@ -1231,6 +1240,7 @@ SessionSummary SessionDatabase::CreateSession(std::string name, std::string proj
     BindOptionalText(insert.stmt, 13, links.launched_by_session_id);
     BindOptionalText(insert.stmt, 14, links.group_id);
     sqlite3_bind_int(insert.stmt, 15, depth);
+    sqlite3_bind_text(insert.stmt, 16, links.system_prefix_prompt.c_str(), -1, SQLITE_TRANSIENT);
     if (sqlite3_step(insert.stmt) != SQLITE_DONE) {
         ThrowSqliteError(db_, "failed to create session");
     }
@@ -1249,6 +1259,7 @@ SessionSummary SessionDatabase::CreateSession(std::string name, std::string proj
     summary.launched_by_session_id = links.launched_by_session_id;
     summary.group_id = links.group_id;
     summary.origin = links.origin;
+    summary.system_prefix_prompt = links.system_prefix_prompt;
     summary.retention_class = std::move(retention_class);
     summary.retention_source = std::move(retention_source);
     summary.group_name = std::move(group_name);
@@ -2523,6 +2534,7 @@ std::optional<SessionSummary> SessionDatabase::GetSession(const std::string& ses
 
     SessionSummary summary = ReadSummaryRow(query.stmt);
     summary.last_result_json = ColumnTextOrEmpty(query.stmt, 26);
+    summary.system_prefix_prompt = ColumnTextOrEmpty(query.stmt, 27);
     return summary;
 }
 

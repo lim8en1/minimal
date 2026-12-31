@@ -293,8 +293,15 @@ ChildSessions::Plan ChildSessions::Prepare(Session& parent, ChildSpec& spec) {
     // narrows): what it may do is what that definition says, never what its
     // parent may -- a read-only orchestrator spawns executors that write.
     // What it inherits is the stance (the run mode).
-    if (!spec.system_prefix.empty()) {
-        plan.preset.system_prompt = spec.system_prefix + "\n" + plan.preset.system_prompt;
+    // The prefix is the session's own (RequestBuilder puts it ahead of the
+    // preset body), so a later /agent in the child's tab keeps it; read now,
+    // so an unreadable prompt refuses the start before anything exists.
+    if (!spec.system_prefix_prompt.empty()) {
+        try {
+            plan.system_prefix = presets_->LoadPrefixPrompt(spec.system_prefix_prompt);
+        } catch (const std::exception& e) {
+            return cannot_start(e.what());
+        }
     }
 
     // The preset's `steps` is a ceiling on the child's tool rounds: a start
@@ -397,6 +404,7 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
         links.origin = "subagent";
         links.launched_by_session_id = parent_id;
         links.child = true;
+        links.system_prefix_prompt = spec.system_prefix_prompt;
         row = db_->CreateSession(/*name=*/"", project_root.string(), plan.preset_key, std::nullopt,
                                  links);
     } catch (const std::exception& e) {
@@ -423,6 +431,8 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     params.group_id = parent->group_id();
     params.agent_preset = plan.preset_key;
     params.project_root = project_root;
+    params.system_prefix_prompt = spec.system_prefix_prompt;
+    params.system_prefix = std::move(plan.system_prefix);
     // THE STANCE IS INHERITED: the run mode the user picked for the parent
     // (normal, allow-only, bypass) governs its children too. Grants are not:
     // a grant is one session's approval of one thing, and the child starts

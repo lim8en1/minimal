@@ -33,6 +33,7 @@
 #include "minimal/agent/turn_gate.hpp"
 #include "minimal/agent/stream_guard.hpp"
 #include "minimal/agent/round_gate.hpp"
+#include "minimal/agent/reload_registry.hpp"
 #include "minimal/agent/round_guard.hpp"
 #include "minimal/agent/permission_gate_service.hpp"
 #include "minimal/agent/session_registry.hpp"
@@ -483,6 +484,9 @@ static int RunServer(int argc, char** argv) {
     // Additive across plugins: watchers that may stop a turn between tool
     // rounds (round_guard.hpp).
     minimal::agent::RoundGuardRegistry round_guards(minimal::common::DefaultLogger());
+    // Caches of prompt content plugins hold past its use: refreshed at every
+    // session start and by /reload (reload_registry.hpp).
+    minimal::agent::ReloadRegistry reloadables(minimal::common::DefaultLogger());
     // Additive across plugins: each may contribute one advisor keyed by its
     // name; settings.json's "permissions.advisor" selects one. An empty registry is the
     // default -- every Ask reaches the human.
@@ -631,6 +635,7 @@ static int RunServer(int argc, char** argv) {
         .stream_guards = &stream_guards,
         .round_gates = &round_gates,
         .round_guards = &round_guards,
+        .reloadables = &reloadables,
     };
     minimal::plugins::PluginLoader loader(registries, plugin_storage.get(),
                                           plugin_data_root);

@@ -48,6 +48,7 @@ class CompactionStrategyRegistry;
 class ContextContributorRegistry;
 class MentionResolverRegistry;
 class PresetExtensionRegistry;
+class ReloadRegistry;
 class RoundGateRegistry;
 class RoundGuardRegistry;
 class SessionObserverRegistry;
@@ -250,6 +251,15 @@ void minimal_plugin_register_mention_resolver(minimal::agent::MentionResolverReg
 void minimal_plugin_register_context_contributors(
     minimal::agent::ContextContributorRegistry&,
     const minimal::plugins::PluginRegistrationContext&);
+
+// OPTIONAL, additive: a cache of prompt content this plugin holds past its
+// use (text read at registration, a catalog parsed at startup) registers a
+// refresh, which core runs when a session starts and on /reload -- so an
+// edited file reaches new sessions, and /reload's answer says what changed.
+// A cache that reads its files on every use, or checks their stat stamps on
+// use, needs none. See reload_registry.hpp for the contract.
+void minimal_plugin_register_reloadables(minimal::agent::ReloadRegistry&,
+                                         const minimal::plugins::PluginRegistrationContext&);
 
 // Additive: prompt vetoes asked at the start of every turn a person typed (a
 // child session's included; never a seeded turn), after the per-turn preset

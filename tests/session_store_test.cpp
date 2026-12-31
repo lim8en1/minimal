@@ -2664,7 +2664,7 @@ TEST_CASE("migration 18 reads a v17 message as sent by nobody", "[session][migra
     std::string id;
     {
         SessionDatabase db(path, MigrationsUpTo(17));
-        id = db.CreateSession("", "/p", "build").session_id;
+        id = RawInsertOldSession(path);
         RawInsertOldMessages(path, id, {"typed long ago"});
     }
     {
@@ -2679,6 +2679,28 @@ TEST_CASE("migration 18 reads a v17 message as sent by nobody", "[session][migra
     const auto rows = db.LoadMessages(id);
     REQUIRE(rows.size() == 1);
     CHECK(rows[0].attribution.sent_by.empty());
+}
+
+TEST_CASE("migration 19 gives a v18 session no starter's prefix", "[session][migrations]") {
+    TempDir dir;
+    const auto path = dir.path() / "v18.db";
+    std::string id;
+    {
+        SessionDatabase db(path, MigrationsUpTo(18));
+        id = RawInsertOldSession(path);
+    }
+    {
+        sqlite3* raw = RawOpen(path);
+        REQUIRE(sqlite3_exec(raw, "PRAGMA user_version = 18;", nullptr, nullptr, nullptr) ==
+                SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    SessionDatabase db(path);
+    CHECK(RawScalar(path, "PRAGMA user_version;") ==
+          std::to_string(SessionDatabase::kSchemaVersion));
+    const auto stored = db.GetSession(id);
+    REQUIRE(stored.has_value());
+    CHECK(stored->system_prefix_prompt.empty());
 }
 
 TEST_CASE("a skipped compaction is a scrollback notice, never the checkpoint",
