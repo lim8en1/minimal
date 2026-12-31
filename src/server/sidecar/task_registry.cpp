@@ -162,9 +162,9 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
     // Start -- including its refusals -- behind one slow callback.
     // The watcher is counted from here, before anything of the task exists:
     // a WaitForWatchers beside this Start must not read zero while a watcher
-    // is still to come. The slot goes to the watcher, which gives it back as
-    // its very last act; every other way out of Start gives it back on the
-    // way.
+    // is still to come -- or while Start still runs seams of a task that
+    // failed. Shared with the watcher, which gives it back as its very last
+    // act; otherwise it goes when Start returns.
     class WatcherSlot {
     public:
         explicit WatcherSlot(std::shared_ptr<Watchers> watchers)
@@ -172,8 +172,8 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
             std::lock_guard<std::mutex> lock(watchers_->mu);
             ++watchers_->live;
         }
-        WatcherSlot(WatcherSlot&&) noexcept = default;
-        WatcherSlot& operator=(WatcherSlot&&) = delete;
+        WatcherSlot(const WatcherSlot&) = delete;
+        WatcherSlot& operator=(const WatcherSlot&) = delete;
         ~WatcherSlot() { Release(); }
         void Release() {
             if (!watchers_) return;
@@ -186,7 +186,7 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
     private:
         std::shared_ptr<Watchers> watchers_;
     };
-    WatcherSlot slot(watchers_);
+    const auto slot = std::make_shared<WatcherSlot>(watchers_);
 
     std::shared_ptr<TaskState> task;
     bool refused = false;
@@ -315,13 +315,12 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
         // The slot is given back after `guarded` and every capture in it
         // are released (a capture's destructor can close a pipe, end a
         // session's channels) -- which is why it is boxed: released by hand,
-        // not by the thread's teardown after the count. A thread that fails
-        // to start destroys the lambda, and the slot with it.
+        // not by the thread's teardown after the count.
         auto work = std::make_unique<decltype(guarded)>(std::move(guarded));
-        std::thread([slot = std::move(slot), work = std::move(work)]() mutable {
+        std::thread([slot, work = std::move(work)]() mutable {
             (*work)();
             work.reset();
-            slot.Release();
+            slot->Release();
         }).detach();
     } catch (...) {
         if (args.cleanup) {

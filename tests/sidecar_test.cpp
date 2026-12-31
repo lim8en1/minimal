@@ -737,6 +737,8 @@ TEST_CASE("TaskRegistry enforces the per-session running limit", "[sidecar][task
     CHECK(third);
     release.store(true);
     CHECK(WaitFor([&] { return registry.CountRunning("s1") == 0; }));
+    // Nor a watcher: the refusal gave back the count it took.
+    CHECK(registry.WaitForWatchers(30s));
 }
 
 TEST_CASE(
