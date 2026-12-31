@@ -224,7 +224,8 @@ run record, on its own -- see docs/CONFIGURATION.md "Session retention".
 running server (spawning one if none runs) and prints its answer;
 `minimal plugin subscribe ...` prints its pushes as sent (JSON one per line, or
 the text a plugin offers). Every command-line mode -- `minimal run`, `watch`,
-`sessions`, `group`, `plugin` -- exits 74 when stdout refuses a write (closed,
+`sessions`, `group`, `plugin`, `status-bar`, `--help`, `--version` -- exits 74
+when stdout refuses a write (closed,
 full, a reader gone), whatever else it would have exited with: the caller did
 not get the output. The cost of a
 `minimal run`, live and final:
