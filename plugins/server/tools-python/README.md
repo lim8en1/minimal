@@ -119,8 +119,8 @@ Agent presets (agents/*.md) may declare a package contract in their
 ```
 
 - `packages`: pip requirement specs, verbatim: a registry name with optional
-  extras and version specifiers, or a URL, a path or `name @ url`, installed
-  from where it points (what a preset installs is its author's choice; the
+  extras and version specifiers, or a URL, a path (a relative one from the
+  project root) or `name @ url`, installed from where it points (what a preset installs is its author's choice; the
   presets this project ships name registry packages only). A spec starting
   with `-` is refused: the installer would read it as an option
   (`--index-url`, `-e`).

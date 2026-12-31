@@ -134,15 +134,22 @@ private:
 };
 
 // A pip requirement naming a registry package: a project name, optional
-// [extras] and optional version specifiers. A URL, a path (or a bare archive
-// file name, which pip reads as one) and a `name @ url` direct reference are
-// not: each names where the package comes from.
+// [extras], optional version specifiers and an optional environment marker. A
+// URL, a path (or a bare archive file name, which pip reads as one) and a
+// `name @ url` direct reference are not: each names where the package comes
+// from.
 bool IsRegistrySpec(const std::string& spec) {
-    static const std::regex kSpec(
-        R"(^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?(\[[A-Za-z0-9._, -]*\])?)"
-        R"((\s*(===|==|!=|~=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+)"
-        R"((\s*,\s*(===|==|!=|~=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+)*)?$)");
-    for (const char* archive : {".whl", ".zip", ".tar.gz", ".tgz", ".tar.bz2", ".tar"}) {
+    static const std::string kName = R"([A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?)";
+    static const std::string kExtras = R"((\[[A-Za-z0-9._, -]*\])?)";
+    static const std::string kClause = R"(\s*(===|==|!=|~=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+)";
+    // A marker compares environment values with quoted strings, never a URL
+    // or a path.
+    static const std::string kMarker = R"((\s*;[^@/\\:]*)?)";
+    static const std::regex kSpec("^" + kName + kExtras + "(" + kClause + "(\\s*," + kClause +
+                                  ")*)?" + kMarker + "\\s*$");
+    // pip's archive extensions (ARCHIVE_EXTENSIONS).
+    for (const char* archive : {".whl", ".zip", ".tar.gz", ".tgz", ".tar", ".tar.bz2", ".tbz",
+                                ".tar.xz", ".txz", ".tlz", ".tar.lz", ".tar.lzma"}) {
         if (spec.ends_with(archive)) return false;
     }
     return std::regex_match(spec, kSpec);
@@ -280,11 +287,12 @@ TEST_CASE("no shipped preset installs python packages from a URL or a path",
     CHECK(IsRegistrySpec("numpy"));
     CHECK(IsRegistrySpec("pefile==2023.2.7"));
     CHECK(IsRegistrySpec("requests[socks] >=2.0, <3"));
+    CHECK(IsRegistrySpec("tomli; python_version < \"3.11\""));
     for (const char* direct :
          {"https://example.com/pkg-1.0-py3-none-any.whl", "git+https://example.com/pkg.git",
           "pkg @ https://example.com/pkg.tar.gz", "pkg@file:///tmp/pkg", "./vendor/pkg",
           "../pkg", "/opt/pkg", "~/pkg", "vendor/pkg", "pkg-1.0-py3-none-any.whl",
-          "pkg-1.0.tar.gz", "file:pkg"}) {
+          "pkg-1.0.tar.gz", "pkg-1.0.tar.xz", "file:pkg", "pkg; python_version > \"3\" @ x"}) {
         CAPTURE(direct);
         CHECK_FALSE(IsRegistrySpec(direct));
     }
