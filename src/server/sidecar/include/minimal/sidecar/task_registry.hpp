@@ -40,7 +40,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -51,6 +50,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "minimal/common/in_flight.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/llm/message.hpp"
 #include "minimal/tools/background_task_event.hpp"
@@ -191,15 +191,6 @@ public:
                        const std::string& result_text, bool is_error);
 
 private:
-    // The live watcher count. Shared with every watcher, which leaves it as
-    // its very last act: a watcher outliving the registry (past the bound)
-    // must not write into a destroyed one.
-    struct Watchers {
-        std::mutex mu;
-        std::condition_variable cv;
-        std::size_t live = 0;
-    };
-
     static void PruneFinishedLocked(std::vector<std::shared_ptr<TaskState>>& tasks);
 
     std::mutex mutex_;
@@ -213,7 +204,10 @@ private:
     std::mutex start_mutex_;
     std::unordered_map<std::string, std::vector<std::shared_ptr<TaskState>>> tasks_;
     std::atomic<std::uint64_t> next_id_{1};
-    std::shared_ptr<Watchers> watchers_ = std::make_shared<Watchers>();
+    // The live watcher count. Shared with every watcher, which leaves it as
+    // its very last act: a watcher outliving the registry (past the bound)
+    // must not write into a destroyed one.
+    std::shared_ptr<common::InFlight> watchers_ = std::make_shared<common::InFlight>();
 };
 
 }  // namespace minimal::sidecar
