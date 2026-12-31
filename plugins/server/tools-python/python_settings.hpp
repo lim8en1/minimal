@@ -82,7 +82,8 @@ PythonSettings ParsePythonSettings(const nlohmann::json& config);
 // keys, so there is nothing to merge -- the slice is read per invocation from
 // ToolContext::tool_config, the knobs are parsed once at registration.
 struct PythonSlice {
-    // Package specs, verbatim ("impacket", "pefile==2023.2.7").
+    // pip requirement specs, verbatim ("impacket", "pefile==2023.2.7", or a
+    // URL, a path, `name @ url`); none starts with '-'.
     std::vector<std::string> packages;
     // Requirements files, project_root-relative paths.
     std::vector<std::string> requirements;
