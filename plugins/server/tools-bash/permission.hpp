@@ -55,8 +55,8 @@ inline tools::BriefNote ShellBriefNote() {
                 "the home directory). A write to a path the shell computes (`> $OUT`, `> ~/x`) is "
                 "judged by the redirect rule as one outside the project; a read from one "
                 "(`cat \"$F\"`) is refused only where reads outside the project are. A "
-                "command that cannot be read in full (`eval`, a command held in a variable) "
-                "matches no allowed pattern.",
+                "command that cannot be read in full (`eval`, a command held in a variable, a "
+                "brace word like `{a,b}`) matches no allowed pattern.",
             .denied = "Shell rules are checked against each command in a pipeline or a `&&`, "
                       "`||` or `;` list and each `$(...)` or backtick substitution: a denied "
                       "pattern on any part denies the whole command, and an exception holds "
