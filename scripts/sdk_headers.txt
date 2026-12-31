@@ -60,6 +60,7 @@ minimal/llm/provider_config.hpp       # ProviderConfig: what a provider is built
 minimal/llm/provider_factory_registry.hpp
 minimal/llm/provider.hpp
 minimal/llm/variant_params.hpp
+minimal/net/body_pipe.hpp            # a StreamGet() body read as it arrives
 minimal/net/http_client.hpp
 minimal/net/policy.hpp
 minimal/net/sse_parser.hpp

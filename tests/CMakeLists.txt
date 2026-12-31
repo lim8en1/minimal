@@ -56,6 +56,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     agent_loop_test.cpp
     repetition_guard_test.cpp
     http_client_test.cpp
+    body_pipe_test.cpp
     openai_request_test.cpp
     openai_response_test.cpp
     openai_stream_test.cpp

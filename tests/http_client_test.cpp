@@ -10,8 +10,11 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -19,6 +22,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <curl/curl.h>
 #include <zlib.h>
@@ -1035,4 +1039,229 @@ TEST_CASE("a 304's validators replace only the stored ones it names",
     neither.Update(HttpValidators{});
     CHECK(neither.etag == stored.etag);
     CHECK(neither.last_modified == stored.last_modified);
+}
+
+// --- StreamGet: a 2xx body to the sink as it arrives ----------------------------
+
+namespace {
+
+// One connection, answered in `pieces` with a pause between them -- each a
+// write of its own, so the client's sink sees them apart -- and then held
+// open, sending nothing more, until the test ends: a download that stalls
+// part-way.
+class PacedServer {
+public:
+    explicit PacedServer(std::vector<std::string> pieces) {
+        listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        REQUIRE(listen_fd_ >= 0);
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        REQUIRE(::bind(listen_fd_, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0);
+        REQUIRE(::listen(listen_fd_, 1) == 0);
+        socklen_t length = sizeof(address);
+        REQUIRE(::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&address), &length) == 0);
+        port_ = ntohs(address.sin_port);
+        thread_ = std::thread([this, pieces = std::move(pieces)] { Serve(pieces); });
+    }
+    ~PacedServer() {
+        done_ = true;
+        ::shutdown(listen_fd_, SHUT_RDWR);
+        ::close(listen_fd_);
+        thread_.join();
+    }
+    PacedServer(const PacedServer&) = delete;
+    PacedServer& operator=(const PacedServer&) = delete;
+
+    std::string url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/api.json"; }
+
+private:
+    void Serve(const std::vector<std::string>& pieces) {
+        timeval tv{5, 0};
+        (void)::setsockopt(listen_fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+        const int fd = ::accept(listen_fd_, nullptr, nullptr);
+        if (fd < 0) return;
+#ifdef SO_NOSIGPIPE
+        int one = 1;
+        (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+        std::string request;
+        char buffer[4096];
+        while (request.find("\r\n\r\n") == std::string::npos) {
+            const ssize_t n = ::recv(fd, buffer, sizeof(buffer), 0);
+            if (n <= 0) break;
+            request.append(buffer, static_cast<std::size_t>(n));
+        }
+        for (const auto& piece : pieces) {
+            if (done_) break;
+#ifdef MSG_NOSIGNAL
+            (void)::send(fd, piece.data(), piece.size(), MSG_NOSIGNAL);
+#else
+            (void)::send(fd, piece.data(), piece.size(), 0);
+#endif
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        while (!done_) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        ::close(fd);
+    }
+
+    int listen_fd_ = -1;
+    int port_ = 0;
+    std::atomic<bool> done_{false};
+    std::thread thread_;
+};
+
+// A chunked 200's head, and one HTTP chunk of `data`.
+const std::string kChunkedHead =
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
+std::string HttpChunk(std::string_view data) {
+    char size[32];
+    std::snprintf(size, sizeof(size), "%zx\r\n", data.size());
+    std::string out = size;
+    out.append(data);
+    out.append("\r\n");
+    return out;
+}
+
+HttpRequest StreamRequest(std::string url) {
+    HttpRequest request;
+    request.url = std::move(url);
+    request.connect_timeout = std::chrono::milliseconds(2000);
+    request.request_timeout = std::chrono::milliseconds(10000);
+    return request;
+}
+
+}  // namespace
+
+TEST_CASE("a streamed GET hands a 2xx body to its sink as it arrives", "[http_client][stream_get]") {
+    PacedServer server({kChunkedHead + HttpChunk("{\"a\":"), HttpChunk("[1,2,"), HttpChunk("3]}"),
+                        "0\r\n\r\n"});
+    std::vector<std::string> chunks;
+    const HttpResponse response =
+        HttpClient{}.StreamGet(StreamRequest(server.url()), [&chunks](std::string_view chunk) {
+            chunks.emplace_back(chunk);
+            return true;
+        });
+    CHECK(response.status == 200);
+    CHECK(response.body.empty());  // the sink had it
+    std::string whole;
+    for (const auto& chunk : chunks) whole += chunk;
+    CHECK(whole == "{\"a\":[1,2,3]}");
+    CHECK(chunks.size() == 3);  // as it arrived, not once at the end
+}
+
+TEST_CASE("a streamed GET hands its sink the decoded body", "[http_client][stream_get][compression]") {
+    if (!LibcurlDecodesGzip()) SKIP("this libcurl was built without zlib");
+    const std::string json = R"({"data":[{"id":"compressed-model"}]})";
+    minimal::test::LoopbackHttpServer server({minimal::test::HttpResponseOf(
+        200, "OK", "application/json", Gzip(json), {"Content-Encoding: gzip"})});
+    std::string received;
+    const HttpResponse response =
+        HttpClient{}.StreamGet(LoopbackGet(server), [&received](std::string_view chunk) {
+            received.append(chunk);
+            return true;
+        });
+    CHECK(response.status == 200);
+    CHECK(received == json);
+}
+
+TEST_CASE("a streamed GET buffers another status's body for the error report",
+          "[http_client][stream_get]") {
+    minimal::test::LoopbackHttpServer server(
+        {minimal::test::HttpResponseOf(503, "Service Unavailable", "text/plain", "down for maintenance")});
+    bool sink_called = false;
+    const HttpResponse response =
+        HttpClient{}.StreamGet(LoopbackGet(server), [&sink_called](std::string_view) {
+            sink_called = true;
+            return true;
+        });
+    CHECK(response.status == 503);
+    CHECK(response.body == "down for maintenance");
+    CHECK_FALSE(sink_called);
+}
+
+TEST_CASE("a streamed GET's cap counts every chunk: past it mid-stream is a LocalFailure",
+          "[http_client][stream_get]") {
+    // Chunked: no Content-Length for an early abort. The first piece is
+    // within the cap and reaches the sink; the second takes the total past it.
+    const std::string piece(600, 'x');
+    PacedServer server({kChunkedHead + HttpChunk(piece), HttpChunk(piece), HttpChunk(piece),
+                        "0\r\n\r\n"});
+    HttpRequest request = StreamRequest(server.url());
+    request.max_response_bytes = 1000;
+    std::size_t received = 0;
+    try {
+        (void)HttpClient{}.StreamGet(request, [&received](std::string_view chunk) {
+            received += chunk.size();
+            return true;
+        });
+        FAIL("expected the cap to end the transfer");
+    } catch (const HttpError& error) {
+        CHECK(error.kind() == HttpErrorKind::LocalFailure);
+        CHECK(std::string(error.what()).find("response body exceeded 1000 bytes") !=
+              std::string::npos);
+    }
+    CHECK(received == piece.size());
+}
+
+TEST_CASE("a streamed GET is cancelled mid-stream by its sink, should_abort, or a sink's throw",
+          "[http_client][stream_get]") {
+    const std::vector<std::string> stalls = {kChunkedHead + HttpChunk("{\"a\":[1,")};
+    SECTION("the sink's false") {
+        PacedServer server(stalls);
+        try {
+            (void)HttpClient{}.StreamGet(StreamRequest(server.url()),
+                                         [](std::string_view) { return false; });
+            FAIL("expected the sink to cancel the transfer");
+        } catch (const HttpError& error) {
+            CHECK(error.kind() == HttpErrorKind::Cancelled);
+        }
+    }
+    SECTION("should_abort, while the download stalls") {
+        PacedServer server(stalls);
+        std::atomic<bool> stop{false};
+        HttpRequest request = StreamRequest(server.url());
+        request.should_abort = [&stop] { return stop.load(); };
+        const auto started = std::chrono::steady_clock::now();
+        try {
+            (void)HttpClient{}.StreamGet(request, [&stop](std::string_view) {
+                stop = true;  // the first chunk arrived: abandon the rest
+                return true;
+            });
+            FAIL("expected should_abort to cancel the transfer");
+        } catch (const HttpError& error) {
+            CHECK(error.kind() == HttpErrorKind::Cancelled);
+            CHECK(std::string(error.what()) == "aborted by caller");
+        }
+        CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
+    }
+    SECTION("the sink's throw") {
+        PacedServer server(stalls);
+        struct ParseFailure : std::runtime_error {
+            using std::runtime_error::runtime_error;
+        };
+        CHECK_THROWS_AS(HttpClient{}.StreamGet(StreamRequest(server.url()),
+                                               [](std::string_view) -> bool {
+                                                   throw ParseFailure("not json");
+                                               }),
+                        ParseFailure);
+    }
+}
+
+TEST_CASE("a streamed GET's 304 hands its sink nothing", "[http_client][stream_get][conditional]") {
+    minimal::test::LoopbackHttpServer server(
+        {minimal::test::HttpResponseOf(304, "Not Modified", "", "", {"ETag: \"v1\""})});
+    HttpRequest request = LoopbackGet(server);
+    request.validators.etag = "\"v1\"";
+    bool sink_called = false;
+    const HttpResponse response = HttpClient{}.StreamGet(request, [&sink_called](std::string_view) {
+        sink_called = true;
+        return true;
+    });
+    CHECK(response.not_modified());
+    CHECK(response.validators().etag == "\"v1\"");
+    CHECK_FALSE(sink_called);
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 1);
+    CHECK(requests.front().find("If-None-Match: \"v1\"") != std::string::npos);
 }
