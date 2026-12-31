@@ -192,6 +192,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     keybinding_dispatch_test.cpp
     key_event_parser_test.cpp
     rpc_queue_test.cpp
+    startup_warnings_test.cpp
     picker_model_test.cpp
     subagent_picker_model_test.cpp
     keymap_help_model_test.cpp

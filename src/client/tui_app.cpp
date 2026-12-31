@@ -23,6 +23,7 @@
 #include "minimal/client/sdk/theme.hpp"
 #include "minimal/client/ui_config.hpp"
 #include "minimal/client/keymap_help_model.hpp"
+#include "minimal/client/startup_warnings.hpp"
 #include "minimal/client/view/modal_host.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
@@ -90,6 +91,12 @@ SessionClient::CreateOptions TuiApp::NewTabOptions() const {
 }
 
 int TuiApp::Run() {
+    // Startup's logged warnings (startup_warnings.hpp) go to stderr before
+    // the screen is taken, below -- or, on a start that fails first, before
+    // the exit: they may say why.
+    struct ReleaseOnExit {
+        ~ReleaseOnExit() { ReleaseStartupWarnings(); }
+    } release_on_exit;
     if (const int code = Connect(); code != kOk) return code;
     if (!BuildEnvironment()) {
         Shutdown();
@@ -102,6 +109,7 @@ int TuiApp::Run() {
     BuildFrame();
     StartBackground();
 
+    ReleaseStartupWarnings();
     try {
         screen_.Loop(final_tree_);
     } catch (const std::exception& error) {
