@@ -74,6 +74,7 @@ void ApplyDeploymentSettings(const LaunchContext& context, SessionParams& params
 void SelectAdvisor(const LaunchContext& context, SessionParams& params) {
     if (!context.settings.permissions.advisor || context.advisors == nullptr) return;
     params.selected_advisor = context.advisors->Find(*context.settings.permissions.advisor);
+    params.advisor_threads = context.advisors->advisor_threads();
     params.advisor_timeout = std::chrono::milliseconds(context.settings.permissions.advisor_timeout_ms);
 }
 

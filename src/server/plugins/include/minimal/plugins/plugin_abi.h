@@ -143,7 +143,9 @@ void minimal_plugin_register_provider_factories(
 // This is how a plugin holding per-session state releases it. Without it that
 // state grows for the process lifetime -- tools-bash's cwd/env map is the
 // concrete case. Observers are dispatched fire-and-forget and cannot veto
-// anything; see SessionObserver for the constraints they run under.
+// anything; see SessionObserver for the constraints they run under. Every
+// callback, the exit's OnSessionEnded included, is delivered before any
+// plugin's minimal_plugin_shutdown, and none after it.
 void minimal_plugin_register_session_observer(minimal::agent::SessionObserverRegistry&,
                                               const minimal::plugins::PluginRegistrationContext&);
 
@@ -371,6 +373,19 @@ void minimal_plugin_register_metadata_catalogs(
 // here -- plugins are never dlclosed, and static destructors would run after
 // the host objects they reference are gone. Must not throw (a throw is
 // logged and ignored).
+//
+// What the host calls has ended before ANY plugin's shutdown begins:
+//   - session observers: every notification is delivered first, the
+//     terminated sessions' OnSessionEnded among them, and the observers are
+//     released (their destructors run); none arrives after;
+//   - permission advisors: an advise thread a check abandoned is waited for,
+//     up to a bound, its probe reading cancelled. One that ignores the
+//     cancellation contract past the bound can still be running.
+// A ToolSource::Activate the session stopped waiting for is the exception
+// the host does not wait for: it may still run here, and the plugin's
+// shutdown waits for it before its state goes (the MCP plugin closes its
+// source). Threads the plugin started itself are its own to stop here: one
+// left running into the exit outlives the statics it logs through.
 void minimal_plugin_shutdown();
 
 // OPTIONAL, additive: contributes the wire-shape a backend kind wants for one

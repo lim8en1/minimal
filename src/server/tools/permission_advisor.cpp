@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <future>
+#include <memory>
 #include <thread>
 #include <utility>
 
@@ -57,11 +58,13 @@ AdvisedPermissionChecker::AdvisedPermissionChecker(std::shared_ptr<PermissionAdv
 AdvisedPermissionChecker::AdvisedPermissionChecker(std::shared_ptr<PermissionAdvisor> advisor,
                                                    std::unique_ptr<PermissionChecker> inner,
                                                    std::shared_ptr<AdvisorCancelSource> cancel_source,
-                                                   std::chrono::milliseconds timeout)
+                                                   std::chrono::milliseconds timeout,
+                                                   std::shared_ptr<common::InFlight> advisor_threads)
     : advisor_(std::move(advisor)),
       inner_(std::move(inner)),
       cancel_source_(std::move(cancel_source)),
-      timeout_(timeout) {
+      timeout_(timeout),
+      advisor_threads_(std::move(advisor_threads)) {
     if (!cancel_source_) {
         cancel_source_ = std::make_shared<AdvisorCancelSource>();
     }
@@ -174,7 +177,20 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
     abandoned_count_->fetch_add(1, std::memory_order_relaxed);
     std::thread worker;
     try {
-        worker = std::thread(std::move(task));
+        // In the host's count from before the thread exists to its very last
+        // act: the task -- the advisor, its answer, every capture -- is
+        // released first, since a capture's release can run plugin code (the
+        // advisor's destructor, once its registry is gone). An abandoned
+        // thread runs plugin code to the end of its Advise, and the exit
+        // waits for it before the plugins stop
+        // (PermissionAdvisorRegistry::WaitForAdvisorThreads).
+        auto boxed = std::make_unique<decltype(task)>(std::move(task));
+        worker = std::thread([boxed = std::move(boxed),
+                              hold = common::InFlight::Hold(advisor_threads_)]() mutable {
+            (*boxed)();
+            boxed.reset();
+            hold.Release();
+        });
     } catch (...) {
         abandoned_count_->fetch_sub(1, std::memory_order_relaxed);
         throw;
@@ -183,6 +199,8 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
     const auto deadline = std::chrono::steady_clock::now() + timeout_;
     for (;;) {
         if (future.wait_for(common::kCancelPollSlice) == std::future_status::ready) break;
+        // Each detach below leaves the thread to the host's count (above):
+        // the exit waits for it before the plugins stop.
         if (is_cancelled()) {
             worker.detach();
             common::DefaultLogger().warn(

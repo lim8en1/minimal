@@ -67,6 +67,10 @@ ToolSourceActivation ActivateToolSources(
             // Detached: a member past the deadline must not block the session,
             // and the thread owns everything it touches (source + promise).
             // A thread that cannot start fails its member, as a throw would.
+            // Safe into the exit: past Activate it touches no global and logs
+            // nothing (a promise, owned copies), and Activate is the plugin's
+            // own code, which its minimal_plugin_shutdown waits for
+            // (ToolSource::Activate). The source it holds stays alive with it.
             const auto activate = [source, member, source_name, promise] {
                 Outcome outcome;
                 try {

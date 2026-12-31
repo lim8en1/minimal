@@ -325,6 +325,9 @@ struct SessionParams {
     // from these, after unattended_prompt_timeout above has resolved.
     std::shared_ptr<tools::PermissionAdvisor> selected_advisor;
     std::chrono::milliseconds advisor_timeout{0};
+    // The registry's count of advise threads, which the composed checker
+    // joins (PermissionAdvisorRegistry::advisor_threads).
+    std::shared_ptr<common::InFlight> advisor_threads;
 
     // Process-wide services, filled by SessionRegistry for every session.
     SessionEnvironment environment;

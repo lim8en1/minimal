@@ -28,6 +28,7 @@ std::shared_ptr<EventTranslator> BuildTransport(agent::SessionParams& params) {
 void ApplyPermissionAdvisor(agent::SessionParams& params,
                              std::shared_ptr<tools::PermissionAdvisor> advisor,
                              std::chrono::milliseconds advisor_timeout,
+                             std::shared_ptr<common::InFlight> advisor_threads,
                              std::chrono::milliseconds unattended_timeout,
                              const std::shared_ptr<EventTranslator>& translator) {
     auto cancel_source = std::make_shared<tools::AdvisorCancelSource>();
@@ -35,7 +36,7 @@ void ApplyPermissionAdvisor(agent::SessionParams& params,
         std::move(advisor),
         std::make_unique<WirePermissionChecker>(params.session_id, translator->queue(),
                                                 translator->pending(), unattended_timeout),
-        cancel_source, advisor_timeout);
+        cancel_source, advisor_timeout, std::move(advisor_threads));
     params.advisor_cancel_source = std::move(cancel_source);
 }
 
@@ -51,7 +52,8 @@ void FinishSessionWiring(agent::SessionParams& params) {
 
     if (params.selected_advisor) {
         ApplyPermissionAdvisor(params, std::move(params.selected_advisor), params.advisor_timeout,
-                               params.unattended_prompt_timeout, translator);
+                               std::move(params.advisor_threads), params.unattended_prompt_timeout,
+                               translator);
     } else if (!params.permission_checker) {
         params.permission_checker = std::make_unique<WirePermissionChecker>(
             params.session_id, translator->queue(), translator->pending(),

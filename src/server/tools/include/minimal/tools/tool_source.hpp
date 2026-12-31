@@ -48,7 +48,10 @@ public:
     // thread for a subagent. So it is called CONCURRENTLY, for one member and
     // for different ones, by sessions starting at once: it must be
     // thread-safe. May block for the source's own connect budget. Should not
-    // throw (a throw is treated as an unavailable member).
+    // throw (a throw is treated as an unavailable member). A call the session
+    // stopped waiting for can still be running at the plugin's
+    // minimal_plugin_shutdown, which waits for it before what it touches goes
+    // (the MCP plugin: McpToolSource::Close).
     virtual bool Activate(const std::string& member, std::string& error) = 0;
 
     // What the operator can do about `member` when it did not come up ("retry

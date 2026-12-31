@@ -189,6 +189,13 @@ public:
     // Calls every LOADED plugin's optional minimal_plugin_shutdown, in reverse
     // load order, containing throws. Idempotent; main.cpp calls it once, after
     // the sessions are terminated.
+    //
+    // The host stops calling into the plugins first, so none is called once
+    // its shutdown has begun (plugin_abi.h): the session observers' backlog
+    // -- the terminated sessions' OnSessionEnded -- is delivered and the
+    // observers released (SessionObserverRegistry::Shutdown), and the advise
+    // threads still running are waited for, up to kAdvisorWindDownCeiling
+    // (PermissionAdvisorRegistry::WaitForAdvisorThreads).
     void ShutdownAll();
 
     // Invokes every loaded plugin's OPTIONAL
