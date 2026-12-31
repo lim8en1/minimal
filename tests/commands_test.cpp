@@ -1242,7 +1242,7 @@ TEST_CASE("/reload answers what changed, what it costs, and what it left alone",
         CHECK(result.status == Status::kOk);
         CHECK(fixture.reload_calls == 1);
         CHECK(result.message ==
-              "nothing in this session's prompt or tools changed; the prompt cache is kept");
+              "this session's prompt and tools are unchanged; the prompt cache is kept");
     }
 
     SECTION("a change lists itself and the re-send") {
