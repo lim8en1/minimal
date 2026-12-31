@@ -12,16 +12,17 @@ help and rebindable in `keybindings.json`: `prompt.newline` (alt+enter),
 `prompt.word_left` / `prompt.word_right` (alt+b / alt+f),
 `prompt.delete_word_left` (alt+backspace), `prompt.delete_word_right`
 (alt+d), `prompt.undo` (alt+z), `prompt.redo` (ctrl+alt+z), `prompt.clear`
-(ctrl+alt+u).
+(ctrl+alt+u), and readline's line keys `prompt.line_start` /
+`prompt.line_end` (ctrl+a / ctrl+e: the start / end of the whole prompt) and
+`prompt.kill_to_start` / `prompt.kill_to_end` (ctrl+u / ctrl+k: delete
+before / after the caret).
 
 Word editing follows readline: a word is a run of letters and digits (any
 non-ASCII character counts as a letter, punctuation such as `—` included),
 and ASCII punctuation, spaces and line breaks separate words. Besides the bound keys,
 alt+left/right and ctrl+left/right always move by word and ctrl+backspace
 deletes one, so macOS Option+arrow works whichever way the terminal encodes
-it (ESC b / ESC f, or the alt+arrow sequence). Fixed readline keys: ctrl+a /
-ctrl+e (start / end), ctrl+u / ctrl+k (kill to start / end); a declared
-action bound onto one of them wins. On macOS the alt keys need Option sent
+it (ESC b / ESC f, or the alt+arrow sequence). On macOS the alt keys need Option sent
 as Meta/Esc (docs/CONFIGURATION.md); without it Option+letter types its
 character (`∫`, `ƒ`, `∂`), which the editor always keeps as text.
 

@@ -520,7 +520,7 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
     // (the PromptEditor instance owns the state; core owns the host).
     auto with_events = CatchEvent(
         input, [&state, host_ptr, accept_suggestion, pasting, mouse_map, newline_check,
-                clear_check, word_action_of, word_alias_of](const Event& event) {
+                clear_check, word_action_of, word_alias_of, key_matches](const Event& event) {
         // Bracketed paste (DECSET 2004): the terminal wraps a paste in
         // \x1b[200~ ... \x1b[201~ and every line break inside it arrives as
         // a plain Return, which used to submit each pasted line as its own
@@ -612,46 +612,41 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
             if (const auto edit = word_alias_of(event)) return apply_word_edit(*edit);
         }
 
-        // Readline line-editing: ctrl+a/e/u/k, the bindings terminal users
-        // reach for by reflex. Operate on the WHOLE buffer, not a visual
-        // line, matching FTXUI's own Home/End (input.cpp: cursor_position() =
-        // 0 / content->size()) -- ctrl+a/e are exactly those two keys under
-        // another name, so a multi-line prompt behaves the same either way.
-        // ctrl+w (delete word backward, also standard readline) is
-        // deliberately NOT here: it is the global tab.close binding
-        // (keybindings.cpp), and alt+backspace deletes a word. Global
-        // dispatch runs BEFORE this CatchEvent (HandleGlobalKey wraps the
-        // editor), so a key a global action claims never arrives here at
-        // all -- which is why no default global binding may use ctrl+a/e/k/u.
-        // After the declared actions above: a user who binds one of them
-        // (prompt.clear, say) to ctrl+u gets the action, not the fixed key.
-        // Byte encoding matches key_event_parser.cpp's CtrlLetter exactly
-        // (ctrl+<letter> is ASCII letter - 'a' + 1); duplicated rather than
-        // shared because that helper is file-local to key_event_parser.cpp.
-        // NOLINTBEGIN(readability-magic-numbers) -- ASCII control codes (ctrl+letter).
-        static const Event kCtrlA = Event::Character(std::string(1, '\x01'));
-        static const Event kCtrlE = Event::Character(std::string(1, '\x05'));
-        static const Event kCtrlK = Event::Character(std::string(1, '\x0B'));
-        static const Event kCtrlU = Event::Character(std::string(1, '\x15'));
-        // NOLINTEND(readability-magic-numbers)
-        if (event == kCtrlA) {
-            state.cursor_position = 0;
-            return true;
-        }
-        if (event == kCtrlE) {
-            state.cursor_position = static_cast<int>(state.content.size());
-            return true;
-        }
-        if (event == kCtrlU || event == kCtrlK) {
-            const auto pos = std::clamp<std::size_t>(
-                static_cast<std::size_t>(state.cursor_position), 0, state.content.size());
-            if (event == kCtrlU) {
-                state.content.erase(0, pos);
+        // Readline line-editing: prompt.line_start / prompt.line_end /
+        // prompt.kill_to_start / prompt.kill_to_end, on ctrl+a/e/u/k by
+        // default -- the keys terminal users reach for by reflex. Declared
+        // actions, so they are rebindable and listed, and startup says when a
+        // global binding takes one (global dispatch runs BEFORE this
+        // CatchEvent, so such a key never arrives here). They operate on the
+        // WHOLE buffer, not a visual line, matching FTXUI's own Home/End
+        // (input.cpp: cursor_position() = 0 / content->size()), so a
+        // multi-line prompt behaves the same either way. ctrl+w (delete word
+        // backward, also standard readline) is deliberately NOT one: it is
+        // the global tab.close binding (keybindings.cpp), and alt+backspace
+        // deletes a word. Asked after the actions above, so a key bound to
+        // one of those (prompt.clear on ctrl+u, say) is that action. Not
+        // mid-paste: there a matching byte is content.
+        if (!*pasting) {
+            if (key_matches(kLineStartAction, event)) {
                 state.cursor_position = 0;
-            } else {
-                state.content.erase(pos);
+                return true;
             }
-            return true;
+            if (key_matches(kLineEndAction, event)) {
+                state.cursor_position = static_cast<int>(state.content.size());
+                return true;
+            }
+            const bool kill_to_start = key_matches(kKillToStartAction, event);
+            if (kill_to_start || key_matches(kKillToEndAction, event)) {
+                const auto pos = std::clamp<std::size_t>(
+                    static_cast<std::size_t>(state.cursor_position), 0, state.content.size());
+                if (kill_to_start) {
+                    state.content.erase(0, pos);
+                    state.cursor_position = 0;
+                } else {
+                    state.content.erase(pos);
+                }
+                return true;
+            }
         }
         // Enter accepts the highlighted suggestion when the list is open,
         // the same as Tab, rather than submitting the raw (incomplete)

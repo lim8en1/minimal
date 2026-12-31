@@ -975,9 +975,9 @@ TEST_CASE("The default global keymap claims none of the editor's editing keys",
     for (const auto& alias : minimal::client::prompt_editor::WordEditAliases()) {
         editor_keys.emplace_back(alias.spec);
     }
-    // The fixed readline keys (prompt_editor.cpp).
-    for (const char* key : {"ctrl+a", "ctrl+e", "ctrl+k", "ctrl+u"}) editor_keys.emplace_back(key);
     REQUIRE(std::find(editor_keys.begin(), editor_keys.end(), "alt+b") != editor_keys.end());
+    // The readline line keys are declared actions too.
+    REQUIRE(std::find(editor_keys.begin(), editor_keys.end(), "ctrl+u") != editor_keys.end());
 
     const auto defaults =
         minimal::client::Keybindings::Load("/nonexistent/minimal-default-keys");
@@ -1130,7 +1130,72 @@ TEST_CASE("PromptEditor: each word action declares its fixed aliases",
     CHECK(fixed.at("prompt.newline").empty());
 }
 
-TEST_CASE("PromptEditor: a declared action rebound onto ctrl+u wins over the fixed kill",
+TEST_CASE("PromptEditor: the readline line keys are declared actions that follow key_matches",
+          "[prompt_editor][keybindings]") {
+    // They were fixed keys: a global binding on one took it with no startup
+    // warning, and they could not be moved or found in the keymap help.
+    std::map<std::string, std::string> defaults;
+    for (const auto& action : minimal::client::prompt_editor::Factory().Actions()) {
+        defaults[action.id] = action.default_key;
+    }
+    CHECK(defaults.at("prompt.line_start") == "ctrl+a");
+    CHECK(defaults.at("prompt.line_end") == "ctrl+e");
+    CHECK(defaults.at("prompt.kill_to_start") == "ctrl+u");
+    CHECK(defaults.at("prompt.kill_to_end") == "ctrl+k");
+
+    // On their defaults: start, end, kill either side of the caret.
+    {
+        PromptEditorState state;
+        auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {});
+        TypeInto(editor, "one two");
+        REQUIRE(editor->OnEvent(Key("ctrl+a")));
+        CHECK(state.cursor_position == 0);
+        REQUIRE(editor->OnEvent(Key("ctrl+e")));
+        CHECK(state.cursor_position == 7);
+        state.cursor_position = 3;
+        REQUIRE(editor->OnEvent(Key("ctrl+k")));
+        CHECK(state.content == "one");
+        REQUIRE(editor->OnEvent(Key("ctrl+u")));
+        CHECK(state.content.empty());
+    }
+
+    // Rebound: the new key does it, the old default is ordinary input again.
+    const auto rebound = [](std::string_view action, const ftxui::Event& event) {
+        if (action == "prompt.kill_to_start") return event == Key("ctrl+alt+g");
+        if (action == "prompt.line_start") return event == Key("alt+h");
+        return false;
+    };
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {}, nullptr, nullptr, nullptr,
+                                       nullptr, rebound);
+    TypeInto(editor, "before after");
+    state.cursor_position = 7;
+    REQUIRE(editor->OnEvent(Key("ctrl+alt+g")));
+    CHECK(state.content == "after");
+    CHECK(state.cursor_position == 0);
+    state.cursor_position = 3;
+    REQUIRE(editor->OnEvent(Key("alt+h")));
+    CHECK(state.cursor_position == 0);
+    editor->OnEvent(Key("ctrl+u"));
+    CHECK(state.content.rfind("after", 0) == 0);   // nothing before the caret was killed
+}
+
+TEST_CASE("PromptEditor: a global binding on a readline line key is said at startup",
+          "[prompt_editor][keybindings]") {
+    // Startup registers each slot default with EnsureDefault and warns on
+    // its clash: a keybindings.json that puts a global action on ctrl+a now
+    // hears that the editor's line_start is shadowed.
+    auto keys = minimal::client::Keybindings::Parse(R"({"session.picker": "ctrl+a"})");
+    keys.ApplyDefaults();
+    std::string clash;
+    for (const auto& action : minimal::client::prompt_editor::Factory().Actions()) {
+        if (action.id != "prompt.line_start") continue;
+        REQUIRE(keys.EnsureDefault(action.id, action.default_key, &clash));
+    }
+    CHECK(clash == "session.picker");
+}
+
+TEST_CASE("PromptEditor: a declared action rebound onto ctrl+u wins over the kill's default",
           "[prompt_editor]") {
     const auto clear_on_ctrl_u = [](std::string_view action, const ftxui::Event& event) {
         return action == "prompt.clear" &&

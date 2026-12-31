@@ -28,6 +28,12 @@
 // readline's do. Global actions dispatch before the editor, so no default
 // global binding may use these keys (prompt_editor_test checks it).
 //
+// LINE EDITING (readline): prompt.line_start / prompt.line_end (ctrl+a /
+// ctrl+e) move the caret to the buffer's start / end; prompt.kill_to_start /
+// prompt.kill_to_end (ctrl+u / ctrl+k) delete what lies before / after it.
+// Declared actions like the word keys: rebindable, and covered by the same
+// startup check and test.
+//
 // UNDO: alt+z undoes the last edit, ctrl+alt+z redoes it (PromptUndo below).
 // Not ctrl+z: that is the terminal's suspend key.
 //
@@ -141,6 +147,14 @@ inline constexpr std::string_view kWordLeftAction = "prompt.word_left";
 inline constexpr std::string_view kWordRightAction = "prompt.word_right";
 inline constexpr std::string_view kDeleteWordLeftAction = "prompt.delete_word_left";
 inline constexpr std::string_view kDeleteWordRightAction = "prompt.delete_word_right";
+
+// readline's line keys, as declared actions (Factory::Actions: ctrl+a / ctrl+e /
+// ctrl+u / ctrl+k): the caret to the buffer's start / end, and the text
+// before / after it deleted.
+inline constexpr std::string_view kLineStartAction = "prompt.line_start";
+inline constexpr std::string_view kLineEndAction = "prompt.line_end";
+inline constexpr std::string_view kKillToStartAction = "prompt.kill_to_start";
+inline constexpr std::string_view kKillToEndAction = "prompt.kill_to_end";
 
 // A key that performs a word edit whatever its action is bound to: the
 // arrow and ctrl encodings of the same gesture, which keybindings.json's one
