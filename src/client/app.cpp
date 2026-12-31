@@ -187,12 +187,16 @@ int main(int argc, char** argv) {
         }
         return minimal::client::app::RunTui(parsed);
     } catch (const std::exception& error) {
+        // A TUI start that threw before TuiApp::Run released the held
+        // warnings: they may say why. First, so this error is not held too.
+        minimal::client::ReleaseStartupWarnings();
         if (logging_configured) {
             minimal::common::DefaultLogger().error("main: escaping exception: {}", error.what());
         }
         std::fprintf(stderr, "minimal: internal error: %s\n", error.what());
         return kInternalError;
     } catch (...) {
+        minimal::client::ReleaseStartupWarnings();
         if (logging_configured) {
             minimal::common::DefaultLogger().error("main: escaping non-standard exception");
         }
