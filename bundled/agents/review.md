@@ -24,9 +24,9 @@ plugins:
       # `out_of_workdir: deny` refuses a redirect out of the project, and
       # `bash_read` judges an input redirect (`< f`) as the read tool judges
       # a path. A guard on the command line, not a sandbox: the repository's
-      # own git config (core.fsmonitor, diff.external, a textconv driver) can
-      # still make git run a program, and git shows what the repository
-      # holds, a committed dotenv file included.
+      # own git config and hooks (core.fsmonitor, diff.external, textconv and
+      # filter drivers) can still make git run a program, and git shows what
+      # the repository holds, a committed dotenv file included.
       default: ask
       out_of_workdir: deny
       bash_read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
