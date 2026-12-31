@@ -228,6 +228,12 @@ public:
     // "a, b, c" -- what a "pick one" error lists.
     std::string DescribeAgentPresets(const std::filesystem::path& project_root = {}) const;
 
+    // Replaces settings.json's default_agent_preset and default_model, as
+    // /config saved them: every new session -- and every resolve that falls
+    // back to the default model -- takes them from now on; a live session
+    // keeps its own. Any thread.
+    void SetDefaults(std::string default_agent_preset, std::string default_model);
+
 private:
     // settings.json default_model when a session could start on it, else
     // nullopt: the first half of both rules above.
@@ -293,6 +299,11 @@ private:
     std::unique_ptr<config::ProvidersConfig> owned_providers_;
     const config::ProvidersConfig& providers_;
     config::SettingsConfig settings_;
+    // settings_'s default_agent_preset and default_model, which /config
+    // replaces while sessions start (SetDefaults): read only through these.
+    std::string DefaultAgentPresetSetting() const;
+    std::string DefaultModelSetting() const;
+    mutable std::mutex defaults_mu_;
     ToolPermissionKeys tool_permission_keys_;
     const tools::PermissionModelRegistry* permission_models_ = nullptr;
     nlohmann::json operator_slices_ = nlohmann::json::object();
