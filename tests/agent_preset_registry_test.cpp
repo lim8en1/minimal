@@ -441,12 +441,10 @@ TEST_CASE("AgentPresetRegistry: a discovered model's listing row reaches the pre
     CHECK(listed.model_ref.provider == "disc");
 }
 
-TEST_CASE("AgentPresetRegistry: a cached preset follows a listing that changes the only model",
+TEST_CASE("AgentPresetRegistry: a resolve follows a listing that changes the only model",
           "[agent_preset_registry][discover]") {
-    // Review: with no default_model the only listed model is the default,
-    // and the cache checked only that model's own snapshot -- unchanged when
-    // a listing elsewhere added a second model, so the warmed Resolve kept
-    // serving the old pick a cold one refuses.
+    // With no default_model the only listed model is the default: a listing
+    // elsewhere that adds a second model leaves the user to pick.
     TempConfigDir config;
     config.WriteJson("providers.json",
                      {{"providers",
@@ -470,7 +468,7 @@ TEST_CASE("AgentPresetRegistry: a cached preset follows a listing that changes t
             {llm::DiscoveredModel{"served", 8192, nlohmann::json::object(), std::nullopt}}};
     });
 
-    CHECK(registry.Resolve("build").model_ref.str() == "main/a");  // cached
+    CHECK(registry.Resolve("build").model_ref.str() == "main/a");
     (void)catalog.RefreshDiscovery();  // a second model: the user picks now
     CHECK_THROWS_WITH(registry.Resolve("build"),
                       Catch::Matchers::ContainsSubstring("no model chosen"));
@@ -969,24 +967,78 @@ TEST_CASE("AgentPresetRegistry: malformed providers.json throws at construction"
                      std::runtime_error);
 }
 
-TEST_CASE("AgentPresetRegistry: Resolve() caches -- a second call survives the file being deleted",
-          "[agent_preset_registry]") {
+TEST_CASE("AgentPresetRegistry: Resolve() reads the files as they are now",
+          "[agent_preset_registry][hot_reload]") {
+    // Hot reload: an edited preset reaches the next session without a
+    // restart, and a deleted one is unknown -- the resolve cache kept the
+    // first read for the process's life.
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("prompts/compression.md", "first summary prompt\n");
+    AgentPresetRegistry registry(config.dir,
+                                  config::LoadSettingsConfig(config.dir / "settings.json"));
+    const AgentPreset first = registry.Resolve("build");
+    CHECK(first.compression_prompt == "first summary prompt\n");
+
+    config.Write("agents/build.md",
+                 "---\nname: build\nmodel: openai-main/gpt-4o-mini\n---\nedited body\n");
+    config.Write("prompts/compression.md", "second summary prompt\n");
+    const AgentPreset second = registry.Resolve("build");
+    CHECK(second.system_prompt == "edited body\n");
+    CHECK(second.compression_prompt == "second summary prompt\n");
+
+    std::filesystem::remove(config.dir / "agents" / "build.md");
+    CHECK_THROWS_WITH(registry.Resolve("build"),
+                      Catch::Matchers::ContainsSubstring("unknown agent preset: 'build'"));
+}
+
+TEST_CASE("AgentPresetRegistry: a broken edit is refused naming the preset, and a fix resolves",
+          "[agent_preset_registry][hot_reload]") {
+    // No last-good copy: the edit's mistake is what the person hot-fixing
+    // needs to see, attributed to the preset and never naming a path.
     TempConfigDir config;
     config.WriteDefaults();
     AgentPresetRegistry registry(config.dir,
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
+    REQUIRE_NOTHROW(registry.Resolve("build"));
 
-    const std::string first_name = registry.Resolve("build").name;
-    std::filesystem::remove(config.dir / "agents" / "build.md");
+    config.Write("agents/build.md", "---\nname: build\nsteps: many\n---\nbody\n");
+    try {
+        (void)registry.Resolve("build");
+        FAIL("a broken preset resolved");
+    } catch (const std::exception& error) {
+        const std::string what = error.what();
+        CHECK(what.rfind("agent preset 'build': ", 0) == 0);
+        CHECK(what.find(config.dir.string()) == std::string::npos);
+    }
 
-    CHECK(registry.Resolve("build").name == first_name);
+    config.Write("agents/build.md", "---\nname: build\nsteps: 3\n---\nfixed\n");
+    const AgentPreset fixed = registry.Resolve("build");
+    CHECK(fixed.system_prompt == "fixed\n");
+    CHECK(fixed.steps == std::optional<int>(3));
 }
 
-TEST_CASE("AgentPresetRegistry: the caches hold a bounded number of project roots",
+TEST_CASE("AgentPresetRegistry: LoadPrefixPrompt reads prompts/<name>.md verbatim, absent is none",
+          "[agent_preset_registry][hot_reload]") {
+    TempConfigDir config;
+    config.WriteDefaults();
+    AgentPresetRegistry registry(config.dir,
+                                  config::LoadSettingsConfig(config.dir / "settings.json"));
+    CHECK(registry.LoadPrefixPrompt("subagent").empty());
+    // Plain Markdown: a leading rule is text, not frontmatter.
+    config.Write("prompts/subagent.md", "---\nYou are a subagent.\n");
+    CHECK(registry.LoadPrefixPrompt("subagent") == "---\nYou are a subagent.\n");
+    config.Write("prompts/subagent.md", "Edited.\n");
+    CHECK(registry.LoadPrefixPrompt("subagent") == "Edited.\n");
+    CHECK_THROWS_WITH(registry.LoadPrefixPrompt("../agents/build"),
+                      Catch::Matchers::ContainsSubstring("must be a file name"));
+}
+
+TEST_CASE("AgentPresetRegistry: the listings hold a bounded number of project roots",
           "[agent_preset_registry][regression]") {
-    // Every root a client named kept its presets and listings for the
-    // process's life. Past the bound the least recent root goes, and is
-    // resolved from its files again.
+    // Every root a client named kept its listings for the process's life.
+    // Past the bound the least recent root goes; a resolve reads the files
+    // either way.
     TempConfigDir config;
     config.WriteDefaults();
     config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
@@ -996,7 +1048,7 @@ TEST_CASE("AgentPresetRegistry: the caches hold a bounded number of project root
     const auto project = config.dir / "proj";
     REQUIRE(registry.Resolve("build", project).system_prompt == "first\n");
     config.Write("proj/.minimal/agents/build.md", "---\nname: build\n---\nsecond\n");
-    CHECK(registry.Resolve("build", project).system_prompt == "first\n");  // cached
+    CHECK(registry.Resolve("build", project).system_prompt == "second\n");
 
     for (std::size_t i = 0; i < kMaxCachedPresetRoots; ++i) {
         const std::string dir = "other" + std::to_string(i);
@@ -1745,10 +1797,9 @@ TEST_CASE("AgentPresetRegistry: the listed default is the default a session star
     CHECK(registry.ListedDefaultModel(catalog.ModelRefs())->str() == "main/a");
 }
 
-TEST_CASE("AgentPresetRegistry: a cached preset follows a refreshed listing's window",
+TEST_CASE("AgentPresetRegistry: a resolve follows a refreshed listing's window",
           "[agent_preset_registry][discover][regression]") {
-    // A preset built from a listed model was cached for good, so a refresh's
-    // new window never reached a later session on the same preset.
+    // A refresh's new window reaches a later session on the same preset.
     TempConfigDir config;
     config.WriteJson("providers.json",
                      {{"providers",
@@ -1770,7 +1821,7 @@ TEST_CASE("AgentPresetRegistry: a cached preset follows a refreshed listing's wi
     });
     (void)catalog.RefreshDiscovery();
     CHECK(registry.Resolve("build").context_window_tokens == 1000);
-    CHECK(registry.Resolve("build").context_window_tokens == 1000);  // cached, still right
+    CHECK(registry.Resolve("build").context_window_tokens == 1000);
     window = 2000;
     (void)catalog.RefreshDiscovery();
     CHECK(registry.Resolve("build").context_window_tokens == 2000);

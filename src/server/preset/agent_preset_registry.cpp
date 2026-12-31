@@ -80,83 +80,18 @@ AgentPresetRegistry::AgentPresetRegistry(std::filesystem::path config_dir,
       // owned_providers_ is declared (so initialized) first.
       providers_(borrowed != nullptr ? *borrowed : *owned_providers_),
       settings_(settings),
-      tool_permission_keys_(std::move(tool_permission_keys)) {
-    // Optional at this phase -- a real deployment's absence is the startup
-    // sanity check's job to flag, not this constructor's.
-    default_compression_prompt_ =
-        config::parse_frontmatter_markdown(common::ReadFileOrEmpty(config_dir_ / "prompts" / "compression.md")).body;
-}
+      tool_permission_keys_(std::move(tool_permission_keys)) {}
 
 AgentPreset AgentPresetRegistry::Resolve(
     const std::string& preset_name, const std::filesystem::path& requested_root,
     bool for_child, const std::optional<config::ModelRef>& model_override) const {
-    const std::filesystem::path project_root = EffectiveRoot(requested_root);
-    if (for_child || model_override.has_value()) {
-        // A child's resolve (its preset's own model applies) is not cached:
-        // a child start is rare, and a resolve is frontmatter reads plus a
-        // model lookup, not a turn. A model_override is likewise per-caller
-        // state, not a property of (preset_name, root) worth caching.
-        return ResolveUncached(preset_name, project_root, for_child, model_override);
-    }
-
-    // The cache key canonicalizes the root: two sessions giving the same
-    // directory through different symlinks must share one cache entry, not
-    // resolve past each other forever.
-    std::filesystem::path canonical = project_root;
-    if (!canonical.empty()) {
-        std::error_code ec;
-        auto resolved = std::filesystem::weakly_canonical(canonical, ec);
-        if (!ec) canonical = std::move(resolved);
-    }
-
-    // What a session starting now would run, by the same rule ResolveUncached
-    // picks it (no parent, no override: the default selection). A preset is
-    // cached only when built on exactly this snapshot, and served only while
-    // it still is: a refresh publishing a new window -- or a new listing that
-    // changes which model the default selection picks at all, with no
-    // default_model configured -- rebuilds it.
-    const auto current_model = [this]() -> std::shared_ptr<const config::ResolvedModel> {
-        const auto selected = DefaultModel();
-        return selected ? providers_.ResolveCached(*selected) : nullptr;
-    };
-
-    std::optional<CachedPreset> hit;
-    {
-        std::lock_guard<std::mutex> lock(cache_mu_);
-        if (auto it = cache_.find({preset_name, canonical}); it != cache_.end()) {
-            hit = it->second;
-            TouchRootLocked(canonical);
-        }
-    }
-    if (hit && current_model() == hit->model) return std::move(hit->preset);
-
-    // Resolved OUTSIDE the lock: ResolveUncached reads files and can throw, and
-    // holding the cache mutex across disk I/O would serialize every concurrent
-    // session creation behind one preset parse. The cost is that two threads
-    // racing the same unseen preset may both parse it -- harmless, since the
-    // result is a pure function of files that do not change at runtime, and the
-    // insert below keeps whichever landed first so every later caller still sees
-    // one consistent value.
-    std::shared_ptr<const config::ResolvedModel> used;
-    AgentPreset resolved = ResolveUncached(preset_name, canonical, false, std::nullopt, &used);
-    // A model taken on trust (ResolveCached, nothing listed yet) is this
-    // session's, not the cache's: the next listing may give it a window, a
-    // cap or a ladder, and a later session must see that. Judged by the very
-    // snapshot the preset was built from -- a second lookup could meet a
-    // listing published meanwhile and cache a window-less preset for good.
-    if (used == nullptr || used->provisional) return resolved;
-    // Built on a snapshot a refresh has replaced meanwhile: this session's,
-    // not the cache's -- a racing resolve that built on the new one must not
-    // be overwritten by it.
-    if (current_model() != used) return resolved;
-
-    std::lock_guard<std::mutex> lock(cache_mu_);
-    TouchRootLocked(canonical);
-    // insert_or_assign: an entry found stale above is replaced; a racing
-    // resolve of the same state stores the same answer.
-    cache_.insert_or_assign(std::make_pair(preset_name, std::move(canonical)),
-                            CachedPreset{resolved, std::move(used)});
-    return resolved;
+    // From the files as they are now, every time: a session start, a spawn
+    // and a switch each pay one frontmatter parse and a policy build --
+    // milliseconds, never per turn -- and an edited preset, prompt or skill
+    // reaches the next session without a restart. A cache here would need a
+    // key covering everything a resolve reads (the preset, prompts/, the
+    // skills its listing names), not just the preset file.
+    return ResolveUncached(preset_name, EffectiveRoot(requested_root), for_child, model_override);
 }
 
 void AgentPresetRegistry::TouchRootLocked(const std::filesystem::path& root) const {
@@ -170,7 +105,6 @@ void AgentPresetRegistry::TouchRootLocked(const std::filesystem::path& root) con
                              [](const auto& a, const auto& b) { return a.second < b.second; });
         const std::filesystem::path gone = oldest->first;
         root_use_.erase(oldest);
-        std::erase_if(cache_, [&gone](const auto& entry) { return entry.first.second == gone; });
         std::erase_if(listing_cache_,
                       [&gone](const auto& entry) { return entry.first.first == gone; });
     }
@@ -557,10 +491,8 @@ AgentPresetRegistry::DeclaredRetention AgentPresetRegistry::PresetRetention(
 
 AgentPreset AgentPresetRegistry::ResolveUncached(
     const std::string& preset_name, const std::filesystem::path& project_root,
-    bool for_child, const std::optional<config::ModelRef>& model_override,
-    std::shared_ptr<const config::ResolvedModel>* used_model) const {
-    // Shadowing is logged once per (name, root) because the cache makes
-    // ResolveUncached run once per key -- FindPresetPath itself stays silent
+    bool for_child, const std::optional<config::ModelRef>& model_override) const {
+    // Shadowing is logged per resolve -- FindPresetPath itself stays silent
     // so PresetDeclaresModel's peek doesn't double-log it.
     bool from_project = false;
     const std::filesystem::path preset_path = FindPresetPath(preset_name, project_root, from_project);
@@ -679,7 +611,6 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     preset.model_declared = for_child && !model_override && !raw.model.empty();
     preset.preset_parameters = raw.extra_parameters;
     ApplyModel(preset, *resolved_model);
-    if (used_model != nullptr) *used_model = resolved_model;
     preset.tools = raw.tools;
     // `plugins:` groups expand HERE, into plain permission keys, so every
     // downstream consumer (the request's tool list, the subagent
@@ -725,7 +656,19 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
             LoadCompressionPromptFile(raw.compression_prompt, "agent preset '" + preset_name + "'");
         preset.custom_compression_prompt = true;
     } else {
-        preset.compression_prompt = default_compression_prompt_;
+        // Optional: an absent file is an empty prompt, which the compactor
+        // replaces with its built-in one (the sanity check says so). Read
+        // per resolve, like the preset, so an edit reaches the next session.
+        const std::filesystem::path path = config_dir_ / "prompts" / "compression.md";
+        common::ReadFileResult read = common::ReadFile(path);
+        if (read.ok()) {
+            preset.compression_prompt = config::parse_frontmatter_markdown(read.contents).body;
+        } else if (read.status != common::ReadFileResult::Status::kNotFound) {
+            common::DefaultLogger().warn("compression prompt could not be read from {}: {}",
+                                         path.string(), read.error);
+            throw std::runtime_error("agent preset '" + preset_name +
+                                     "': compression prompt 'compression' could not be read");
+        }
     }
     // The NAME travels verbatim; resolving it against the strategy registry is
     // the loop's job at compaction time (the registry is still filling here --
@@ -737,8 +680,8 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     preset.compaction_strategy = raw.compaction_strategy;
 
     // --- Preset-scoped extensions: implied tools, definitions, appendices -----
-    // Run ONCE here, on the frozen preset the cache is about to hold (and on
-    // the uncached child path too). The builders' per-root inputs come from
+    // Run ONCE here, on the frozen preset the session will hold. The
+    // builders' per-root inputs come from
     // EnvFor, ListPresets' cached listing, so N presets of one unchanged root
     // scan agents/ once; a deployment with no extension skips it entirely.
     std::map<std::string, PresetToolDefinitionBuilder> builders;
@@ -824,6 +767,22 @@ std::string AgentPresetRegistry::LoadCompressionPromptFile(const std::string& na
                                                                       : "could not be read"));
     }
     return config::parse_frontmatter_markdown(read.contents).body;
+}
+
+std::string AgentPresetRegistry::LoadPrefixPrompt(const std::string& name) const {
+    // The same bare-name rule a compression prompt follows: the name becomes
+    // a path into prompts/.
+    if (name.empty() || name.find('/') != std::string::npos ||
+        name.find('\\') != std::string::npos || name == ".." || name == ".") {
+        throw std::runtime_error("prompt name must be a file name, got '" + name + "'");
+    }
+    const std::filesystem::path prompt_path = config_dir_ / "prompts" / (name + ".md");
+    common::ReadFileResult read = common::ReadFile(prompt_path);
+    if (read.ok()) return std::move(read.contents);
+    if (read.status == common::ReadFileResult::Status::kNotFound) return {};
+    common::DefaultLogger().warn("prompt '{}' could not be read from {}: {}", name,
+                                 prompt_path.string(), read.error);
+    throw std::runtime_error("prompt '" + name + "' could not be read");
 }
 
 std::string AgentPresetRegistry::ResolveCompressionPrompt(const std::string& name) const {
