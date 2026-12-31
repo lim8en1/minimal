@@ -45,10 +45,13 @@ bool BodyPipe::Pull() {
 }
 
 void BodyPipe::Feed(std::string_view chunk) {
-    if (chunk.empty() || finished_) return;
-    if (!thread_.joinable()) thread_ = std::thread([this] { Run(); });
+    if (finished_) return;
+    if (!thread_.joinable()) {
+        if (chunk.empty()) return;
+        thread_ = std::thread([this] { Run(); });
+    }
     std::unique_lock<std::mutex> lock(mutex_);
-    if (!stopped_) {
+    if (!stopped_ && !chunk.empty()) {
         offered_ = chunk;
         has_offer_ = true;
         changed_.notify_all();

@@ -17,10 +17,12 @@ namespace minimal::net {
 // thread of its own: Feed() hands it one chunk and returns once it has read
 // all of it. The chunk may be the transport's own buffer; nothing is copied.
 //
-// One pipe, one text: Feed() each chunk in order, then Finish(). A pipe
-// destroyed unfinished -- the transfer failed, or answered with no body to
-// feed -- ends the text where it stopped and drops what the reader made of
-// it (a parser's "unexpected end of input").
+// One pipe, one text: Feed() each chunk in order, then Finish(), all from
+// one thread -- never the reader's. A pipe destroyed unfinished -- the
+// transfer failed, or answered with no body to feed -- ends the text where
+// it stopped, waits for the reader, and drops what it made of that (a
+// parser's "unexpected end of input"). The reader must return once the text
+// ends: every wait here is on it.
 class BodyPipe {
 public:
     // A single-pass input iterator over the text, for the reader on its own

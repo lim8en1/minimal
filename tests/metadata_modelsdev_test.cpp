@@ -20,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -883,6 +884,35 @@ TEST_CASE("models.dev catalog: offline is no answer, logged once, and not retrie
     harness.now += kRetryAfterFailure.count();
     CHECK(WindowOf(*catalog, "claude-sonnet-5") == 1000000);
     CHECK(download.calls == 3);
+}
+
+TEST_CASE("models.dev catalog: a download that does not parse says why, read as it arrives",
+          "[metadata_modelsdev][catalog]") {
+    // The fake hands its body over in pieces, as a transfer does: the
+    // reader's error must still reach the log, and nothing be stored.
+    const auto nested = [] {
+        std::string text = "{\"t\": {\"x\": ";
+        text.append(llm::kMaxJsonDepth, '[');
+        text.append(llm::kMaxJsonDepth, ']');
+        return text + "}}";
+    };
+    for (const auto& [body, why] : std::vector<std::pair<std::string, std::string>>{
+             {R"({"anthropic": {"models": {"m": )", "parse error"},
+             {R"({"anthropic": tru})", "parse error"},
+             {nested(), "nested too deeply"},
+             {"{}", "the document lists no models"},
+         }) {
+        CAPTURE(body.substr(0, 40));
+        Harness harness;
+        FakeDownload download;
+        download.body = body;
+        minimal::testing::LogCapture log;
+        const auto catalog = harness.Make(download);
+        CHECK(Unavailable(*catalog, "claude-sonnet-5"));
+        CHECK(log.Count("downloading the models.dev catalog failed") == 1);
+        CHECK(log.Count(why) == 1);
+        CHECK_FALSE(harness.Stored());
+    }
 }
 
 TEST_CASE("models.dev catalog: a failed refresh keeps the stored copy",

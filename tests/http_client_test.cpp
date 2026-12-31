@@ -1085,6 +1085,7 @@ private:
         int one = 1;
         (void)::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
+        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
         std::string request;
         char buffer[4096];
         while (request.find("\r\n\r\n") == std::string::npos) {
@@ -1163,6 +1164,41 @@ TEST_CASE("a streamed GET hands its sink the decoded body", "[http_client][strea
         });
     CHECK(response.status == 200);
     CHECK(received == json);
+}
+
+TEST_CASE("a streamed GET's cap counts decoded bytes, and an empty 2xx body feeds nothing",
+          "[http_client][stream_get][compression]") {
+    if (LibcurlDecodesGzip()) {
+        // A few KiB of gzip that inflates past the cap.
+        minimal::test::LoopbackHttpServer server({minimal::test::HttpResponseOf(
+            200, "OK", "application/json", Gzip(std::string(4 * minimal::common::kMiB, '0')),
+            {"Content-Encoding: gzip"})});
+        HttpRequest request = LoopbackGet(server);
+        request.max_response_bytes = minimal::common::kMiB;
+        std::size_t received = 0;
+        try {
+            (void)HttpClient{}.StreamGet(request, [&received](std::string_view chunk) {
+                received += chunk.size();
+                return true;
+            });
+            FAIL("expected the decoded body to hit the cap");
+        } catch (const HttpError& error) {
+            CHECK(error.kind() == HttpErrorKind::LocalFailure);
+            CHECK(std::string(error.what()).find("response body exceeded 1 MiB") !=
+                  std::string::npos);
+        }
+        CHECK(received <= minimal::common::kMiB);
+    }
+    minimal::test::LoopbackHttpServer empty(
+        {minimal::test::HttpResponseOf(200, "OK", "application/json", "")});
+    bool sink_called = false;
+    const HttpResponse response =
+        HttpClient{}.StreamGet(LoopbackGet(empty), [&sink_called](std::string_view) {
+            sink_called = true;
+            return true;
+        });
+    CHECK(response.status == 200);
+    CHECK_FALSE(sink_called);
 }
 
 TEST_CASE("a streamed GET buffers another status's body for the error report",

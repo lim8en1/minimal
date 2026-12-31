@@ -24,12 +24,20 @@ json ParsedThroughPipe(std::string_view text, const std::vector<std::size_t>& pi
     BodyPipe pipe([&parsed](BodyPipe::Iterator first, BodyPipe::Iterator last) {
         parsed = json::parse(first, last);
     });
+    // Each chunk from one buffer, overwritten once Feed() returns -- as a
+    // transport reuses its own: the reader must have read all of it by then.
+    std::string buffer;
+    const auto feed = [&](std::string_view chunk) {
+        buffer.assign(chunk);
+        pipe.Feed(buffer);
+        buffer.assign(buffer.size(), '#');
+    };
     std::size_t at = 0;
     for (const std::size_t size : pieces) {
-        pipe.Feed(text.substr(at, size));
+        feed(text.substr(at, size));
         at += size;
     }
-    pipe.Feed(text.substr(at));
+    feed(text.substr(at));
     pipe.Finish();
     return parsed;
 }

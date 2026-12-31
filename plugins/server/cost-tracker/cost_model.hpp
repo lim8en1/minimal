@@ -302,8 +302,8 @@ std::map<std::string, Rate> IngestPrices(RateFormat format, const nlohmann::json
 // The same from the document's text, ingested as it is parsed: a catalog's
 // DOM, several times its text, is never built whole. Throws as json::parse.
 std::map<std::string, Rate> ParsePrices(RateFormat format, std::string_view text);
-// The same from a download read as it arrives (BodyPipe): the text is not
-// held whole either.
+// The same from a download read as it arrives (BodyPipe), on the pipe's
+// reader thread: the text is not held whole either. Throws as the above.
 std::map<std::string, Rate> ParsePrices(RateFormat format, net::BodyPipe::Iterator first,
                                         net::BodyPipe::Iterator last);
 
