@@ -298,6 +298,9 @@ enum class RateFormat { kLiteLlm, kOpenRouter, kLiteLlmProxy };
 const char* RateFormatName(RateFormat format);
 
 std::map<std::string, Rate> IngestPrices(RateFormat format, const nlohmann::json& document);
+// The same from the document's text, ingested as it is parsed: a catalog's
+// DOM, several times its text, is never built whole. Throws as json::parse.
+std::map<std::string, Rate> ParsePrices(RateFormat format, std::string_view text);
 
 struct FetchedRates {
     // ISO-8601 UTC, diagnostic only.

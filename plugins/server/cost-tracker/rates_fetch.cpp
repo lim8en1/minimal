@@ -10,8 +10,6 @@
 #include <thread>
 #include <utility>
 
-#include <nlohmann/json.hpp>
-
 #include "minimal/net/http_client.hpp"
 #include "minimal/common/http_status.hpp"
 
@@ -57,21 +55,16 @@ std::map<std::string, Rate> FetchSource(const RateSourceSettings& source, int ti
         error = label + " fetch failed: HTTP " + std::to_string(response.status);
         return {};
     }
+    // A catalog runs to megabytes, and its DOM to several times that:
+    // ingested as it is parsed, and the body freed right after.
     std::map<std::string, Rate> rates;
-    {
-        nlohmann::json document;
-        try {
-            document = nlohmann::json::parse(response.body);
-        } catch (const std::exception& err) {
-            error = label + " snapshot is not valid JSON: " + err.what();
-            return {};
-        }
-        // A catalog runs to megabytes: the body goes before the prices are
-        // ingested, and the document right after, so at most two of the
-        // three shapes are alive at once.
-        std::string().swap(response.body);
-        rates = IngestPrices(source.format, document);
+    try {
+        rates = ParsePrices(source.format, response.body);
+    } catch (const std::exception& err) {
+        error = label + " snapshot is not valid JSON: " + err.what();
+        return {};
     }
+    std::string().swap(response.body);
     if (rates.empty()) {
         error = "the " + label + " snapshot contained no per-token-priced models (is it " +
                 RateFormatName(source.format) + "-shaped?)";
