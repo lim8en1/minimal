@@ -18,7 +18,9 @@ Plugin configuration in the TUI: `/config`.
   selected field's type, default, range, doc and, when unused, why show below.
 - **Core** rows above the plugins: core config files with a form of their
   own — `settings.json` (docs/CONFIGURATION.md). Same form and keys as a
-  plugin's, no on/off (space says so), every change on **restart**. A
+  plugin's, no on/off (space says so). `default_agent_preset` and
+  `default_model` (a model chooser) apply **live**: the next new session
+  starts with them; every other change on **restart**. A
   running plugin that a core field could name but does not (an advisor
   plugin `permissions.advisor` does not choose) says `not the
   permissions.advisor in settings.json` on its row.
