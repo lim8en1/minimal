@@ -317,7 +317,7 @@ TEST_CASE("a snapshot cached before entries kept their platform is stale",
     CHECK(old->fetched_at_unix == 0);
     Rate rate{1.0, 2.0};
     rate.platform = "openai";
-    const auto fresh = FetchedFromJson(FetchedToJson(FetchedRates{"t", 42, {{"m", rate}}}).dump());
+    const auto fresh = FetchedFromJson(FetchedToText(FetchedRates{"t", 42, {{"m", rate}}}));
     REQUIRE(fresh);
     CHECK(fresh->fetched_at_unix == 42);
     CHECK(fresh->models.at("m").platform == "openai");

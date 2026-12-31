@@ -475,12 +475,97 @@ TEST_CASE("rates: the streamed parse ingests what the DOM parse ingested",
     CHECK(ParsePrices(RateFormat::kLiteLlmProxy, texts[2]).size() == 60);
 }
 
+namespace {
+
+// The cached snapshot as it was read before it was read model by model: the
+// whole document's DOM, then its models object.
+std::string DomSnapshotOutcome(const std::string& text) {
+    nlohmann::json document;
+    try {
+        document = nlohmann::json::parse(text);
+    } catch (const std::exception&) {
+        return "nullopt";
+    }
+    if (!document.is_object()) return "nullopt";
+    const auto models = document.find("models");
+    if (models == document.end() || !models->is_object()) return "nullopt";
+    std::int64_t unix_at = 0;
+    if (const auto at = document.find("fetched_at_unix");
+        at != document.end() && at->is_number_integer()) {
+        unix_at = at->get<std::int64_t>();
+    }
+    const auto schema = document.find("schema");
+    if (schema == document.end() || !schema->is_number_integer() ||
+        schema->get<std::int64_t>() < 2) {
+        unix_at = 0;
+    }
+    const auto at = document.find("fetched_at");
+    const bool has_at = at != document.end() && at->is_string();
+    nlohmann::json out = {{"at", has_at ? *at : nlohmann::json("")},
+                          {"unix", unix_at},
+                          {"models", nlohmann::json::object()}};
+    for (const auto& [model, rate] : ParseRateTable(*models)) {
+        out["models"][model] = RateToJson(rate);
+    }
+    return out.dump();
+}
+
+std::string SnapshotOutcome(const std::string& text) {
+    const auto rates = FetchedFromJson(text);
+    if (!rates) return "nullopt";
+    nlohmann::json out = {{"at", rates->fetched_at}, {"unix", rates->fetched_at_unix},
+                          {"models", nlohmann::json::object()}};
+    for (const auto& [model, rate] : rates->models) out["models"][model] = RateToJson(rate);
+    return out.dump();
+}
+
+}  // namespace
+
+TEST_CASE("fetched-rates blob: read model by model, as the whole document's DOM read it",
+          "[cost_tracker][invariant]") {
+    FetchedRates written;
+    written.fetched_at = "2026-08-31T00:00:00Z";
+    written.fetched_at_unix = 1780000000;
+    written.models = ParsePrices(RateFormat::kLiteLlm, SyntheticRateDocuments(40)[0]);
+    std::vector<std::string> texts = {FetchedToText(written)};
+    for (const char* text : {
+             "", "{", "[]", "5", "{}", R"({"models": []})", R"({"models": 5})",
+             R"({"models": {}} x)", R"([{"models": {"m": {"input": 1}}}])",
+             R"({"schema": 2, "fetched_at": "x", "fetched_at_unix": 7,
+                 "models": {"m": {"input": 1, "output": 2, "platform": "p"}, "n": {"imput": 1},
+                            "o": 5, "p": [{"input": 1}], "q": {"input": -1, "output": "2"}}})",
+             R"({"schema": 1, "fetched_at_unix": 7, "fetched_at": 3,
+                 "models": {"m": {"input": 1}}})",
+             // A name given twice is the second, whatever either is.
+             R"({"models": {"m": {"input": 1}, "m": {"output": 2}}})",
+             R"({"models": {"m": {"input": 1}, "m": 5}})",
+             R"({"models": {"m": {"input": 1}}, "models": {"n": {"input": 2}}})",
+             R"({"models": {"m": {"input": 1}}, "models": [{"n": {"input": 2}}]})",
+             // Models anywhere but the root's models object are no models.
+             R"({"other": {"m": {"input": 1}}, "models": {"n": {"input": 2,
+                 "deep": [[[{"m": {"input": 3}}]]], "more": {"x": {"input": 4}}}}})",
+         }) {
+        texts.emplace_back(text);
+    }
+    for (const auto& text : texts) {
+        CAPTURE(text);
+        CHECK(SnapshotOutcome(text) == DomSnapshotOutcome(text));
+    }
+    // A model id that is not UTF-8 is replaced, never a blob the next start
+    // cannot read.
+    FetchedRates odd;
+    odd.models["caf\xe9"] = Rate{1.0, 2.0, 0.0, 0.0};
+    const auto read = FetchedFromJson(FetchedToText(odd));
+    REQUIRE(read);
+    CHECK(read->models.size() == 1);
+}
+
 TEST_CASE("fetched-rates blob round-trips and rejects corruption", "[cost_tracker]") {
     FetchedRates rates;
     rates.fetched_at = "2026-08-31T00:00:00Z";
     rates.fetched_at_unix = 1780000000;
     rates.models["m1"] = Rate{1.0, 2.0, 0.5, 0.0};
-    const auto decoded = FetchedFromJson(FetchedToJson(rates).dump());
+    const auto decoded = FetchedFromJson(FetchedToText(rates));
 
     REQUIRE(decoded);
     CHECK(decoded->fetched_at == "2026-08-31T00:00:00Z");

@@ -504,11 +504,7 @@ std::vector<std::string> CostStore::PruneFetchedRates(const std::vector<std::str
 
 void CostStore::SetFetchedRates(const std::string& source_name, const FetchedRates& rates) {
     if (storage_ == nullptr) return;
-    // A catalog's model ids are the remote's bytes: replaced, as above,
-    // rather than one stray byte failing the whole snapshot.
-    storage_->Set(kStorageNamespace, FetchedRatesKey(source_name),
-                  FetchedToJson(rates).dump(-1, ' ', false,
-                                            nlohmann::json::error_handler_t::replace));
+    storage_->Set(kStorageNamespace, FetchedRatesKey(source_name), FetchedToText(rates));
 }
 
 }  // namespace minimal::cost_tracker

@@ -418,19 +418,25 @@ std::map<std::string, Rate> IngestRows(const nlohmann::json& document,
     return rates;
 }
 
-// A rates document parsed entry by entry, as a json::parse callback: each
-// entry -- a member of the root object, or (with `list`) an element of the
-// root's `list` array -- is handed to `take` once complete and then dropped,
-// so the document's DOM, several times its text, is never held whole. A root
-// member named twice is the second, as in a DOM: `forget` runs on each root
-// key, to drop what an earlier one of that name gave.
-class EntryReader {
-public:
-    using Take = std::function<void(const std::string& key, const nlohmann::json& entry)>;
-    using Forget = std::function<void(const std::string& key)>;
+// Where a rates document keeps its entries: the root object's members (a
+// LiteLLM catalog), the elements of its list array (OpenRouter's and the
+// proxy's "data"), or the members of its list object (a cached snapshot's
+// "models").
+enum class Entries { kRootMembers, kListRows, kListMembers };
 
-    EntryReader(const char* list, Take take, Forget forget)
-        : list_(list), take_(std::move(take)), forget_(std::move(forget)) {}
+// One entry's model and price, or nullopt. `key`: its member name, empty for
+// a row.
+using EntryRate = PricedRow (*)(const std::string& key, const nlohmann::json& entry);
+
+// A rates document parsed entry by entry, as a json::parse callback: each
+// entry is priced once complete and then dropped, so a document of the
+// expected shape is never held whole -- its DOM is several times its text.
+// Named twice, a member (an entry, or the list itself) is the second, as in
+// a DOM; a model two rows name, the first row's, as the DOM ingestion has it.
+class RatesReader {
+public:
+    RatesReader(Entries where, const char* list, EntryRate rate_of)
+        : where_(where), list_(list), rate_of_(rate_of) {}
 
     bool operator()(int depth, nlohmann::json::parse_event_t event, nlohmann::json& parsed) {
         using Event = nlohmann::json::parse_event_t;
@@ -438,67 +444,90 @@ public:
             case Event::object_start:
             case Event::array_start:
                 if (depth == 0) root_object_ = event == Event::object_start;
-                if (depth == 1) {
-                    in_list_ = list_ != nullptr && root_object_ && key_ == list_ &&
-                               event == Event::array_start;
+                if (depth == 1 && where_ != Entries::kRootMembers) {
+                    const Event list_start =
+                        where_ == Entries::kListRows ? Event::array_start : Event::object_start;
+                    in_list_ = root_object_ && key_ == list_ && event == list_start;
                 }
                 return true;
             case Event::key:
                 if (depth == 1) {
                     key_ = parsed.get<std::string>();
                     in_list_ = false;
-                    forget_(key_);
+                    if (where_ == Entries::kRootMembers) {
+                        rates_.erase(key_);
+                    } else if (key_ == list_) {
+                        rates_.clear();
+                    }
+                } else if (depth == 2 && in_list_) {
+                    name_ = parsed.get<std::string>();
+                    rates_.erase(name_);
                 }
                 return true;
-            case Event::object_end:
-                if (depth != (list_ == nullptr ? 1 : 2)) return true;
-                if (list_ == nullptr ? root_object_ : in_list_) take_(key_, parsed);
+            case Event::object_end: {
+                const bool root_members = where_ == Entries::kRootMembers;
+                if (depth != (root_members ? 1 : 2)) return true;
+                // An object where an entry would be, outside the entries
+                // (a root array's, another member's): read by nothing.
+                if (!(root_members ? root_object_ : in_list_)) return false;
+                if (auto row = rate_of_(root_members ? key_ : name_, parsed)) {
+                    rates_.emplace(std::move(row->first), std::move(row->second));
+                }
                 return false;
+            }
             default: return true;
         }
     }
 
+    std::map<std::string, Rate> Take() { return std::move(rates_); }
+
 private:
+    const Entries where_;
     const char* const list_;
-    const Take take_;
-    const Forget forget_;
+    const EntryRate rate_of_;
     bool root_object_ = false;
-    bool in_list_ = false;  // inside the root's list array
+    bool in_list_ = false;  // inside the root's list
     std::string key_;       // the root member being parsed
+    std::string name_;      // the list member being parsed
+    std::map<std::string, Rate> rates_;
 };
 
-// The rows of a document's list, as IngestRows reads them, parsed row by row.
-std::map<std::string, Rate> ParseRows(std::string_view text,
-                                      PricedRow (*row_of)(const nlohmann::json&)) {
-    std::map<std::string, Rate> rates;
-    EntryReader reader(
-        kListKey,
-        [&](const std::string&, const nlohmann::json& entry) {
-            if (auto row = row_of(entry)) {
-                rates.emplace(std::move(row->first), std::move(row->second));
-            }
-        },
-        [&](const std::string& key) {
-            if (key == kListKey) rates.clear();
-        });
-    // What is left once the entries are taken out: nothing ingestion reads.
-    [[maybe_unused]] const nlohmann::json rest =
-        nlohmann::json::parse(text, std::ref(reader));
-    return rates;
+// `text`'s entries, priced as it is parsed; `rest`, what is left of it.
+std::map<std::string, Rate> ParseEntries(std::string_view text, Entries where, const char* list,
+                                         EntryRate rate_of, nlohmann::json& rest) {
+    RatesReader reader(where, list, rate_of);
+    rest = nlohmann::json::parse(text, std::ref(reader));
+    return reader.Take();
 }
 
-std::map<std::string, Rate> ParseLiteLlmPrices(std::string_view text) {
-    std::map<std::string, Rate> rates;
-    EntryReader reader(
-        nullptr,
-        [&](const std::string& key, const nlohmann::json& entry) {
-            if (auto rate = LiteLlmCatalogRate(entry)) rates.emplace(key, std::move(*rate));
-        },
-        [&](const std::string& key) { rates.erase(key); });
-    // What is left once the entries are taken out: nothing ingestion reads.
-    [[maybe_unused]] const nlohmann::json rest =
-        nlohmann::json::parse(text, std::ref(reader));
-    return rates;
+std::map<std::string, Rate> ParseEntries(std::string_view text, Entries where, const char* list,
+                                         EntryRate rate_of) {
+    nlohmann::json rest;  // nothing ingestion reads
+    return ParseEntries(text, where, list, rate_of, rest);
+}
+
+PricedRow LiteLlmCatalogEntry(const std::string& key, const nlohmann::json& entry) {
+    auto rate = LiteLlmCatalogRate(entry);
+    if (!rate) return std::nullopt;
+    return std::make_pair(key, std::move(*rate));
+}
+
+PricedRow OpenRouterEntry(const std::string&, const nlohmann::json& entry) {
+    return OpenRouterRow(entry);
+}
+
+PricedRow LiteLlmProxyEntry(const std::string&, const nlohmann::json& entry) {
+    return LiteLlmProxyRow(entry);
+}
+
+PricedRow SnapshotEntry(const std::string& key, const nlohmann::json& entry) {
+    auto rate = RateFromJson(entry);
+    if (!rate) return std::nullopt;
+    return std::make_pair(key, std::move(*rate));
+}
+
+std::string Dump(const nlohmann::json& value) {
+    return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 }  // namespace
@@ -540,32 +569,50 @@ std::map<std::string, Rate> IngestPrices(RateFormat format, const nlohmann::json
 
 std::map<std::string, Rate> ParsePrices(RateFormat format, std::string_view text) {
     switch (format) {
-        case RateFormat::kLiteLlm: return ParseLiteLlmPrices(text);
-        case RateFormat::kOpenRouter: return ParseRows(text, OpenRouterRow);
-        case RateFormat::kLiteLlmProxy: return ParseRows(text, LiteLlmProxyRow);
+        case RateFormat::kLiteLlm:
+            return ParseEntries(text, Entries::kRootMembers, nullptr, LiteLlmCatalogEntry);
+        case RateFormat::kOpenRouter:
+            return ParseEntries(text, Entries::kListRows, kListKey, OpenRouterEntry);
+        case RateFormat::kLiteLlmProxy:
+            return ParseEntries(text, Entries::kListRows, kListKey, LiteLlmProxyEntry);
     }
     return {};
 }
 
-nlohmann::json FetchedToJson(const FetchedRates& rates) {
-    nlohmann::json models = nlohmann::json::object();
-    for (const auto& [model, rate] : rates.models) models[model] = RateToJson(rate);
-    return nlohmann::json{{kSchemaKey, kFetchedSchema},
-                          {"fetched_at", rates.fetched_at},
-                          {"fetched_at_unix", rates.fetched_at_unix},
-                          {"models", std::move(models)}};
+std::string FetchedToText(const FetchedRates& rates) {
+    // The header, then the models one at a time: the snapshot whole, as a
+    // DOM, is several times its text. A model id is the remote's bytes:
+    // replaced, rather than one stray byte failing the whole snapshot.
+    std::string text = Dump(nlohmann::json{{kSchemaKey, kFetchedSchema},
+                                           {"fetched_at", rates.fetched_at},
+                                           {"fetched_at_unix", rates.fetched_at_unix}});
+    text.pop_back();  // the closing brace: the models member follows
+    text += R"(,"models":{)";
+    bool first = true;
+    for (const auto& [model, rate] : rates.models) {
+        if (!first) text += ',';
+        first = false;
+        text += Dump(nlohmann::json(model));
+        text += ':';
+        text += Dump(RateToJson(rate));
+    }
+    text += "}}";
+    return text;
 }
 
 std::optional<FetchedRates> FetchedFromJson(std::string_view json) {
+    // The models read as they are parsed: a catalog's DOM is several times
+    // its text.
     nlohmann::json document;
+    std::map<std::string, Rate> models;
     try {
-        document = nlohmann::json::parse(json);
+        models = ParseEntries(json, Entries::kListMembers, "models", SnapshotEntry, document);
     } catch (const std::exception&) {
         return std::nullopt;
     }
     if (!document.is_object()) return std::nullopt;
-    const auto models = document.find("models");
-    if (models == document.end() || !models->is_object()) return std::nullopt;
+    const auto listed = document.find("models");
+    if (listed == document.end() || !listed->is_object()) return std::nullopt;
     FetchedRates rates;
     if (const auto at = document.find("fetched_at"); at != document.end() && at->is_string()) {
         rates.fetched_at = at->get<std::string>();
@@ -581,7 +628,7 @@ std::optional<FetchedRates> FetchedFromJson(std::string_view json) {
         schema->get<std::int64_t>() < kFetchedSchema) {
         rates.fetched_at_unix = 0;
     }
-    rates.models = ParseRateTable(*models);
+    rates.models = std::move(models);
     return rates;
 }
 

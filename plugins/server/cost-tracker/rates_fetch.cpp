@@ -10,6 +10,8 @@
 #include <thread>
 #include <utility>
 
+#include <nlohmann/json.hpp>
+
 #include "minimal/net/http_client.hpp"
 #include "minimal/common/http_status.hpp"
 
@@ -60,7 +62,7 @@ std::map<std::string, Rate> FetchSource(const RateSourceSettings& source, int ti
     std::map<std::string, Rate> rates;
     try {
         rates = ParsePrices(source.format, response.body);
-    } catch (const std::exception& err) {
+    } catch (const nlohmann::json::exception& err) {
         error = label + " snapshot is not valid JSON: " + err.what();
         return {};
     }
