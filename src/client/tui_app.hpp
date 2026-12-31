@@ -233,9 +233,6 @@ private:
     bool& show_plugin_modal_ = modals_.Flag(ModalId::kPluginModal);
     bool& show_prompt_ = modals_.Flag(ModalId::kPluginPrompt);
     PendingClose pending_close_;
-    // Quit answered "close anyway": Shutdown drops what is typed and still
-    // queued instead of sending it (SendBacklogsBeforeDetach).
-    bool drop_backlog_at_quit_ = false;
     // Per-session UI caches, keyed by VIEW id (AppState::TabSnapshot::view_id
     // -- one per session shown, a sessionless tab's included). The
     // maintenance pass prunes a view whose slot is gone.

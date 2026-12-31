@@ -763,6 +763,54 @@ TEST_CASE("quit's detach says when a queued message cannot be sent", "[app_state
     app.DetachAllTabs();
 }
 
+TEST_CASE("quit says when the connect it waited out failed and dropped a message",
+          "[app_state][quit]") {
+    // The connect StopRpcQueue joins can fail: it drops the backlog with a
+    // notice no frame will show, so quit has to say it.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    auto options = fixture.Options("refused-while-quitting");
+    options.agent_preset = "no-such-preset";
+    const auto tab = app.OpenTab(options);
+    REQUIRE_FALSE(tab.empty());
+    app.BeginQuit();
+    app.SubmitChatTurn(tab, "hello");   // its connect runs on the worker, and is refused
+    app.StopRpcQueue();                  // joins it
+
+    const auto failures = app.SendBacklogsBeforeDetach();
+    REQUIRE(failures.size() == 1);
+    CHECK(failures[0].find("before quit was not sent: could not start a session") !=
+          std::string::npos);
+    app.DetachAllTabs();
+}
+
+TEST_CASE("stop all drops a sessionless tab's queued message instead of sending it later",
+          "[app_state][quit]") {
+    // EndTabSessions skipped stream-less slots, and CloseTab keeps a slot
+    // with a backlog: its connect -- or quit's detach -- then created the
+    // session the user had just ended and ran the message.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("stopped"));
+    REQUIRE_FALSE(tab.empty());
+    app.StopRpcQueue();
+    app.SubmitChatTurn(tab, "hello");
+    REQUIRE(app.HasQueuedWork());
+    app.EndTabSessions({tab}, minimal::client::EndSessionMode::kTerminate);
+    app.CloseTab(tab);
+    CHECK_FALSE(app.HasQueuedWork());
+
+    CHECK(app.SendBacklogsBeforeDetach().empty());
+    app.DetachAllTabs();
+    CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).empty());
+}
+
 TEST_CASE("RpcQueueBusy reports the bulk lane too", "[app_state]") {
     // Shutdown's "waiting for a pending request" notice keys on this; a bulk
     // ListModels refresh blocks StopRpcQueue's join just like an interactive

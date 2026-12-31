@@ -66,6 +66,15 @@ bool NoticeExpiresOnTick(CommandNotice& notice, std::chrono::steady_clock::time_
     return now - notice.shown_at >= kNoticeMinVisible;
 }
 
+// The line quit prints for what was typed and dropped: the tab's name when it
+// has one, and why. Appended piece by piece rather than concatenated.
+std::string NotSentAtQuit(const std::string& name, const std::string& reason) {
+    std::string line = "what you typed";
+    if (!name.empty()) line.append(" in '").append(name).append("'");
+    line.append(" before quit was not sent: ").append(reason);
+    return line;
+}
+
 // Detaches every stream at once: each Detach is bounded (a wedged server
 // costs its two join bounds plus, for TERMINATE, the fresh-call retry), but
 // one after another N wedged tabs cost N times that. A stream whose thread
@@ -2734,6 +2743,7 @@ void AppState::EndTabSessions(const std::vector<std::string>& tab_ids, EndSessio
     // never happen under mtx_ (nor, now, on the loop thread).
     std::vector<std::shared_ptr<SessionClient::Stream>> terminate;
     std::vector<std::shared_ptr<SessionClient::Stream>> detach;
+    std::vector<std::function<void(const std::string&)>> dropped;
     {
         std::lock_guard lk(mtx_);
         const std::set<std::string> closing(tab_ids.begin(), tab_ids.end());
@@ -2755,8 +2765,8 @@ void AppState::EndTabSessions(const std::vector<std::string>& tab_ids, EndSessio
                        (waiting && InUnitLocked(*tab, slot.session_id));
             });
         };
-        for (const auto& slot : slots_) {
-            if (slot.stream == nullptr || kept(slot)) continue;
+        for (auto& slot : slots_) {
+            if (kept(slot)) continue;
             bool root = false;
             bool in_unit = false;
             for (const Tab* tab : ending) {
@@ -2773,9 +2783,22 @@ void AppState::EndTabSessions(const std::vector<std::string>& tab_ids, EndSessio
                 }
             }
             if (!in_unit) continue;
+            if (slot.stream == nullptr) {
+                // Not connected yet: "stop all" drops what is queued on it,
+                // which its connect would otherwise send -- creating, and
+                // running, what the user just ended. Destroyed outside the
+                // lock (a closure's captures may take locks of their own).
+                if (mode == EndSessionMode::kTerminate) {
+                    std::move(slot.pending.begin(), slot.pending.end(),
+                              std::back_inserter(dropped));
+                    slot.pending.clear();
+                }
+                continue;
+            }
             (mode == EndSessionMode::kTerminate && root ? terminate : detach).push_back(slot.stream);
         }
     }
+    dropped.clear();
     // Off the loop thread (see closer_), ahead of the Close a following
     // CloseTab queues for the same streams. One job for the whole unit,
     // detaching concurrently: a TERMINATE's retry against a wedged server
@@ -2958,8 +2981,7 @@ void AppState::OnTabEnsureSession(const std::string& tab_id,
 // / Attach round trip must never run there. Single-flight per slot --
 // `ensuring` turns a second caller away, and the one in flight drains what
 // it queued.
-std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued,
-                                  std::string* failure) {
+std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
     SessionClient::CreateOptions opts;
     std::string attach_to;
     AttachMode attach_mode = AttachMode::kObserver;
@@ -3060,7 +3082,6 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued,
                     notice = "could not start a session: " + stream->status().error_message();
                 }
                 state->OnError(notice);
-                if (failure != nullptr) *failure = notice;
                 connect_failed = true;
                 // Dropped, as the header promises: left queued, the next
                 // connect re-sent what the user was just told had failed, and
@@ -3068,6 +3089,10 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued,
                 // to die below, outside the lock (a closure's captures may
                 // take locks of their own on destruction).
                 drained.swap(slot->pending);
+                // Quitting, no frame will show the notice: said at quit.
+                if (quitting_.load(std::memory_order_acquire) && !drained.empty()) {
+                    quit_failures_.push_back(NotSentAtQuit(state->DisplayName(), notice));
+                }
             } else {
                 slot->stream = stream;
                 slot->attach = false;
@@ -4014,45 +4039,45 @@ void AppState::CloseAllTabs() {
 }
 
 std::vector<std::string> AppState::SendBacklogsBeforeDetach() {
+    BeginQuit();
     // The slots with something typed and no stream to send it on. A slot
     // that has a stream drained its backlog on the worker StopRpcQueue
     // joined; one still `ensuring` belongs to a blocking opener that drains
     // it itself.
-    std::vector<std::pair<std::string, std::string>> waiting;   // (slot id, tab name)
+    std::vector<std::string> waiting;
     {
         std::lock_guard lk(mtx_);
         for (const auto& slot : slots_) {
             if (slot.stream == nullptr && !slot.ensuring && !slot.pending.empty()) {
-                waiting.emplace_back(slot.slot_id, slot.state ? slot.state->DisplayName() : "");
+                waiting.push_back(slot.slot_id);
             }
         }
     }
-    std::vector<std::string> failures(waiting.size());
     // Concurrently, like DetachConcurrently: quit waits for the slowest
-    // connect, not their sum.
-    const auto connect = [this, &waiting, &failures](std::size_t i) {
-        std::string reason;
-        if (!ConnectSlot(waiting[i].first, /*for_queued=*/true, &reason).empty()) return;
-        // An empty reason: nothing was left to send, or the slot went.
-        if (reason.empty()) return;
-        const std::string& name = waiting[i].second;
-        std::string& line = failures[i];
-        line = "what you typed";
-        if (!name.empty()) line.append(" in '").append(name).append("'");
-        line.append(" before quit was not sent: ").append(reason);
+    // connect, not their sum. A failure records itself (quit_failures_).
+    const auto connect = [this](const std::string& slot_id) {
+        // Contained like an RPC-queue job: a throw on a thread of its own
+        // would end the process, inline it would escape Shutdown.
+        try {
+            (void)ConnectSlot(slot_id, /*for_queued=*/true);
+        } catch (const std::exception& error) {
+            common::DefaultLogger().warn("sending a backlog at quit threw: {}", error.what());
+        } catch (...) {
+            common::DefaultLogger().warn("sending a backlog at quit threw");
+        }
     };
     std::vector<std::thread> workers;
     workers.reserve(waiting.size());
-    for (std::size_t i = 0; i < waiting.size(); ++i) {
+    for (const auto& slot_id : waiting) {
         try {
-            workers.emplace_back(connect, i);
+            workers.emplace_back(connect, slot_id);
         } catch (const std::system_error&) {
-            connect(i);
+            connect(slot_id);
         }
     }
     for (auto& worker : workers) worker.join();
-    std::erase(failures, std::string());
-    return failures;
+    std::lock_guard lk(mtx_);
+    return std::exchange(quit_failures_, {});
 }
 
 void AppState::DetachAllTabs() {

@@ -1499,13 +1499,20 @@ public:
     // unattended, and the session is resumable/re-attachable afterward.
     void DetachAllTabs();
 
+    // Quit has begun (call before StopRpcQueue): a connect that fails from
+    // here on -- the one StopRpcQueue joins, say -- records what it dropped
+    // for SendBacklogsBeforeDetach to return, since no frame will show its
+    // notice.
+    void BeginQuit() { quitting_.store(true, std::memory_order_release); }
+
     // Quit's "detach" for what the user typed that is not on the wire yet:
     // a slot's backlog whose connect StopRpcQueue discarded (or never ran)
     // connects now and goes out, so the DetachAllTabs after it leaves the
     // server running it, as detach promises. Call between StopRpcQueue and
     // DetachAllTabs, off any UI loop. The connects run concurrently, each
     // bounded by its own deadline (kCreateDeadline). Returns one line per
-    // slot whose backlog could not be sent, saying why.
+    // backlog dropped since BeginQuit (this call begins it too) because its
+    // connect failed, saying why.
     std::vector<std::string> SendBacklogsBeforeDetach();
 
     // --- E5 extension seams (host-owned; both optional) ----------------------
@@ -1760,6 +1767,10 @@ private:
     // (ConnectSlot, a watch's attach) checks it, so nothing opens a stream
     // that no teardown will ever detach.
     std::atomic<bool> shutting_down_{false};
+    // BeginQuit: a connect that fails from then on records what it dropped
+    // in quit_failures_ (guarded by mtx_), since its notice is never drawn.
+    std::atomic<bool> quitting_{false};
+    std::vector<std::string> quit_failures_;
 
     // --- Lookups: unlocked, mutex held by caller ---
     Tab* FindTabLocked(const std::string& tab_id);
@@ -1851,10 +1862,7 @@ private:
     // with none left (a failed connect ahead of it dropped them, its notice
     // saying so), it makes no session and returns "" with nothing more to
     // say.
-    // `failure`, when set, receives the refusal's notice text on a failed
-    // create or resume (the line the slot shows).
-    std::string ConnectSlot(const std::string& slot_id, bool for_queued = false,
-                            std::string* failure = nullptr);
+    std::string ConnectSlot(const std::string& slot_id, bool for_queued = false);
 
     // Kicks ConnectSlot onto the RPC worker for the actions just queued on
     // the slot (callers hold no lock).
