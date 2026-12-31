@@ -93,6 +93,13 @@ public:
     // `error` set on failure -- always bounded by limits.connect. `sink`
     // (stdio only) receives server-originated notifications on the reader
     // thread, from the handshake on; it must not block.
+    static std::unique_ptr<McpConnection> Open(const McpEndpoint& endpoint,
+                                               const McpLimits& limits,
+                                               const std::string& client_name,
+                                               const std::string& client_version,
+                                               Failure& error,
+                                               const NotificationSink& sink = nullptr);
+
     // Waits for every thread a connection started -- its worker, a stdio
     // child's escalation -- to finish, the ones a teardown detached included
     // (a worker wedged past kWorkerJoinGrace). They run plugin code and log,
@@ -100,13 +107,6 @@ public:
     // down, before the exit destroys what they touch. False when one is still
     // running at `bound`.
     static bool WaitForThreads(std::chrono::milliseconds bound);
-
-    static std::unique_ptr<McpConnection> Open(const McpEndpoint& endpoint,
-                                               const McpLimits& limits,
-                                               const std::string& client_name,
-                                               const std::string& client_version,
-                                               Failure& error,
-                                               const NotificationSink& sink = nullptr);
 
     ~McpConnection() override;
     McpConnection(const McpConnection&) = delete;

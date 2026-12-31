@@ -2,12 +2,14 @@
 // minimal_plugin_shutdown at teardown. The shutdown count is exposed through
 // the service channel, since a dlopen'd plugin's symbols are private.
 //
-// Its observer records, beside the shutdown, the order the host called them
-// in ("fixture-lifecycle.order"). OnSessionCreated waits a while for the
+// Its observer records, beside the shutdown and its own release, the order
+// the host called them in ("fixture-lifecycle.order": a snapshot, and
+// "fixture-lifecycle.clear_order"). OnSessionCreated waits a while for the
 // shutdown before it records: a host that let the shutdown run first is seen
 // doing so whichever thread gets there first.
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -34,12 +36,22 @@ struct Order {
     }
 };
 Order g_order;
+// The test's view of g_order, under its lock.
+std::function<std::vector<std::string>()> g_snapshot = [] {
+    std::lock_guard<std::mutex> lock(g_order.mu);
+    return g_order.calls;
+};
+std::function<void()> g_clear = [] {
+    std::lock_guard<std::mutex> lock(g_order.mu);
+    g_order.calls.clear();
+};
 
 // Long beside a dispatch, short beside a test.
 constexpr std::chrono::milliseconds kShutdownWait{300};
 
 class Observer final : public minimal::agent::SessionObserver {
 public:
+    ~Observer() override { g_order.Record("released"); }
     void OnSessionCreated(const minimal::agent::SessionInfo& info) override {
         {
             std::unique_lock<std::mutex> lock(g_order.mu);
@@ -64,7 +76,8 @@ void minimal_plugin_register_tools(minimal::tools::ToolRegistry&,
 void minimal_plugin_register_services(minimal::plugins::ServiceRegistry& registry,
                                       const minimal::plugins::PluginRegistrationContext&) {
     registry.Provide("fixture-lifecycle.shutdowns", &g_shutdowns);
-    registry.Provide("fixture-lifecycle.order", &g_order.calls);
+    registry.Provide("fixture-lifecycle.order", &g_snapshot);
+    registry.Provide("fixture-lifecycle.clear_order", &g_clear);
 }
 
 void minimal_plugin_register_session_observer(

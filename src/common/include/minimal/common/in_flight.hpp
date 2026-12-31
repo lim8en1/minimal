@@ -23,7 +23,9 @@ public:
     // One unit of work, counted from its construction to its Release (or its
     // destruction). Taken BEFORE the work can start, so a wait beside the
     // launch never reads zero while the work is still to come; given back as
-    // the work's very last act, after everything it touches.
+    // the work's very last act, after everything it touches. One owner: a
+    // Hold is moved, never shared between threads. Built from a null count it
+    // counts nothing (an owner with no one to report to: a test).
     class Hold {
     public:
         Hold() = default;

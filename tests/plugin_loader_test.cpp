@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <set>
 #include <fstream>
+#include <functional>
 
 #include "temp_dir.hpp"
 
@@ -548,10 +549,13 @@ TEST_CASE("plugin shutdown comes after every observer notification, none after i
         .services = &service_registry,
     }};
     REQUIRE(loader.LoadAll({Enabled("fixture-lifecycle")}).front().status == LoadStatus::Loaded);
-    auto* order = static_cast<std::vector<std::string>*>(
-        service_registry.Find("fixture-lifecycle.order"));
+    using Snapshot = std::function<std::vector<std::string>()>;
+    const auto* order = static_cast<const Snapshot*>(service_registry.Find("fixture-lifecycle.order"));
+    const auto* clear =
+        static_cast<const std::function<void()>*>(service_registry.Find("fixture-lifecycle.clear_order"));
     REQUIRE(order != nullptr);
-    order->clear();  // no thread records into it now: nothing is dispatched
+    REQUIRE(clear != nullptr);
+    (*clear)();
 
     agent::SessionInfo info;
     info.session_id = "s1";
@@ -559,10 +563,12 @@ TEST_CASE("plugin shutdown comes after every observer notification, none after i
     observers.NotifySessionEnded(info);
     loader.ShutdownAll();
 
-    CHECK(*order == std::vector<std::string>{"created s1", "ended s1", "shutdown"});
-    CHECK(observers.observer_count() == 0);  // released before the plugins stopped
-    observers.NotifySessionEnded(info);      // after the shutdown: no observer left
-    CHECK(order->size() == 3);
+    // Delivered, then released (the observer's destructor), then shut down.
+    CHECK((*order)() ==
+          std::vector<std::string>{"created s1", "ended s1", "released", "shutdown"});
+    observers.NotifySessionEnded(info);  // after the shutdown: no observer left
+    observers.WaitForIdleForTesting();
+    CHECK((*order)().size() == 4);
 }
 
 TEST_CASE("a plugin's hook points register before its tools, and land on the record",
