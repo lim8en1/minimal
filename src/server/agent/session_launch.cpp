@@ -536,8 +536,8 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     params.launched_by_session_id = stored->launched_by_session_id.value_or("");
     params.root_session_id = stored->root_session_id.value_or("");
     params.depth = stored->depth;
-    // A child's prefix, by the name its row keeps: read again from disk by
-    // the funnel, so a resumed child starts with the prompt as it is now.
+    // A child's prefix, by the name its row keeps: read again from disk
+    // (below), so a resumed child starts with the prompt as it is now.
     params.system_prefix_prompt = stored->system_prefix_prompt;
     params.name = stored->name;
     params.agent_preset = request.agent_preset.empty() ? stored->agent_preset : request.agent_preset;
@@ -612,6 +612,12 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
                                                /*for_child=*/params.depth > 0,
                                                params.model_override),
             params.model_override));
+        // A child's prefix too: an unreadable prompt refuses here, not after
+        // the release has closed the session it would reopen.
+        if (!params.system_prefix_prompt.empty()) {
+            params.system_prefix =
+                context.sessions.presets().LoadPrefixPrompt(params.system_prefix_prompt);
+        }
     } catch (const std::exception& e) {
         context.logger.warn("resume of session {} refused: {}", stored->session_id, e.what());
         throw LaunchError(
