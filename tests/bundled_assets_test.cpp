@@ -15,6 +15,7 @@
 // on a cold start.
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -140,17 +141,21 @@ private:
 // from.
 bool IsRegistrySpec(const std::string& spec) {
     static const std::string kName = R"([A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?)";
-    static const std::string kExtras = R"((\[[A-Za-z0-9._, -]*\])?)";
+    static const std::string kExtras = R"((\[\s*[A-Za-z0-9._-]+(\s*,\s*[A-Za-z0-9._-]+)*\s*\])?)";
     static const std::string kClause = R"(\s*(===|==|!=|~=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+)";
     // A marker compares environment values with quoted strings, never a URL
     // or a path.
     static const std::string kMarker = R"((\s*;[^@/\\:]*)?)";
     static const std::regex kSpec("^" + kName + kExtras + "(" + kClause + "(\\s*," + kClause +
                                   ")*)?" + kMarker + "\\s*$");
-    // pip's archive extensions (ARCHIVE_EXTENSIONS).
+    // pip's archive extensions (ARCHIVE_EXTENSIONS), on the name as written
+    // before its extras, specifiers or marker, in any case.
+    std::string name = spec.substr(0, spec.find_first_of("[;<>=!~ \t"));
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     for (const char* archive : {".whl", ".zip", ".tar.gz", ".tgz", ".tar", ".tar.bz2", ".tbz",
                                 ".tar.xz", ".txz", ".tlz", ".tar.lz", ".tar.lzma"}) {
-        if (spec.ends_with(archive)) return false;
+        if (name.ends_with(archive)) return false;
     }
     return std::regex_match(spec, kSpec);
 }
@@ -292,7 +297,8 @@ TEST_CASE("no shipped preset installs python packages from a URL or a path",
          {"https://example.com/pkg-1.0-py3-none-any.whl", "git+https://example.com/pkg.git",
           "pkg @ https://example.com/pkg.tar.gz", "pkg@file:///tmp/pkg", "./vendor/pkg",
           "../pkg", "/opt/pkg", "~/pkg", "vendor/pkg", "pkg-1.0-py3-none-any.whl",
-          "pkg-1.0.tar.gz", "pkg-1.0.tar.xz", "file:pkg", "pkg; python_version > \"3\" @ x"}) {
+          "pkg-1.0.tar.gz", "pkg-1.0.tar.xz", "PKG-1.0.WHL", "pkg-1.0.zip; os_name == \"nt\"",
+          "file:pkg", "pkg; python_version > \"3\" @ x", "pkg[]"}) {
         CAPTURE(direct);
         CHECK_FALSE(IsRegistrySpec(direct));
     }
