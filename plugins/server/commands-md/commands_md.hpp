@@ -13,11 +13,13 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/agent/reload_registry.hpp"
 #include "minimal/commands/command.hpp"
 #include "policy.hpp"
 
@@ -78,8 +80,21 @@ struct MdCommandSpec {
 // that fails at invocation with a mystery.
 MdCommandSpec ParseCommandFile(const std::filesystem::path& path, bool trusted);
 
-// Builds the command object over a parsed spec.
+// Builds the command object over a parsed spec. The command re-reads its
+// file whenever the file's stamp (mtime, size) moved since its last read --
+// first thing at every invocation, and at RefreshCommand -- so an edit runs
+// without a restart; a broken or removed file runs nothing and says why.
 std::unique_ptr<commands::Command> MakeCommand(MdCommandSpec spec);
+
+// What a command's file is now, after a re-read if it changed.
+struct CommandRefresh {
+    bool reread = false;  // this call read an edit, and took it
+    bool gone = false;    // the file was removed: the command runs nothing
+    std::string error;    // the file does not parse: the command runs nothing
+};
+// The re-read Execute starts with, for a command MakeCommand built;
+// nullopt for any other command.
+std::optional<CommandRefresh> RefreshCommand(const commands::Command& command);
 
 // One directory to scan, tagged with whether files found there are trusted
 // (the operator's own global config) or not (project-local, working-tree
@@ -114,5 +129,17 @@ std::size_t CountCommandFiles(const std::vector<CommandDir>& dirs);
 // mtime and size (catches an edit). Never parses; never throws. Backs the
 // plugin's minimal_plugin_project_commands_fingerprint hook.
 std::string FingerprintCommandDirs(const std::vector<CommandDir>& dirs);
+
+// The names LoadCommands(dirs) would try to load: the stems of the regular,
+// nearest-wins *.md files with typeable names. Never parses, never logs.
+std::vector<std::string> CommandFileStems(const std::vector<CommandDir>& dirs);
+
+// The global commands' reloadable refresh (agent::ReloadRegistry): re-reads
+// each of `loaded` whose file changed, and names what a restart would add --
+// a file in `dirs` no loaded command reads (new, or broken at startup). The
+// registry is filled once, at startup, so adding or removing a command
+// still takes a restart.
+agent::ReloadReport ReloadCommands(const std::vector<const commands::Command*>& loaded,
+                                   const std::vector<CommandDir>& dirs);
 
 }  // namespace minimal::commands_md

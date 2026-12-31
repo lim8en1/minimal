@@ -1368,3 +1368,71 @@ TEST_CASE("commands-md: a source's command line past the size cap is refused, no
     CHECK(result.message.find("command line would be larger") != std::string::npos);
     CHECK(fixture.submitted_turns().empty());
 }
+
+TEST_CASE("commands-md: an edited command runs its new text without a restart",
+          "[commands_md][hot_reload]") {
+    // A command file was parsed once at startup: an edit waited for a
+    // restart. Now an invocation re-reads a file whose stamp moved; a broken
+    // edit runs nothing and names the command.
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    auto loaded = WriteAndLoad(files.path(), "ship.md", "---\ndescription: one\n---\nfirst\n");
+    for (auto& command : loaded) registry.Register(std::move(command));
+    const commands::Command* ship = registry.Find("ship");
+    REQUIRE(ship != nullptr);
+
+    REQUIRE(DispatchOne(registry, fixture, "ship", {}).status ==
+            commands::CommandResult::Status::kOk);
+    std::ofstream(files.path() / "ship.md")
+        << "---\ndescription: two\nargs: [target]\n---\nsecond {target}\n";
+    const auto edited = DispatchOne(registry, fixture, "ship", {"prod"});
+    CAPTURE(edited.message);
+    REQUIRE(edited.status == commands::CommandResult::Status::kOk);
+    REQUIRE(fixture.submitted_turns().size() == 2);
+    CHECK(fixture.submitted_turns()[1] == "second prod\n");
+    CHECK(ship->Summary() == "two");
+    CHECK(ship->Usage() == "/ship <target>");
+
+    std::ofstream(files.path() / "ship.md") << "Ship $ARGUMENTS now, please.\n";
+    const auto broken = DispatchOne(registry, fixture, "ship", {"prod"});
+    CHECK(broken.status == commands::CommandResult::Status::kError);
+    CHECK(broken.message.rfind("/ship: its command file has an error", 0) == 0);
+    CHECK(fixture.submitted_turns().size() == 2);  // nothing ran
+    CHECK(ship->Summary() == "two");               // the listing keeps the last good one
+
+    std::filesystem::remove(files.path() / "ship.md");
+    const auto gone = DispatchOne(registry, fixture, "ship", {"prod"});
+    CHECK(gone.status == commands::CommandResult::Status::kError);
+    CHECK(gone.message.find("removed") != std::string::npos);
+}
+
+TEST_CASE("commands-md: the reload refresh reports edits, broken files and what needs a restart",
+          "[commands_md][hot_reload]") {
+    testing::TempDir files;
+    std::ofstream(files.path() / "keep.md") << "keep\n";
+    std::ofstream(files.path() / "edit.md") << "edit\n";
+    std::ofstream(files.path() / "drop.md") << "drop\n";
+    const std::vector<CommandDir> dirs{{files.path(), true}};
+    auto commands = LoadCommands(dirs);
+    std::vector<const commands::Command*> loaded;
+    for (const auto& command : commands) loaded.push_back(command.get());
+
+    auto report = ReloadCommands(loaded, dirs);
+    CHECK(report.changed.empty());
+    CHECK(report.problems.empty());
+
+    std::ofstream(files.path() / "edit.md") << "edited text\n";
+    std::filesystem::remove(files.path() / "drop.md");
+    std::ofstream(files.path() / "new.md") << "new\n";
+    report = ReloadCommands(loaded, dirs);
+    CHECK(report.changed == std::vector<std::string>{"/edit re-read"});
+    REQUIRE(report.problems.size() == 2);
+    CHECK(report.problems[0].rfind("/drop: its file was removed", 0) == 0);
+    CHECK(report.problems[1] == "/new is not loaded; a restart loads it");
+
+    // An edit is taken once; a standing problem is reported until fixed.
+    report = ReloadCommands(loaded, dirs);
+    CHECK(report.changed.empty());
+    CHECK(report.problems.size() == 2);
+}

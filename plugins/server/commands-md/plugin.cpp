@@ -4,6 +4,10 @@
 // .minimal/commands/. The nearest directory wins a stem collision -- the same
 // nearest-first rule project-local agents and skills follow.
 //
+// An edited command file runs its new text at its next invocation (the
+// command re-reads a file whose stamp moved); minimal_plugin_register_reloadables
+// reports edits, broken files, and files a restart would add or drop.
+//
 // TWO SEPARATE HOOKS, because they run at two different times against two
 // different registries:
 //   * minimal_plugin_register_commands -- the GLOBAL config dir only, once at
@@ -30,6 +34,7 @@
 #include <string>
 
 #include "commands_md.hpp"
+#include "minimal/agent/reload_registry.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/config_paths.hpp"
@@ -62,9 +67,18 @@ std::vector<minimal::commands_md::CommandDir> ProjectCommandDirs(
     return dirs;
 }
 
+// The global commands registered at startup, which the registry owns for
+// the process's life: what the reloadable refresh re-reads.
+std::vector<const minimal::commands::Command*>& GlobalCommands() {
+    static std::vector<const minimal::commands::Command*> commands;
+    return commands;
+}
+
 void LoadInto(minimal::commands::CommandRegistry& registry,
-             const std::vector<minimal::commands_md::CommandDir>& dirs) {
+             const std::vector<minimal::commands_md::CommandDir>& dirs,
+             std::vector<const minimal::commands::Command*>* loaded = nullptr) {
     for (auto& command : minimal::commands_md::LoadCommands(dirs)) {
+        if (loaded != nullptr) loaded->push_back(command.get());
         registry.Register(std::move(command));
     }
 }
@@ -78,7 +92,18 @@ MINIMAL_PLUGIN_ABI_SYMBOLS("commands-md")
 void minimal_plugin_register_commands(
     minimal::commands::CommandRegistry& registry,
     const minimal::plugins::PluginRegistrationContext&) {
-    LoadInto(registry, GlobalCommandDirs());
+    LoadInto(registry, GlobalCommandDirs(), &GlobalCommands());
+}
+
+// An edited global command runs its new text at its next invocation on its
+// own; the refresh says so at /reload, and names the files a restart would
+// add or drop. Project commands need none: their per-root registry is
+// rebuilt on the fingerprint below.
+void minimal_plugin_register_reloadables(minimal::agent::ReloadRegistry& registry,
+                                         const minimal::plugins::PluginRegistrationContext&) {
+    registry.Register("commands", [](const minimal::agent::ReloadScope&) {
+        return minimal::commands_md::ReloadCommands(GlobalCommands(), GlobalCommandDirs());
+    });
 }
 
 void minimal_plugin_register_project_commands(
