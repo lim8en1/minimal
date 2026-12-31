@@ -3916,7 +3916,8 @@ void MigrateToolShapePresets(const std::filesystem::path& config_dir,
 // read at is the registry's to refuse; a node or a note costs one of the
 // values one file may lower to, and a note's text counts against its bytes
 // (an alias can repeat a long key along a path). A walk those bounds cut
-// says so. A node costs the same whatever its keys' length: the path is
+// says so -- not that the preset fails: the walk counts more than the
+// parser lowers. A node costs the same whatever its keys' length: the path is
 // joined only for a note. `suffix` follows each note, as in
 // NoteUnknownCommandKeys.
 void NotePresetCommentKeys(const std::string& text, const std::string& file,
@@ -4004,8 +4005,8 @@ void NotePresetCommentKeys(const std::string& text, const std::string& file,
     if (!parsed.frontmatter || !parsed.frontmatter.IsMap()) return;
     walk(parsed.frontmatter, 0);
     if (cut) {
-        notes.push_back(file + ": its frontmatter holds more than a preset may, and the preset "
-                        "does not load; its // keys were looked for only in part" + suffix);
+        notes.push_back(file + ": its frontmatter is too large to look through for // keys in "
+                        "full; only part of it was" + suffix);
     }
 }
 

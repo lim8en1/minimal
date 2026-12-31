@@ -150,7 +150,7 @@ bool IsRegistrySpec(const std::string& spec) {
                                   ")*)?" + kMarker + "\\s*$");
     // pip's archive extensions (ARCHIVE_EXTENSIONS), on the name as written
     // before its extras, specifiers or marker, in any case.
-    std::string name = spec.substr(0, spec.find_first_of("[;<>=!~ \t"));
+    std::string name = spec.substr(0, spec.find_first_of("[;<>=!~ \t\n\r\f\v"));
     std::transform(name.begin(), name.end(), name.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     for (const char* archive : {".whl", ".zip", ".tar.gz", ".tgz", ".tar", ".tar.bz2", ".tbz",
@@ -298,7 +298,7 @@ TEST_CASE("no shipped preset installs python packages from a URL or a path",
           "pkg @ https://example.com/pkg.tar.gz", "pkg@file:///tmp/pkg", "./vendor/pkg",
           "../pkg", "/opt/pkg", "~/pkg", "vendor/pkg", "pkg-1.0-py3-none-any.whl",
           "pkg-1.0.tar.gz", "pkg-1.0.tar.xz", "PKG-1.0.WHL", "pkg-1.0.zip; os_name == \"nt\"",
-          "file:pkg", "pkg; python_version > \"3\" @ x", "pkg[]"}) {
+          "file:pkg", "pkg; python_version > \"3\" @ x", "pkg[]", "pkg-1.0.whl\n"}) {
         CAPTURE(direct);
         CHECK_FALSE(IsRegistrySpec(direct));
     }
