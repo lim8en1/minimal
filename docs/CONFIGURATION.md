@@ -626,7 +626,7 @@ in `plugins.json` -- disabling the plugin is the off switch. Its
 
 The per-preset DECLARED package contract is NOT plugin config — it lives in
 `agents/<name>.md` frontmatter under `tool_config.python`
-(`packages`: list of pip specs, none starting with `-`; `requirements`: list
+(`packages`: list of pip requirement specs, none starting with `-`; `requirements`: list
 of project-relative requirements paths), delivered to the tools per invocation. See
 [agents/](#agents-and-prompts) and the `tools-python` description below.
 
@@ -2810,6 +2810,13 @@ tool_config:
     requirements: [requirements.txt]
 ---
 ```
+
+`packages` takes pip requirement specs: a registry name with optional extras
+and version specifiers (`pefile==2023.2.7`, `requests[socks]>=2`), or one that
+names where its package comes from -- a URL, a path, `name @ url` -- which is
+installed from there. Only a spec starting with `-` is refused: the installer
+would read it as an option (`--index-url`, `-e`). The presets this project
+ships name registry packages only.
 
 The declared set is ensured additively at every interpreter start
 (`uv pip install --python ...`, else the venv's own pip; `requirements:` paths

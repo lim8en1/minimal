@@ -19,6 +19,7 @@
 #include <fstream>
 #include <initializer_list>
 #include <memory>
+#include <regex>
 #include <string>
 
 #include <catch2/catch_test_macros.hpp>
@@ -35,6 +36,7 @@
 #include "bash_tool.hpp"
 #include "fakes.hpp"
 #include "memory/permission.hpp"
+#include "python_settings.hpp"
 #include "signals-message/permission.hpp"
 #include "skill_registry.hpp"
 #include "temp_dir.hpp"
@@ -130,6 +132,21 @@ private:
     tools::ToolRegistry registry_;
     tools::ToolContext ctx_{common::DefaultLogger()};
 };
+
+// A pip requirement naming a registry package: a project name, optional
+// [extras] and optional version specifiers. A URL, a path (or a bare archive
+// file name, which pip reads as one) and a `name @ url` direct reference are
+// not: each names where the package comes from.
+bool IsRegistrySpec(const std::string& spec) {
+    static const std::regex kSpec(
+        R"(^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?(\[[A-Za-z0-9._, -]*\])?)"
+        R"((\s*(===|==|!=|~=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+)"
+        R"((\s*,\s*(===|==|!=|~=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+)*)?$)");
+    for (const char* archive : {".whl", ".zip", ".tar.gz", ".tgz", ".tar.bz2", ".tar"}) {
+        if (spec.ends_with(archive)) return false;
+    }
+    return std::regex_match(spec, kSpec);
+}
 
 // The read-only programs every read-only preset runs freely, alone and piped.
 constexpr const char* kReadOnlyCommands[] = {
@@ -251,6 +268,52 @@ TEST_CASE("no shipped preset offers every tool", "[bundled_assets][agent_preset]
         }
     }
     CHECK(checked >= 9);
+}
+
+TEST_CASE("no shipped preset installs python packages from a URL or a path",
+          "[bundled_assets][agent_preset][tools_python]") {
+    // tools-python accepts any pip requirement a preset declares, a URL, a
+    // path or `name @ url` among them: a user's preset is its author's
+    // choice. One this project ships installs from the package index only, so
+    // copying an example never pulls code from a place the reader did not
+    // pick.
+    CHECK(IsRegistrySpec("numpy"));
+    CHECK(IsRegistrySpec("pefile==2023.2.7"));
+    CHECK(IsRegistrySpec("requests[socks] >=2.0, <3"));
+    for (const char* direct :
+         {"https://example.com/pkg-1.0-py3-none-any.whl", "git+https://example.com/pkg.git",
+          "pkg @ https://example.com/pkg.tar.gz", "pkg@file:///tmp/pkg", "./vendor/pkg",
+          "../pkg", "/opt/pkg", "~/pkg", "vendor/pkg", "pkg-1.0-py3-none-any.whl",
+          "pkg-1.0.tar.gz", "file:pkg"}) {
+        CAPTURE(direct);
+        CHECK_FALSE(IsRegistrySpec(direct));
+    }
+
+    std::size_t checked = 0;
+    std::size_t declared = 0;
+    for (const char* dir : {MINIMAL_BUNDLED_DIR "/agents", MINIMAL_EXAMPLES_DIR "/agents"}) {
+        if (!std::filesystem::exists(dir)) continue;
+        for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+            if (!entry.is_regular_file() || entry.path().extension() != ".md" ||
+                entry.path().filename() == "README.md") {
+                continue;
+            }
+            ++checked;
+            INFO(entry.path().string());
+            const auto preset = agent::LoadAgentPresetFrontmatter(entry.path());
+            const auto python = preset.tool_config.find("python");
+            if (python == preset.tool_config.end()) continue;
+            for (const auto& spec : tools_python::ParseSlice(&*python).packages) {
+                CAPTURE(spec);
+                ++declared;
+                CHECK(IsRegistrySpec(spec));
+            }
+        }
+    }
+    CHECK(checked >= 9);
+    // The examples declare some (data-analyst, ctf, reference): the check
+    // above ran on real specs.
+    CHECK(declared >= 3);
 }
 
 TEST_CASE("the bundled plan preset: bash is deny + atomic allow, write is denied, in every run mode",
