@@ -96,6 +96,93 @@ private:
     const minimal::commands::CommandRegistry& registry_;
 };
 
+std::string JoinNames(const std::vector<std::string>& names) {
+    std::string out;
+    for (const auto& name : names) {
+        if (!out.empty()) out += ", ";
+        out += name;
+    }
+    return out;
+}
+
+// /reload's answer: what changed, what it costs, what did not load, and the
+// sessions it left alone.
+CommandResult FormatReload(const minimal::commands::PromptReload& reload) {
+    std::string problems;
+    for (const auto& cache : reload.caches) {
+        for (const auto& problem : cache.problems) {
+            problems += "\n  " + cache.name + ": " + problem;
+        }
+    }
+    std::string launched;
+    if (!reload.launched_sessions.empty()) {
+        launched = "\nnot reloaded (sessions this one launched; /reload in their tabs): " +
+                   JoinNames(reload.launched_sessions);
+    }
+    if (!reload.error.empty()) {
+        return CommandResult::Error("reload failed: " + reload.error +
+                                    "; the session keeps its previous prompt and tools" +
+                                    (problems.empty() ? "" : "\nalso:" + problems) + launched);
+    }
+
+    std::string out;
+    if (!reload.request_changed()) {
+        out = "nothing in this session's prompt or tools changed; the prompt cache is kept";
+    } else {
+        out = "reloaded:";
+        if (reload.system_changed) {
+            out += "\n  system prompt: " + std::to_string(reload.system_bytes_before) + " -> " +
+                   std::to_string(reload.system_bytes_after) + " bytes";
+        }
+        if (!reload.sections_changed.empty()) {
+            out += "\n  context sections changed: " + JoinNames(reload.sections_changed);
+        }
+        if (!reload.sections_added.empty()) {
+            out += "\n  context sections added: " + JoinNames(reload.sections_added);
+        }
+        if (!reload.sections_removed.empty()) {
+            out += "\n  context sections removed: " + JoinNames(reload.sections_removed);
+        }
+        if (!reload.tools_added.empty()) out += "\n  tools added: " + JoinNames(reload.tools_added);
+        if (!reload.tools_removed.empty()) {
+            out += "\n  tools removed: " + JoinNames(reload.tools_removed);
+        }
+        if (!reload.tools_changed.empty()) {
+            out += "\n  tool definitions changed: " + JoinNames(reload.tools_changed);
+        }
+        out += "\nthe next request re-sends about " + std::to_string(reload.next_request_tokens) +
+               " tokens without the prompt cache";
+    }
+    // Not part of the request -- the summarizer's own -- so it never costs
+    // the cache, but it is news.
+    if (reload.compression_prompt_changed) out += "\ncompaction prompt: re-read";
+    for (const auto& cache : reload.caches) {
+        for (const auto& change : cache.changed) out += "\n" + cache.name + ": " + change;
+    }
+    if (!problems.empty()) out += "\nnot loaded:" + problems;
+    return CommandResult::Ok(out + launched);
+}
+
+// /reload: the session's prompt and tools rebuilt from the files on disk.
+// FENCED -- typed mid-turn it pauses the turn at its next tool-call return,
+// applies everything at once there, and lets the turn continue: a reload
+// waiting for a long turn to end would land after the moment it was asked
+// for. The model is not told; the answer tells the person what it cost.
+class ReloadCommand : public HarnessCommand {
+public:
+    std::string_view Name() const override { return "reload"; }
+    std::string_view Summary() const override {
+        return "Re-read this session's agent preset, prompts, skills and commands from disk";
+    }
+    std::string_view Usage() const override { return "/reload"; }
+    bool FencesTurn() const override { return true; }
+
+    CommandResult Execute(CommandContext& context, const CommandArgs& args) override {
+        if (!args.positional.empty()) return CommandResult::Error("usage: /reload");
+        return FormatReload(context.session().ReloadPrompt());
+    }
+};
+
 class CompactCommand : public LLMCommand {
 public:
     std::string_view Name() const override { return "compact"; }
@@ -1228,6 +1315,7 @@ std::vector<std::unique_ptr<Command>> MakeCoreCommands(
     // plugin entry point, not here. Everything else is self-contained.
     std::vector<std::unique_ptr<Command>> out;
     out.push_back(std::make_unique<CompactCommand>());
+    out.push_back(std::make_unique<ReloadCommand>());
     out.push_back(std::make_unique<ClearCommand>());
     out.push_back(std::make_unique<AgentCommand>());
     out.push_back(std::make_unique<ModelCommand>());

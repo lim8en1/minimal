@@ -1230,3 +1230,56 @@ TEST_CASE("/retention shows the class and the classes; with one, sets it", "[com
     CHECK(result.message.find("forever") != std::string::npos);
     CHECK(fixture.retention.retention_class == "runs");
 }
+
+TEST_CASE("/reload answers what changed, what it costs, and what it left alone",
+          "[commands][hot_reload]") {
+    CommandFixture fixture;
+    REQUIRE(fixture.registry.Find("reload") != nullptr);
+    CHECK(fixture.registry.Find("reload")->FencesTurn());
+
+    SECTION("nothing changed keeps the cache, and says so") {
+        const auto result = fixture.Run("reload");
+        CHECK(result.status == Status::kOk);
+        CHECK(fixture.reload_calls == 1);
+        CHECK(result.message ==
+              "nothing in this session's prompt or tools changed; the prompt cache is kept");
+    }
+
+    SECTION("a change lists itself and the re-send") {
+        fixture.reload.system_changed = true;
+        fixture.reload.system_bytes_before = 1000;
+        fixture.reload.system_bytes_after = 1200;
+        fixture.reload.sections_changed = {"Project instructions"};
+        fixture.reload.tools_added = {"skill"};
+        fixture.reload.next_request_tokens = 4321;
+        fixture.reload.caches = {{"commands", {"/ship re-read"}, {}},
+                                 {"skills", {}, {"skill 'x' not loaded: no SKILL.md in directory"}}};
+        fixture.reload.launched_sessions = {"helper"};
+        const auto result = fixture.Run("reload");
+        CHECK(result.status == Status::kOk);
+        CHECK(result.message ==
+              "reloaded:\n"
+              "  system prompt: 1000 -> 1200 bytes\n"
+              "  context sections changed: Project instructions\n"
+              "  tools added: skill\n"
+              "the next request re-sends about 4321 tokens without the prompt cache\n"
+              "commands: /ship re-read\n"
+              "not loaded:\n"
+              "  skills: skill 'x' not loaded: no SKILL.md in directory\n"
+              "not reloaded (sessions this one launched; /reload in their tabs): helper");
+    }
+
+    SECTION("a failure keeps the session, and says why") {
+        fixture.reload.error = "agent preset 'build': tools must be a list";
+        const auto result = fixture.Run("reload");
+        CHECK(result.status == Status::kError);
+        CHECK(result.message ==
+              "reload failed: agent preset 'build': tools must be a list; the session keeps "
+              "its previous prompt and tools");
+    }
+
+    SECTION("it takes no arguments") {
+        CHECK(fixture.Run("reload", {"x"}).status == Status::kError);
+        CHECK(fixture.reload_calls == 0);
+    }
+}
