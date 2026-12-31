@@ -7,7 +7,8 @@
 //                               client serves them
 //   register_tool_sources       toolsets as tool source "sdk": presets allow
 //                               them under tool_sources.sdk
-//   register_permission_models  the sdk__ permission model (default: allow)
+//   register_permission_models  the sdk__ permission model (default: allow);
+//                               lints rules naming a toolset never served
 //   register_session_observer   subagent parent links, binding cleanup
 //   register_services           "sdk-tools.endpoint": serve (subscription),
 //                               result / bind / unbind / hello / status
@@ -25,6 +26,9 @@
 #include "minimal/tools/tool_source.hpp"
 
 #include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
 #include "minimal/agent/session_observer_registry.hpp"
 #include "minimal/common/logger.hpp"
@@ -76,7 +80,14 @@ void minimal_plugin_register_tool_sources(minimal::tools::ToolSourceRegistry& re
 
 void minimal_plugin_register_permission_models(minimal::tools::PermissionModelRegistry& registry,
                                                const PluginRegistrationContext&) {
-    registry.Register(minimal::sdk_tools::MakePermissionModel());
+    // Weak: the model outlives the hub's shutdown, and lints nothing after it.
+    std::weak_ptr<minimal::sdk_tools::Hub> hub = state().hub;
+    registry.Register(minimal::sdk_tools::MakePermissionModel(
+        [hub]() -> std::optional<std::vector<std::string>> {
+            const auto live = hub.lock();
+            if (!live) return std::nullopt;
+            return live->LintableToolsets();
+        }));
 }
 
 void minimal_plugin_register_session_observer(minimal::agent::SessionObserverRegistry& registry,

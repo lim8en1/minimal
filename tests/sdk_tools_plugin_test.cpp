@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include <sqlite3.h>
 
 #include "minimal/common/logger.hpp"
 #include "temp_dir.hpp"
@@ -682,8 +683,9 @@ TEST_CASE("sdk-tools: a throwing sink does not take the watcher down", "[sdk-too
     auto hub = std::make_shared<sdk_tools::Hub>(registry, settings, common::DefaultLogger());
     hub->Start();
     hub->Serve(CalcToolsets(), std::make_shared<ThrowingSink>());
-    std::this_thread::sleep_for(100ms);  // ~20 failing passes
-    CHECK(hub->IsServed("calc"));
+    std::this_thread::sleep_for(100ms);  // ~20 passes
+    // Still watching; the sink whose Closed() throws is treated as closed.
+    CHECK_FALSE(hub->IsServed("calc"));
     hub->Shutdown();
     hub->Shutdown();  // idempotent
 }
@@ -772,4 +774,253 @@ TEST_CASE("sdk-tools settings: bind_wait_ms", "[sdk-tools]") {
     CHECK(sdk_tools::ParseSettings(json{{"bind_wait_ms", 0}}).bind_wait == 0ms);
     CHECK(sdk_tools::ParseSettings(json{{"bind_wait_ms", 750}}).bind_wait == 750ms);
     CHECK_THROWS(sdk_tools::ParseSettings(json{{"bind_wait_ms", -1}}));
+}
+
+// --- review fixes (.minimal/code-reviews/20261231/sdk-tools.md) ---------------------------
+
+namespace {
+
+// A sink whose chosen method throws; the rest behave like a live client.
+class FaultySink final : public plugins::PluginSubscriptionSink {
+public:
+    bool throw_on_push = false;
+    bool refuse_calls = false;  // Push answers false for a "call" frame
+    bool throw_on_closed = false;
+    bool throw_on_end = false;
+    int ends = 0;
+
+    bool Push(std::string payload) override {
+        if (throw_on_push) throw std::runtime_error("push exploded");
+        return !(refuse_calls && json::parse(payload).value("type", "") == "call");
+    }
+    bool Closed() const override {
+        if (throw_on_closed) throw std::runtime_error("closed exploded");
+        return false;
+    }
+    void End() override {
+        ++ends;
+        if (throw_on_end) throw std::runtime_error("end exploded");
+    }
+};
+
+std::size_t Connections(const sdk_tools::Hub& hub) { return hub.Status()["connections"].size(); }
+
+}  // namespace
+
+TEST_CASE("sdk-tools: a serve after shutdown is refused", "[sdk-tools]") {
+    // M1: a Serve racing Shutdown registered after its snapshot, left live.
+    Fixture f;
+    f.hub->Shutdown();
+    auto sink = std::make_shared<FakeSink>();
+    CHECK_THROWS_WITH(f.hub->Serve(CalcToolsets(), sink),
+                      Catch::Matchers::ContainsSubstring("shutting down"));
+    CHECK(sink->All().empty());
+    CHECK(Connections(*f.hub) == 0);
+    CHECK_FALSE(f.hub->IsServed("calc"));
+}
+
+TEST_CASE("sdk-tools: a sink that throws on ready leaves no connection", "[sdk-tools]") {
+    // M2: the connection registered before the throwing push stayed, a ghost.
+    Fixture f;
+    auto sink = std::make_shared<FaultySink>();
+    sink->throw_on_push = true;
+    CHECK_THROWS_AS(f.hub->Serve(CalcToolsets(), sink), std::runtime_error);
+    CHECK(Connections(*f.hub) == 0);
+    CHECK_FALSE(f.hub->IsServed("calc"));
+}
+
+TEST_CASE("sdk-tools: a sink whose Closed throws is treated as closed", "[sdk-tools]") {
+    // M2: it aborted every later Serve's and watcher pass's sweep.
+    SECTION("a later serve") {
+        Fixture f;
+        auto broken = std::make_shared<FaultySink>();
+        f.hub->Serve(CalcToolsets(), broken);
+        broken->throw_on_closed = true;
+        auto [sink, token] = f.Connect();
+        CHECK(Connections(*f.hub) == 1);
+        CHECK(broken->ends == 1);
+        CHECK(f.hub->IsServed("calc"));
+    }
+    SECTION("a watcher pass") {
+        Fixture f;
+        auto broken = std::make_shared<FaultySink>();
+        f.hub->Serve(CalcToolsets(), broken);
+        broken->throw_on_closed = true;
+        CHECK_NOTHROW(f.hub->WatchOnce());
+        CHECK(Connections(*f.hub) == 0);
+        CHECK_FALSE(f.hub->IsServed("calc"));
+    }
+    SECTION("a heartbeat that throws") {
+        sdk_tools::Settings settings;
+        settings.heartbeat_interval = 0ms;
+        Fixture f(settings);
+        auto broken = std::make_shared<FaultySink>();
+        f.hub->Serve(CalcToolsets(), broken);
+        broken->throw_on_push = true;
+        CHECK_NOTHROW(f.hub->WatchOnce());
+        CHECK(Connections(*f.hub) == 0);
+    }
+}
+
+TEST_CASE("sdk-tools: a sink whose End throws does not stop a drop", "[sdk-tools]") {
+    // M4: it aborted Shutdown's loop and escaped Invoke past its unregister.
+    SECTION("shutdown drops every client") {
+        Fixture f;
+        auto first = std::make_shared<FaultySink>();
+        auto second = std::make_shared<FaultySink>();
+        first->throw_on_end = true;
+        second->throw_on_end = true;
+        f.hub->Serve(CalcToolsets(), first);
+        f.hub->Serve(CalcToolsets(), second);
+        CHECK_NOTHROW(f.hub->Shutdown());
+        CHECK(first->ends == 1);
+        CHECK(second->ends == 1);
+        CHECK(Connections(*f.hub) == 0);
+        CHECK_FALSE(f.hub->IsServed("calc"));
+    }
+    SECTION("a call whose push fails answers an error") {
+        Fixture f;
+        auto sink = std::make_shared<FaultySink>();
+        sink->refuse_calls = true;
+        sink->throw_on_end = true;
+        f.hub->Serve(CalcToolsets(), sink);
+        const auto answer = f.Call("s1", json::object()).get();
+        CHECK(answer.is_error);
+        CHECK_THAT(answer.content_text, Catch::Matchers::ContainsSubstring("disconnected"));
+        CHECK(sink->ends == 1);
+        CHECK(Connections(*f.hub) == 0);
+    }
+}
+
+TEST_CASE("sdk-tools: a sub-second timeout is reported in milliseconds", "[sdk-tools]") {
+    // Minor 4: it read "within 0s".
+    sdk_tools::Settings settings;
+    settings.call_timeout = 100ms;
+    Fixture f(settings);
+    auto [sink, token] = f.Connect();
+    const auto answer = f.Call("s1", json::object()).get();
+    CHECK(answer.is_error);
+    CHECK_THAT(answer.content_text, Catch::Matchers::EndsWith("within 100ms"));
+}
+
+TEST_CASE("sdk-tools: a refused result writes nothing", "[sdk-tools]") {
+    // Minor 7: the content was written before is_error was checked. Not
+    // observable through the hub (a later answer rewrites it); this pins
+    // that a refused answer leaves the call answerable, and answered once.
+    Fixture f;
+    auto [sink, token] = f.Connect();
+    auto result = f.Call("s1", json::object());
+    const json call = sink->Next("call");
+    REQUIRE_FALSE(call.is_null());
+    CHECK_THROWS_AS(f.hub->Result(json{{"token", token},
+                                       {"call_id", call["call_id"]},
+                                       {"content", "half-written"},
+                                       {"is_error", "yes"}}),
+                    plugins::PluginRefusal);
+    f.hub->Result(json{{"token", token}, {"call_id", call["call_id"]}});
+    const auto answer = result.get();
+    CHECK_FALSE(answer.is_error);
+    CHECK(answer.content_text.empty());
+}
+
+TEST_CASE("sdk-tools: a tool rule longer than any tool name is refused", "[sdk-tools]") {
+    // Minor 11: a key no declared tool could have was accepted.
+    const auto model = sdk_tools::MakePermissionModel();
+    std::string longest = "sdk__calc__";
+    longest.append(sdk_tools::kMaxToolNameBytes - longest.size(), 'a');
+    std::string over = longest;
+    over.push_back('a');
+    CHECK_NOTHROW(model->BuildLayer(json{{"tools", {{longest, "deny"}}}}, nullptr, true));
+    CHECK_THROWS(model->BuildLayer(json{{"tools", {{over, "deny"}}}}, nullptr, true));
+    CHECK_THROWS(model->BuildLayer(nullptr, json{{"tools", {{over, "deny"}}}}, true));
+}
+
+TEST_CASE("sdk-tools: the startup lint names toolsets never served", "[sdk-tools]") {
+    // Minor 12.
+    const json operator_slice = {{"default", "ask"},
+                                 {"toolsets", {{"calc", "allow"}, {"clac", "deny"}}},
+                                 {"tools", {{"sdk__calc__add", "deny"}, {"sdk__nope__x", "deny"}}}};
+    const json preset_slice = {{"toolsets", {{"calc", "deny"}, {"other", "deny"}}}};
+    const auto known = []() -> std::optional<std::vector<std::string>> {
+        return std::vector<std::string>{"calc"};
+    };
+    const auto model = sdk_tools::MakePermissionModel(known);
+
+    const auto ops = model->LintSlices(operator_slice, nullptr);
+    REQUIRE(ops.size() == 2);
+    CHECK_THAT(ops[0], Catch::Matchers::StartsWith("toolset rule 'clac' names toolset 'clac'"));
+    CHECK_THAT(ops[0], Catch::Matchers::ContainsSubstring(
+                           "no SDK client has served on this server yet"));
+    CHECK_THAT(ops[1],
+               Catch::Matchers::StartsWith("tool rule 'sdk__nope__x' names toolset 'nope'"));
+    // A preset's slice is linted alone: the operator's findings are said once.
+    const auto preset = model->LintSlices(operator_slice, preset_slice);
+    REQUIRE(preset.size() == 1);
+    CHECK_THAT(preset[0], Catch::Matchers::StartsWith("toolset rule 'other'"));
+
+    // Nothing to lint against: no hub, or a hub whose memory is not whole.
+    CHECK(sdk_tools::MakePermissionModel()->LintSlices(operator_slice, nullptr).empty());
+    const auto unknown = []() -> std::optional<std::vector<std::string>> { return std::nullopt; };
+    CHECK(sdk_tools::MakePermissionModel(unknown)->LintSlices(operator_slice, nullptr).empty());
+}
+
+TEST_CASE("sdk-tools: the lint rests on toolsets remembered across restarts", "[sdk-tools]") {
+    // Minor 12: at startup no client is connected, so only a hub that read
+    // its remembered toolsets can tell a typo from a toolset served before.
+    tools::ToolRegistry registry;
+    {
+        sdk_tools::Hub no_storage(registry, sdk_tools::Settings{}, common::DefaultLogger());
+        CHECK_FALSE(no_storage.LintableToolsets().has_value());
+    }
+    minimal::testing::TempDir dir;
+    const auto db = dir.path() / "plugins.db";
+    {
+        plugins::PluginStorage storage(db);
+        {
+            auto hub = std::make_shared<sdk_tools::Hub>(registry, sdk_tools::Settings{},
+                                                        common::DefaultLogger(), &storage);
+            REQUIRE(hub->LintableToolsets().has_value());
+            CHECK(hub->LintableToolsets()->empty());
+            hub->Serve(CalcToolsets(), std::make_shared<FakeSink>());
+            hub->Shutdown();
+        }
+        // A restart: no client yet, and the toolset is still known.
+        sdk_tools::Hub restarted(registry, sdk_tools::Settings{}, common::DefaultLogger(),
+                                 &storage);
+        CHECK(restarted.LintableToolsets() == std::vector<std::string>{"calc"});
+        const auto model = sdk_tools::MakePermissionModel(
+            [&restarted] { return restarted.LintableToolsets(); });
+        CHECK(model->LintSlices(json{{"toolsets", {{"calc", "ask"}}}}, nullptr).empty());
+        CHECK(model->LintSlices(json{{"toolsets", {{"clac", "ask"}}}}, nullptr).size() == 1);
+    }
+    // A store the hub cannot read: nothing is linted, rather than everything.
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open(db.c_str(), &raw) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(raw, "ALTER TABLE plugin_kv RENAME TO plugin_kv_hidden;", nullptr,
+                         nullptr, nullptr) == SQLITE_OK);
+    REQUIRE(sqlite3_close(raw) == SQLITE_OK);
+    plugins::PluginStorage broken(db);
+    sdk_tools::Hub unreadable(registry, sdk_tools::Settings{}, common::DefaultLogger(), &broken);
+    CHECK_FALSE(unreadable.LintableToolsets().has_value());
+}
+
+TEST_CASE("sdk-tools: /permissions show marks a widening untrusted rule", "[sdk-tools]") {
+    // Minor 13: the rule the gate ignores was listed as if it held.
+    const auto model = sdk_tools::MakePermissionModel();
+    const json operator_slice = {{"toolsets", {{"calc", "ask"}}},
+                                 {"tools", {{"sdk__calc__add", "deny"}}}};
+    const json preset_slice = {{"toolsets", {{"calc", "allow"}, {"other", "deny"}}},
+                               {"tools", {{"sdk__calc__add", "ask"}, {"sdk__calc__sub", "deny"}}}};
+    const auto describe = [&](bool trusted) {
+        return model->Describe(model->BuildLayer(operator_slice, preset_slice, trusted).get());
+    };
+    const std::string untrusted = describe(false);
+    CHECK_THAT(untrusted, Catch::Matchers::ContainsSubstring(
+                              "project-preset:calc=allow (ignored: widens)"));
+    CHECK_THAT(untrusted, Catch::Matchers::ContainsSubstring(
+                              "project-preset:sdk__calc__add=ask (ignored: widens)"));
+    CHECK_THAT(untrusted, Catch::Matchers::ContainsSubstring("project-preset:other=deny"));
+    CHECK_THAT(untrusted, !Catch::Matchers::ContainsSubstring("other=deny (ignored"));
+    CHECK_THAT(untrusted, !Catch::Matchers::ContainsSubstring("sub=deny (ignored"));
+    CHECK(describe(true).find("ignored") == std::string::npos);
 }
