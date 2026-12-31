@@ -611,6 +611,8 @@ struct CapturingHandles {
         std::mutex mu;
         std::vector<std::pair<std::string, BackgroundTaskEvent::State>> events;
         std::vector<std::pair<std::string, bool>> injected;  // (text, is_error)
+        // How many results were staged when each terminal event went out.
+        std::vector<std::size_t> staged_at_end;
     };
     TaskRegistry::WatchHandles handles;
     std::shared_ptr<Captured> captured = std::make_shared<Captured>();
@@ -633,6 +635,9 @@ struct CapturingHandles {
         handles.emit_task_event = [captured = captured](const BackgroundTaskEvent& event) {
             std::lock_guard<std::mutex> lock(captured->mu);
             captured->events.emplace_back(event.task_id, event.state);
+            if (event.state != BackgroundTaskEvent::State::kStarted) {
+                captured->staged_at_end.push_back(captured->injected.size());
+            }
         };
     }
 
@@ -644,6 +649,11 @@ struct CapturingHandles {
     std::vector<std::pair<std::string, bool>> Injected() const {
         std::lock_guard<std::mutex> lock(captured->mu);
         return captured->injected;
+    }
+
+    std::vector<std::size_t> StagedAtEnd() const {
+        std::lock_guard<std::mutex> lock(captured->mu);
+        return captured->staged_at_end;
     }
 };
 
@@ -684,6 +694,9 @@ TEST_CASE("TaskRegistry runs a body, reports STARTED then the final event, and i
     const auto injected = captor.Injected();
     REQUIRE(injected.size() == 1);
     CHECK(injected[0].first.find("completed") != std::string::npos);
+    // The result was staged before the end went out (ToolContext::
+    // schedule_injection): whoever sees the end finds it.
+    CHECK(captor.StagedAtEnd() == std::vector<std::size_t>{1});
 }
 
 TEST_CASE("TaskRegistry enforces the per-session running limit", "[sidecar][task_registry]") {
@@ -858,10 +871,11 @@ TEST_CASE("TaskRegistry: a finished task's elapsed time stops at its end",
     CHECK(registry.List("s1").front().elapsed_ms == first);
 }
 
-TEST_CASE("TaskRegistry: an injection that throws after the terminal event sends no second one",
+TEST_CASE("TaskRegistry: an injection that throws still reports the end, once",
           "[sidecar][task_registry][regression]") {
     // The throw reached the containment wrapper, which emitted kFailed after
-    // the body's kCompleted and overwrote the outcome.
+    // the body's kCompleted and overwrote the outcome. Staged first now, the
+    // end must still go out after a throw, or the task reads running forever.
     TaskRegistry registry;
     CapturingHandles captor;
     captor.handles.schedule_injection = [](llm::Message) -> bool {

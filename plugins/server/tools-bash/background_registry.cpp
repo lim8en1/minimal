@@ -28,9 +28,9 @@ using tools::BackgroundTaskEvent;
 // channel (a background task's final cwd/env is stale by the time it reports;
 // adopting it would stomp what foreground calls set up in between -- but the
 // channel must still be drained, or a child blocked writing a full pipe never
-// reaches its own exit), reap, classify, emit the lifecycle event, inject the
-// result -- the last three through TaskRegistry::Finish, so the ordering is
-// the shared one.
+// reaches its own exit), reap, classify, stage the result, emit the lifecycle
+// event -- the last two through TaskRegistry::Finish, so the ordering is the
+// shared one.
 void WatchBackgroundTask(TaskRegistry::TaskState& task,
                          minimal::sidecar::Launched launched, const BashSettings& settings,
                          std::int64_t timeout_ms, const TaskRegistry::WatchHandles& handles,

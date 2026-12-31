@@ -90,7 +90,7 @@ public:
     };
 
     // The task's work, run on the detached watcher thread. Terminal writes
-    // (event, injection, state store) go through Finish() -- never by hand --
+    // (injection, event, state store) go through Finish() -- never by hand --
     // so every tool's ordering matches.
     using Body = std::function<void(TaskState&, const WatchHandles&)>;
 
@@ -155,11 +155,11 @@ public:
     static void EmitEvent(const WatchHandles& h, const TaskState& task,
                           tools::BackgroundTaskEvent::State state);
 
-    // THE terminal sequence, in the order every tool must use: the lifecycle
-    // event first (a client marks the row terminal before, or at worst
-    // alongside, the injected result), then the result injection keyed to the
-    // ORIGINAL tool_use_id, then -- last, after every other write -- the
-    // terminal state store. That ordering makes "state is terminal" a
+    // THE terminal sequence, in the order every tool must use: the result
+    // injection keyed to the ORIGINAL tool_use_id first, then the lifecycle
+    // event (whoever sees the task end finds its result already staged --
+    // ToolContext::schedule_injection), then -- last, after every other
+    // write -- the terminal state store. That ordering makes "state is terminal" a
     // quiescence guarantee: once it reads terminal, the watcher will write
     // nothing else. kKilled means the session is gone and skips the injection
     // (it would be refused anyway).

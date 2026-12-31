@@ -47,18 +47,15 @@ void TaskRegistry::EmitEvent(const WatchHandles& h, const TaskState& task,
 void TaskRegistry::Finish(TaskState& task, const WatchHandles& handles,
                           BackgroundTaskEvent::State final_state,
                           const std::string& result_text, bool is_error) {
-    // Lifecycle event first, so a client marks the row terminal before (or at
-    // worst alongside) the injected result arrives. A throw out of the sink
-    // propagates to the body's containment wrapper, which fails the task --
-    // the terminal state is then stored by the containment path.
-    EmitEvent(handles, task, final_state);
-
+    // The result first, then the lifecycle event: whoever sees the task end
+    // (the session's live count, the loop's wait for the turn's work, a
+    // wait_tasks claim) finds its result already staged -- there is no
+    // instant where the task is over and its result is nowhere.
     // kKilled means the session is gone; do not bother staging a message its
     // session will refuse (Push would return false -- skipping is equivalent,
     // just quieter).
-    // A throw out of the injection is contained HERE: the terminal event is
-    // out already, and the containment wrapper would send a second,
-    // contradicting it (kFailed after kCompleted).
+    // A throw out of the injection is contained HERE: the terminal event must
+    // still go out, or the task would read running in its session forever.
     if (final_state != BackgroundTaskEvent::State::kKilled && handles.schedule_injection) {
         // Logged where it is known, never copied: a copy can throw too.
         const auto dropped = [&](const char* why) {
@@ -87,8 +84,13 @@ void TaskRegistry::Finish(TaskState& task, const WatchHandles& handles,
         }
     }
 
-    // THE terminal state is stored LAST -- after the lifecycle event and the
-    // injection, never before. That makes "state is terminal" a quiescence
+    // A throw out of the event sink propagates to the body's containment
+    // wrapper, which reports the task failed -- the terminal state is then
+    // stored by the containment path. A result staged above stands.
+    EmitEvent(handles, task, final_state);
+
+    // THE terminal state is stored LAST -- after the injection and the
+    // lifecycle event, never before. That makes "state is terminal" a quiescence
     // guarantee for every waiter on it (CountRunning, the tests' joins): once
     // it reads terminal, this thread will write nothing else.
     StoreTerminal(task, final_state);

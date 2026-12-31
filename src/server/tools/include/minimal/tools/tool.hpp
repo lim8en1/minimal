@@ -162,6 +162,12 @@ struct ToolContext {
     // loss, never retry. The message must be wire-valid where it lands
     // (a user message, or a tool-result keyed to a tool_use the history
     // already carries).
+    // A task's result is staged BEFORE its terminal event (emit_task_event,
+    // below), never after: the session counts the task live until its end,
+    // and from then on reads the queue -- in the other order there is an
+    // instant where the task is over and its result nowhere, and the
+    // session can read idle in it. A refused (or throwing) push is logged
+    // and the end still reported.
     std::function<bool(llm::Message)> schedule_injection;
 
     // Expires with the session. A long-lived helper polls this (cheaply --
@@ -175,6 +181,8 @@ struct ToolContext {
 
     // Task lifecycle events (started/completed/failed/timed out/killed).
     // Optional -- a session may wire none -- and safe to call from any thread.
+    // A terminal one goes out after the task's result is staged
+    // (schedule_injection, above).
     std::function<void(const BackgroundTaskEvent&)> emit_task_event;
 
     // The other end of schedule_injection, for a tool that WAITS on background
@@ -182,10 +190,11 @@ struct ToolContext {
     // staged <task-result> notification for `tool_use_id` (the call that
     // started the task) from the session's injection queue and returns its
     // text, so the tool can hand the result to the model inline -- delivered
-    // once, and no wake turn for it. nullopt: nothing is staged for that id,
-    // either NOT YET (a producer reports the task finished before it stages
-    // the result) or no longer (a turn boundary already delivered it). Safe
-    // from any thread; null when the session wires no injection queue.
+    // once, and no wake turn for it. nullopt: nothing is staged for that id --
+    // not yet (the task still runs; its result is staged before its end is
+    // reported), no longer (a turn boundary already delivered it), or never
+    // (the push was refused). Safe from any thread; null when the session
+    // wires no injection queue.
     std::function<std::optional<std::string>(const std::string& tool_use_id)> claim_task_result;
 
     // The session's background tasks still running -- every producer's (a

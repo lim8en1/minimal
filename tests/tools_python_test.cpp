@@ -139,7 +139,15 @@ struct Injected {
 // death of an interpreter into whatever frame lived there by then.
 struct Events {
     std::vector<tools::BackgroundTaskEvent> list;
+    // How many results were staged when each terminal event arrived: the
+    // producer contract (ToolContext::schedule_injection) is result first.
+    std::vector<std::size_t> staged_at_end;
     std::mutex mu;
+
+    std::vector<std::size_t> StagedAtEnd() {
+        std::lock_guard<std::mutex> lock(mu);
+        return staged_at_end;
+    }
 
     std::vector<tools::BackgroundTaskEvent> Snapshot() {
         std::lock_guard<std::mutex> lock(mu);
@@ -172,9 +180,18 @@ struct CtxBuilder {
             injected->messages.push_back(std::move(message));
             return true;
         };
-        ctx.emit_task_event = [events = events](const tools::BackgroundTaskEvent& event) {
+        ctx.emit_task_event = [events = events,
+                               injected = injected](const tools::BackgroundTaskEvent& event) {
+            std::size_t staged = 0;
+            {
+                std::lock_guard<std::mutex> lock(injected->mu);
+                staged = injected->messages.size();
+            }
             std::lock_guard<std::mutex> lock(events->mu);
             events->list.push_back(event);
+            if (event.state != tools::BackgroundTaskEvent::State::kStarted) {
+                events->staged_at_end.push_back(staged);
+            }
         };
     }
 
@@ -1852,6 +1869,30 @@ TEST_CASE("python_exec detach=true acknowledges and injects later", "[tools_pyth
     CHECK(run.injected->Has("completed"));
 }
 
+TEST_CASE("a detached request stages its result before it reports its end",
+          "[tools_python][tool][order]") {
+    // The producer contract: whoever sees the task end finds its result
+    // staged. In the other order a session read settled in between -- no
+    // task live, nothing queued -- and an until-idle run ended before the
+    // turn the result woke. A success and a failure, one after the other.
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    CtxBuilder builder(f.dir.path());
+    using State = tools::BackgroundTaskEvent::State;
+
+    auto run = f.Exec(builder, nlohmann::json{{"code", "'fine'"}, {"detach", true}});
+    REQUIRE_FALSE(run.result.is_error);
+    WaitFor([&] { return builder.events->Count(State::kCompleted) == 1; },
+            std::chrono::seconds(15));
+    run = f.Exec(builder, nlohmann::json{{"code", "raise ValueError('boom')"}, {"detach", true}});
+    REQUIRE_FALSE(run.result.is_error);
+    WaitFor([&] { return builder.events->Count(State::kFailed) == 1; }, std::chrono::seconds(15));
+
+    CHECK(builder.events->StagedAtEnd() == std::vector<std::size_t>{1, 2});
+    CHECK(builder.injected->Has("fine"));
+    CHECK(builder.injected->Has("boom"));
+}
+
 TEST_CASE("the session's end ends a running task as killed",
           "[tools_python][tool][lifetime]") {
     // The session_lifetime expires with a request still running: the
@@ -2081,7 +2122,10 @@ TEST_CASE("a timeout interrupts, then hard-kills a request that ignores the inte
 
     // One terminal event, when the request ended -- not one at the
     // interrupt and another at the kill: a waiter takes the first as "the
-    // result follows now".
+    // task is over". It follows the staged result, so wait for it too.
+    WaitFor([&] { return builder.events->Count(tools::BackgroundTaskEvent::State::kTimedOut) > 0; },
+            std::chrono::seconds(15));
+    CHECK(builder.events->StagedAtEnd() == std::vector<std::size_t>{1});  // the kill path too
     CHECK(builder.events->Count(tools::BackgroundTaskEvent::State::kTimedOut) == 1);
     CHECK(builder.events->Count(tools::BackgroundTaskEvent::State::kFailed) == 0);
 

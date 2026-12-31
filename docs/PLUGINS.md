@@ -1081,7 +1081,7 @@ on it instead of forking process code again:
 | `minimal/sidecar/process.hpp` | `fork`+`execve` launcher with pipe plans (which pipe end lands on which child fd, incl. `>2` passthrough fds), rlimits, `setsid` + `killpg`, the process-global pgid set with the atexit sweep |
 | `minimal/sidecar/drain.hpp` | `DrainAndReap`: sliced poll of the launched pipes into per-pipe sinks (`kCapped` head+tail with an optional live emit tap, `kBounded` all-or-nothing accumulate, `kDiscard`), deadline + cancellation, bounded post-kill reap; `DrainOptions::handoff` stops draining without killing and returns the live process for a later drain |
 | `minimal/sidecar/capped_buffer.hpp` | The head+tail capped output buffer |
-| `minimal/sidecar/task_registry.hpp` | The generic background-task registry: id minting, per-session records/limits, `STARTED`-before-watch ordering, lifecycle events, result injection at a turn boundary, terminal-state-stored-last quiescence, watcher containment |
+| `minimal/sidecar/task_registry.hpp` | The generic background-task registry: id minting, per-session records/limits, `STARTED`-before-watch ordering, result injection at a turn boundary staged before the lifecycle event that ends the task, terminal-state-stored-last quiescence, watcher containment |
 
 The non-blocking contract a tool gets by combining the task registry with the
 deferred-completion handles on `ToolContext` (`emit_output`,
@@ -1089,6 +1089,10 @@ deferred-completion handles on `ToolContext` (`emit_output`,
 acknowledges immediately, output streams to the operator live, the result
 reaches the model as an injected message at the next turn boundary, session
 death terminates the work, and cancelling the turn that started it does not.
+A producer that reports its own tasks stages the result BEFORE it emits the
+task's terminal event (`TaskRegistry::Finish` keeps that order): core counts
+a task live until its end, so the other order lets a session read idle with
+the result not yet queued.
 `tools-bash` (background tasks) is the worked example.
 
 A tool whose call can run long may also let the operator move a running call

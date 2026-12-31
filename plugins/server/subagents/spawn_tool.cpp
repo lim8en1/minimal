@@ -792,33 +792,45 @@ private:
         if (spawn.blocking) return;  // the waiter words the result itself (Wake)
         // Non-blocking: the call already got its "started" ack, so the result
         // arrives at the parent's next turn boundary as a task-result
-        // notification, never a second tool_result. The terminal event first,
-        // then the staged result -- the order every background task keeps, so
-        // a reader of the task's state never sees the result before its end.
-        if (spawn.phase.exchange(Spawn::kEnded) == Spawn::kRunning) {
-            spawn.TaskEvent(TaskStateOf(outcome, result.is_error));
+        // notification, never a second tool_result. The staged result first,
+        // then the terminal event -- the order every background task keeps
+        // (ToolContext::schedule_injection), so whoever sees the task end
+        // finds its result already staged.
+        const bool report_end = spawn.phase.exchange(Spawn::kEnded) == Spawn::kRunning;
+        // Contained: the end below must still be reported, or the task reads
+        // running in the parent forever.
+        try {
+            // The way to continue the child rides the result too, last, as it
+            // rides a blocking call's answer: the acknowledgement that said it
+            // may be far back, or compacted away, by the time the result lands.
+            const std::string text =
+                child_id.empty() ? result.text
+                                 : result.text +
+                                       ContinueLine(spawn.continue_prefix, child_id, preset_key);
+            // The result goes nowhere unless staged; say why. No handle is
+            // refused at the call, so that branch is a guard.
+            if (!spawn.schedule_injection) {
+                logger.warn("subagent {} finished ({}); result dropped: the parent has no "
+                            "injection channel",
+                            child_id, result.is_error ? "error" : "ok");
+            } else if (spawn.schedule_injection(
+                           llm::MakeTaskResultMessage(spawn.tool_use_id, result.is_error, text))) {
+                logger.info("subagent {} finished ({}); result queued for its parent", child_id,
+                            result.is_error ? "error" : "ok");
+            } else {
+                logger.warn("subagent {} finished ({}); parent refused injection "
+                            "(terminating or queue full), result dropped",
+                            child_id, result.is_error ? "error" : "ok");
+            }
+        } catch (const std::exception& error) {
+            try {
+                logger.warn("subagent {} finished; result dropped: staging it threw: {}",
+                            child_id, error.what());
+            } catch (...) {
+            }
+        } catch (...) {
         }
-        // The way to continue the child rides the result too, last, as it
-        // rides a blocking call's answer: the acknowledgement that said it
-        // may be far back, or compacted away, by the time the result lands.
-        const std::string text =
-            child_id.empty() ? result.text
-                             : result.text + ContinueLine(spawn.continue_prefix, child_id, preset_key);
-        // The result goes nowhere unless staged; say why. No handle is
-        // refused at the call, so that branch is a guard.
-        if (!spawn.schedule_injection) {
-            logger.warn("subagent {} finished ({}); result dropped: the parent has no injection "
-                        "channel",
-                        child_id, result.is_error ? "error" : "ok");
-        } else if (spawn.schedule_injection(
-                       llm::MakeTaskResultMessage(spawn.tool_use_id, result.is_error, text))) {
-            logger.info("subagent {} finished ({}); result queued for its parent", child_id,
-                        result.is_error ? "error" : "ok");
-        } else {
-            logger.warn("subagent {} finished ({}); parent refused injection "
-                        "(terminating or queue full), result dropped",
-                        child_id, result.is_error ? "error" : "ok");
-        }
+        if (report_end) spawn.TaskEvent(TaskStateOf(outcome, result.is_error));
     }
 
     // No session with this id, as the model reads it.

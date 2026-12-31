@@ -75,6 +75,9 @@ struct Sinks {
     std::vector<llm::Message> injected;
     std::mutex injected_mu;
     std::vector<BackgroundTaskEvent> events;
+    // How many results were staged when each terminal event arrived: the
+    // producer contract (ToolContext::schedule_injection) is result first.
+    std::vector<std::size_t> staged_at_end;
     std::mutex events_mu;
     // The live output channel is written by watcher threads and read by the
     // test thread -- an unsynchronized string here was a data race
@@ -134,9 +137,17 @@ struct Harness {
         };
         ctx.session_lifetime = lifetime;
         ctx.emit_task_event = [sinks = sinks](const BackgroundTaskEvent& event) {
+            std::size_t staged = 0;
+            {
+                std::lock_guard<std::mutex> lock(sinks->injected_mu);
+                staged = sinks->injected.size();
+            }
             {
                 std::lock_guard<std::mutex> events_lock(sinks->events_mu);
                 sinks->events.push_back(event);
+                if (event.state != BackgroundTaskEvent::State::kStarted) {
+                    sinks->staged_at_end.push_back(staged);
+                }
             }
             if (sinks->throw_on_terminal_event.load() &&
                 event.state != BackgroundTaskEvent::State::kStarted) {
@@ -209,6 +220,15 @@ struct Harness {
         return sinks->events;
     }
 
+    std::vector<std::size_t> StagedAtEnd() {
+        std::lock_guard<std::mutex> events_lock(sinks->events_mu);
+        return sinks->staged_at_end;
+    }
+
+    // The task's terminal event is out -- after its result, so a test that
+    // reads both waits for this, not for the result.
+    bool Ended() { return !StagedAtEnd().empty(); }
+
     std::optional<BackgroundTaskEvent::State> TaskState(const std::string& id) {
         for (const auto& session : sessions) {
             for (const auto& task : background.List(session)) {
@@ -273,7 +293,7 @@ TEST_CASE("a background task acks immediately and injects its result at completi
 
     // The result lands as a task-result notification naming the original
     // tool_use_id -- the shape a non-blocking subagent's completion uses.
-    REQUIRE(WaitFor([&] { return SingleCompletion(h).present; }));
+    REQUIRE(WaitFor([&] { return h.Ended(); }));
     const auto completion = SingleCompletion(h);
     CHECK_FALSE(completion.is_error);
     CHECK(completion.text.find("hello-background") != std::string::npos);
@@ -287,6 +307,24 @@ TEST_CASE("a background task acks immediately and injects its result at completi
     CHECK(events.back().state == BackgroundTaskEvent::State::kCompleted);
     CHECK(events.back().task_id == ack.task_id);
     CHECK(events.back().pid == ack.pid);
+}
+
+TEST_CASE("a background task stages its result before it reports its end",
+          "[tools_bash][background][order]") {
+    // The producer contract: whoever sees the task end finds its result
+    // staged. In the other order a session read settled in between -- no
+    // task live, nothing queued -- and an until-idle run ended before the
+    // turn the result woke. Both outcomes; a moved task is checked in its
+    // own case below.
+    Harness h;
+    h.Start("echo ok");
+    REQUIRE(WaitFor([&] { return h.Ended(); }));
+    CHECK(h.StagedAtEnd() == std::vector<std::size_t>{1});
+
+    Harness failing;
+    failing.Start("exit 3");
+    REQUIRE(WaitFor([&] { return failing.Ended(); }));
+    CHECK(failing.StagedAtEnd() == std::vector<std::size_t>{1});
 }
 
 TEST_CASE("a failing background command injects an error result with its status",
@@ -730,7 +768,7 @@ TEST_CASE("ctrl+alt+b moves a running foreground command to the background",
 
     // The rest arrives the way a detached task's result does, keyed to the
     // original invocation, with the command's real exit status.
-    REQUIRE(WaitFor([&] { return SingleCompletion(h).present; }));
+    REQUIRE(WaitFor([&] { return h.Ended(); }));
     const auto completion = SingleCompletion(h);
     CHECK(completion.is_error);
     CHECK(completion.text.find("after-press") != std::string::npos);
@@ -740,6 +778,7 @@ TEST_CASE("ctrl+alt+b moves a running foreground command to the background",
     REQUIRE(events.size() == 2);
     CHECK(events.front().state == BackgroundTaskEvent::State::kStarted);
     CHECK(events.back().state == BackgroundTaskEvent::State::kFailed);
+    CHECK(h.StagedAtEnd() == std::vector<std::size_t>{1});  // result first
 }
 
 TEST_CASE("ctrl+alt+b at the task limit keeps the command in the foreground",
