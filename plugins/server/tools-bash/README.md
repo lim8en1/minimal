@@ -242,7 +242,9 @@ everything off. The protected routes for files are the `read`, `grep`,
 the bash rules:
 
 - what a program reads or writes by itself: an interpreter, `cp`, `tee`,
-  `make`, a git config's external diff;
+  `make`, and the helpers a repository configures git to run
+  (`core.fsmonitor`, an external diff, textconv and filter drivers, hooks),
+  read-only `git` included;
 - a reader behind a wrapper (`env cat f`, `xargs grep x`, `sudo cat f`) or
   run by find's `-exec` -- the read-only presets allow neither;
 - a reader's rarer options: anything outside its small option table
