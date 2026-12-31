@@ -196,10 +196,16 @@ struct UnitPromptUi {
     std::shared_ptr<bool> batch_touched;
     // The list replaces one the user was working in (shown, and a key it
     // took -- or itself such a list): it is shown at once and says so (the
-    // payload's `engaged`, for the renderer to carry the old list's state
-    // over), so a key meant for the list is neither spent re-arming it nor
-    // sent to the prompt while a reveal waits.
+    // payload's `engaged`, for the renderer to carry the old list's cursor,
+    // arming and typing over), so a key meant for the list is neither spent
+    // re-arming it nor sent to the prompt while a reveal waits.
     bool batch_engaged = false;
+    // The list last replaced, held until the next one is built: a renderer
+    // may carry state across from it (the payload's `engaged` says how
+    // much), and nothing else holds it -- the slot not once another tab's
+    // prompt was presented, the tab not once a single prompt (an opened
+    // item, or one left alone) showed between the two lists.
+    ftxui::Component batch_replaced;
     // Items a batch that is gone answered and that still wait (a failed
     // batch's refused sends), and a question asked on its own (an opened
     // item, a lone one) none could be drawn for or whose prompt faulted:
