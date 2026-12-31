@@ -1836,7 +1836,8 @@ their own permission *model*, which owns its slice whole:
   toolset, then -- for the defaults -- `default`); a preset that rules on
   neither leaves the defaults' answer, and with no `default` set that is
   **allow**: the tools are the client's own code, which a preset opted into.
-  A trusted preset's answer wins. Details: [plugins/server/sdk-tools/README.md](../plugins/server/sdk-tools/README.md).
+  A trusted preset's answer wins. The startup check warns about a rule naming
+  a toolset no client has served on this server yet. Details: [plugins/server/sdk-tools/README.md](../plugins/server/sdk-tools/README.md).
 
 A project-local preset only narrows the `tools-web`, `mcp`, `subagents`,
 `sdk-tools` and `skills` rules: a skill entry it writes is clamped to what the defaults give

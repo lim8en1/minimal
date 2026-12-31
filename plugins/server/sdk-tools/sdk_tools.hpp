@@ -11,11 +11,13 @@
 //
 // Tool groups are global in core (ToolSource::Activate has no session), so
 // the hub routes each call by the calling session: the client that BOUND the
-// session (or an ancestor of it), else the toolset's only server.
+// session (or an ancestor of it) when it serves the toolset, else the
+// toolset's only server.
 
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -106,11 +108,13 @@ public:
 
     // Starts the watcher thread (disconnect detection + heartbeats).
     void Start();
-    // Stops the watcher and fails every pending call. Idempotent.
+    // Stops the watcher and fails every pending call; a Serve after it is
+    // refused. Idempotent.
     void Shutdown();
 
     // --- endpoint operations (throw PluginRefusal on a bad request) ---
-    // Registers a client and publishes its toolsets; pushes {"type":"ready"}.
+    // Registers a client, pushes {"type":"ready"} with its token, then
+    // publishes its toolsets (so no call reaches it before the token).
     std::string Serve(const nlohmann::json& request,
                       std::shared_ptr<plugins::PluginSubscriptionSink> sink);
     void Result(const nlohmann::json& request);
@@ -120,6 +124,10 @@ public:
 
     // --- tool source ---
     std::vector<std::string> KnownToolsets() const;
+    // KnownToolsets() when it covers every toolset ever served here -- the
+    // remembered ones were read from storage -- else nullopt: a name missing
+    // from it is then no evidence of a typo.
+    std::optional<std::vector<std::string>> LintableToolsets() const;
     bool IsServed(const std::string& toolset) const;
 
     // --- session observer ---
@@ -181,6 +189,8 @@ private:
     std::map<std::string, std::string> parents_;   // session -> parent session
     std::map<std::string, std::shared_ptr<PendingCall>> calls_;
     std::set<std::string> remembered_;
+    bool remembers_ = false;       // remembered_ was read from storage (set once, in the ctor)
+    bool shutting_down_ = false;   // Shutdown has begun: Serve refuses
     std::uint64_t next_call_ = 0;
 
     std::mutex watch_mu_;
@@ -224,6 +234,11 @@ private:
     std::weak_ptr<Hub> hub_;
 };
 
-std::shared_ptr<const tools::PermissionModel> MakePermissionModel();
+// `known_toolsets` (may be empty) answers Hub::LintableToolsets for the
+// startup lint of rules naming a toolset never served; empty or nullopt,
+// nothing is linted.
+using KnownToolsetsFn = std::function<std::optional<std::vector<std::string>>()>;
+std::shared_ptr<const tools::PermissionModel> MakePermissionModel(
+    KnownToolsetsFn known_toolsets = {});
 
 }  // namespace minimal::sdk_tools

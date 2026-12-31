@@ -11,7 +11,8 @@ namespace minimal::sdk_tools {
 
 // --- plugins.d/sdk-tools.json defaults ------------------------------------------------
 
-// One tool call, end to end: the tool is the SDK user's own code and may do
+// One tool call, from the moment it is pushed to the client (routing and the
+// bind wait come before it): the tool is the SDK user's own code and may do
 // real work (a build, a query, a human-in-the-loop step), so the bound is
 // generous; a hung client still frees the turn eventually.
 inline constexpr std::chrono::milliseconds kDefaultCallTimeout = std::chrono::minutes(10);
@@ -31,8 +32,9 @@ inline constexpr std::chrono::milliseconds kHeartbeatInterval = std::chrono::sec
 // A waiting tool call re-checks for cancellation and disconnect at least this
 // often, even if no wake-up arrives.
 inline constexpr std::chrono::milliseconds kWaitSlice = std::chrono::milliseconds(500);
-// Parent links followed when routing a subagent's call to the client that
-// bound an ancestor: far past any real nesting; stops a cycle.
+// Sessions looked at when routing a subagent's call to the client that bound
+// it or an ancestor -- the calling session, then up to 15 parent links: far
+// past any real nesting; stops a cycle.
 inline constexpr std::size_t kMaxParentDepth = 16;
 // 32-bit words of randomness in a client token. The token only keeps
 // connections apart (anything that reaches the socket is the local user), so

@@ -16,7 +16,10 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "permission.hpp"
 #include "sdk_tools.hpp"
@@ -35,13 +38,15 @@ PermissionMode ParseMode(const nlohmann::json& value, const std::string& where) 
     throw std::runtime_error(where + " must be \"allow\", \"ask\" or \"deny\"");
 }
 
+bool IsComment(const std::string& key) { return key.rfind("//", 0) == 0; }
+
 void RequireKnownKeys(const nlohmann::json& slice, std::initializer_list<std::string_view> known,
                       const std::string& where) {
     if (slice.is_null()) return;
     if (!slice.is_object()) throw std::runtime_error(where + " must be an object");
     for (const auto& [key, value] : slice.items()) {
         (void)value;
-        if (key.rfind("//", 0) == 0) continue;
+        if (IsComment(key)) continue;
         if (std::find(known.begin(), known.end(), key) == known.end()) {
             throw std::runtime_error(where + ": unknown key '" + key + "'");
         }
@@ -52,6 +57,9 @@ void RequireKnownKeys(const nlohmann::json& slice, std::initializer_list<std::st
 // Resolve compares keys exactly, so a glob or a typo would govern nothing
 // while the permissions brief still showed it to the model as a rule.
 bool IsToolKey(std::string_view key) {
+    // Longer than any tool a client may declare (ParseToolsets), so no call
+    // would ever meet it.
+    if (key.size() > kMaxToolNameBytes) return false;
     const std::string toolset = ToolsetOf(key);
     if (toolset.empty() || !IsValidName(toolset)) return false;
     return IsValidName(key.substr(kPrefix.size() + toolset.size() + kSeparator.size()));
@@ -66,7 +74,7 @@ ModeMap ParseModeMap(const nlohmann::json& slice, const char* key, const std::st
     const auto& value = slice.at(key);
     if (!value.is_object()) throw std::runtime_error(where + " must be a map of {name: mode}");
     for (const auto& [name, mode] : value.items()) {
-        if (name.rfind("//", 0) == 0) continue;
+        if (IsComment(name)) continue;
         if (!valid(name)) {
             throw std::runtime_error(where + " '" + name + "': not " + expected +
                                      " (rules match whole names, no globs)");
@@ -90,8 +98,29 @@ const PermissionMode* Find(const ModeMap& rules, const std::string& key) {
     return it == rules.end() ? nullptr : &it->second;
 }
 
+// The operator's answer at a toolset rule's and at a tool rule's specificity
+// -- what a preset's rule for the same name is folded against.
+PermissionMode OperatorToolsetMode(const Policy& policy, const std::string& toolset) {
+    const auto* own = Find(policy.operator_toolsets, toolset);
+    return own != nullptr ? *own : policy.default_mode;
+}
+
+PermissionMode OperatorToolMode(const Policy& policy, const std::string& key) {
+    const auto* own = Find(policy.operator_tools, key);
+    return own != nullptr ? *own : OperatorToolsetMode(policy, ToolsetOf(key));
+}
+
+// Resolve's fold: a trusted preset's rule wins; an untrusted one only where
+// it is stricter (Deny < Ask < Allow).
+PermissionMode Fold(const Policy& policy, PermissionMode own, const PermissionMode* preset) {
+    return preset != nullptr && (policy.preset_trusted || *preset < own) ? *preset : own;
+}
+
 class SdkPermissionModel final : public tools::PermissionModel {
 public:
+    explicit SdkPermissionModel(KnownToolsetsFn known_toolsets)
+        : known_toolsets_(std::move(known_toolsets)) {}
+
     bool Claims(std::string_view permission_key) const override {
         return !ToolsetOf(permission_key).empty();
     }
@@ -171,8 +200,19 @@ public:
         };
         list(policy.operator_toolsets, "");
         list(policy.operator_tools, "");
-        list(policy.preset_toolsets, policy.preset_trusted ? "preset:" : "project-preset:");
-        list(policy.preset_tools, policy.preset_trusted ? "preset:" : "project-preset:");
+        // An untrusted preset's rule that would widen the operator's answer
+        // is one the gate ignores: said so, not listed as if it held.
+        const auto list_preset = [&out, &policy](const ModeMap& rules, const auto& operator_mode) {
+            for (const auto& [name, mode] : rules) {
+                out += " " + std::string(policy.preset_trusted ? "preset:" : "project-preset:") +
+                       name + "=" + std::string(tools::mode_name(mode));
+                if (Fold(policy, operator_mode(policy, name), &mode) != mode) {
+                    out += " (ignored: widens)";
+                }
+            }
+        };
+        list_preset(policy.preset_toolsets, OperatorToolsetMode);
+        list_preset(policy.preset_tools, OperatorToolMode);
         return out;
     }
 
@@ -181,9 +221,6 @@ public:
     tools::ModelRules DescribeForModel(const void* layer) const override {
         if (layer == nullptr) return {};
         const auto& policy = *static_cast<const Policy*>(layer);
-        const auto fold = [&policy](PermissionMode own, const PermissionMode* preset) {
-            return preset != nullptr && (policy.preset_trusted || *preset < own) ? *preset : own;
-        };
         const std::string prefix(kPrefix);
         tools::ModelRules out;
         out.entries.push_back({"`" + prefix + "*`", policy.default_mode, {}});
@@ -191,9 +228,8 @@ public:
         for (const auto& [name, mode] : policy.operator_toolsets) toolsets.insert(name);
         for (const auto& [name, mode] : policy.preset_toolsets) toolsets.insert(name);
         for (const auto& toolset : toolsets) {
-            const auto* own = Find(policy.operator_toolsets, toolset);
             out.entries.push_back({"`" + prefix + toolset + "__*`",
-                                   fold(own != nullptr ? *own : policy.default_mode,
+                                   Fold(policy, OperatorToolsetMode(policy, toolset),
                                         Find(policy.preset_toolsets, toolset)),
                                    {}});
         }
@@ -202,13 +238,49 @@ public:
         for (const auto& [name, mode] : policy.preset_tools) keys.insert(name);
         for (const auto& key : keys) {
             // BuildLayer admits whole tool names only.
-            const std::string toolset = ToolsetOf(key);
-            const auto* own = Find(policy.operator_tools, key);
-            if (own == nullptr) own = Find(policy.operator_toolsets, toolset);
             const auto* preset = Find(policy.preset_tools, key);
-            if (preset == nullptr) preset = Find(policy.preset_toolsets, toolset);
+            if (preset == nullptr) preset = Find(policy.preset_toolsets, ToolsetOf(key));
             out.entries.push_back(
-                {"`" + key + "`", fold(own != nullptr ? *own : policy.default_mode, preset), {}});
+                {"`" + key + "`", Fold(policy, OperatorToolMode(policy, key), preset), {}});
+        }
+        return out;
+    }
+
+    // A rule naming a toolset no client has ever served here (a typo, or a
+    // client not yet run) governs nothing until one does. Only once the
+    // hub's memory of served toolsets is whole (read from storage): without
+    // it every rule would look unknown at a cold start. Malformed slices are
+    // BuildLayer's to reject.
+    std::vector<std::string> LintSlices(const nlohmann::json& operator_slice,
+                                        const nlohmann::json& preset_slice) const override {
+        std::vector<std::string> out;
+        if (!known_toolsets_) return out;
+        const auto known = known_toolsets_();
+        if (!known) return out;
+        const std::set<std::string> served(known->begin(), known->end());
+        const auto unseen = [](const std::string& toolset) {
+            return "toolset '" + toolset +
+                   "', which no SDK client has served on this server yet (a typo? it is "
+                   "remembered once a client serves it)";
+        };
+        // The operator's slice is linted once, on its own; a preset's alone.
+        const nlohmann::json& slice = preset_slice.is_null() ? operator_slice : preset_slice;
+        if (!slice.is_object()) return out;
+        if (const auto it = slice.find("toolsets"); it != slice.end() && it->is_object()) {
+            for (const auto& [name, mode] : it->items()) {
+                (void)mode;
+                if (IsComment(name) || !IsValidName(name) || served.count(name) != 0) continue;
+                out.push_back("toolset rule '" + name + "' names " + unseen(name));
+            }
+        }
+        if (const auto it = slice.find("tools"); it != slice.end() && it->is_object()) {
+            for (const auto& [key, mode] : it->items()) {
+                (void)mode;
+                if (IsComment(key) || !IsToolKey(key)) continue;
+                const std::string toolset = ToolsetOf(key);
+                if (served.count(toolset) != 0) continue;
+                out.push_back("tool rule '" + key + "' names " + unseen(toolset));
+            }
         }
         return out;
     }
@@ -223,12 +295,15 @@ public:
                     "`plugins:` entry sets \"toolsets\" and \"tools\"."},
             {"apply", "restart"}};
     }
+
+private:
+    KnownToolsetsFn known_toolsets_;
 };
 
 }  // namespace
 
-std::shared_ptr<const tools::PermissionModel> MakePermissionModel() {
-    return std::make_shared<const SdkPermissionModel>();
+std::shared_ptr<const tools::PermissionModel> MakePermissionModel(KnownToolsetsFn known_toolsets) {
+    return std::make_shared<const SdkPermissionModel>(std::move(known_toolsets));
 }
 
 }  // namespace minimal::sdk_tools

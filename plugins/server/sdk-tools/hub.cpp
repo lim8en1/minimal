@@ -40,8 +40,25 @@ std::string RequireString(const json& request, const char* key) {
     return request.at(key).get<std::string>();
 }
 
-std::string Seconds(std::chrono::milliseconds duration) {
-    return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(duration).count()) + "s";
+// Whole seconds as "Ns"; anything else in milliseconds, so a sub-second
+// timeout never reads "0s".
+std::string Duration(std::chrono::milliseconds duration) {
+    if (duration.count() % std::chrono::milliseconds(std::chrono::seconds(1)).count() == 0) {
+        return std::to_string(std::chrono::duration_cast<std::chrono::seconds>(duration).count()) +
+               "s";
+    }
+    return std::to_string(duration.count()) + "ms";
+}
+
+// A sink whose Closed() throws is treated as closed: one broken sink must
+// not abort a pass over every connection.
+bool SinkClosed(const plugins::PluginSubscriptionSink* sink) {
+    if (sink == nullptr) return true;
+    try {
+        return sink->Closed();
+    } catch (...) {
+        return true;
+    }
 }
 
 // One SDK tool: its spec is what the client declared; execute() hands the
@@ -158,6 +175,7 @@ Hub::Hub(tools::ToolRegistry& registry, Settings settings, common::Logger& logge
             for (const auto& key : storage_->Keys(kPluginName, kRememberPrefix)) {
                 remembered_.insert(key.substr(kRememberPrefix.size()));
             }
+            remembers_ = true;
         } catch (const std::exception& e) {
             logger_.warn("sdk-tools: could not read remembered toolsets: {}", e.what());
         }
@@ -193,7 +211,10 @@ void Hub::Shutdown() {
     }
     std::vector<std::string> tokens;
     {
+        // Set with the snapshot, under one lock: a Serve that registers
+        // after it is refused, so nothing is left live past this.
         std::lock_guard<std::mutex> lock(mu_);
+        shutting_down_ = true;
         for (const auto& [token, connection] : connections_) tokens.push_back(token);
     }
     for (const auto& token : tokens) Drop(token, "the server is shutting down");
@@ -221,7 +242,7 @@ std::vector<std::string> Hub::ClosedConnections() const {
     std::vector<std::string> closed;
     std::lock_guard<std::mutex> lock(mu_);
     for (const auto& [token, connection] : connections_) {
-        if (!connection.sink || connection.sink->Closed()) closed.push_back(token);
+        if (SinkClosed(connection.sink.get())) closed.push_back(token);
     }
     return closed;
 }
@@ -233,7 +254,7 @@ void Hub::WatchOnce() {
     {
         std::lock_guard<std::mutex> lock(mu_);
         for (auto& [token, connection] : connections_) {
-            if (!connection.sink || connection.sink->Closed()) {
+            if (SinkClosed(connection.sink.get())) {
                 closed.push_back(token);
             } else if (now - connection.last_push >= settings_.heartbeat_interval) {
                 connection.last_push = now;
@@ -243,7 +264,12 @@ void Hub::WatchOnce() {
     }
     const std::string heartbeat = json{{"type", "heartbeat"}}.dump();
     for (const auto& [token, sink] : beat) {
-        if (!sink->Push(heartbeat)) closed.push_back(token);
+        bool pushed = false;
+        try {
+            pushed = sink->Push(heartbeat);
+        } catch (...) {  // a sink that throws is as gone as one that refuses
+        }
+        if (!pushed) closed.push_back(token);
     }
     for (const auto& token : closed) Drop(token, "the SDK client disconnected");
 }
@@ -290,6 +316,11 @@ std::vector<std::string> Hub::KnownToolsets() const {
     return {all.begin(), all.end()};
 }
 
+std::optional<std::vector<std::string>> Hub::LintableToolsets() const {
+    if (!remembers_) return std::nullopt;
+    return KnownToolsets();
+}
+
 bool Hub::IsServed(const std::string& toolset) const {
     std::lock_guard<std::mutex> lock(mu_);
     return served_.count(toolset) != 0;
@@ -314,6 +345,7 @@ std::string Hub::Serve(const json& request, std::shared_ptr<plugins::PluginSubsc
     const std::string token = NewToken();
     {
         std::lock_guard<std::mutex> lock(mu_);
+        if (shutting_down_) throw PluginRefusal("the server is shutting down");
         for (const auto& decl : decls) {
             const auto it = served_.find(decl.name);
             if (it != served_.end() && it->second.decl.fingerprint != decl.fingerprint) {
@@ -331,7 +363,16 @@ std::string Hub::Serve(const json& request, std::shared_ptr<plugins::PluginSubsc
         connections_.emplace(token, std::move(connection));
     }
     const json ready{{"type", "ready"}, {"token", token}, {"protocol", kProtocolVersion}};
-    if (!sink->Push(ready.dump())) {
+    bool pushed = false;
+    try {
+        pushed = sink->Push(ready.dump());
+    } catch (...) {
+        // Registered above: unregister before the fault leaves, or the
+        // connection stayed with no client behind it.
+        Drop(token, "could not send ready to the SDK client");
+        throw;
+    }
+    if (!pushed) {
         Drop(token, "the SDK client disconnected");
         return token;
     }
@@ -402,12 +443,14 @@ void Hub::Result(const json& request) {
         auto& pending = *it->second;
         if (pending.token != token) throw PluginRefusal("call '" + call_id + "' is not yours");
         if (pending.done) throw PluginRefusal("call '" + call_id + "' was already answered");
-        const json& content = request.contains("content") ? request.at("content") : json("");
-        pending.result.content_text =
-            content.is_string() ? content.get<std::string>() : content.dump();
+        // Validated before anything is written: a refused answer leaves the
+        // pending call as it was.
         if (request.contains("is_error") && !request.at("is_error").is_boolean()) {
             throw PluginRefusal("\"is_error\" must be a boolean");
         }
+        const json& content = request.contains("content") ? request.at("content") : json("");
+        pending.result.content_text =
+            content.is_string() ? content.get<std::string>() : content.dump();
         pending.result.is_error = request.contains("is_error") && request.at("is_error").get<bool>();
         if (request.contains("display") && request.at("display").is_object()) {
             pending.result.display = request.at("display");
@@ -611,7 +654,7 @@ tools::ToolResult Hub::Invoke(const std::string& toolset, const std::string& too
     if (cancel_to) cancel_to->Push(json{{"type", "cancel"}, {"call_id", call_id}}.dump());
     if (was_cancelled) return Error("the call was cancelled");
     (void)timed_out;
-    return Error("the SDK client did not answer within " + Seconds(settings_.call_timeout));
+    return Error("the SDK client did not answer within " + Duration(settings_.call_timeout));
 }
 
 void Hub::Drop(const std::string& token, const std::string& why) {
@@ -648,7 +691,17 @@ void Hub::Drop(const std::string& token, const std::string& why) {
     for (const auto& token_ptr : wake) token_ptr->Notify();
     bound_cv_.notify_all();  // calls waiting to route re-check (fail fast if now unserved)
     for (const auto& name : orphaned) Sync(name);
-    if (sink) sink->End();
+    // Guarded: a throwing End must not abort Shutdown's loop over every
+    // client, nor skip Invoke's unregister after a failed push.
+    if (sink) {
+        try {
+            sink->End();
+        } catch (const std::exception& e) {
+            logger_.warn("sdk-tools: ending a client's subscription failed: {}", e.what());
+        } catch (...) {
+            logger_.warn("sdk-tools: ending a client's subscription failed");
+        }
+    }
     logger_.info("sdk-tools: client dropped ({})", why);
 }
 

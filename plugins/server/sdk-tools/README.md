@@ -53,9 +53,22 @@ The subscription then pushes:
 | Method | Payload | |
 |---|---|---|
 | `result` | `{token, call_id, content, is_error?, display?}` | answer a call; `content` is text (any other JSON is sent as its text) |
-| `bind` / `unbind` | `{token, session_id}` | route that session's calls (and its subagents') to this client |
+| `bind` / `unbind` | `{token, session_id}` | route that session's calls (and its subagents') to this client; the last bind of a session wins |
 | `hello` | `{}` | `{"plugin":"sdk-tools","protocol":1}`: is the plugin loaded |
-| `status` | `{}` | clients, toolsets, remembered toolsets |
+| `status` | `{}` | see below |
+
+`status` answers:
+
+```json
+{"protocol": 1,
+ "connections": [{"toolsets": ["calc"], "pending_calls": 0, "bound_sessions": 1}],
+ "toolsets": {"calc": {"servers": 1, "tools": ["sdk__calc__add"]}},
+ "remembered": ["calc"]}
+```
+
+`connections` has one entry per connected client, `toolsets` one per
+toolset served now (`servers`: how many clients serve it), and `remembered`
+every toolset ever served on this server.
 
 A client that disconnects has its pending calls failed and its bindings
 dropped; a toolset it was the last server of is unpublished.
@@ -63,7 +76,9 @@ dropped; a toolset it was the last server of is unpublished.
 **Routing.** Tool groups are global, so each call is routed by its session:
 the client that bound the session, else the client that bound its nearest
 ancestor over child sessions' launch links (subagents; a `minimal run`
-binds its own), else the toolset's only server. With several servers
+binds its own), else the toolset's only server. A binding counts only if
+its client serves the called toolset: one that does not is passed over, at
+the session and at every ancestor alike. With several servers
 and no binding the call waits `bind_wait_ms` for one, then fails; a call to a
 toolset no client serves fails at once.
 
@@ -97,4 +112,10 @@ A preset's `plugins: - sdk-tools: {toolsets: {...}, tools: {...}}` entry sets
 the same rules. Each side answers with its most specific rule (tool, then
 toolset, then -- for the defaults -- default); a trusted preset's answer wins,
 and an untrusted (project-local) preset's answer applies only where it is
-stricter than the defaults', so it can narrow but never widen.
+stricter than the operator's answer (plugins.d: its most specific rule, else
+its default), so it can narrow but never widen. `/permissions show` marks an
+untrusted preset's rule that would widen it `(ignored: widens)`.
+
+The startup check warns about a rule naming a toolset no client has served
+on this server yet (a typo, or a client not run yet); the warning clears once
+a client serves it.
