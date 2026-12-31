@@ -27,6 +27,7 @@
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
+#include "minimal/common/policy.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/config/frontmatter.hpp"
 #include "minimal/config/provider_config_extensions.hpp"
@@ -2095,14 +2096,38 @@ TEST_CASE("preset frontmatter keys starting with // are reported, at any depth, 
         CHECK(AnyContains(report.notes, "outer.md: frontmatter key '// outer'"));
         CHECK_FALSE(AnyContains(report.notes, "// inner"));
         CHECK(AnyContains(report.notes, "bomb.md: frontmatter key '// first'"));
-        CHECK(AnyContains(report.notes, "bomb.md: its frontmatter holds more than a preset may, "
-                                        "and the preset does not load; its // keys were looked "
-                                        "for only in part"));
-        CHECK_FALSE(AnyContains(report.notes, "top.md: its frontmatter holds more"));
+        CHECK(AnyContains(report.notes, "bomb.md: its frontmatter is too large to look through "
+                                        "for // keys in full; only part of it was"));
+        CHECK_FALSE(AnyContains(report.notes, "top.md: its frontmatter is too large"));
     }
     CHECK(common::ReadFile(top).contents == top_text);
     CHECK(common::ReadFile(local).contents == local_text);
     CHECK_FALSE(std::filesystem::exists(top.string() + ".pre-migrate"));
+}
+
+TEST_CASE("the // key report on presets is bounded however many keys a file writes",
+          "[config_migration][agent_preset]") {
+    // A project's preset is untrusted: many direct // keys cost their notes'
+    // bytes and stop with a note, and a file over the size a preset is read
+    // at is left to the registry, which refuses it at load.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    std::string many = "---\nname: many\n";
+    for (int i = 0; i < 40000; ++i) many += "\"//" + std::to_string(i) + "\": 1\n";
+    WriteFile(config.path() / "agents" / "many.md", many + "---\nGo.\n");
+    std::string big = "---\nname: big\n\"// x\": 1\ndescription: \"" +
+                      std::string(common::kMaxConfigFileBytes, 'x') + "\"\n---\nGo.\n";
+    WriteFile(config.path() / "agents" / "big.md", big);
+
+    const auto report = startup::MigrateConfig(config.path(), models, true, {});
+    std::size_t said = 0;
+    for (const auto& note : report.notes) said += note.starts_with("agents/many.md: frontmatter key");
+    CHECK(said > 0);
+    CHECK(said < 40000);
+    CHECK(AnyContains(report.notes, "agents/many.md: its frontmatter is too large to look "
+                                    "through for // keys in full"));
+    CHECK_FALSE(AnyContains(report.notes, "agents/big.md"));
 }
 
 TEST_CASE("a dry run reports a key commands-md does not read in a command it would convert",
