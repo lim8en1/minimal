@@ -407,6 +407,24 @@ TEST_CASE("a newer message needing no choice sends the one waiting on its tab fi
     CHECK(w.log == std::vector<std::string>{"send older", "send newer"});
 }
 
+TEST_CASE("a newer message does not overtake one whose listings are still out",
+          "[app_state][picker]") {
+    PickerFixture f;
+    const auto tab = f.Tab();
+    WaitingPicker w(f);
+    w.focused = tab;
+    w.Ensure(tab, "older");   // asks the server; nothing polled yet
+    // Chosen meanwhile: the newer message needs nothing asked, but waits
+    // its turn behind the older one.
+    f.app->StageAgentPreset(tab, "other");
+    f.app->StageModel(tab, "main/test-model");
+    w.Ensure(tab, "newer");
+    CHECK(w.log.empty());
+    REQUIRE(w.PollUntil([&] { return w.log.size() >= 2; }));
+    CHECK(w.log == std::vector<std::string>{"send older", "send newer"});
+    CHECK(w.opened.empty());
+}
+
 TEST_CASE("a newer message on another tab leaves a waiting first message waiting",
           "[app_state][picker]") {
     PickerFixture f;

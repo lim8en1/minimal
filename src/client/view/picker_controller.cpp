@@ -245,7 +245,10 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
     const auto selection = deps_.app.SelectionFor(tab);
     const bool has_agent = !selection.agent.empty();
     const bool has_model = !selection.model.empty() && !selection.model_default;
-    if (!selection.exists || selection.sessioned || (has_agent && has_model)) {
+    // Behind an older message for the tab whose listings are still out, the
+    // newer one takes the same FIFO path, so the older goes first.
+    const bool behind = asking_.count(tab) != 0;
+    if (!selection.exists || (!behind && (selection.sessioned || (has_agent && has_model)))) {
         SettlePendingFor(tab, selection.exists);
         send();
         return;
@@ -253,6 +256,7 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
     // Whether the server has a default is its answer (settings, or the only
     // option), asked fresh: discovery may have filled the model list since.
     const std::string root = selection.project_root;
+    ++asking_[tab];
     deps_.app.RunOnRpcQueue(
         [this, tab, root, has_agent, has_model, send = std::move(send),
          cancel = std::move(cancel)]() mutable {
@@ -268,6 +272,9 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
             }
             QueueApply([this, tab, agents = std::move(agents), models = std::move(models),
                         send = std::move(send), cancel = std::move(cancel)]() mutable {
+                if (const auto at = asking_.find(tab); at != asking_.end() && --at->second == 0) {
+                    asking_.erase(at);
+                }
                 // The tab as it is now, not as it was asked about: closed
                 // meanwhile, nothing is sent; given a session or a choice
                 // meanwhile, nothing is asked -- a picker opened for it then
