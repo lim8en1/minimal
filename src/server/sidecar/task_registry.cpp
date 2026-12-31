@@ -92,13 +92,12 @@ void TaskRegistry::Finish(TaskState& task, const WatchHandles& handles,
     // contradict it. A repeat of the same terminal state is harmless (the
     // session and the tasks index key tasks by id); one never sent would
     // leave the task reading running.
-    try {
-        EmitEvent(handles, task, final_state);
-    } catch (...) {
+    const auto resend = [&](const char* what) {
         try {
             if (handles.logger) {
-                handles.logger->warn("{}[{}] task {}: reporting its end threw; sending it again",
-                                     "task", task.session_id, task.id);
+                handles.logger->warn("{}[{}] task {}: reporting its end threw ({}); sending it "
+                                     "again",
+                                     "task", task.session_id, task.id, what);
             }
         } catch (...) {
         }
@@ -106,6 +105,13 @@ void TaskRegistry::Finish(TaskState& task, const WatchHandles& handles,
             EmitEvent(handles, task, final_state);
         } catch (...) {
         }
+    };
+    try {
+        EmitEvent(handles, task, final_state);
+    } catch (const std::exception& e) {
+        resend(e.what());
+    } catch (...) {
+        resend("unknown exception");
     }
 
     // THE terminal state is stored LAST -- after the injection and the
