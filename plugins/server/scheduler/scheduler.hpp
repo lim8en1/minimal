@@ -3,13 +3,15 @@
 // The scheduler: the schedules, the timer that fires them, and the hold that
 // keeps the server up while any is pending.
 //
-// KEEP-ALIVE. While at least one schedule exists the scheduler holds one
-// core.pending_tasks task (lifetime/pending_task_service.hpp) -- the same
-// hold a starting server's "awaiting first client" is -- so the idle exit
-// waits for the schedule as it waits for a client. The hold is released only
-// after the last schedule's prompt is delivered: by then the session holds
-// the server itself (a staged prompt keeps it from settling), until its turn
-// is done. With no schedule left the server exits by the normal idle rules.
+// KEEP-ALIVE. While it is started and at least one schedule exists the
+// scheduler holds one core.pending_tasks task (lifetime/pending_task_service.hpp)
+// -- the same hold a starting server's "awaiting first client" is -- so the
+// idle exit waits for the schedule as it waits for a client. The hold goes
+// when the last schedule does: after its prompt is delivered (by then the
+// session holds the server itself -- a staged prompt keeps it from settling
+// -- until its turn is done), or when it is cancelled, given up or dropped
+// with its session; and at Stop(). Never before Start(): a scheduler whose
+// timer never runs must not keep the server up for prompts it cannot fire.
 //
 // FIRING. A due schedule is handed to its FireTarget outside the lock (a
 // reopen builds a session); a one-time schedule is removed once delivered, a
@@ -18,10 +20,11 @@
 // and the schedule continues from now). A schedule whose session is gone is
 // dropped; one the server could not take yet is retried, a bounded number
 // of times. Once the server is shutting down nothing fires: what comes due
-// then fires late at the next start.
+// then fires late at the next start. A schedule is fired by one pass at a
+// time.
 //
-// Thread-safe. The timer thread is Start()ed by the plugin; tests drive
-// RunDue() themselves on a clock of their own.
+// Thread-safe. The timer thread is Start()ed by the plugin; tests start one
+// without its thread and drive RunDue() themselves on a clock of their own.
 
 #include <condition_variable>
 #include <cstdint>
@@ -67,7 +70,7 @@ struct FireResult {
 };
 
 // Where a due prompt goes: its session, reopened from the store if the
-// reaper closed it. `meta` are the frame's attributes (schedule, due, cron).
+// reaper closed it. `meta` are the frame's attributes (schedule, due).
 class FireTarget {
 public:
     virtual ~FireTarget() = default;
@@ -83,15 +86,19 @@ public:
         const Clock& clock;
         lifetime::PendingTaskService* pending = nullptr;  // null: holds nothing
         common::Logger& logger;
+        // False: Start() holds the server but runs no timer thread; the
+        // caller drives RunDue() (tests).
+        bool timer_thread = true;
     };
-    // Loads the stored schedules, and holds the server when there are any.
+    // Loads the stored schedules. Holds nothing until Start().
     explicit Scheduler(Deps deps);
     ~Scheduler();
 
     Scheduler(const Scheduler&) = delete;
     Scheduler& operator=(const Scheduler&) = delete;
 
-    // The timer thread; Stop joins it. Idempotent both ways.
+    // Start: the hold (while any schedule exists) and the timer thread.
+    // Stop: neither, for good -- nothing fires after it. Idempotent both ways.
     void Start();
     void Stop();
 
@@ -119,9 +126,10 @@ public:
     // The session was deleted: its schedules go, with a log line. The count.
     std::size_t DropSession(const std::string& session_id);
 
-    // Fires every schedule due now (and not waiting out a retry). Returns
-    // the milliseconds until the next one is due, nullopt when none is
-    // left. The timer thread's step; tests call it directly.
+    // Fires every schedule due now (and not waiting out a retry, nor being
+    // fired by another pass). Returns the milliseconds until the next one is
+    // due, nullopt when none is left or the server is stopping. The timer
+    // thread's step; tests call it directly.
     std::optional<std::int64_t> RunDue();
 
     // Whether the keep-alive is held (tests).
@@ -144,6 +152,8 @@ private:
     void AdvanceLocked(const std::string& id, std::int64_t now_ms);
     void RemoveLocked(const std::string& id);
     void UpdateHoldLocked();
+    // Stopped, or the server is shutting down: nothing more fires.
+    bool StoppingLocked() const;
     void Loop();
 
     ScheduleStore& store_;
@@ -151,13 +161,19 @@ private:
     const Clock& clock_;
     lifetime::PendingTaskService* pending_;
     common::Logger& logger_;
+    const bool timer_thread_;
 
     mutable std::mutex mu_;
     std::condition_variable wake_;
     std::map<std::string, Pending> schedules_;  // by id
+    std::set<std::string> firing_;  // ids a pass is firing now
     std::uint64_t next_id_ = 1;
+    // The stored schedules could not be read: a new one could overwrite one
+    // of them under its id, so none is taken.
+    bool store_unreadable_ = false;
     std::unique_ptr<lifetime::PendingTask> hold_;
     bool changed_ = false;  // a schedule was added or removed: the timer looks again
+    bool started_ = false;
     bool stop_ = false;
     std::thread thread_;
 };

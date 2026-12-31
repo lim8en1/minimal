@@ -9,8 +9,10 @@
 // like 0; and the macros @yearly (@annually), @monthly, @weekly, @daily
 // (@midnight), @hourly. Two rules from that tradition hold: when BOTH day
 // fields are restricted (neither starts with `*`) a day matches either, and
-// a time a daylight-saving jump skips runs at the moment the clock lands on
-// instead (02:30 on the night 02:00 becomes 03:00 runs at 03:00 -- once).
+// a time a daylight-saving jump skips still runs that night, once, moved by
+// the jump (02:30 on the night 02:00 becomes 03:00 runs at 03:30 -- and so a
+// schedule naming both 02:30 and 03:30 runs once then). A repeated time runs
+// once, at its first moment.
 
 #include <bitset>
 #include <cstdint>

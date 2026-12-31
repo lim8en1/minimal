@@ -52,10 +52,11 @@ turn (`sessions.unattended_prompt_timeout_seconds`).
   collected again after `sessions.initial_attach_guard_seconds`.
 - **A deleted session's** schedules are dropped, with a log line, when it is
   deleted (or at its next fire, if the deletion was missed).
-- **A fire the server cannot take yet** (it is still starting, or the
-  session's queue is full) is retried every 2 seconds for about two minutes,
-  then that run is skipped with a log line. One that cannot be delivered at
-  all (its session's preset no longer resolves) is skipped at once. A
+- **A fire the server cannot take yet** (it is still starting, the
+  session's queue is full, or reopening it failed -- its preset no longer
+  resolves, say) is retried every 2 seconds for about two minutes, then that
+  run is skipped with a log line. One the signal path refuses outright is
+  skipped at once. A
   one-time schedule is done either way; a recurring one goes on.
 
 ## Keeping the server up
@@ -65,7 +66,7 @@ scheduler holds one pending task (`scheduler: pending schedules`) for as long
 as a schedule exists -- the same hold a starting server's wait for its first
 client is. A schedule an hour or a week away keeps the server waiting that
 long. When the last one fires, the session it woke holds the server while
-it works; after that the server exits by the normal idle rules
+it works (a cancelled, given-up or dropped last schedule lets go at once); after that the server exits by the normal idle rules
 (`server.idle_grace_ms`). `minimal run` can schedule and exit: the server it
 leaves behind fires the prompt with no client attached.
 
@@ -75,10 +76,12 @@ Schedules are kept in plugin storage and survive a restart. If the server was
 not running (or the machine was asleep) when a schedule came due, it fires
 once when the server is back, best effort:
 
-- the prompt opens with a note saying it is late and when it was due;
+- the prompt opens with a note saying it is late and when it was due (when
+  it is 2 minutes late or more: a fire a moment late is just on time);
 - a recurring schedule's runs missed after that one are not replayed: the note
   counts them, and the schedule goes on from now (its next run after the
-  moment it fired late).
+  moment it fired late). Past 1000 missed runs the note says "more than
+  1000".
 
 Nothing starts a server for a schedule: the catch-up happens when something
 next starts it (a client, `minimal run`).
@@ -92,8 +95,9 @@ runs from N to the field's end). Months and weekdays take names (`jan`,
 restricted (neither starts with `*`) a day matching either runs. The macros
 `@yearly` (`@annually`), `@monthly`, `@weekly`, `@daily` (`@midnight`) and
 `@hourly` stand for what they say. An expression that never fires (`0 0 30 2
-*`) is refused. On a daylight-saving night a time the clock skips runs once,
-at the moment it lands on, and a time it repeats runs once.
+*`) is refused. On a daylight-saving night a time the clock skips still runs
+once, moved by the jump (02:30 on the night 02:00 becomes 03:00 runs at
+03:30), and a time it repeats runs once.
 
 ## Bounds
 
@@ -127,9 +131,9 @@ sets the scheduling tools to `ask` (`plugins: - scheduler:
 
 A preset gets the tools by listing `"scheduler"` in its `plugins`. Of the
 bundled presets, helper and build do: the interactive presets that do work.
-plan and review only investigate, and the child presets (explore, general,
-research, review-node) run one task for a parent, not a timetable of their
-own. A preset seeded into your config dir before that keeps its own list
+plan, review and review-lead only investigate, and the child presets
+(explore, general, research, review-node) run one task for a parent, not a
+timetable of their own. A preset seeded into your config dir before that keeps its own list
 until you add it.
 
 ## Configuration

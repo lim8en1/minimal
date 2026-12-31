@@ -26,7 +26,7 @@ const std::int64_t kMaxDelayMinutes = kMaxHorizon.count();
 // What every scheduling tool says about the prompt it sets.
 constexpr char kArrives[] =
     " It arrives as <signal source=\"scheduler\" schedule=\"<id>\"> around your prompt and "
-    "wakes this session, even with nobody attached. The result is the schedule's id, for "
+    "wakes this session, even with nobody attached. The result names the schedule's id, for "
     "{tool:cancel_schedule}.";
 
 nlohmann::json PromptField() {
@@ -264,6 +264,13 @@ public:
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
+
+    tools::PermissionDisclosure Disclose(const nlohmann::json& input,
+                                         const tools::ToolContext& /*ctx*/) const override {
+        tools::PermissionDisclosure disclosure;
+        disclosure.summary = OneLine("cancel scheduled prompt " + Field(input, "schedule_id"));
+        return disclosure;
+    }
 
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         if (!unavailable_.empty()) return Error(unavailable_);

@@ -1,6 +1,5 @@
 #include "schedule.hpp"
 
-#include <cctype>
 
 #include "minimal/common/utf8.hpp"
 #include "local_time.hpp"
@@ -35,7 +34,8 @@ std::optional<Schedule> ScheduleFromJson(const nlohmann::json& json) {
     auto cron = text("cron");
     const auto created = number("created_ms");
     const auto due = number("due_ms");
-    if (!id || id->empty() || !session_id || session_id->empty() || !prompt || !cron ||
+    if (!id || id->empty() || !session_id || session_id->empty() || !prompt || prompt->empty() ||
+        !cron ||
         !created || !due) {
         return std::nullopt;
     }
@@ -44,15 +44,17 @@ std::optional<Schedule> ScheduleFromJson(const nlohmann::json& json) {
 }
 
 std::string PromptPreview(const std::string& prompt) {
-    std::string line = prompt.substr(0, prompt.find('\n'));
-    // Control characters would drive the terminal a listing is shown on.
-    for (char& c : line) {
-        if (std::iscntrl(static_cast<unsigned char>(c)) != 0) c = ' ';
-    }
+    const auto newline = prompt.find('\n');
+    // Control characters (C1 included) would drive the terminal a listing is
+    // shown on, and ill-formed UTF-8 would break the reply carrying it.
+    std::string line = common::FoldControls(prompt.substr(0, newline));
+    // More follows: further lines with something on them.
+    const bool more = newline != std::string::npos &&
+                      prompt.find_first_not_of(" \t\r\n", newline) != std::string::npos;
     if (common::CountCodePoints(line) > kListedPromptChars) {
         line = common::TruncateCodePoints(line, kListedPromptChars) + "...";
-    } else if (line.size() < prompt.size()) {
-        line += " ...";
+    } else if (more) {
+        line += line.empty() ? "..." : " ...";
     }
     return line;
 }

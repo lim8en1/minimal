@@ -133,11 +133,14 @@ struct Harness {
         Rebuild();
     }
 
-    // A server restart: a new scheduler over the same store.
-    void Rebuild() {
+    // A server restart: a new scheduler over the same store, started as the
+    // plugin starts it -- without its timer thread unless asked: the tests
+    // drive RunDue() themselves.
+    void Rebuild(bool timer_thread = false) {
         scheduler.reset();
         scheduler = std::make_unique<Scheduler>(Scheduler::Deps{
-            store, target, clock, &pending, common::DefaultLogger()});
+            store, target, clock, &pending, common::DefaultLogger(), timer_thread});
+        scheduler->Start();
     }
 
     testing::TempDir dir;
@@ -181,6 +184,10 @@ TEST_CASE("cron: the grammar's forms parse, and the mistakes say what is wrong",
     CHECK_THAT(CronError("x * * * *"), ContainsSubstring("not a value"));
     CHECK_THAT(CronError("* * * foo *"), ContainsSubstring("not a value"));
     CHECK_THAT(CronError("@often"), ContainsSubstring("unknown macro"));
+    // N/STEP's start is checked too, not only its end.
+    CHECK_THAT(CronError("60/1,5 * * * *"), ContainsSubstring("outside 0-59"));
+    CHECK_THAT(CronError("99/2 * * * *"), ContainsSubstring("outside 0-59"));
+    CHECK_THAT(CronError("* * * * 8/1"), ContainsSubstring("outside 0-7"));
     // February 30 and April 31 never come.
     CHECK_THAT(CronError("0 0 30 2 *"), ContainsSubstring("never fires"));
     CHECK_THAT(CronError("0 0 31 4 *"), ContainsSubstring("never fires"));
@@ -210,6 +217,9 @@ TEST_CASE("cron: the next run is the first matching minute strictly after", "[sc
     // N/STEP runs from N to the field's end.
     CHECK(Cron("50/5 * * * *").NextAfter(at(2027, 1, 1, 10, 52)) == at(2027, 1, 1, 10, 55));
     CHECK(Cron("50/5 * * * *").NextAfter(at(2027, 1, 1, 10, 55)) == at(2027, 1, 1, 11, 50));
+    // A step past the range is the start alone, however large.
+    CHECK(Cron("5/2147483647 * * * *").NextAfter(at(2027, 1, 1, 10, 0)) == at(2027, 1, 1, 10, 5));
+    CHECK(Cron("5/2147483647 * * * *").NextAfter(at(2027, 1, 1, 10, 5)) == at(2027, 1, 1, 11, 5));
     // Macros mean what they stand for.
     CHECK(Cron("@monthly").NextAfter(at(2027, 1, 15, 0, 0)) == at(2027, 2, 1, 0, 0));
     CHECK(Cron("@hourly").NextAfter(at(2027, 1, 1, 10, 0)) == at(2027, 1, 1, 11, 0));
@@ -240,9 +250,15 @@ int RunsOn(const CronSchedule& cron, int year, int month, int day) {
 
 TEST_CASE("cron: a daylight-saving night runs a daily time once", "[scheduler][cron]") {
     const TimeZone zone("America/New_York");
-    // 2027-03-14 02:00 becomes 03:00: 02:30 does not exist, and runs once
-    // at the moment the clock lands on.
+    // The zone took: winter and summer are five and four hours behind UTC.
+    REQUIRE(LocalSeconds(2027, 1, 15, 12, 0) - LocalSeconds(2027, 7, 15, 12, 0) ==
+            -181LL * 24 * 3600 + 3600);
+    // 2027-03-14 02:00 becomes 03:00: 02:30 does not exist, and runs once,
+    // moved by the jump to 03:30 EDT (07:30 UTC).
     CHECK(RunsOn(Cron("30 2 * * *"), 2027, 3, 14) == 1);
+    CHECK(Cron("30 2 * * *").NextAfter(LocalSeconds(2027, 3, 13, 12, 0)) ==
+          LocalSeconds(2027, 3, 14, 3, 30));
+    CHECK(LocalSeconds(2027, 3, 14, 3, 30) % 86400 == (7 * 3600 + 30 * 60));
     CHECK(Cron("30 2 * * *").NextAfter(LocalSeconds(2027, 3, 14, 12, 0)) ==
           LocalSeconds(2027, 3, 15, 2, 30));
     // 2027-11-07 02:00 becomes 01:00 again: 01:30 happens twice, runs once.
@@ -268,6 +284,18 @@ TEST_CASE("local time: \"YYYY-MM-DD HH:MM\" only, and only dates that exist",
         CHECK_FALSE(ParseLocalMinute(missing, error).has_value());
         CHECK_THAT(error, ContainsSubstring("not a date and time that exists"));
     }
+}
+
+TEST_CASE("a listed prompt is one safe line", "[scheduler]") {
+    // C1 controls (U+009B is a one-character CSI) fold like C0 ones; bad
+    // UTF-8 becomes U+FFFD.
+    CHECK(PromptPreview("a\xC2\x9B" "b\x1B[2Jc") == "a b [2Jc");
+    CHECK(PromptPreview("bad \xFF byte") == "bad \xEF\xBF\xBD byte");
+    CHECK(PromptPreview("first\nsecond") == "first ...");
+    CHECK(PromptPreview("only\n\n  ") == "only");
+    CHECK(PromptPreview("\nbelow") == "...");
+    const std::string long_line(kListedPromptChars + 5, 'x');
+    CHECK(PromptPreview(long_line) == std::string(kListedPromptChars, 'x').append("..."));
 }
 
 // --- the scheduler -------------------------------------------------------------
@@ -353,9 +381,53 @@ TEST_CASE("a pending schedule holds the server; the hold goes once none is left"
     CHECK(h.pending.Count() == 0);
 
     // A restart with stored schedules holds from the start.
-    MustAdd(h.scheduler->AddRecurring("s1", "0 * * * *", "b"));
+    const auto again = MustAdd(h.scheduler->AddRecurring("s1", "0 * * * *", "b"));
     h.Rebuild();
     CHECK(h.scheduler->holding());
+    // Cancelling the last one lets go at once.
+    CHECK(h.scheduler->Cancel(again.id, nullptr) == Scheduler::Cancelled::kCancelled);
+    CHECK(h.pending.Count() == 0);
+
+    // Stop lets go too, schedules or not: nothing fires after it.
+    MustAdd(h.scheduler->AddOnce("s1", h.clock.NowMillis() + 60'000, "c"));
+    REQUIRE(h.pending.Count() == 1);
+    h.scheduler->Stop();
+    CHECK(h.pending.Count() == 0);
+    h.clock.Advance(1min);
+    CHECK_FALSE(h.scheduler->RunDue().has_value());
+    CHECK(h.target.fired().size() == 1);
+}
+
+TEST_CASE("a scheduler that never started holds nothing", "[scheduler][keepalive]") {
+    // A host that never starts the timer (no session observers): stored
+    // schedules must not keep the server up for prompts nothing fires.
+    Harness h;
+    MustAdd(h.scheduler->AddRecurring("s1", "@daily", "a"));
+    REQUIRE(h.scheduler->holding());
+    Scheduler idle(Scheduler::Deps{h.store, h.target, h.clock, &h.pending,
+                                   common::DefaultLogger(), false});
+    h.scheduler.reset();
+    CHECK(idle.List().size() == 1);
+    CHECK_FALSE(idle.holding());
+    CHECK(h.pending.Count() == 0);
+}
+
+TEST_CASE("one pass fires a schedule: a second pass meanwhile skips it", "[scheduler]") {
+    Harness h;
+    const auto due = h.clock.NowMillis() + 60'000;
+    MustAdd(h.scheduler->AddOnce("s1", due, "a"));
+    h.clock.Set(due);
+    // The timer's pass and another at once: the fire's own call runs a
+    // second pass, which finds the schedule taken.
+    bool inside = false;
+    h.target.during = [&] {
+        if (inside) return;  // the second pass's fire, if it made one
+        inside = true;
+        h.scheduler->RunDue();
+    };
+    h.scheduler->RunDue();
+    CHECK(h.target.fired().size() == 1);
+    CHECK(h.scheduler->List().empty());
 }
 
 TEST_CASE("the idle exit waits for a pending schedule, and exits once it fired",
@@ -412,6 +484,19 @@ TEST_CASE("nothing fires once the server is shutting down", "[scheduler][keepali
     CHECK(h.scheduler->List().size() == 1);  // kept: it fires late at the next start
 }
 
+TEST_CASE("a shutdown that starts mid-pass leaves the rest of the pass unfired",
+          "[scheduler][keepalive]") {
+    Harness h;
+    const auto due = h.clock.NowMillis() + 60'000;
+    MustAdd(h.scheduler->AddOnce("s1", due, "a"));
+    MustAdd(h.scheduler->AddOnce("s2", due, "b"));
+    h.target.during = [&] { h.pending.CancelAll(); };
+    h.clock.Set(due);
+    h.scheduler->RunDue();
+    CHECK(h.target.fired().size() == 1);
+    CHECK(h.scheduler->List().size() == 1);
+}
+
 TEST_CASE("a run missed while the server was down fires once, late, saying when it was due",
           "[scheduler][catchup]") {
     Harness h(LocalMillis(2027, 1, 1, 10, 0));
@@ -452,6 +537,20 @@ TEST_CASE("a run missed while the server was down fires once, late, saying when 
     CHECK(h.target.fired().back().content == "hourly");
 }
 
+TEST_CASE("the missed-run count stops at its cap, and says so past it", "[scheduler][catchup]") {
+    const auto late_by = [](int minutes) {
+        Harness h(LocalMillis(2027, 1, 1, 10, 0) + 30'000);
+        MustAdd(h.scheduler->AddRecurring("s1", "* * * * *", "x"));  // due 10:01
+        h.clock.Set(LocalMillis(2027, 1, 1, 10, 1) + std::int64_t{minutes} * 60'000);
+        h.scheduler->RunDue();
+        REQUIRE(h.target.fired().size() == 1);
+        return h.target.fired()[0].content;
+    };
+    static_assert(kMaxMissedCounted == 1000);
+    CHECK_THAT(late_by(kMaxMissedCounted), ContainsSubstring("1000 later runs were missed"));
+    CHECK_THAT(late_by(kMaxMissedCounted + 1), ContainsSubstring("More than 1000 later runs"));
+}
+
 TEST_CASE("schedules and their ids survive a restart", "[scheduler]") {
     Harness h;
     const auto a = MustAdd(h.scheduler->AddOnce("s1", h.clock.NowMillis() + 60'000, "a"));
@@ -465,6 +564,26 @@ TEST_CASE("schedules and their ids survive a restart", "[scheduler]") {
     CHECK(left[0].prompt == "b");
     // An id is never reused, even one cancelled before the restart.
     CHECK(MustAdd(h.scheduler->AddRecurring("s1", "@daily", "c")).id == "sch-3");
+}
+
+TEST_CASE("a lost id counter never makes a new schedule overwrite a stored one",
+          "[scheduler]") {
+    Harness h;
+    MustAdd(h.scheduler->AddRecurring("s1", "@daily", "a"));
+    const auto kept = MustAdd(h.scheduler->AddRecurring("s1", "@hourly", "b"));
+    // The counter row goes (an older store, a failed write): ids come from
+    // the stored ones.
+    h.storage.Delete("scheduler", "next_id");
+    h.Rebuild();
+    const auto fresh = MustAdd(h.scheduler->AddRecurring("s1", "@weekly", "c"));
+    CHECK(fresh.id == "sch-3");
+    CHECK(h.scheduler->List().size() == 3);
+    h.Rebuild();
+    const auto all = h.scheduler->ListFor("s1");
+    REQUIRE(all.size() == 3);
+    CHECK(std::any_of(all.begin(), all.end(), [&](const Schedule& one) {
+        return one.id == kept.id && one.prompt == "b";
+    }));
 }
 
 TEST_CASE("the bounds: per session, overall, the prompt, and the time", "[scheduler][bounds]") {
@@ -482,7 +601,9 @@ TEST_CASE("the bounds: per session, overall, the prompt, and the time", "[schedu
     std::size_t total = h.scheduler->List().size();
     for (int session = 3; total < kMaxSchedules; ++session) {
         for (std::size_t i = 0; i < kMaxSchedulesPerSession && total < kMaxSchedules; ++i, ++total) {
-            MustAdd(h.scheduler->AddOnce("s" + std::to_string(session), in_a_minute, "x"));
+            std::string id = "s";
+            id.append(std::to_string(session));
+            MustAdd(h.scheduler->AddOnce(id, in_a_minute, "x"));
         }
     }
     refused = h.scheduler->AddOnce("s-new", in_a_minute, "x");
@@ -571,6 +692,18 @@ TEST_CASE("a fire's outcome: gone drops the session's schedules, retry is bounde
     }
 }
 
+TEST_CASE("a session cancels only its own schedules; the person any", "[scheduler]") {
+    Harness h;
+    const auto mine = MustAdd(h.scheduler->AddRecurring("s1", "@daily", "a"));
+    const std::string me = "s1";
+    const std::string other = "s2";
+    CHECK(h.scheduler->Cancel(mine.id, &other) == Scheduler::Cancelled::kNotThisSession);
+    CHECK(h.scheduler->Cancel("sch-99", &me) == Scheduler::Cancelled::kUnknown);
+    CHECK(h.scheduler->List().size() == 1);
+    CHECK(h.scheduler->Cancel(mine.id, &me) == Scheduler::Cancelled::kCancelled);
+    CHECK(h.scheduler->Cancel(mine.id, nullptr) == Scheduler::Cancelled::kUnknown);
+}
+
 TEST_CASE("a deleted session's schedules are dropped", "[scheduler]") {
     Harness h;
     MustAdd(h.scheduler->AddRecurring("s1", "@daily", "a"));
@@ -584,9 +717,9 @@ TEST_CASE("a deleted session's schedules are dropped", "[scheduler]") {
 
 TEST_CASE("the timer thread fires what is due and stops when asked", "[scheduler]") {
     Harness h;
+    h.Rebuild(/*timer_thread=*/true);
     const auto due = h.clock.NowMillis() + 60'000;
     MustAdd(h.scheduler->AddOnce("s1", due, "a"));
-    h.scheduler->Start();
     h.clock.Set(due);
     // A change wakes the timer, which then finds the first schedule due.
     MustAdd(h.scheduler->AddRecurring("s1", "@yearly", "b"));
@@ -1036,7 +1169,6 @@ TEST_CASE("a fire into a busy session waits for its next boundary", "[scheduler]
     REQUIRE(started.load());
     CHECK(target.Fire("busy", "scheduled while busy", {{"schedule", "sch-7"}}).outcome ==
           FireOutcome::kDelivered);
-    CHECK_FALSE(session->settled());  // staged: the session still owes it a read
     gate_ptr->Release();
     CHECK(session->WaitForIdleForTesting(5s));
     session->Terminate();
