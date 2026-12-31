@@ -170,6 +170,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     config_file_io_test.cpp
     streaming_markdown_view_test.cpp
     markdown_render_golden_test.cpp
+    inline_flow_test.cpp
     syntax_highlighter_test.cpp
     common_utf8_test.cpp
     common_clock_test.cpp

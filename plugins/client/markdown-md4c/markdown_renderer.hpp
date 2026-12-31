@@ -16,9 +16,10 @@ namespace minimal::client::markdown_md4c {
 // unmaintained integration layer (MarkdownFTXUI was rejected for this).
 //
 // Render output is tested for what it must not lose (wrapping, tables,
-// breaks -- tests/client_plugins_test.cpp), not snapshotted; the rest of the
-// logic (span mapping, debounce) lives in SyntaxHighlighter::HighlightCode
-// and StreamingMarkdownView.
+// breaks -- tests/client_plugins_test.cpp) and pinned cell by cell for a
+// corpus (tests/markdown_render_golden_test.cpp); the rest of the logic
+// (span mapping, debounce) lives in SyntaxHighlighter::HighlightCode and
+// StreamingMarkdownView.
 class MarkdownRenderer {
 public:
     // Both may be omitted: no theme -> default terminal colors, no highlighter
