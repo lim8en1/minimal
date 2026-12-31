@@ -30,11 +30,13 @@ void StoreTerminal(TaskRegistry::TaskState& task, BackgroundTaskEvent::State sta
 void TaskRegistry::EmitEvent(const WatchHandles& h, const TaskState& task,
                              BackgroundTaskEvent::State state) {
     if (!h.emit_task_event) return;
-    // Deliberately UNGUARDED on the normal path: a throwing handle callback
-    // must escape to the containment wrapper (or to the Start caller), which
-    // degrades it to a failed task -- the same ruling background bash always
-    // made. The FAILURE paths guard their own emissions, below and in Start,
-    // because an exception there would escape a catch or a thread body.
+    // Deliberately UNGUARDED: a throwing handle callback escapes to the
+    // caller, which decides what it means. A body's own call escapes to the
+    // containment wrapper, which degrades it to a failed task; Finish's
+    // terminal emission is contained in Finish (the result it staged already
+    // says how the task ended). The FAILURE paths guard their own emissions,
+    // below and in Start, because an exception there would escape a catch or
+    // a thread body.
     BackgroundTaskEvent event;
     event.task_id = task.id;
     event.tool_use_id = h.tool_use_id;
@@ -84,10 +86,27 @@ void TaskRegistry::Finish(TaskState& task, const WatchHandles& handles,
         }
     }
 
-    // A throw out of the event sink propagates to the body's containment
-    // wrapper, which reports the task failed -- the terminal state is then
-    // stored by the containment path. A result staged above stands.
-    EmitEvent(handles, task, final_state);
+    // A throw out of the event sink is contained here too, and the end is
+    // sent once more with the SAME outcome: the result staged above already
+    // says how the task ended, and the containment wrapper's kFailed would
+    // contradict it. A repeat of the same terminal state is harmless (the
+    // session and the tasks index key tasks by id); one never sent would
+    // leave the task reading running.
+    try {
+        EmitEvent(handles, task, final_state);
+    } catch (...) {
+        try {
+            if (handles.logger) {
+                handles.logger->warn("{}[{}] task {}: reporting its end threw; sending it again",
+                                     "task", task.session_id, task.id);
+            }
+        } catch (...) {
+        }
+        try {
+            EmitEvent(handles, task, final_state);
+        } catch (...) {
+        }
+    }
 
     // THE terminal state is stored LAST -- after the injection and the
     // lifecycle event, never before. That makes "state is terminal" a quiescence

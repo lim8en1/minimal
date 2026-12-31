@@ -686,6 +686,10 @@ void Interpreter::InjectAsync(const Pending& p) {
         } catch (...) {
         }
     } catch (...) {
+        try {
+            logger_.warn("python[{}]: {} result dropped; staging it threw", pid_, p.id);
+        } catch (...) {
+        }
     }
 }
 

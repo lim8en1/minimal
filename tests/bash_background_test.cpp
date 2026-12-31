@@ -536,21 +536,30 @@ TEST_CASE("a background command never adopts session cwd or environment",
     (void)ack;
 }
 
-TEST_CASE("a throwing handle callback fails the task instead of the process",
+TEST_CASE("a throwing handle callback costs a log line, not the process",
           "[tools_bash][background]") {
     // The watcher is a detached thread -- an exception escaping a thread
     // function calls std::terminate and takes the whole process with it. It is
     // also the one plugin seam that must OUTLIVE its invocation, so the
-    // executor's guard does not cover it: the containment wrapper is the
-    // guard. A throwing callback must degrade to a failed task and a log
-    // line, never a dead server.
+    // executor's guard does not cover it: the watcher must. A callback that
+    // throws on the terminal event degrades to a log line and a second try,
+    // never a dead server -- and the task keeps the outcome its result,
+    // staged before the event, already reported: no kFailed contradicting
+    // a completed result.
     Harness h;
     h.sinks->throw_on_terminal_event.store(true);
     const auto ack = h.Start("true");
     REQUIRE(WaitFor([&] {
         const auto state = h.TaskState(ack.task_id);
-        return state.has_value() && *state == BackgroundTaskEvent::State::kFailed;
+        return state.has_value() && ReachedTerminal(*state);
     }));
+    CHECK(h.TaskState(ack.task_id) == BackgroundTaskEvent::State::kCompleted);
+    const auto completion = SingleCompletion(h);
+    CHECK(completion.present);
+    CHECK_FALSE(completion.is_error);
+    for (const auto& event : h.Events()) {
+        CHECK(event.state != BackgroundTaskEvent::State::kFailed);
+    }
 }
 
 TEST_CASE("background tasks are tracked per session and erased with it",

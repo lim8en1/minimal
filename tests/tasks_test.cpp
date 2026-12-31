@@ -3,6 +3,7 @@
 // /tasks, and the wait_tasks tool. plugin.cpp (the extern "C" entry points) stays out, like every
 // other bundled plugin.
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -348,9 +349,15 @@ struct WaitFixture {
         Stage(id, output);
         observer.OnBackgroundTask(Info("s1"), Event(id, state));
     }
+    // Often on a Later thread: a refusal is recorded and checked on the
+    // test's own thread, at the fixture's end -- no assertion off it.
     void Stage(const std::string& id, const std::string& output) {
-        REQUIRE(queue->Push(llm::MakeTaskResultMessage("call-" + id, false, output)));
+        if (!queue->Push(llm::MakeTaskResultMessage("call-" + id, false, output))) {
+            stage_refused = true;
+        }
     }
+    std::atomic<bool> stage_refused{false};
+    ~WaitFixture() { CHECK_FALSE(stage_refused.load()); }
 
     tools::ToolResult Wait(nlohmann::json input) {
         auto ctx = Context();
