@@ -434,21 +434,23 @@ The seeded file (`bundled/settings.json`); every other key is at its default:
 |---|---|---|---|
 | `default_agent_preset` | string | `""` | file stem of an `agents/<name>.md` preset a new session starts with when none is chosen. Unset or unresolvable (a warning): the only preset there is, else the TUI asks on the first message (picker; remembered per project) and headless needs `--agent`. **Live** from `/config` (below) |
 | `default_model` | string | `""` | `"<provider>/<model>"` (see providers.json) — the model a session runs on when none is chosen. Unset or unresolvable (a warning): the only configured model (static or discovered; its effort variants count once), else the TUI asks on the first message (picker; remembered per project) and headless needs `--model`. A model under a `discover: true` entry warns as unverifiable. **Live** from `/config` (below) |
-
-**Changing the defaults while the server runs.** Open `/config`, pick
-`settings.json` (a *Core* row), and set `default_agent_preset` or
-`default_model` (a model chooser): the server takes them at once, with no
-restart, and writes them to `settings.json`. Every session started from then
-on -- a new tab, a headless `minimal run`, `/model default` -- uses the new
-default; sessions already running keep theirs. A pick you made in the TUI is
-remembered per project (`last_selection.json`) and still comes first for a
-new tab there: picking **default** in the `/model` picker (or `/model
-default`) returns that project to following `default_model`, and a
-remembered agent stays until you pick another. An edit made to
-`settings.json` by hand still waits for a restart.
 | `background_wake` | bool | `true` | when a background result (detached bash, async python, a non-blocking subagent) lands on an idle session, run a turn for it at once; `false` holds it for the next user turn. If that turn fails on a transient provider error (retries exhausted), the session wakes again for the results it left unanswered, at most twice in a row. A result the model took with `wait_tasks` or `wait_task` is not delivered again and wakes nothing |
 | `pause_auto_resume_on_submit` | bool | `true` | a user turn submitted while the session is paused clears the pause instead of waiting for an explicit resume |
 | `session_db_path` | string | `""` | empty → resolved under the data dir |
+
+**Changing the defaults while the server runs.** Open `/config`, pick
+`settings.json` (a *Core* row), and set `default_agent_preset` or
+`default_model` (a model chooser) -- or from a shell, `minimal plugin set
+settings.json default_model <provider>/<model>`. The running server takes
+them at once and writes them to `settings.json`, even while another change
+to the file waits for a restart. Every session started from then on -- a new
+tab, a headless `minimal run`, `/model default` -- uses the new default;
+sessions already running keep theirs. A pick you made in the TUI is
+remembered (`last_selection.json`: per project, and as the last pick for a
+project with none of its own) and still comes first for a new tab: picking
+**default** in the `/model` picker (or `/model default`) returns to
+following `default_model`, and a remembered agent stays until you pick
+another. An edit made to `settings.json` by hand waits for a restart.
 
 `max_concurrent_subagents` and `default_subagent_model` moved to the
 `subagents` plugin's own file ([`plugins.d/subagents.json`](#per-plugin-tool-settings-pluginsdnamejson)):

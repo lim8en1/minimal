@@ -28,7 +28,9 @@
 //   unset {name, key}
 // set/unset answer {applied: "live" | "restart" | "none", changed: [...]}
 // -- "live" when every changed field is live and the plugin took it
-// (minimal_plugin_reconfigure); "restart" when the change waits for one;
+// (minimal_plugin_reconfigure); "restart" when the change waits for one
+// (with "reconfigure_error" when the plugin refused it, and for a core file
+// "live_applied": [paths] when its live fields were taken anyway);
 // "none" when nothing the plugin uses changed (with "unused": {path: why}
 // for a field saved while its condition is unmet); "not_running" (with a
 // "reason") for a disabled plugin or one that failed to load -- it reads the
@@ -41,9 +43,9 @@
 // Core files (CoreConfigFile: settings.json) are entries too, named by
 // their file name -- which no plugin stem can be. Their rows carry
 // kind: "core" (plugins: "plugin"); describe/set/unset work as for a
-// plugin -- a change to live fields applies at once when the file has a
-// `reconfigure`, anything else waits for a restart -- and enable refuses
-// them. A core
+// plugin -- its live fields apply at once when the file has a `reconfigure`,
+// even beside a change that waits for a restart (a plugin's apply only when
+// every changed field is live) -- and enable refuses them. A core
 // field whose values are plugin names (settings.json's permissions.advisor) is
 // described as an enum over the plugins that registered under its label,
 // and a plugin row registering under that label carries
@@ -69,6 +71,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/common/plugin_config_store.hpp"
 #include "minimal/plugins/plugin_endpoint.hpp"
 #include "minimal/plugins/plugin_loader.hpp"
 #include "minimal/plugins/service_registry.hpp"
@@ -87,10 +90,12 @@ struct CoreConfigFile {
     // Fields naming a plugin: {field path: registry label} ("advisor":
     // "advisor"), offered as a choice of the plugins registered under it.
     std::map<std::string, std::string> plugin_choices;
-    // Takes a saved file whose every changed field is live (the schema's
-    // apply), as a plugin's minimal_plugin_reconfigure does: true when the
-    // server now runs with it, else false with `error`. Unset: every change
-    // waits for a restart.
+    // Takes the live fields (the schema's apply) of a saved file in which
+    // one changed, the rest of it unread: true when the server now runs
+    // with them, else false with `error`. Unlike a plugin's
+    // minimal_plugin_reconfigure it is asked beside restart-only changes
+    // too, so a field marked live is live whatever else is pending. Unset:
+    // every change waits for a restart.
     std::function<bool(const nlohmann::json& file, std::string& error)> reconfigure;
 };
 
@@ -173,6 +178,9 @@ private:
 
     // schema/validate from entry.symbols.
     static void AdoptSymbols(Entry& entry);
+    // Apply for a core file (CoreConfigFile::reconfigure).
+    static nlohmann::json ApplyCore(Entry& entry, const nlohmann::json& file,
+                                    const common::ConfigChange& change);
     // Opens a disabled plugin for its config symbols, once.
     static void Inspect(Entry& entry);
 

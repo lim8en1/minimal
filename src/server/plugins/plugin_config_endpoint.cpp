@@ -486,26 +486,21 @@ json PluginConfigEndpoint::Apply(Entry& entry, const json& file) {
         // needs). Pending already ignores fields unused on both sides.
         return {{"applied", "none"}, {"changed", json::array()}, {"unused", std::move(unused)}};
     }
+    // A core file takes its live fields whatever else changed: they are
+    // read alone (CoreConfigFile::reconfigure), and recorded as applied so
+    // only the rest stays pending.
+    if (entry.core) return ApplyCore(entry, file, change);
     // Live only when the plugin is running, every changed field is live, and
     // it takes the new config; anything else waits for a restart.
-    const bool reconfigurable =
-        entry.core ? static_cast<bool>(entry.core_reconfigure) : entry.symbols.reconfigure != nullptr;
-    if (entry.loaded && change.all_live && reconfigurable) {
+    if (entry.loaded && change.all_live && entry.symbols.reconfigure != nullptr) {
         std::string error;
         bool ok = false;
+        // The plugin's parser never meets core's `permissions` member: the
+        // loader strips it at startup, and so does every other door here.
+        json own = file;
+        if (own.is_object()) own.erase(kPluginPermissionsMember);
         try {
-            if (entry.core) {
-                // A core file is read whole: its own `permissions` section
-                // is settings, not a plugin's slice.
-                ok = entry.core_reconfigure(file, error);
-            } else {
-                // The plugin's parser never meets core's `permissions`
-                // member: the loader strips it at startup, and so does every
-                // other door here.
-                json own = file;
-                if (own.is_object()) own.erase(kPluginPermissionsMember);
-                ok = entry.symbols.reconfigure(own, error);
-            }
+            ok = entry.symbols.reconfigure(own, error);
         } catch (const std::exception& e) {
             error = e.what();
         }
@@ -516,6 +511,47 @@ json PluginConfigEndpoint::Apply(Entry& entry, const json& file) {
         return {{"applied", "restart"}, {"changed", change.paths}, {"reconfigure_error", error}};
     }
     return {{"applied", "restart"}, {"changed", change.paths}};
+}
+
+json PluginConfigEndpoint::ApplyCore(Entry& entry, const json& file,
+                                     const common::ConfigChange& change) {
+    std::vector<std::string> live;
+    for (const auto& path : change.paths) {
+        const json* field = common::SchemaField(entry.schema, path);
+        if (field != nullptr && field->value("apply", "restart") == "live") live.push_back(path);
+    }
+    if (live.empty() || !entry.core_reconfigure) {
+        return {{"applied", "restart"}, {"changed", change.paths}};
+    }
+    std::string error;
+    bool ok = false;
+    try {
+        // Read whole: a core file's `permissions` section is its own
+        // settings, not a plugin's slice.
+        ok = entry.core_reconfigure(file, error);
+    } catch (const std::exception& e) {
+        error = e.what();
+    }
+    if (!ok) {
+        return {{"applied", "restart"}, {"changed", change.paths}, {"reconfigure_error", error}};
+    }
+    // What the server runs with now: the applied file with the live fields
+    // taken from the saved one.
+    if (!entry.applied.is_object()) entry.applied = json::object();
+    for (const auto& path : live) {
+        std::string pointer;
+        for (const char c : path) pointer += c == '.' ? '/' : c;
+        const json::json_pointer at("/" + pointer);
+        if (file.contains(at)) {
+            entry.applied[at] = file.at(at);
+        } else if (entry.applied.contains(at)) {
+            entry.applied[at.parent_pointer()].erase(at.back());
+        }
+    }
+    if (live.size() == change.paths.size()) {
+        return {{"applied", "live"}, {"changed", change.paths}};
+    }
+    return {{"applied", "restart"}, {"changed", change.paths}, {"live_applied", live}};
 }
 
 json PluginConfigEndpoint::Save(Entry& entry, const json& next) {
