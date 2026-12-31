@@ -23,6 +23,8 @@
 #include "fakes.hpp"
 #include "minimal/common/clock.hpp"
 #include "minimal/rpc/session_wiring.hpp"
+#include "minimal/agent/reload_registry.hpp"
+#include "minimal/commands/command_registry.hpp"
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/agent/signal_router.hpp"
 #include "minimal/common/logger.hpp"
@@ -121,15 +123,19 @@ struct RegistryFixture {
         registry = std::make_unique<agent::SessionRegistry>(*presets, rpc::FinishSessionWiring,
             plugins::HostRegistries{.tools = &tools_registry,
                                     .providers = &providers,
+                                    .commands = commands,
                                     .observers = observers.get(),
                                     .tool_sources = tool_sources,
-                                    .context_contributors = context_contributors},
+                                    .context_contributors = context_contributors,
+                                    .reloadables = reloadables},
             *db, agent::LoopConfig{}, common::DefaultLogger(), options);
     }
 
     // Optional; set before Build().
     agent::ContextContributorRegistry* context_contributors = nullptr;
     tools::ToolSourceRegistry* tool_sources = nullptr;
+    agent::ReloadRegistry* reloadables = nullptr;
+    commands::CommandRegistry* commands = nullptr;
 
     ~RegistryFixture() { registry.reset(); }
 
@@ -1544,6 +1550,308 @@ TEST_CASE("a preset's context_contributors narrows the sections its session gets
 }
 
 // --- Project trust notice ------------------------------------------------------
+
+namespace {
+
+// A provider per session whose requests a test reads: the last one built.
+struct CapturingProviders {
+    testing::FakeLlmProvider* last = nullptr;
+    void RegisterInto(llm::ProviderFactoryRegistry& providers) {
+        providers.Register("fake", [this](const llm::ProviderConfig&) {
+            auto owned = std::make_unique<testing::FakeLlmProvider>();
+            last = owned.get();
+            return owned;
+        });
+    }
+};
+
+// The system prompt of the next request `session` sends.
+std::string NextSystem(agent::Session& session, testing::FakeLlmProvider& provider) {
+    provider.PushResponse(testing::TextResponse("ok"));
+    const std::size_t before = provider.requests().size();
+    session.SubmitTurn("hi");
+    REQUIRE(session.WaitForIdleForTesting(5s));
+    REQUIRE(provider.requests().size() == before + 1);
+    REQUIRE(provider.requests().back().system.has_value());
+    return *provider.requests().back().system;
+}
+
+// Switches `session` to `preset` the way /agent does, on its worker.
+void SwitchAgent(agent::Session& session, const std::string& preset) {
+    agent::QueuedSelection selection;
+    selection.request_id = "switch-" + preset;
+    selection.target = agent::QueuedSelection::Target::kAgentPreset;
+    selection.value = preset;
+    REQUIRE(session.SubmitSelection(selection));
+    REQUIRE(session.WaitForIdleForTesting(5s));
+    REQUIRE(session.preset().key == preset);
+}
+
+}  // namespace
+
+TEST_CASE("an agent switch re-renders the context sections for the new preset",
+          "[session_registry][context][hot_reload][regression]") {
+    // The tail was rendered once at creation: after /agent, a section that
+    // describes the preset (the permissions brief) kept describing the old
+    // one's tools and rules.
+    struct Contributor final : agent::ContextContributor {
+        std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
+            return agent::ContextSection{"Rules", "rules of " + request.preset_name, ""};
+        }
+    };
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.config.Write("agents/plan.md", "---\nname: plan\n---\nYou plan.\n");
+    CapturingProviders providers;
+    providers.RegisterInto(fixture.providers);
+    agent::ContextContributorRegistry contributors(common::DefaultLogger());
+    contributors.Register(std::make_shared<Contributor>());
+    fixture.context_contributors = &contributors;
+    fixture.Build(/*register_provider_kind=*/false);
+
+    const auto row = fixture.db->CreateSession("", "/proj", "build");
+    auto session = fixture.registry->Create(Params(row.session_id));
+    REQUIRE(providers.last != nullptr);
+    CHECK(NextSystem(*session, *providers.last).find("rules of build") != std::string::npos);
+
+    SwitchAgent(*session, "plan");
+    const std::string system = NextSystem(*session, *providers.last);
+    CHECK(system.rfind("You plan.", 0) == 0);
+    CHECK(system.find("rules of plan") != std::string::npos);
+    CHECK(system.find("rules of build") == std::string::npos);
+}
+
+TEST_CASE("a child's prefix leads its system prompt and survives an agent switch",
+          "[session_registry][hot_reload][regression]") {
+    // The prefix was folded into the preset at the start, so /agent in the
+    // child's tab -- a fresh resolve -- dropped it.
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.config.Write("agents/plan.md", "---\nname: plan\n---\nYou plan.\n");
+    fixture.config.Write("prompts/subagent.md", "SUBAGENT MODE.\n");
+    CapturingProviders providers;
+    providers.RegisterInto(fixture.providers);
+    fixture.Build(/*register_provider_kind=*/false);
+
+    const auto parent = fixture.db->CreateSession("", "/proj", "build");
+    session::SessionLinks links;
+    links.launched_by_session_id = parent.session_id;
+    links.child = true;
+    const auto row = fixture.db->CreateSession("", "/proj", "build", std::nullopt, links);
+    auto params = Params(row.session_id);
+    params.depth = row.depth;
+    params.root_session_id = row.root_session_id.value_or("");
+    params.launched_by_session_id = parent.session_id;
+    params.system_prefix_prompt = "subagent";
+    auto session = fixture.registry->Create(std::move(params));
+    REQUIRE(providers.last != nullptr);
+    CHECK(NextSystem(*session, *providers.last).rfind("SUBAGENT MODE.\n\nYou are a build agent.", 0) ==
+          0);
+
+    SwitchAgent(*session, "plan");
+    CHECK(NextSystem(*session, *providers.last).rfind("SUBAGENT MODE.\n\nYou plan.", 0) == 0);
+}
+
+TEST_CASE("a child's prefix prompt is kept on its row and read again when it reopens",
+          "[session_registry][hot_reload][regression]") {
+    // A resumed child ran without the prefix: nothing kept it. The row keeps
+    // the prompt's NAME, so the reopened child reads the file as it is now.
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.config.Write("prompts/subagent.md", "first prefix\n");
+    CapturingProviders providers;
+    providers.RegisterInto(fixture.providers);
+    fixture.Build(/*register_provider_kind=*/false);
+
+    const auto parent = fixture.db->CreateSession("", "/proj", "build");
+    session::SessionLinks links;
+    links.origin = "subagent";
+    links.launched_by_session_id = parent.session_id;
+    links.child = true;
+    links.system_prefix_prompt = "subagent";
+    const auto child = fixture.db->CreateSession("", "/proj", "build", std::nullopt, links);
+    const auto stored = fixture.db->GetSession(child.session_id);
+    REQUIRE(stored.has_value());
+    CHECK(stored->system_prefix_prompt == "subagent");
+
+    fixture.config.Write("prompts/subagent.md", "edited prefix\n");
+    auto params = Params(child.session_id);
+    params.resume = true;
+    params.depth = stored->depth;
+    params.root_session_id = stored->root_session_id.value_or("");
+    params.system_prefix_prompt = stored->system_prefix_prompt;
+    auto session = fixture.registry->Create(std::move(params));
+    REQUIRE(providers.last != nullptr);
+    CHECK(NextSystem(*session, *providers.last).rfind("edited prefix\n", 0) == 0);
+}
+
+TEST_CASE("every reloadable cache is refreshed before a session is built",
+          "[session_registry][hot_reload]") {
+    // New sessions read prompt content as it is on disk now: core runs every
+    // registered refresh in the funnel, with the session's project root.
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    agent::ReloadRegistry reloadables(common::DefaultLogger());
+    std::vector<std::filesystem::path> roots;
+    reloadables.Register("probe", [&roots](const agent::ReloadScope& scope) {
+        roots.push_back(scope.project_root);
+        return agent::ReloadReport{{"probe re-read"}, {}};
+    });
+    fixture.reloadables = &reloadables;
+    fixture.Build();
+
+    auto params = Params("s1");
+    params.project_root = "/some/project";
+    REQUIRE(fixture.registry->Create(std::move(params)) != nullptr);
+    REQUIRE(roots.size() == 1);
+    CHECK(roots[0] == std::filesystem::path("/some/project"));
+}
+
+namespace {
+
+// /reload's mechanism, as a command the worker runs: keeps what it found.
+class ReloadProbe : public commands::HarnessCommand {
+public:
+    std::string_view Name() const override { return "reload"; }
+    std::string_view Summary() const override { return "reloads"; }
+    std::string_view Usage() const override { return "/reload"; }
+    bool FencesTurn() const override { return true; }
+    commands::CommandResult Execute(commands::CommandContext& context,
+                                    const commands::CommandArgs&) override {
+        last = context.session().ReloadPrompt();
+        return commands::CommandResult::Ok("reloaded");
+    }
+    commands::PromptReload last;
+};
+
+commands::PromptReload Reload(agent::Session& session, ReloadProbe& probe) {
+    agent::QueuedCommand command;
+    command.request_id = "reload";
+    command.name = "reload";
+    REQUIRE(session.SubmitFenced(std::move(command), /*compaction=*/false));
+    REQUIRE(session.WaitForIdleForTesting(5s));
+    return probe.last;
+}
+
+// A registry with /reload and the session it runs in.
+struct ReloadFixture {
+    RegistryFixture fixture;
+    CapturingProviders providers;
+    commands::CommandRegistry commands;
+    ReloadProbe* probe = nullptr;
+
+    ReloadFixture() {
+        fixture.config.WriteDefaults();
+        providers.RegisterInto(fixture.providers);
+        auto owned = std::make_unique<ReloadProbe>();
+        probe = owned.get();
+        commands.Register(std::move(owned));
+        fixture.commands = &commands;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("/reload with nothing changed keeps the request byte-identical",
+          "[session_registry][hot_reload]") {
+    // Rebuilding what did not change must not cost the prompt cache: the
+    // answer says so, and the next request is the same bytes.
+    ReloadFixture f;
+    f.fixture.Build(/*register_provider_kind=*/false);
+    const auto row = f.fixture.db->CreateSession("", "/proj", "build");
+    auto session = f.fixture.registry->Create(Params(row.session_id));
+    REQUIRE(f.providers.last != nullptr);
+    const std::string before = NextSystem(*session, *f.providers.last);
+
+    const auto reload = Reload(*session, *f.probe);
+    CHECK(reload.error.empty());
+    CHECK_FALSE(reload.request_changed());
+    CHECK(reload.sections_changed.empty());
+    CHECK(reload.launched_sessions.empty());
+    CHECK(NextSystem(*session, *f.providers.last) == before);
+}
+
+TEST_CASE("/reload brings an edited preset and prefix into a live session at once",
+          "[session_registry][hot_reload]") {
+    ReloadFixture f;
+    f.fixture.config.Write("prompts/subagent.md", "OLD PREFIX.\n");
+    f.fixture.Build(/*register_provider_kind=*/false);
+    const auto parent = f.fixture.db->CreateSession("", "/proj", "build");
+    session::SessionLinks links;
+    links.launched_by_session_id = parent.session_id;
+    links.child = true;
+    links.system_prefix_prompt = "subagent";
+    const auto row = f.fixture.db->CreateSession("", "/proj", "build", std::nullopt, links);
+    auto params = Params(row.session_id);
+    params.depth = row.depth;
+    params.root_session_id = row.root_session_id.value_or("");
+    params.launched_by_session_id = parent.session_id;
+    params.system_prefix_prompt = "subagent";
+    auto session = f.fixture.registry->Create(std::move(params));
+    REQUIRE(f.providers.last != nullptr);
+    const std::string before = NextSystem(*session, *f.providers.last);
+    CHECK(before.rfind("OLD PREFIX.\n\nYou are a build agent.", 0) == 0);
+
+    f.fixture.config.Write("agents/build.md",
+                           "---\nname: build\nmodel: main/test-model\n---\nYou build, carefully.\n");
+    f.fixture.config.Write("prompts/subagent.md", "NEW PREFIX.\n");
+    // Before /reload the session runs what it started with.
+    CHECK(NextSystem(*session, *f.providers.last) == before);
+
+    const auto reload = Reload(*session, *f.probe);
+    CHECK(reload.error.empty());
+    CHECK(reload.system_changed);
+    CHECK(reload.system_bytes_before == before.size());
+    CHECK(reload.system_bytes_after != reload.system_bytes_before);
+    CHECK(reload.tools_added.empty());
+    CHECK(reload.tools_removed.empty());
+    CHECK(reload.next_request_tokens > 0);
+    const std::string after = NextSystem(*session, *f.providers.last);
+    CHECK(after.rfind("NEW PREFIX.\n\nYou build, carefully.", 0) == 0);
+    CHECK(reload.system_bytes_after == after.size());
+}
+
+TEST_CASE("/reload over a broken edit leaves the session as it was, and says why",
+          "[session_registry][hot_reload]") {
+    ReloadFixture f;
+    f.fixture.Build(/*register_provider_kind=*/false);
+    const auto row = f.fixture.db->CreateSession("", "/proj", "build");
+    auto session = f.fixture.registry->Create(Params(row.session_id));
+    REQUIRE(f.providers.last != nullptr);
+    const std::string before = NextSystem(*session, *f.providers.last);
+
+    f.fixture.config.Write("agents/build.md", "---\nname: build\ntools: [\n---\nbroken\n");
+    const auto reload = Reload(*session, *f.probe);
+    CHECK(reload.error.find("build") != std::string::npos);
+    CHECK(NextSystem(*session, *f.providers.last) == before);
+    CHECK(session->preset().key == "build");
+}
+
+TEST_CASE("/reload names the live sessions it left alone", "[session_registry][hot_reload]") {
+    // Each session reloads in its own tab: a parent's /reload does not reach
+    // into the children it launched, and says which those are.
+    ReloadFixture f;
+    f.fixture.Build(/*register_provider_kind=*/false);
+    const auto parent_row = f.fixture.db->CreateSession("", "/proj", "build");
+    auto parent = f.fixture.registry->Create(Params(parent_row.session_id));
+    session::SessionLinks links;
+    links.launched_by_session_id = parent_row.session_id;
+    links.child = true;
+    const auto child_row =
+        f.fixture.db->CreateSession("helper", "/proj", "build", std::nullopt, links);
+    auto params = Params(child_row.session_id);
+    params.name = "helper";
+    params.depth = child_row.depth;
+    params.root_session_id = child_row.root_session_id.value_or("");
+    params.launched_by_session_id = parent_row.session_id;
+    auto child = f.fixture.registry->Create(std::move(params));
+    REQUIRE(child != nullptr);
+
+    const auto reload = Reload(*parent, *f.probe);
+    CHECK(reload.error.empty());
+    CHECK(reload.launched_sessions == std::vector<std::string>{"helper"});
+    CHECK(Reload(*child, *f.probe).launched_sessions.empty());
+}
 
 TEST_CASE("a session in an untrusted project that ships its own content is told once",
           "[session_registry][trust]") {

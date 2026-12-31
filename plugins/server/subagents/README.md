@@ -125,8 +125,11 @@ plugin (`plugins: [subagents]`).
   call's `model`; the session's `/subagent-model` choice; the child preset's
   own `model:` (a preset's `model:` applies only when it runs as a child);
   `default_model` below, when it resolves; the parent's model.
-- **Prompt**: `prompts/subagent.md` from the config dir, read at plugin
-  load, prepended to the child preset's body. Absent: no prefix.
+- **Prompt**: `prompts/subagent.md` from the config dir, prepended to the
+  child preset's body. The plugin only names it; core reads the file when
+  the child starts, reopens or `/reload`s, so an edit reaches every new
+  child without a restart, and `/agent` in the child's tab keeps the
+  prefix. Absent: no prefix; unreadable: the spawn is refused.
 - **Seed**: the task, plus a line stating its round budget when it has one
   (a child that cannot see its limit cannot pace itself).
 - **A node preset** (one whose `tool_config.node` declares an

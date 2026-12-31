@@ -29,6 +29,9 @@ namespace minimal::subagents {
 
 inline constexpr const char* kPluginName = "subagents";
 inline constexpr const char* kSpawnToolName = "spawn_subagent";
+// The prompt every child's system prompt starts with: prompts/subagent.md
+// under the config dir, read by core whenever the child's prompt is built.
+inline constexpr const char* kSystemPrefixPrompt = "subagent";
 // The tool's slice of a preset's tool_config (Tool::config_namespace).
 inline constexpr const char* kConfigNamespace = "subagents";
 // This plugin's hook points (observe-only).

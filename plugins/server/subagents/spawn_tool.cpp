@@ -415,7 +415,7 @@ public:
         child.model = request.model ? request.model : deps_.choices->Get(ctx.session_id);
         child.fallback_model = config->default_model;
         if (request.max_turns > 0) child.max_turns = request.max_turns;
-        child.system_prefix = deps_.system_prefix;
+        child.system_prefix_prompt = kSystemPrefixPrompt;
         // At the deepest level allowed, the child is never offered the tool
         // (and core refuses a call that reaches past that).
         if (child_depth >= config->max_depth) child.withheld_tools = {kSpawnToolName};

@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "minimal/agent/context_policy.hpp"
+#include "minimal/agent/reload_registry.hpp"
 #include "minimal/agent/request_builder.hpp"
 #include "minimal/agent/signal_router.hpp"
 #include "minimal/agent/transcript_repair.hpp"
@@ -445,6 +446,19 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
         }
     }
 
+    // Every reloadable cache is brought in step with its files before the
+    // session is built, so a new session -- created, resumed, forked or
+    // spawned -- reads prompt content as it is on disk now
+    // (reload_registry.hpp). Its preset was resolved already, but a resolve
+    // reads no registered cache: presets, prompts and skills are read or
+    // stat-checked on every resolve.
+    RefreshReloadables(params.project_root);
+    // A child's prefix, from its prompt as it is now: the starter read it at
+    // a start; a resume reads it here, by the name its row keeps.
+    if (!params.system_prefix && !params.system_prefix_prompt.empty()) {
+        params.system_prefix = presets_.LoadPrefixPrompt(params.system_prefix_prompt);
+    }
+
     // Read before params is moved from.
     SignalRouter* signal_router = params.signal_router;
     std::vector<std::string> signal_selectors = std::move(params.signal_selectors);
@@ -606,24 +620,70 @@ void SessionRegistry::AnnounceIgnoredProjectContent(Session& session) const {
         "project trust notice");
 }
 
+void SessionRegistry::RefreshReloadables(const std::filesystem::path& project_root) const {
+    if (registries_.reloadables == nullptr) return;
+    for (const auto& outcome : registries_.reloadables->ReloadAll(ReloadScope{project_root})) {
+        // A change is worth a line; a standing problem was logged by its
+        // cache when it first met it, and repeats at every session start.
+        for (const auto& line : outcome.report.changed) {
+            logger_.info("reloaded {}: {}", outcome.name, line);
+        }
+        for (const auto& line : outcome.report.problems) {
+            logger_.debug("reloaded {}: {}", outcome.name, line);
+        }
+    }
+}
+
 void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& preset) const {
-    // The session's constant context tail, rendered once here -- the funnel
-    // creation, resume and subagent spawns share -- and frozen for the
-    // session: plugin sections (project instructions, ...) and core's signal-
-    // channel instructions, ordered by priority (0 first; ties keep
-    // registration order). AgentLoop renders it after the preset body on every
-    // request and knows nothing of where it came from.
+    // The session's context tail -- plugin sections (project instructions,
+    // the permissions brief, ...) and core's signal-channel instructions,
+    // ordered by priority (0 first; ties keep registration order) -- rendered
+    // here, the funnel creation, resume and subagent spawns share, and again
+    // at each preset switch (SessionParams::render_context): a section that
+    // describes the preset must follow it. AgentLoop renders it after the
+    // preset body on every request and knows nothing of where it came from.
+    ContextTailInputs inputs;
+    inputs.session_id = params.session_id;
+    inputs.launched_by_session_id = params.launched_by_session_id;
+    inputs.project_root = params.project_root;
+    inputs.resume = params.resume;
+    inputs.withheld_tools = params.withheld_tools;
+    if (!params.signal_context.empty()) {
+        // Capped and framed like any plugin section: the text is the
+        // subscribed channels' own instructions (an MCP server's, say), so it
+        // gets no unbounded or unmarked place in the tail either. Rendered
+        // once and kept: the subscriptions are the session's, fixed at
+        // creation.
+        ContextSection signals{"Signal channels", std::move(params.signal_context), ""};
+        inputs.signal_section =
+            registries_.context_contributors != nullptr
+                ? registries_.context_contributors->RenderCoreSection(
+                      kSignalContextPriority, std::move(signals), params.session_id)
+                : RenderedContextSection{kSignalContextPriority, RenderContextSection(signals)};
+        params.signal_context.clear();
+    }
+    params.project_context = RenderContextTail(
+        inputs, preset, params.run_mode_override.value_or(preset.run_mode));
+    params.render_context = [this, inputs = std::move(inputs)](
+                                const AgentPreset& next, tools::PermissionRunMode run_mode) {
+        return RenderContextTail(inputs, next, run_mode);
+    };
+}
+
+std::string SessionRegistry::RenderContextTail(const ContextTailInputs& inputs,
+                                               const AgentPreset& preset,
+                                               tools::PermissionRunMode run_mode) const {
     std::vector<RenderedContextSection> sections;
     if (registries_.context_contributors != nullptr) {
         ContextRequest request;
-        request.session_id = params.session_id;
-        request.launched_by_session_id = params.launched_by_session_id;
-        request.project_root = params.project_root;
+        request.session_id = inputs.session_id;
+        request.launched_by_session_id = inputs.launched_by_session_id;
+        request.project_root = inputs.project_root;
         request.preset_name = preset.key;
-        request.resume = params.resume;
-        // What the session's executor will start from (Session's constructor
-        // builds it from the same three).
-        request.run_mode = params.run_mode_override.value_or(preset.run_mode);
+        request.resume = inputs.resume;
+        // What the session's executor runs on (Session's constructor builds
+        // it from the same three, and a switch replaces the two policies).
+        request.run_mode = run_mode;
         request.permission_policy = &preset.permission_mode;
         request.permission_models = &PermissionModelsFor(preset);
         request.permissions_narrowed =
@@ -632,7 +692,7 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
             // Exactly what the request's tools array will carry
             // (RequestBuilder builds it from the same function).
             for (const auto& definition :
-                 OfferedToolDefinitions(preset, *registries_.tools, params.withheld_tools)) {
+                 OfferedToolDefinitions(preset, *registries_.tools, inputs.withheld_tools)) {
                 const std::string key(registries_.tools->PermissionKeyFor(definition.name));
                 request.tool_keys.emplace_back(key);
                 // A tool's write and read rules (bash_redirect, bash_read)
@@ -675,19 +735,8 @@ void SessionRegistry::AssembleContext(SessionParams& params, const AgentPreset& 
         sections =
             registries_.context_contributors->RenderSections(request, preset.context_contributors);
     }
-    if (!params.signal_context.empty()) {
-        // Capped and framed like any plugin section: the text is the
-        // subscribed channels' own instructions (an MCP server's, say), so it
-        // gets no unbounded or unmarked place in the tail either.
-        ContextSection signals{"Signal channels", std::move(params.signal_context), ""};
-        sections.push_back(registries_.context_contributors != nullptr
-                               ? registries_.context_contributors->RenderCoreSection(
-                                     kSignalContextPriority, std::move(signals), params.session_id)
-                               : RenderedContextSection{kSignalContextPriority,
-                                                        RenderContextSection(signals)});
-        params.signal_context.clear();
-    }
-    params.project_context = JoinContextSections(std::move(sections));
+    if (inputs.signal_section) sections.push_back(*inputs.signal_section);
+    return JoinContextSections(std::move(sections));
 }
 
 ResumeSeed SessionRegistry::LoadResumeSeed(const std::string& session_id,
@@ -763,6 +812,27 @@ void SessionRegistry::ApplyConstructorWiring(SessionParams& params) {
     // an /agent there widens nothing its parent holds.
     params.environment.commands = registries_.commands;
     params.environment.project_commands = project_commands_;
+    params.environment.reloadables = registries_.reloadables;
+    params.launched_sessions = [this, id = params.session_id] { return LaunchedBy(id); };
+}
+
+std::vector<std::string> SessionRegistry::LaunchedBy(const std::string& launcher_id) const {
+    std::vector<std::shared_ptr<Session>> launched;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& [id, session] : sessions_) {
+            if (!session->terminated() && session->info().launched_by_session_id == launcher_id) {
+                launched.push_back(session);
+            }
+        }
+    }
+    // Names read outside the registry lock: info_snapshot takes the session's.
+    std::vector<std::string> names;
+    for (const auto& session : launched) {
+        const SessionInfo info = session->info_snapshot();
+        names.push_back(info.name.empty() ? info.session_id : info.name);
+    }
+    return names;
 }
 
 bool SessionRegistry::PublishSession(const std::string& session_id,

@@ -185,8 +185,6 @@ struct SubagentFixture {
         deps.config = plugin_config;
         deps.tree = tree;
         deps.choices = choices;
-        // prompts/subagent.md, as the plugin reads it at load.
-        deps.system_prefix = std::string(kSubagentPrefix) + "\n";
         deps.started = started_point;
         deps.completed = completed_point;
         if (with_plugin) {

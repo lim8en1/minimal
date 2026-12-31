@@ -42,9 +42,6 @@ struct SpawnDeps {
     std::shared_ptr<common::LiveValue<SubagentsConfig>> config{};
     std::shared_ptr<SpawnTree> tree{};
     std::shared_ptr<ModelChoices> choices{};
-    // prompts/subagent.md's text, prepended to every child's system prompt;
-    // "" for none.
-    std::string system_prefix{};
     hooks::HookPoint started{};
     hooks::HookPoint completed{};
 };

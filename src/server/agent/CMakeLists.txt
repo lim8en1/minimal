@@ -20,6 +20,7 @@ minimal_server_module(agent
         round_gate.cpp
         stop_code.cpp
         round_guard.cpp
+        reload_registry.cpp
         retry_policy.cpp
         tool_result_caps.cpp
         tool_round.cpp
@@ -31,6 +32,7 @@ minimal_server_module(agent
         context_contributor.cpp
         turn_gate.cpp
         session.cpp
+        session_reload.cpp
         session_sinks.cpp
         tool_source_activation.cpp
         transcript_rewinder.cpp

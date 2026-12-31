@@ -75,6 +75,7 @@ namespace minimal::agent {
 class RetentionAccess;
 
 class ProviderResolver;       // borrowed via SessionParams::provider_resolver
+class ReloadRegistry;         // borrowed via SessionEnvironment::reloadables
 class SignalRouter;           // borrowed via SessionParams::signal_router
 
 // The process-wide services every session borrows. SessionRegistry fills one
@@ -109,11 +110,14 @@ struct SessionEnvironment {
     // a preset naming any source gets an error event per member instead of
     // its tools.
     const tools::ToolSourceRegistry* tool_sources = nullptr;
+    // The reloadable caches /reload refreshes (reload_registry.hpp). Null:
+    // /reload rebuilds the session's own state only.
+    const ReloadRegistry* reloadables = nullptr;
 };
 
 // QueuedTurn::task_switch: what a continued task runs under. `preset` is
-// resolved for the session's project, its model applied and the starter's
-// system prefix prepended; `model` is the explicit choice the session keeps
+// resolved for the session's project, its model applied (the session keeps
+// its own system prefix); `model` is the explicit choice the session keeps
 // (nullopt: the preset's own, the override cleared); `max_turns` the task's
 // round bound (0: the preset's `steps`, or none), as a start bounds one.
 struct TaskSwitch {
@@ -180,6 +184,22 @@ struct SessionParams {
     // loop appends it after the preset's system prompt on every request. Empty
     // when nothing was found (the normal state) or the feature is disabled.
     std::string project_context;
+    // Re-renders that tail for a preset and the session's run mode -- the
+    // same contributors and the signal section the registry rendered it
+    // from -- so a preset switch describes the new preset's tools and rules,
+    // not the old one's. Set by the registry's funnel; empty (a session built
+    // outside it) keeps the tail as created.
+    std::function<std::string(const AgentPreset&, tools::PermissionRunMode)> render_context;
+    // The live sessions this one launched, by name: what /reload leaves
+    // alone and says so. Set by the registry's funnel; empty: none known.
+    std::function<std::vector<std::string>()> launched_sessions;
+    // A child's prefix (ChildSpec::system_prefix_prompt): the bare name of a
+    // prompt under the config dir's prompts/ that its system prompt starts
+    // with, kept on its row so a resume keeps it. "" none.
+    std::string system_prefix_prompt;
+    // That prompt's text, when the starter has read it already; nullopt: the
+    // registry's funnel reads it.
+    std::optional<std::string> system_prefix;
     // Pre-rendered signal-channel context (each subscribed channel's
     // instructions), composed by the session service from the router and
     // APPENDED to project_context by the registry's create funnel. Empty for
@@ -407,20 +427,23 @@ public:
     // as SubmitTurn.
     bool SubmitCommand(QueuedCommand command);
 
-    // Reader thread. SubmitCommand for an LLMCommand -- /compact, the only
-    // one -- which is EXCLUSIVE: while one is queued or running a second is
-    // refused, and one whose turn boundary arrives after another compaction
-    // (auto, overflow) already folded the history is answered without
-    // running. Typed mid-turn, it pauses the session first, so the turn in
-    // flight stops at its next tool-call return -- BEFORE the loop's own
-    // auto-compaction check -- and the command runs at that boundary against
-    // the context as it stands. A pause this call raised is lifted once the
-    // command has run (the paused turn continues) unless someone paused,
-    // resumed or cancelled meanwhile; a pause the user already held is left
-    // alone. A steering message auto-resumes the pause like any other (the
-    // user's intent): the turn then runs on, and the command waits for the
-    // next boundary the worker reaches.
-    bool SubmitCompaction(QueuedCommand command);
+    // Reader thread. SubmitCommand for a command that FENCES the turn
+    // (Command::FencesTurn: /compact, /reload). Typed mid-turn, it pauses the
+    // session first, so the turn in flight stops at its next tool-call
+    // return -- BEFORE the loop's own auto-compaction check -- and the
+    // command runs at that boundary against the session as it stands. A
+    // pause this call raised is lifted once the command has run (the paused
+    // turn continues) unless someone paused, resumed or cancelled meanwhile;
+    // a pause the user already held is left alone. A steering message
+    // auto-resumes the pause like any other (the user's intent): the turn
+    // then runs on, and the command waits for the next boundary the worker
+    // reaches.
+    //
+    // A `compaction` (an LLMCommand) is also EXCLUSIVE: while one is queued
+    // or running a second is refused, and one whose turn boundary arrives
+    // after another compaction (auto, overflow) already folded the history
+    // is answered without running.
+    bool SubmitFenced(QueuedCommand command, bool compaction);
 
     // Answers a command with an error CommandResult without running it. Used
     // when the command pool is saturated -- the caller holds a request_id a
@@ -685,6 +708,8 @@ public:
         return model_override_;
     }
     void set_model_override(std::optional<common::ModelRef> ref) override;
+    // /reload (session_reload.cpp). Worker thread, between turns.
+    commands::PromptReload ReloadPrompt() override;
     // /rename: persist first (rename-then-notify -- the stored row is the
     // authoritative record), then SetName for the partial metadata event.
     // Unconditional, unlike the titler's seam: the user's choice wins.
@@ -714,6 +739,9 @@ public:
     // outlives every session. Constructor-injected from SessionParams --
     // see that struct's "constructor-injected wiring" section.
     const AgentPresetRegistry* presets() const { return presets_; }
+    // The prompt a child's system prompt starts with (SessionParams::
+    // system_prefix_prompt); "" none. Immutable, any thread.
+    const std::string& system_prefix_prompt() const { return params_.system_prefix_prompt; }
     // The rules this session enforces now (a preset switch replaces them).
     const tools::PermissionPolicy& policy() const { return executor_.policy(); }
     const tools::PermissionModels& permission_models() const {
@@ -1011,6 +1039,10 @@ private:
     // resume, seeded with the stored row's (SessionParams::last_turn_preset).
     // What TurnGateRequest::continues_session compares against. Worker-only.
     std::string last_turn_preset_;
+    // SessionParams::render_context; worker thread (ApplyPreset).
+    std::function<std::string(const AgentPreset&, tools::PermissionRunMode)> render_context_;
+    // SessionParams::launched_sessions; worker thread (ReloadPrompt).
+    std::function<std::vector<std::string>()> launched_sessions_;
     // The per-turn borrow (model, agent preset) of the last turn when it
     // ended paused, for its continuation; nullopt after any other end.
     // Worker-only.
@@ -1138,10 +1170,10 @@ private:
     // announced by TurnQueuedEvent at submit time and addressed by
     // CancelQueuedTurn / TurnCanceledEvent. Guarded by mutex_ with the queue.
     std::uint64_t next_turn_id_ = 1;
-    // A SubmitCompaction command is queued or running: the next one is
+    // A SubmitFenced compaction is queued or running: the next one is
     // refused until RunOneCommand clears this. Guarded by mutex_.
     bool compaction_pending_ = false;
-    // Bumped by every pause change made by anyone but SubmitCompaction
+    // Bumped by every pause change made by anyone but SubmitFenced
     // (SetPaused, even a no-op one; the submit auto-resume; Cancel). A
     // queued /compact lifts the pause it raised only while this is unchanged.
     // Guarded by mutex_.

@@ -129,7 +129,7 @@ public:
         last_preset = spec.agent_preset;
         last_parent = spec.parent_session_id;
         last_max_turns = spec.max_turns;
-        last_prefix = spec.system_prefix;
+        last_prefix = spec.system_prefix_prompt;
         last_title = spec.title;
         last_focus = spec.focus;
         // The plan names the preset the spec asked for, as core resolves it.
@@ -216,7 +216,6 @@ struct ToolFixture {
         deps.config = config;
         deps.tree = tree;
         deps.choices = choices;
-        deps.system_prefix = "PREFIX";
         tool = subagents::MakeSpawnTool(std::move(deps));
         ctx.session_id = "parent";
         ctx.tool_use_id = "tu-1";
@@ -792,7 +791,7 @@ TEST_CASE("spawn_subagent hands core the child it means, and words the answer",
     CHECK(fx.children.last_preset == "worker");
     CHECK(fx.children.last_parent == "parent");
     CHECK(fx.children.last_max_turns == std::optional<int>(7));
-    CHECK(fx.children.last_prefix == "PREFIX");
+    CHECK(fx.children.last_prefix == "subagent");
     CHECK(fx.children.last_title == "do it");
     CHECK(fx.children.last_focus);
     // The /subagent-model choice rides as the explicit model, default_model

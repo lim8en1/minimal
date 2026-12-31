@@ -224,6 +224,17 @@ public:
         request_.InvalidateSystemAndTools();  // the cached system/tools came from the old one
     }
     const AgentPreset& preset() const { return preset_; }
+    // The session's prefix and context tail around the preset body
+    // (RequestBuilder). WORKER THREAD ONLY, like SetPreset.
+    void SetSystemPrefix(std::string prefix) { request_.SetSystemPrefix(std::move(prefix)); }
+    void SetProjectContext(std::string project_context) {
+        request_.SetProjectContext(std::move(project_context));
+    }
+    // The next request's system prompt and tools array, as built now (a
+    // copy). WORKER THREAD ONLY.
+    RequestBuilder::SystemAndTools SystemAndTools() const { return request_.BuildSystemAndTools(); }
+    // The context tail the next request carries. WORKER THREAD ONLY.
+    const std::string& project_context() const { return request_.project_context(); }
 
     // The allowed-AND-active tool groups, resolved by the session through the
     // tool sources at construction and at every /agent switch (a preset

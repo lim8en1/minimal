@@ -28,6 +28,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "minimal/agent/preset_extensions.hpp"
 #include "minimal/agent/preset_fwd.hpp"
@@ -39,6 +40,49 @@
 namespace minimal::commands {
 
 class CommandRegistry;
+
+// What SessionControl::ReloadPrompt found and did (/reload).
+struct PromptReload {
+    // Non-empty: the rebuild failed -- a preset or prompt that does not
+    // load, a provider that cannot be reached -- and the session is
+    // unchanged. The reason names the preset or prompt, never a path.
+    std::string error;
+    // Each reloadable cache's refresh (agent::ReloadRegistry), in order:
+    // what changed, and what it could not load. Process-wide: every
+    // session reads the refreshed caches from now on.
+    struct Cache {
+        std::string name;
+        std::vector<std::string> changed;
+        std::vector<std::string> problems;
+    };
+    std::vector<Cache> caches;
+    // This session's request, before and after. Empty differences: the
+    // request is byte-identical, and the provider's prompt cache still
+    // covers it.
+    std::size_t system_bytes_before = 0;
+    std::size_t system_bytes_after = 0;
+    bool system_changed = false;
+    std::vector<std::string> tools_added;
+    std::vector<std::string> tools_removed;
+    std::vector<std::string> tools_changed;  // same name, new description or schema
+    // Context sections by title (project instructions, memory, ...).
+    std::vector<std::string> sections_added;
+    std::vector<std::string> sections_removed;
+    std::vector<std::string> sections_changed;
+    bool compression_prompt_changed = false;
+    // The next request's size (system, tools and history, estimated): what
+    // it re-sends without the provider's prompt cache once the request
+    // changed.
+    std::int64_t next_request_tokens = 0;
+    // Live sessions this one launched (their names), which the reload left
+    // alone: each reloads in its own tab.
+    std::vector<std::string> launched_sessions;
+
+    bool request_changed() const {
+        return system_changed || !tools_added.empty() || !tools_removed.empty() ||
+               !tools_changed.empty();
+    }
+};
 
 // The session, as much of it as a command may touch. Implemented by
 // agent::Session.
@@ -96,6 +140,18 @@ public:
     // preset: a preset supplies a default, a user selection is a decision.
     virtual const std::optional<common::ModelRef>& model_override() const = 0;
     virtual void set_model_override(std::optional<common::ModelRef> ref) = 0;
+
+    // /reload: brings this session's prompt and tools in step with the files
+    // on disk -- every reloadable cache refreshed, the preset resolved again
+    // (same key, same model), the starter's prefix and the context sections
+    // read again -- committed at once, or not at all. The run mode, grants,
+    // withheld tools, model choice and transcript are the session's and stay.
+    // The default: not supported here.
+    virtual PromptReload ReloadPrompt() {
+        PromptReload result;
+        result.error = "this session cannot reload its prompt";
+        return result;
+    }
 
     // Renames this session (/rename): persists the name and notifies every
     // attached client via a partial SessionMetadataEvent, so tab labels

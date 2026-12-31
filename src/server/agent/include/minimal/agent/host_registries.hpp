@@ -36,6 +36,7 @@ class TurnGateRegistry;
 class StreamGuardRegistry;
 class RoundGateRegistry;
 class RoundGuardRegistry;
+class ReloadRegistry;
 }  // namespace minimal::agent
 namespace minimal::hooks {
 class HookDispatcher;
@@ -77,6 +78,9 @@ struct HostRegistries {
     agent::RoundGateRegistry* round_gates = nullptr;
     // Watchers that may stop a turn between tool rounds (round_guard.hpp).
     agent::RoundGuardRegistry* round_guards = nullptr;
+    // Caches of prompt content refreshed at session start and by /reload
+    // (reload_registry.hpp).
+    agent::ReloadRegistry* reloadables = nullptr;
 };
 
 }  // namespace minimal::plugins

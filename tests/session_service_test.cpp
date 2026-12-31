@@ -4630,6 +4630,69 @@ TEST_CASE("an LLM command mid-turn pauses the turn, runs at the boundary, then r
     CHECK_FALSE(session->paused());
 }
 
+TEST_CASE("a fencing command mid-turn pauses the turn, runs at the boundary, then resumes",
+          "[session_service][commands][hot_reload]") {
+    // /reload's route: not an LLMCommand, yet typed mid-turn it lands at the
+    // next tool-call return rather than after the turn -- and, unlike
+    // /compact, a second one is not refused.
+    ServiceFixture fixture;
+    fixture.commands.Register(std::make_unique<testing::RecordingFencedCommand>());
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("bash", "ran"));
+    fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
+    fixture.Script(testing::TextResponse("done"));
+    fixture.Start();
+
+    const std::string session_id = fixture.CreateSession();
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    REQUIRE(stream->Write(ChatTurn(session_id, "build it")));
+
+    v1::ServerEvent event;
+    std::string permission_id;
+    while (stream->Read(&event)) {
+        if (event.has_permission_request()) {
+            permission_id = event.permission_request().request_id();
+            break;
+        }
+    }
+    REQUIRE_FALSE(permission_id.empty());
+
+    for (const char* id : {"fence-1", "fence-2"}) {
+        v1::ClientEvent invocation;
+        invocation.set_session_id(session_id);
+        invocation.mutable_command()->set_request_id(id);
+        invocation.mutable_command()->set_name("fencerecord");
+        REQUIRE(stream->Write(invocation));
+    }
+    v1::ClientEvent answer;
+    answer.set_session_id(session_id);
+    answer.mutable_permission_response()->set_request_id(permission_id);
+    answer.mutable_permission_response()->set_decision(v1::PERMISSION_DECISION_ALLOW);
+    REQUIRE(stream->Write(answer));
+
+    std::vector<std::string> order;
+    int ok = 0;
+    while (stream->Read(&event)) {
+        if (event.has_command_result()) {
+            if (event.command_result().status() == v1::COMMAND_STATUS_OK) ++ok;
+            order.push_back("command");
+        }
+        if (event.has_turn_completed()) {
+            order.push_back(event.turn_completed().stop_reason() == v1::STOP_REASON_PAUSED
+                                ? "paused"
+                                : "completed");
+            if (order.back() == "completed") break;
+        }
+    }
+    (void)DrainAndFinish(stream);
+
+    CHECK(ok == 2);
+    CHECK(order == std::vector<std::string>{"paused", "command", "command", "completed"});
+    auto session = fixture.sessions->Find(session_id);
+    REQUIRE(session != nullptr);
+    CHECK_FALSE(session->paused());
+}
+
 TEST_CASE("a second LLM command is refused while the first is still pending",
           "[session_service][commands][invariant]") {
     // Compaction is exclusive: two /compact typed during one turn would

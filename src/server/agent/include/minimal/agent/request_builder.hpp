@@ -78,6 +78,21 @@ public:
     // The preset changed under the builder's reference (AgentLoop::SetPreset).
     void InvalidateSystemAndTools() { cache_.reset(); }
 
+    // The session's own parts of the system prompt, around the preset body:
+    // its starter's prefix before it (a child's prompts/<name>.md; "" none)
+    // and its context tail after it. Session properties, so a preset switch
+    // keeps both; replaced only when the session re-renders them (a switch
+    // re-renders the tail, /reload both).
+    void SetSystemPrefix(std::string prefix) {
+        system_prefix_ = std::move(prefix);
+        InvalidateSystemAndTools();
+    }
+    void SetProjectContext(std::string project_context) {
+        project_context_ = std::move(project_context);
+        InvalidateSystemAndTools();
+    }
+    const std::string& project_context() const { return project_context_; }
+
     // The system prompt and tools array alone -- what the compactor reuses so its
     // request shares the prompt-cache prefix. messages stays out: copying the
     // history just to read these two fields was a RAM spike on a 512k-1M-token
@@ -144,7 +159,8 @@ private:
     const Cache& EnsureCache() const;
 
     const AgentPreset& preset_;
-    std::string project_context_;  // rendered once at session creation; constant after
+    std::string system_prefix_;
+    std::string project_context_;  // rendered at session creation and at each preset switch
     tools::ToolRegistry& registry_;
     const LoopConfig& config_;
     const WorkingHistory& working_;

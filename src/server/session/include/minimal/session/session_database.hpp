@@ -233,6 +233,9 @@ struct SessionSummary {
     std::string last_stop_reason;
     std::string last_failure;
     std::string last_result_json;
+    // A child's system prefix prompt (v19, ChildSpec::system_prefix_prompt);
+    // "" none. Read by GetSession only, like last_result_json.
+    std::string system_prefix_prompt;
     int turn_count = 0;
     // Every run this session launched, and those outside its unit -- the
     // runs its process launched, which a delete takes beyond its child
@@ -255,6 +258,8 @@ struct SessionLinks {
     // the root's retention class (source 'inherited') in place of
     // retention_class/retention_source. Requires launched_by_session_id.
     bool child = false;
+    // v19: a child's system prefix prompt, kept for its resumes. "" none.
+    std::string system_prefix_prompt;
 };
 
 // A run group: the sessions one tool invocation produced (a review's planner,
@@ -441,7 +446,7 @@ struct OpenOptions {
 // (Default naming is NOT part of the append transaction; see SetDefaultName.)
 class SessionDatabase {
 public:
-    static constexpr int kSchemaVersion = 18;  // NOLINT(readability-magic-numbers): the schema's own version
+    static constexpr int kSchemaVersion = 19;  // NOLINT(readability-magic-numbers): the schema's own version
 
     // Opens (creating if needed) and migrates. Throws std::runtime_error on any
     // failure, including a database whose user_version is newer than this

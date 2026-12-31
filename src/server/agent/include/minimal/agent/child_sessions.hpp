@@ -96,13 +96,14 @@ public:
 
 private:
     // What Start and Continue resolve the same way, before anything exists:
-    // the preset (its model by the model rule, the prefix prepended), the
+    // the preset (its model by the model rule), the prefix's text, the
     // round bound, prepare's verdict on the task, and the tool-source
     // members. Set `failed` refuses; the rest is valid only without it.
     struct Plan {
         std::optional<ChildStart> failed;
         std::string preset_key;
         AgentPreset preset;
+        std::string system_prefix;  // ChildSpec::system_prefix_prompt's text
         std::optional<common::ModelRef> model;
         std::optional<int> turns;
         std::string task;
