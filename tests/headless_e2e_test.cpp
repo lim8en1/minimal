@@ -1859,7 +1859,8 @@ TEST_CASE("minimal run exits 74 when its output cannot be written", "[headless][
                                    /*unwritable_stdout=*/true);
         INFO(run.err);
         CHECK(run.exit_code == 74);
-        CHECK(run.err.find("the output was lost") != std::string::npos);
+        CHECK(run.err.find("minimal: the output was lost: writing to stdout failed") !=
+              std::string::npos);
     }
     // The same run with a stdout that takes it exits 0.
     CHECK(RunClient(fixture, {"run", "hi"}).exit_code == 0);
