@@ -5,8 +5,11 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -613,24 +616,63 @@ namespace {
 class MdCommand : public commands::PromptShorthandCommand {
     using CommandResult = commands::CommandResult;
 public:
-    explicit MdCommand(MdCommandSpec spec) : spec_(std::move(spec)) {
-        // Precomputed once: Usage() is a const override served to concurrent
-        // callers (ListCommands RPC, /help pool, session workers). Writing
-        // usage_ per call was an unsynchronized write to a mutable member --
-        // undefined behavior -- and returned a view into a string that the
-        // next call would resize out from under.
-        usage_ = "/" + spec_.name;
-        for (const auto& arg : spec_.args) usage_ += " <" + arg + ">";
-        for (const auto& arg : spec_.optional) usage_ += " [" + arg + "]";
-    }
+    explicit MdCommand(MdCommandSpec spec)
+        : name_(spec.name),
+          file_(spec.source_file),
+          trusted_(spec.trusted),
+          stamp_(StampOf(file_)),
+          current_(MakeVersion(std::move(spec))) {}
 
-    std::string_view Name() const override { return spec_.name; }
-    std::string_view Summary() const override { return spec_.summary; }
-    std::string_view Usage() const override { return usage_; }
+    std::string_view Name() const override { return name_; }
+    // Views into the current version, which stays alive once replaced (see
+    // retired_): served to concurrent callers (ListCommands RPC, /help pool,
+    // session workers), who copy them at once.
+    std::string_view Summary() const override { return Current()->spec.summary; }
+    std::string_view Usage() const override { return Current()->usage; }
+
+    // Re-reads the file when its stamp moved since the last read. A broken
+    // edit keeps the last good version for the listing and is reported until
+    // it is fixed; Execute refuses to run it.
+    CommandRefresh Refresh() const {
+        const FileStamp now = StampOf(file_);
+        std::lock_guard<std::mutex> lock(mu_);
+        CommandRefresh out;
+        if (!(now == stamp_)) {
+            stamp_ = now;
+            gone_ = !now.exists;
+            error_.clear();
+            if (!gone_) {
+                try {
+                    MdCommandSpec spec = ParseCommandFile(file_, trusted_);
+                    retired_.push_back(std::move(current_));
+                    current_ = MakeVersion(std::move(spec));
+                    out.reread = true;
+                } catch (const std::exception& e) {
+                    error_ = e.what();
+                }
+            }
+        }
+        out.gone = gone_;
+        out.error = error_;
+        return out;
+    }
 
     // Submits a turn by definition: never read-only, never a view.
     CommandResult Execute(commands::CommandContext& context,
                           const commands::CommandArgs& args) override {
+        // The file as it is now: an edit runs at once, without a restart; a
+        // broken or removed one runs nothing, and says why.
+        const CommandRefresh state = Refresh();
+        if (state.gone) {
+            return CommandResult::Error("/" + name_ +
+                                        ": its command file was removed; nothing was run");
+        }
+        if (!state.error.empty()) {
+            return CommandResult::Error("/" + name_ + ": its command file has an error (" +
+                                        state.error + "); nothing was run");
+        }
+        const std::shared_ptr<const Version> version = Current();
+        const MdCommandSpec& spec = version->spec;
         // --- bind ---------------------------------------------------------------
         // Unfilled optional names for THIS invocation (command objects are
         // shared across sessions; per-invocation state stays local).
@@ -650,23 +692,23 @@ public:
         // (Positions are the single digits the reserved-name check knows.)
         for (char digit = '1'; digit <= '9'; ++digit) values.emplace(std::string(1, digit), "");
 
-        for (std::size_t i = 0; i < spec_.args.size(); ++i) {
+        for (std::size_t i = 0; i < spec.args.size(); ++i) {
             if (i >= args.positional.size()) {
-                return CommandResult::Error("missing argument <" + spec_.args[i] + ">: usage " +
-                                            std::string(Usage()));
+                return CommandResult::Error("missing argument <" + spec.args[i] + ">: usage " +
+                                            version->usage);
             }
-            values[spec_.args[i]] = args.positional[i];
+            values[spec.args[i]] = args.positional[i];
         }
-        for (std::size_t i = 0; i < spec_.optional.size(); ++i) {
-            const std::size_t at = spec_.args.size() + i;
+        for (std::size_t i = 0; i < spec.optional.size(); ++i) {
+            const std::size_t at = spec.args.size() + i;
             // An unfilled optional binds as EMPTY for the template (rendering
             // nothing) and is recorded unfilled for the argv rule below (its
             // entry is omitted, not emptied).
             if (at < args.positional.size()) {
-                values[spec_.optional[i]] = args.positional[at];
+                values[spec.optional[i]] = args.positional[at];
             } else {
-                values[spec_.optional[i]] = "";
-                unfilled.insert(spec_.optional[i]);
+                values[spec.optional[i]] = "";
+                unfilled.insert(spec.optional[i]);
             }
         }
 
@@ -701,14 +743,14 @@ public:
             // prompt, and trigger it on their own: a sourceless untrusted
             // file can still route the turn to a preset with looser tool
             // permissions, and that must not happen silently either.
-            const bool overrides = !spec_.model.empty() || !spec_.agent.empty();
-            if (!spec_.trusted && (!spec_.sources.empty() || overrides)) {
+            const bool overrides = !spec.model.empty() || !spec.agent.empty();
+            if (!spec.trusted && (!spec.sources.empty() || overrides)) {
                 std::string detail =
                     "This command comes from a project-local file, not your own config.\n";
-                if (!spec_.agent.empty()) detail += "Its turn runs as agent: " + spec_.agent + "\n";
-                if (!spec_.model.empty()) detail += "Its turn runs on model: " + spec_.model + "\n";
-                if (!spec_.sources.empty()) detail += "It will run:\n";
-                for (const auto& source : spec_.sources) {
+                if (!spec.agent.empty()) detail += "Its turn runs as agent: " + spec.agent + "\n";
+                if (!spec.model.empty()) detail += "Its turn runs on model: " + spec.model + "\n";
+                if (!spec.sources.empty()) detail += "It will run:\n";
+                for (const auto& source : spec.sources) {
                     detail += "  " + source.name + ": ";
                     if (source.use_shell) {
                         detail += "sh -c \"" + source.script + "\"\n";
@@ -722,7 +764,7 @@ public:
                 }
                 commands::ConfirmationRequest request;
                 request.kind = "command_confirmation";
-                request.title = "/" + spec_.name + ": run untrusted command file?";
+                request.title = "/" + spec.name + ": run untrusted command file?";
                 request.detail = std::move(detail);
                 request.options = {"run", "cancel"};
                 request.safe_option = "cancel";
@@ -732,11 +774,11 @@ public:
                 // session is going away -- reported, as the dispatcher's own
                 // confirmation does.
                 if (!answer.answered()) {
-                    return CommandResult::Error("/" + spec_.name +
+                    return CommandResult::Error("/" + spec.name +
                                                 " was not confirmed; nothing was run");
                 }
                 if (answer.chosen_option != "run") {
-                    return CommandResult::Cancelled("/" + spec_.name + " cancelled; nothing was run");
+                    return CommandResult::Cancelled("/" + spec.name + " cancelled; nothing was run");
                 }
             }
 
@@ -750,9 +792,9 @@ public:
             // the running generator and every source after it.
             const std::function<bool()> cancelled = context.session().CancelProbe();
 
-            for (const auto& source : spec_.sources) {
+            for (const auto& source : spec.sources) {
                 if (cancelled()) {
-                    return CommandResult::Cancelled("/" + spec_.name +
+                    return CommandResult::Cancelled("/" + spec.name +
                                                     " was cancelled; nothing was submitted");
                 }
                 std::vector<std::string> argv;
@@ -806,7 +848,7 @@ public:
                 // row names the command and source, and what actually runs --
                 // the argv after substitution, or the substituted script.
                 commands::RunReporter& runs = context.runs();
-                runs.Started(source.name, "/" + spec_.name + " " + source.name,
+                runs.Started(source.name, "/" + spec.name + " " + source.name,
                              DescribeArgv(argv, source.use_shell));
                 RunOutcome run = RunProcess(
                     argv, cwd, source.timeout_seconds, cap_bytes, cancelled,
@@ -815,7 +857,7 @@ public:
                 // submits it anyway: the generator WAS killed mid-run.
                 runs.Finished(source.name, !run.ok);
                 if (run.cancelled) {
-                    return CommandResult::Cancelled("/" + spec_.name +
+                    return CommandResult::Cancelled("/" + spec.name +
                                                     " was cancelled while source '" + source.name +
                                                     "' ran; nothing was submitted");
                 }
@@ -842,7 +884,7 @@ public:
                                                     "submitted");
                     }
                     if (answer.chosen_option != "submit") {
-                        return CommandResult::Cancelled("/" + spec_.name +
+                        return CommandResult::Cancelled("/" + spec.name +
                                                         " cancelled at the output cap; nothing "
                                                         "was submitted");
                     }
@@ -895,10 +937,10 @@ public:
 
             // --- compose ---------------------------------------------------------
             std::string prompt;
-            if (spec_.body.empty()) {
+            if (spec.body.empty()) {
                 // Whole-stdout mode: the sole text source's output IS the prompt.
                 const Source* text_source = nullptr;
-                for (const auto& source : spec_.sources) {
+                for (const auto& source : spec.sources) {
                     if (source.output == SourceOutput::kText) {
                         if (text_source != nullptr) {
                             return CommandResult::Error(
@@ -913,14 +955,14 @@ public:
                 }
                 prompt = values.at(text_source->name);
             } else {
-                prompt = RenderTemplate(spec_.body, values, json_values);
+                prompt = RenderTemplate(spec.body, values, json_values);
             }
 
             if (prompt.find_first_not_of(" \t\r\n") == std::string::npos) {
                 return CommandResult::Error("the composed prompt is empty; nothing was submitted");
             }
-            if (!spec_.sources.empty() && cancelled()) {
-                return CommandResult::Cancelled("/" + spec_.name +
+            if (!spec.sources.empty() && cancelled()) {
+                return CommandResult::Cancelled("/" + spec.name +
                                                 " was cancelled; nothing was submitted");
             }
 
@@ -929,30 +971,108 @@ public:
             // frontmatter's per-turn model/agent ride along -- this turn only;
             // the session's sticky choices are untouched.
             if (!context.session().SubmitTurnWithOverrides(
-                    prompt, spec_.model.empty() ? std::nullopt
-                                                : common::SplitModelRef(spec_.model),
-                    spec_.agent)) {
+                    prompt, spec.model.empty() ? std::nullopt
+                                                : common::SplitModelRef(spec.model),
+                    spec.agent)) {
                 return CommandResult::Error("could not submit the turn (session busy?)");
             }
-            return CommandResult::Ok("submitted '" + spec_.name + "' (" +
+            return CommandResult::Ok("submitted '" + spec.name + "' (" +
                                      std::to_string(prompt.size()) + " bytes)");
         } catch (const std::exception& error) {
             // Render/bind failures land here too: an error status line reaches
             // the operator, never the chat, never the model.
-            return CommandResult::Error(std::string("command '") + spec_.name +
+            return CommandResult::Error(std::string("command '") + spec.name +
                                         "' failed: " + error.what());
         }
     }
 
 private:
-    MdCommandSpec spec_;
-    std::string usage_;  // immutable after construction; see the constructor
+    struct Version {
+        MdCommandSpec spec;
+        std::string usage;  // "/name <arg> [opt]"
+    };
+    // What decides whether the file changed: its mtime and size (an edit
+    // within one coarse mtime tick still changes the size, most of the time).
+    struct FileStamp {
+        bool exists = false;
+        std::filesystem::file_time_type mtime{};
+        std::uintmax_t size = 0;
+        bool operator==(const FileStamp&) const = default;
+    };
+    static FileStamp StampOf(const std::filesystem::path& path) {
+        FileStamp stamp;
+        std::error_code ec;
+        stamp.mtime = std::filesystem::last_write_time(path, ec);
+        if (ec) return stamp;
+        stamp.size = std::filesystem::file_size(path, ec);
+        stamp.exists = !ec;
+        return stamp;
+    }
+    static std::shared_ptr<const Version> MakeVersion(MdCommandSpec spec) {
+        auto version = std::make_shared<Version>();
+        version->usage = "/" + spec.name;
+        for (const auto& arg : spec.args) version->usage += " <" + arg + ">";
+        for (const auto& arg : spec.optional) version->usage += " [" + arg + "]";
+        version->spec = std::move(spec);
+        return version;
+    }
+    std::shared_ptr<const Version> Current() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return current_;
+    }
+
+    const std::string name_;  // the file stem: fixed for the command's life
+    const std::filesystem::path file_;
+    const bool trusted_;
+    mutable std::mutex mu_;
+    mutable FileStamp stamp_;
+    mutable std::shared_ptr<const Version> current_;
+    // Every version an edit replaced, kept for the process's life: a
+    // Summary()/Usage() view handed out before the edit must not dangle. One
+    // small spec per edit of a command file.
+    mutable std::vector<std::shared_ptr<const Version>> retired_;
+    mutable bool gone_ = false;
+    mutable std::string error_;
 };
 
 }  // namespace
 
 std::unique_ptr<commands::Command> MakeCommand(MdCommandSpec spec) {
     return std::make_unique<MdCommand>(std::move(spec));
+}
+
+std::optional<CommandRefresh> RefreshCommand(const commands::Command& command) {
+    const auto* md = dynamic_cast<const MdCommand*>(&command);
+    if (md == nullptr) return std::nullopt;
+    return md->Refresh();
+}
+
+agent::ReloadReport ReloadCommands(const std::vector<const commands::Command*>& loaded,
+                                   const std::vector<CommandDir>& dirs) {
+    agent::ReloadReport report;
+    std::set<std::string> names;
+    for (const commands::Command* command : loaded) {
+        const auto state = RefreshCommand(*command);
+        if (!state) continue;
+        const std::string name(command->Name());
+        names.insert(name);
+        if (state->gone) {
+            report.problems.push_back("/" + name +
+                                      ": its file was removed; it runs nothing until a restart "
+                                      "drops it");
+        } else if (!state->error.empty()) {
+            report.problems.push_back("/" + name + ": " + state->error +
+                                      "; it runs nothing until it is fixed");
+        } else if (state->reread) {
+            report.changed.push_back("/" + name + " re-read");
+        }
+    }
+    for (const auto& stem : CommandFileStems(dirs)) {
+        if (names.count(stem) == 0) {
+            report.problems.push_back("/" + stem + " is not loaded; a restart loads it");
+        }
+    }
+    return report;
 }
 
 }  // namespace minimal::commands_md

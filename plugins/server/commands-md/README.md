@@ -19,7 +19,11 @@ different registries:
 
 1. **Global** (`<config>/commands/`) — registered once, at server startup,
    into the process-wide command registry. Trusted: this is the operator's
-   own config.
+   own config. A command re-reads its file at invocation when the file's
+   mtime or size moved, so an edit runs at once; a file that no longer
+   parses, or was removed, runs nothing and says why. Adding or removing a
+   file takes a restart: the reloadable `commands` reports edits, broken
+   files and the files waiting for a restart at `/reload`.
 2. **Project-local** (`<project_root>/.minimal/commands/`, walking
    ancestors up to the git root) — registered lazily, the first time a
    session rooted at that project asks for its command catalog

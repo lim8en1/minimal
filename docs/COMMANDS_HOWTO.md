@@ -38,8 +38,11 @@ Nearest directory wins a stem collision; project shadows global:
 The two rows register at different times, because there is no session (and so
 no project root) until one exists:
 
-- **Global** (`<config>/commands/`) registers once, at **server startup** —
-  restart the server after adding or editing a file there.
+- **Global** (`<config>/commands/`) registers once, at **server startup**.
+  An **edit** to a file there needs no restart: the command re-reads its
+  file whenever it changed, so the next invocation runs the new version (a
+  file that no longer parses runs nothing and says why; `/reload` lists
+  it). **Adding or removing** a file still takes a server restart.
 - **Project-local** registers lazily, the **first time a session rooted at
   that project** asks for its command catalog, and is cached for that root —
   **rebuilt automatically** when a file there is added, edited or removed
