@@ -108,7 +108,13 @@ std::string ConfigureLogging(const LoggingOptions& options) {
 
     auto logger = std::make_shared<spdlog::logger>("minimal", sinks.begin(), sinks.end());
     logger->set_level(level);
-    logger->flush_on(spdlog::level::warn);
+    // Every info+ line is flushed as written: the file sink is stdio-buffered,
+    // and with flush_on(warn) a quiet server's info lines (a schedule firing,
+    // a session ending) reached the file only at exit, while the console
+    // showed them live. The log is low-volume at info, so a flush per line is
+    // cheap; debug/trace lines ride along with the next info+ flush rather
+    // than paying one each when the level is turned down for a hunt.
+    logger->flush_on(spdlog::level::info);
     // spdlog reports its own failures (a full disk, a failed rotation) on
     // stderr; a caller that keeps every line off stderr owns that stream
     // (the TUI's screen), so those go nowhere too.
