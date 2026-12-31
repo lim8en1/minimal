@@ -2724,8 +2724,39 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   subagent's skills are its own preset's, never its parent's. A preload is
   never tool-loadable: the body is already in the prompt.
 - **`prompts/<name>.md`** — system prompt fragments (e.g. `compression.md`;
-  `subagent.md` is the `subagents` plugin's prefix for every spawned child,
-  read once at server start). Missing `compression.md` → warning.
+  `subagent.md` is the `subagents` plugin's prefix for every spawned child).
+  Read when used: every new session or child reads them as they are on
+  disk, and a live one at `/reload` (below). Missing `compression.md` →
+  no default compaction prompt.
+
+### Hot reload: editing prompts while sessions run
+
+Prompt content is read when it is used, so editing it needs no restart:
+
+- **New sessions** — a new tab, a resume, a fork, a spawned subagent — read
+  the agent presets, `prompts/*.md` (`compression.md`, `subagent.md`,
+  `compression-structured.md`), skills, context sources (`AGENTS.md`,
+  memory) and command files as they are on disk now. A preset or prompt an
+  edit broke refuses the spawn, naming the preset and the reason.
+- **A live session** keeps the prompt it started with until you type
+  **`/reload`** in it, so an edit never changes a running conversation
+  behind your back (it would re-send the whole context uncached). `/reload`
+  re-reads everything above for that session and applies it at once —
+  typed mid-turn, at the next tool-call return, then the turn continues;
+  the model is not told. The answer lists what changed and about how many
+  tokens the next request re-sends without the provider's prompt cache, or
+  says nothing changed (the cache is kept); it names what did not load,
+  and the sessions this one launched, which reload in their own tabs. An
+  edit that broke the preset leaves the session as it was. Headless:
+  `minimal run --resume <id> /reload`.
+- **Commands**: an edit to a command file runs at its next invocation, in
+  every session. Adding or removing a global command still takes a
+  restart (`/reload` says which files are waiting for one); project
+  commands are rescanned on their own.
+- **What still takes a restart**: `settings.json` (but see `/config` for
+  its live fields), `providers.json`, `plugins.d/*.json` fields not marked
+  live, plugin enablement, and the structured compaction strategy's
+  on/off (a blank `compression-structured.md`).
 
 ---
 
