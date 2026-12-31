@@ -1608,7 +1608,10 @@ void SessionClient::Stream::JoinReaderOrDetachSelf() {
         // on_closed_ is empty (the self-join invariant on Close() in the
         // header), so this thread touches no member again before it
         // finishes -- and the detach keeps ~Stream's destruction of the
-        // std::thread member legal.
+        // std::thread member legal. Nothing waits for that tail, but no
+        // caller reaches here today: AppState's on_closed holds no last
+        // reference (every stream goes to the closer, or is closed on the UI
+        // or RPC thread), so no detached reader runs into the client's exit.
         reader_.detach();
     } else {
         reader_.join();

@@ -18,6 +18,8 @@ std::vector<std::string> SdkToolSource::Members() const {
 
 std::string SdkToolSource::GroupOf(const std::string& member) const { return Group(member); }
 
+// Returns at once, touching only the hub this source keeps alive: an
+// activation thread has nothing here for the plugin's shutdown to wait for.
 bool SdkToolSource::Activate(const std::string& member, std::string& error) {
     if (hub_->IsServed(member)) return true;
     error = "no SDK client is serving toolset '" + member + "' yet; its tools appear once one does";

@@ -181,6 +181,10 @@ void Hub::Shutdown() {
     }
     watch_cv_.notify_all();
     if (watcher.joinable()) {
+        // Never taken: the watcher holds no reference to the hub and calls
+        // nothing that reaches Shutdown, so the hub is never stopped (or
+        // destroyed) from its own watcher. The guard only turns a self-join,
+        // std::system_error, into a detach; every real Shutdown joins.
         if (watcher.get_id() == std::this_thread::get_id()) {
             watcher.detach();
         } else {
