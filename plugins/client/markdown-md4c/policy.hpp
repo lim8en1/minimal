@@ -28,4 +28,11 @@ inline constexpr std::size_t kMarkdownReparseBytesPerExtraMs = 64;
 // each breakable word costs a scratch draw, so ordinary prose stays plain.
 inline constexpr std::size_t kBreakableWordColumns = 20;
 
+// A stacked table's header label wider than this many columns takes a line
+// of its own, its value indented below it: sizing the shared label column by
+// such a label squeezed every value into what was left, or off the screen.
+// Wide enough for the labels tables usually carry ("Input tokens", "Decision")
+// to stay beside their values.
+inline constexpr std::size_t kStackedLabelMaxColumns = 24;
+
 }  // namespace minimal::client::markdown_md4c

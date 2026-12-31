@@ -1214,6 +1214,71 @@ TEST_CASE("the md4c engine stacks a table's rows when the grid does not fit",
     CHECK(narrow[0].find("alpha") != std::string::npos);
 }
 
+TEST_CASE("the md4c engine stacks a long table label on its own line",
+          "[client_plugins][markdown]") {
+    // A label over the cap sized the shared label column: values were
+    // squeezed into a strip, clipped, or gone where the label filled the
+    // terminal. It now takes its own line, its value indented below, and the
+    // short labels keep a tight column.
+    Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    minimal::client::markdown_md4c::MarkdownRenderer renderer(&theme, nullptr);
+    struct Sample {
+        std::string markdown;
+        std::string first_row;              // a short label in its tight column
+        std::string long_label_start;       // how the long label's line begins
+        std::vector<std::string> long_values;  // each on its own line, indented
+        std::vector<std::string> values;    // every other value
+    };
+    const std::vector<Sample> samples = {
+        {"| Model | Turns | Input tokens | Output tokens | Cached input tokens (read from the "
+         "provider's prompt cache) | Cost (USD) |\n"
+         "| --- | ---: | ---: | ---: | ---: | ---: |\n"
+         "| anthropic/claude-sonnet-5-5 | 14 | 182,340 | 12,904 | 1,204,118 | $1.42 |\n"
+         "| openai/gpt-5.2-mini | 3 | 40,112 | 3,870 | 0 | $0.09 |\n",
+         "Model          anthropic/claude-sonnet-5-5",
+         "Cached input tokens (read from",
+         {"1,204,118", "0"},
+         {"14", "182,340", "12,904", "$1.42", "openai/gpt-5.2-mini", "40,112", "3,870",
+          "$0.09"}},
+        {"| Tool | Rule | Decision | Where the rule comes from (preset entry, plugin default or "
+         "a grant made in this session) |\n"
+         "| --- | --- | --- | --- |\n"
+         "| bash | `git diff *` | allow | the helper preset's entry |\n"
+         "| fs_write | `src/**` | ask | the tools-fs default, since no preset entry names it |\n",
+         "Tool      bash",
+         "Where the rule comes from (preset",
+         {"the helper preset's entry", "the tools-fs default, since no preset entry names it"},
+         {"git diff *", "allow", "fs_write", "src/**", "ask"}},
+    };
+    for (const Sample& sample : samples) {
+        for (const int width : {60, 80, 100}) {
+            const auto rows = RenderedRows(renderer.Render(sample.markdown), width, 24);
+            INFO("width " << width << "\n" << Joined(rows));
+            REQUIRE_FALSE(rows.empty());
+            CHECK(rows[0] == sample.first_row);
+            const std::string drawn = Joined(rows);
+            for (const std::string& value : sample.values) {
+                CHECK(drawn.find(value) != std::string::npos);
+            }
+            // Each long value sits on its own indented line, right after the
+            // label's last line; the label's first line holds no value.
+            for (const std::string& value : sample.long_values) {
+                std::string indented = "  ";
+                indented += value;
+                const auto at = std::find(rows.begin(), rows.end(), indented);
+                REQUIRE(at != rows.end());
+                auto label = at;
+                while (label != rows.begin() && label->rfind(sample.long_label_start, 0) != 0) {
+                    --label;
+                }
+                CHECK(label->rfind(sample.long_label_start, 0) == 0);
+                CHECK(label->find(value) == std::string::npos);
+                CHECK(at - label <= 2);  // the label wraps to two lines at most
+            }
+        }
+    }
+}
+
 TEST_CASE("the md4c engine decodes the typography entities models write",
           "[client_plugins][markdown]") {
     Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);

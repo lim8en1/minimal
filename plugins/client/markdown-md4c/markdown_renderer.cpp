@@ -681,7 +681,9 @@ private:
 
     // A GFM table: a grid while it fits, else each body row stacked as
     // "header  value" lines, rows apart by a rule -- every cell stays
-    // readable, however narrow the terminal.
+    // readable, however narrow the terminal. A label over
+    // kStackedLabelMaxColumns gets a line of its own, its value indented
+    // below it, and leaves the shared label column to the shorter ones.
     Element RenderTable(std::vector<std::vector<TableCell>> rows) {
         if (rows.empty()) return ftxui::text("");
         std::vector<Elements> grid;
@@ -714,13 +716,26 @@ private:
         if (rows.size() == 1) {
             for (const TableCell& cell : header) stacked.push_back(CellElement(cell, true));
         }
+        const auto long_label = [](const TableCell& cell) {
+            return Utf8ColumnWidth(cell.text) > kStackedLabelMaxColumns;
+        };
         int label_width = 0;
         for (const TableCell& cell : header) {
+            if (long_label(cell)) continue;
             label_width = std::max(label_width, static_cast<int>(Utf8ColumnWidth(cell.text)));
         }
         for (std::size_t r = 1; r < rows.size(); ++r) {
             if (r > 1) stacked.push_back(ftxui::separatorLight() | Mute());
             for (std::size_t c = 0; c < rows[r].size(); ++c) {
+                if (c < header.size() && long_label(header[c])) {
+                    // Wrapped, so a label wider than the terminal still shows
+                    // whole, and its value gets nearly the full width.
+                    stacked.push_back(ftxui::paragraph(header[c].text) | ftxui::bold);
+                    stacked.push_back(ftxui::hbox(
+                        {ftxui::text("  "),
+                         CellElement(rows[r][c], /*wrap=*/true) | ftxui::flex_shrink}));
+                    continue;
+                }
                 Elements line;
                 if (c < header.size()) {
                     line.push_back(ftxui::text(header[c].text) | ftxui::bold |
