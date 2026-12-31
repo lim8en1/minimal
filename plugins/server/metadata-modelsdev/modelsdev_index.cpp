@@ -254,8 +254,9 @@ bool Read(const std::vector<std::string>& keys) {
 // api.json parsed table by table, as a json::parse callback: a member no
 // translation reads is dropped as it is parsed, and each table is translated
 // once complete and then dropped too, so no more than one table's reduced
-// DOM is ever held -- the whole document's is several times its text. A
-// table named twice is the second, as in a DOM.
+// DOM is ever held -- the whole document's is several times its text. (A
+// root member of another shape is no table, and is kept as a DOM keeps it.)
+// A table named twice is the second, as in a DOM.
 class ModelsDevReader {
 public:
     bool operator()(int depth, json::parse_event_t event, json& parsed) {
@@ -465,6 +466,7 @@ ModelsDevIndex ModelsDevIndex::ParseStored(std::string_view text, json& header) 
     if (!IsStoredHeader(header)) throw std::runtime_error(kNotStored);
     ModelsDevIndex index;
     index.tables_ = reader.Take(header.at("tables"));
+    header.erase("tables");
     return index;
 }
 
