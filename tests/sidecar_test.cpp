@@ -958,6 +958,70 @@ TEST_CASE("EraseSession drops the records; watchers keep running safely",
     CHECK(registry.List("session-b").empty());
 }
 
+TEST_CASE("TaskRegistry does not go before its watchers",
+          "[sidecar][task_registry][regression]") {
+    // A watcher was detached and forgotten: one still stopping its task when
+    // the process exited logged through spdlog's destroyed registry, and the
+    // exit crashed after every test had passed. The owner's last word -- the
+    // destructor, as the plugin's shutdown -- now waits for it to end.
+    struct Shared {
+        std::atomic<bool> entered{false}, release{false}, ended{false}, destroyed{false};
+    };
+    const auto shared = std::make_shared<Shared>();
+    auto token = std::make_shared<int>(0);
+    const std::weak_ptr<int> token_alive = token;
+    auto registry = std::make_unique<TaskRegistry>();
+    CapturingHandles captor;
+    TaskRegistry::StartArgs args;
+    args.session_id = "s1";
+    args.label = "winding down";
+    args.body = [shared, token = std::move(token)](TaskRegistry::TaskState& task,
+                                                   const TaskRegistry::WatchHandles& h) {
+        shared->entered.store(true);
+        while (!shared->release.load()) std::this_thread::sleep_for(1ms);
+        TaskRegistry::Finish(task, h, BackgroundTaskEvent::State::kKilled, "", false);
+        shared->ended.store(true);
+    };
+    args.handles = captor.handles;
+    REQUIRE(registry->Start(std::move(args), nullptr));
+    REQUIRE(WaitFor([&] { return shared->entered.load(); }));
+
+    std::thread destroyer([&] {
+        registry.reset();
+        shared->destroyed.store(true);
+    });
+    // A destructor that does not wait is done by now; this one is still
+    // waiting. Not asserted: what the body did by the join says which.
+    (void)WaitFor([&] { return shared->destroyed.load(); }, 200ms);
+    shared->release.store(true);
+    destroyer.join();
+    CHECK(shared->ended.load());
+    // The body's captures were released before the wait ended, not by the
+    // thread's teardown after it.
+    CHECK(token_alive.expired());
+}
+
+TEST_CASE("TaskRegistry::WaitForWatchers says whether a watcher is left past its bound",
+          "[sidecar][task_registry]") {
+    TaskRegistry registry;
+    CapturingHandles captor;
+    const auto release = std::make_shared<std::atomic<bool>>(false);
+    TaskRegistry::StartArgs args;
+    args.session_id = "s1";
+    args.label = "held";
+    args.body = [release](TaskRegistry::TaskState& task, const TaskRegistry::WatchHandles& h) {
+        while (!release->load()) std::this_thread::sleep_for(1ms);
+        TaskRegistry::Finish(task, h, BackgroundTaskEvent::State::kCompleted, "done", false);
+    };
+    args.handles = captor.handles;
+    REQUIRE(registry.Start(std::move(args), nullptr));
+    CHECK_FALSE(registry.WaitForWatchers(10ms));
+    release->store(true);
+    CHECK(registry.WaitForWatchers(30s));
+    // None running: nothing to wait for.
+    CHECK(registry.WaitForWatchers(0ms));
+}
+
 TEST_CASE("ClampRlimit degrades an over-cap request to the hard cap, and leaves the rest alone",
           "[sidecar][process][rlimit]") {
     std::string warnings;

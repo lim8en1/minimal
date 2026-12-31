@@ -18,11 +18,12 @@
 // BACKGROUND BASH: the task registry is the second process-lifetime static.
 // Its watchers are detached threads whose lifetimes are bounded by the
 // sessions that spawned them (they poll ToolContext::session_lifetime and
-// killpg on expiry). Detached watchers cannot survive this process -- but
-// their setsid'd children can, so bash_process.cpp keeps the process-global
-// pgid set and an atexit SIGKILL sweep as the last-resort backstop for server
-// shutdown: the sweep runs synchronously at exit, when there is nothing left
-// to race.
+// stop the group on expiry). That stop takes a moment after the session
+// ends, and a watcher still in it when the process exits logs through
+// spdlog's destroyed registry: minimal_plugin_shutdown waits for them, once
+// every session has ended. Their setsid'd children can outlive a watcher
+// stuck past that wait, so the sidecar keeps the process-global pgid set and
+// an atexit SIGKILL sweep as the last-resort backstop.
 //
 // Split from tools-fs because it has a distinct security profile and is the one
 // tool with a plausible alternate implementation (container / remote executor)
@@ -46,10 +47,12 @@
 #include "minimal/agent/session_observer.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
 #include "minimal/commands/command_registry.hpp"
+#include "minimal/common/logger.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/plugins/config_check.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/service_registry.hpp"
+#include "minimal/sidecar/policy.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/tools/tool_registry.hpp"
 
@@ -208,6 +211,16 @@ void minimal_plugin_check_config(const nlohmann::json& config,
         report.Ok("shell", settings.shell + " runs");
     }
     out = report.rows();
+}
+
+// Every session has ended, so every watcher is stopping its task: wait for
+// them while the logger they report through still exists (the plugin
+// comment above).
+void minimal_plugin_shutdown() {
+    if (!BackgroundTasks().WaitForWatchers(minimal::sidecar::kWatcherWindDownCeiling)) {
+        minimal::common::DefaultLogger().warn(
+            "bash: a background task's watcher was still stopping its process at shutdown");
+    }
 }
 
 // The permissions of this plugin's tools (permission.hpp).

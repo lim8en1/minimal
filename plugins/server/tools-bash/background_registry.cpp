@@ -311,4 +311,8 @@ void BackgroundTaskRegistry::EraseSession(const std::string& session_id) {
     registry_.EraseSession(session_id);
 }
 
+bool BackgroundTaskRegistry::WaitForWatchers(std::chrono::milliseconds bound) {
+    return registry_.WaitForWatchers(bound);
+}
+
 }  // namespace minimal::tools_bash

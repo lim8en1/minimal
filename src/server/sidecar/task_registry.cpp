@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <exception>
+#include <memory>
+#include <thread>
 #include <utility>
 
 namespace minimal::sidecar {
@@ -225,8 +227,10 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
     // Detached, never joined: the task may outlive the turn, the worker, and
     // the session. Everything the thread touches is owned -- the shared
     // TaskState, the handles (channels-backed), the body's captures -- so no
-    // teardown path can strand it on freed memory. The registry itself is a
-    // process-lifetime object inside the owning plugin (or core).
+    // teardown path can strand it on freed memory. The process statics it
+    // logs through are the exception: those the exit destroys, so the
+    // watcher is counted, and the registry's owner waits for the count
+    // before the exit (WaitForWatchers).
     //
     // std::thread's constructor allocates and can throw (resource exhaustion)
     // -- and by this point the task is already registered and announced as
@@ -280,7 +284,31 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
                 contain("unknown exception");
             }
         };
-        std::thread(std::move(guarded)).detach();
+        // Counted in before the thread exists, out as its very last act --
+        // after `guarded` and every capture in it are released (a capture's
+        // destructor can close a pipe, end a session's channels), which is
+        // why it is boxed: released by hand, not by the thread's teardown
+        // after the count.
+        auto work = std::make_unique<decltype(guarded)>(std::move(guarded));
+        const auto leave = [](Watchers& watchers) {
+            std::lock_guard<std::mutex> lock(watchers.mu);
+            --watchers.live;
+            watchers.cv.notify_all();
+        };
+        {
+            std::lock_guard<std::mutex> lock(watchers_->mu);
+            ++watchers_->live;
+        }
+        try {
+            std::thread([watchers = watchers_, work = std::move(work), leave]() mutable {
+                (*work)();
+                work.reset();
+                leave(*watchers);
+            }).detach();
+        } catch (...) {
+            leave(*watchers_);
+            throw;
+        }
     } catch (...) {
         if (args.cleanup) {
             try {
@@ -358,6 +386,13 @@ std::size_t TaskRegistry::CountRunning(const std::string& session_id) {
         }
     }
     return count;
+}
+
+TaskRegistry::~TaskRegistry() { (void)WaitForWatchers(kWatcherWindDownCeiling); }
+
+bool TaskRegistry::WaitForWatchers(std::chrono::milliseconds bound) {
+    std::unique_lock<std::mutex> lock(watchers_->mu);
+    return watchers_->cv.wait_for(lock, bound, [this] { return watchers_->live == 0; });
 }
 
 void TaskRegistry::EraseSession(const std::string& session_id) {

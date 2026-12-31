@@ -47,6 +47,17 @@ inline constexpr std::chrono::milliseconds kPostKillReapCeiling{5000};
 // keeps writing, which would otherwise hold the caller forever.
 inline constexpr std::chrono::milliseconds kFinalDrainCeiling{1000};
 
+// How long a task registry waits for its watchers before it goes
+// (TaskRegistry::WaitForWatchers: a plugin's shutdown, the destructor). By
+// then every session is gone, so each process watcher is stopping, and the
+// ceilings above bound that: a cancel noticed within a drain slice, the
+// terminate grace, the reap after SIGKILL, the final drain -- plus a second
+// for the result and the end it reports. A watcher past it is stuck where no
+// ceiling reaches, and the exit goes on without it.
+inline constexpr std::chrono::milliseconds kWatcherWindDownCeiling =
+    kDrainSlice + kTerminateGrace + kPostKillReapCeiling + kFinalDrainCeiling +
+    std::chrono::seconds(1);
+
 // One read() from a child's pipe. A pipe buffers tens of KiB; a fraction of
 // that per read keeps the drain loop turning over the other pipes and
 // cancellation between reads.
