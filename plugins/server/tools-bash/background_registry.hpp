@@ -25,6 +25,7 @@
 //     sidecar core (an atexit handler), since detached watchers die with the
 //     process and their setsid'd children would otherwise be orphaned.
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -99,6 +100,10 @@ public:
     // records is safe while watchers still run: they hold their own
     // shared_ptrs and write only to those.
     void EraseSession(const std::string& session_id);
+
+    // Shutdown, once every session has ended: waits for the watchers to wind
+    // down (sidecar TaskRegistry::WaitForWatchers); true if none is left.
+    bool WaitForWatchers(std::chrono::milliseconds bound);
 
 private:
     // Start and Adopt's shared tail: register the task and hand the process

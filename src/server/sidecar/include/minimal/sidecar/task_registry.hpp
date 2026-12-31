@@ -20,7 +20,11 @@
 //     mode's entire purpose, so the watcher holds no turn CancelToken);
 //     session TERMINATION does -- the body polls session_lifetime and
 //     self-terminates. The registry itself is process-lifetime (plugins are
-//     never dlclosed).
+//     never dlclosed), and it does not go before its watchers: they log
+//     through process statics (spdlog's registry) that the exit destroys,
+//     so a watcher still winding down when they go crashes the exit. Its
+//     owner waits for them once every session has ended (WaitForWatchers,
+//     from a plugin's minimal_plugin_shutdown); the destructor waits too.
 //
 // What the registry owns vs. what the body owns:
 //   - owned here: id minting, the per-session record table (List /
@@ -36,6 +40,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -55,6 +60,14 @@ namespace minimal::sidecar {
 
 class TaskRegistry {
 public:
+    TaskRegistry() = default;
+    // Waits for the watchers, as WaitForWatchers(kWatcherWindDownCeiling):
+    // an owner that let them run on would leave them to the exit's static
+    // destruction (the header comment). Immediate once the owner has waited.
+    ~TaskRegistry();
+    TaskRegistry(const TaskRegistry&) = delete;
+    TaskRegistry& operator=(const TaskRegistry&) = delete;
+
     // The lifetime-safe handles a watcher needs, captured per invocation from
     // the ToolContext. All of them are safe to hold past the session's death
     // (see tools/tool.hpp): schedule_injection refuses, session_lifetime
@@ -142,6 +155,14 @@ public:
     // have started tasks when it arrives.
     void EraseSession(const std::string& session_id);
 
+    // Waits until every watcher this registry started has ended -- its body
+    // returned and its captures released -- or `bound` passes; true if none
+    // is left. For shutdown, once every session has ended: each watcher is
+    // then stopping on its own (SessionGone), and this is what keeps the
+    // process from exiting under it. A watcher left past the bound touches
+    // nothing of the registry's.
+    bool WaitForWatchers(std::chrono::milliseconds bound);
+
     // --- Shared helpers for bodies ------------------------------------------
 
     // session_lifetime is the ONLY death signal: no turn CancelToken is held,
@@ -168,6 +189,15 @@ public:
                        const std::string& result_text, bool is_error);
 
 private:
+    // The live watcher count. Shared with every watcher, which leaves it as
+    // its very last act: a watcher outliving the registry (past the bound)
+    // must not write into a destroyed one.
+    struct Watchers {
+        std::mutex mu;
+        std::condition_variable cv;
+        std::size_t live = 0;
+    };
+
     static void PruneFinishedLocked(std::vector<std::shared_ptr<TaskState>>& tasks);
 
     std::mutex mutex_;
@@ -181,6 +211,7 @@ private:
     std::mutex start_mutex_;
     std::unordered_map<std::string, std::vector<std::shared_ptr<TaskState>>> tasks_;
     std::atomic<std::uint64_t> next_id_{1};
+    std::shared_ptr<Watchers> watchers_ = std::make_shared<Watchers>();
 };
 
 }  // namespace minimal::sidecar
