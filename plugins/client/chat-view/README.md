@@ -19,6 +19,12 @@ from the bottom its first step lands one row above the newest (in the turn
 while one runs), and `chat.toggle_collapse`
 on a live tool row shows the tail of its output.
 
+Only the focused tab's chat is kept drawn: a tab that loses focus lets its
+drawn rows go (they cost tens of times the transcript's size) and draws them
+again when it is focused, where the reader left it -- scroll, folds and row
+cursor kept. The surface learns of focus through its own observer
+(`OnFocusChanged`).
+
 While the tab shows a run other than its unit's root, a row above the chat
 says whose conversation it is, root first: `auth-refactor › explore-api ›
 grep-callers`, the shown run in bold (`ChatFrame::breadcrumb`).

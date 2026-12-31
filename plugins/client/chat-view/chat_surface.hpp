@@ -71,6 +71,11 @@ public:
     // Pane bookkeeping and the shared fold preference.
     void Attach(Pane* pane);
     void Detach(Pane* pane);
+    // The focused tab now shows pane `view_id` (TabInfo::view_id; "" when no
+    // tab is focused, and a sessionless tab's names no pane): every other
+    // pane drops what it has drawn (Pane::Hide) -- core draws only the
+    // focused tab's.
+    void ShowOnly(const std::string& view_id);
     void ToggleFold(Pane& origin, bool thinking);
     // Pane `tab_id`'s (core's view id, TabInfo::view_id); null before its
     // first frame.
@@ -110,6 +115,10 @@ public:
     void OnAction(std::string_view action) override;
     bool OnMouse(const ftxui::Event& event) override;
     void OnSubmitted() override;
+    // Out of view (Surface::ShowOnly): lets go of what the tab has drawn --
+    // the view's rows and the live replies' markdown streams, which the next
+    // Render() rebuilds from the frame's text (MaintainStreams replays it).
+    void Hide();
 
     // A transient line on this tab.
     void Notice(const std::string& text);
@@ -123,6 +132,8 @@ public:
     void CopyCode(std::optional<std::size_t> number);
     ChatView& view() { return view_; }
     const std::string& tab_id() const { return tab_id_; }
+    // Test seam: the live text segments' markdown streams held.
+    std::size_t live_stream_count_for_test() const { return streams_.size(); }
 
 private:
     // The live text segments' markdown streams: one per segment id, fed its
@@ -141,6 +152,20 @@ private:
     // The last left press that did nothing else, and its screen row: the
     // first half of a double-click.
     std::optional<std::pair<std::chrono::steady_clock::time_point, int>> last_click_;
+};
+
+// Focus, pushed (the host's Observer): a tab that loses it lets its drawn rows
+// go (Surface::ShowOnly). Through the link: the observer hook runs before the
+// chat surface's.
+class FocusObserver final : public plugins::Observer {
+public:
+    explicit FocusObserver(std::shared_ptr<SurfaceLink> link) : link_(std::move(link)) {}
+    void OnFocusChanged(const plugins::TabInfo& focused) override {
+        if (link_ != nullptr && link_->surface != nullptr) link_->surface->ShowOnly(focused.view_id);
+    }
+
+private:
+    std::shared_ptr<SurfaceLink> link_;
 };
 
 // `/copy`: the focused tab's row cursor row (or newest reply) -- chat.copy's
