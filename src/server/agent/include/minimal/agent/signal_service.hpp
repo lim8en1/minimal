@@ -150,10 +150,13 @@ public:
     // session that set it -- not to whoever subscribed. Validated, gated and
     // framed exactly as DeliverExternal; delivered only to `target_session`,
     // and only when it is live and subscribed to the channel or the signal.
-    // kNoSubscriber is an answer here, not a drop worth a log line: the
-    // producer that named the session decides what follows (reopen it,
-    // subscribe it, give up). Non-blocking and never throws. A host that
-    // does not address deliveries refuses every one (kInvalid).
+    // kDelivered: staged in it. kNoSubscriber: it is not live, or not
+    // subscribed -- an answer here, not a drop worth a log line: the producer
+    // that named the session decides what follows (reopen it, subscribe it,
+    // give up). kDropped: it refused (ending, or its queue full). kInvalid:
+    // an empty target, or what DeliverExternal refuses (logged). Non-blocking
+    // and never throws. A host that does not address deliveries refuses
+    // every one (kInvalid).
     virtual SignalDelivery DeliverExternalTo(const std::string& target_session,
                                              const std::string& channel,
                                              const std::string& signal,

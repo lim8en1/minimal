@@ -227,6 +227,8 @@ SessionReopen SessionSupport::ReopenSession(const std::string& session_id) {
             return {SessionReopenOutcome::kGone, "its transcript was pruned"};
         }
     } catch (const std::exception& error) {
+        logger_.warn("session {}: session-support could not read it to reopen: {}", session_id,
+                     error.what());
         return {SessionReopenOutcome::kFailed, error.what()};
     }
     const LaunchContext context{*sessions_,      *db_, *launch_.settings, logger_,
@@ -240,15 +242,25 @@ SessionReopen SessionSupport::ReopenSession(const std::string& session_id) {
             case LaunchError::Code::kNotFound:
                 return {SessionReopenOutcome::kGone, error.what()};
             case LaunchError::Code::kAlreadyExists:
-                // Opened meanwhile (attached, or busy): what the caller wanted.
-                return {SessionReopenOutcome::kOpen, ""};
+                // Opened meanwhile (attached, or busy): what the caller
+                // wanted. Or the id is held by a delete, a prune or another
+                // resume under way, with nothing live yet: not now.
+                if (const auto live = sessions_->Find(session_id);
+                    live != nullptr && !live->terminated()) {
+                    return {SessionReopenOutcome::kOpen, ""};
+                }
+                return {SessionReopenOutcome::kFailed, error.what()};
             case LaunchError::Code::kInvalidArgument:
             case LaunchError::Code::kFailedPrecondition:
             case LaunchError::Code::kInternal:
                 break;
         }
+        logger_.warn("session {}: session-support could not reopen it: {}", session_id,
+                     error.what());
         return {SessionReopenOutcome::kFailed, error.what()};
     } catch (const std::exception& error) {
+        logger_.warn("session {}: session-support could not reopen it: {}", session_id,
+                     error.what());
         return {SessionReopenOutcome::kFailed, error.what()};
     }
     return {SessionReopenOutcome::kOpen, ""};
