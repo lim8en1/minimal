@@ -536,7 +536,7 @@ ClientRun RunClient(const HeadlessFixture& fixture, const std::vector<std::strin
                     const std::filesystem::path& stdin_from = {},
                     const std::vector<std::string>& extra_env = {},
                     const std::vector<std::string>& leading = {},
-                    bool common_first = false) {
+                    bool common_first = false, bool unwritable_stdout = false) {
     const auto out_path = fixture.dir / "client.out";
     const std::string in_path = stdin_from.empty() ? std::string("/dev/null") : stdin_from.string();
     const auto err_path = fixture.dir / "client.err";
@@ -575,7 +575,11 @@ ClientRun RunClient(const HeadlessFixture& fixture, const std::vector<std::strin
     REQUIRE(pid >= 0);
     if (pid == 0) {
         const int in = open(in_path.c_str(), O_RDONLY);
-        const int out = open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        // `unwritable_stdout`: a stdout that refuses every write (EBADF),
+        // the way a full disk or a gone reader does.
+        const int out = unwritable_stdout
+                            ? open(out_path.c_str(), O_RDONLY | O_CREAT, 0644)
+                            : open(out_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         const int err = open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (in < 0 || out < 0 || err < 0 || chdir(work.c_str()) != 0) _exit(127);
         dup2(in, STDIN_FILENO);
@@ -1836,6 +1840,29 @@ TEST_CASE("exit 2 says why on stderr in text mode", "[headless][exit_code]") {
     CHECK(run.out.find("cut off mid-") != std::string::npos);
     CHECK(run.err.find("stopped short: the reply was cut off at the output token limit") !=
           std::string::npos);
+}
+
+TEST_CASE("minimal run exits 74 when its output cannot be written", "[headless][exit_code]") {
+    // A failed stdout write still exited 0: a script read success with the
+    // answer lost. Text and jsonl alike, said on stderr.
+    HeadlessFixture fixture;
+    for (int run = 0; run < 3; ++run) {   // one step per run below
+        fixture.Script(testing::TextResponse("the answer"),
+                       TextStream("the answer", llm::StopReason::EndTurn));
+    }
+    fixture.Start();
+
+    for (const std::vector<std::string>& mode :
+         {std::vector<std::string>{"run", "hi"},
+          std::vector<std::string>{"run", "hi", "--output-format", "jsonl"}}) {
+        const auto run = RunClient(fixture, mode, 30s, {}, {}, {}, {}, false,
+                                   /*unwritable_stdout=*/true);
+        INFO(run.err);
+        CHECK(run.exit_code == 74);
+        CHECK(run.err.find("the output was lost") != std::string::npos);
+    }
+    // The same run with a stdout that takes it exits 0.
+    CHECK(RunClient(fixture, {"run", "hi"}).exit_code == 0);
 }
 
 TEST_CASE("minimal --workdir runs the session in that directory", "[headless][workdir]") {

@@ -9,7 +9,7 @@
 //     stderr.
 // Exit codes follow the headless client's: 0 ok, 1 refused by the server
 // (not found, live, ...), 64 usage (including a request the server calls
-// malformed), 69 no server.
+// malformed), 69 no server, 74 the output was lost (main's check).
 
 #include <algorithm>
 #include <cstdio>

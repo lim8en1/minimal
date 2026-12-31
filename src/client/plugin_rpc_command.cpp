@@ -46,6 +46,8 @@ int FailureCode(const grpc::Status& status) {
                : kRefused;
 }
 
+// A failed write needs no handling past ending a subscription: stdio
+// latches it, and main exits 74 for it (app.cpp's OutputChecked).
 bool PrintLine(const std::string& payload) {
     const std::string line =
         payload.empty() || payload.back() != '\n' ? payload + "\n" : payload;
@@ -116,7 +118,8 @@ int RunPluginRpcCommand(const std::vector<std::string>& args) {
     const auto outcome = client->PluginSubscribe(
         plugin, method, payload,
         [](const std::string& pushed) {
-            // A closed stdout (`| head`) ends the subscription.
+            // A closed stdout (`| head`) ends the subscription; main then
+            // exits 74, as for any output lost (app.cpp's OutputChecked).
             return PrintLine(pushed);
         },
         &status);

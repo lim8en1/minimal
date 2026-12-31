@@ -283,7 +283,8 @@ std::string RunUsageText() {
         "structured result (--output-format result), 7 failed,\n"
         "8 stopped by a plugin (a budget, a looping response), 64 usage,\n"
         "65 prompt rejected (hook or turn gate, e.g. a node input contract),\n"
-        "69 server unavailable or the session refused, 70 internal error.\n"
+        "69 server unavailable or the session refused, 70 internal error,\n"
+        "74 the output was lost (stdout refused a write; outranks the rest).\n"
         "\n";
     text += kDashValueHelp;
     return text;
@@ -313,7 +314,8 @@ std::string WatchUsageText() {
         "or after it.\n"
         "\n"
         "Exit codes: 0 the session ended, or Ctrl-C left it; 64 usage; 69 server\n"
-        "unavailable, or the session is not running there.\n";
+        "unavailable, or the session is not running there; 74 the output was lost\n"
+        "(stdout refused a write).\n";
     return text;
 }
 
