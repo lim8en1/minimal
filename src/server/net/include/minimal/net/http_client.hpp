@@ -82,13 +82,14 @@ struct HttpRequest {
     // true aborts the transfer with HttpError{Cancelled}. Every mode: a
     // buffered download a shutdown is waiting on stops too.
     std::function<bool()> should_abort;
-    // Get() only: the buffered body's cap, in bytes; 0 = kMaxResponseBodyBytes
-    // (net/policy.hpp). For a caller whose document is known to be larger
-    // than a model catalog -- a third-party dataset of every model -- and
-    // that names its own bound rather than buffering without one.
+    // Get()/StreamGet() only: the body's cap, in bytes; 0 =
+    // kMaxResponseBodyBytes (net/policy.hpp). For a caller whose document is
+    // known to be larger than a model catalog -- a third-party dataset of
+    // every model -- and that names its own bound rather than reading
+    // without one.
     std::size_t max_response_bytes = 0;
-    // Get() only: makes the request conditional on the document having
-    // changed since these validators were stored. An unchanged one answers
+    // Get()/StreamGet() only: makes the request conditional on the document
+    // having changed since these validators were stored. An unchanged one answers
     // HttpResponse::not_modified() with an empty body; the caller keeps what
     // it stored, and its validators updated by the 304's own
     // (HttpValidators::Update: per field, never the whole set).
@@ -97,7 +98,8 @@ struct HttpRequest {
 
 struct HttpResponse {
     int status = 0;
-    // Full body for Post() and Get(); unused by StreamPost(). DECODED: every
+    // Full body for Post() and Get(); unused by StreamPost(), and by
+    // StreamGet() for a 2xx response, whose sink had it. DECODED: every
     // buffered request accepts whatever content encodings this libcurl
     // decodes (gzip, br, ...), and a body cap counts decoded bytes, so a
     // small compressed answer cannot expand past it.
@@ -158,7 +160,7 @@ private:
 // the abort propagates through libcurl's C write callback (a short byte count,
 // yielding CURLE_WRITE_ERROR). A sink that throws instead never unwinds
 // through libcurl: the transfer is failed, and the sink's own exception
-// propagates out of StreamPost once curl has returned.
+// propagates out of StreamPost/StreamGet once curl has returned.
 using HttpBodyChunkSink = std::function<bool(std::string_view chunk)>;
 
 // Fires once, when status and headers are fully known but before the first
@@ -180,6 +182,16 @@ public:
     // cap -- larger responses throw HttpError{LocalFailure}). Used by model
     // catalogs (track N).
     HttpResponse Get(const HttpRequest& request) const;
+
+    // Get() with a 2xx response's body handed to `on_chunk` as it arrives,
+    // never held whole: for a document of megabytes that the caller reads as
+    // it comes (BodyPipe). Everything else is Get()'s -- the cap (counted
+    // decoded, over all the chunks), the timeouts, should_abort, the
+    // validators and the 304 -- and any other status's body is buffered in
+    // HttpResponse::body, as Get() buffers it, for the caller's error
+    // report. The sink's false aborts with HttpError{Cancelled}; what it
+    // throws reaches the caller once curl has returned.
+    HttpResponse StreamGet(const HttpRequest& request, const HttpBodyChunkSink& on_chunk) const;
 
     // DELETE, carrying request.body when it is non-empty (dbgd's session
     // close takes its on_exit disposition there). Exists for method-exact

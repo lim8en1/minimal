@@ -17,6 +17,7 @@
 #include <sys/ioctl.h>
 #endif
 
+#include "minimal/common/http_status.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/common/utf8.hpp"
 #include "minimal/net/policy.hpp"
@@ -94,8 +95,15 @@ struct TransferState {
     bool cancelled_by_abort = false;
     bool body_exceeded_cap = false;
     // The buffered body's cap: Get's (the request's own, else
-    // kMaxResponseBodyBytes) or Post/DELETE's kMaxPostBodyBytes.
+    // kMaxResponseBodyBytes) or Post/DELETE's kMaxPostBodyBytes. A streamed
+    // Get's body is held to it too, counted as it passes to the sink.
     std::size_t body_cap = kMaxPostBodyBytes;
+    std::size_t body_bytes = 0;
+    // A streamed Get's (StreamGet), decided at its first body byte: whether
+    // the body goes to on_chunk -- a 2xx one -- or is buffered for the
+    // caller's error report.
+    bool body_to_sink = false;
+    bool body_started = false;
 
     // Idle-timeout bookkeeping -- StreamPost() only. BOTH directions count as
     // progress: the callback used to look at downloads only, so the entire
@@ -177,17 +185,32 @@ std::size_t OnHeader(TransferState& state, char* buffer, std::size_t total) {
 
 std::size_t OnBody(TransferState& state, char* ptr, std::size_t total) {
     if (state.mode != Mode::Streaming) {
-        // Blocking and Get both buffer the full body; only Streaming hands it
-        // to a sink. (Mode::Get originally fell into the streaming branch here,
-        // silently dropping every GET response body -- the bug the loopback
-        // transport test exists to catch.) The cap is per mode: completions
-        // (Post) may legitimately be large, catalogs (Get) are small JSON
-        // unless the request names its own bound.
-        if (state.response.body.size() + total > state.body_cap) {
+        // Blocking and Get both buffer the full body -- unless a StreamGet
+        // hands a 2xx one to its sink. (Mode::Get originally fell into the
+        // streaming branch here, silently dropping every GET response body --
+        // the bug the loopback transport test exists to catch.) The cap is
+        // per mode: completions (Post) may legitimately be large, catalogs
+        // (Get) are small JSON unless the request names its own bound.
+        if (state.body_bytes + total > state.body_cap) {
             state.body_exceeded_cap = true;
             return 0;  // short count -> CURLE_WRITE_ERROR, classified below
         }
-        state.response.body.append(ptr, total);
+        state.body_bytes += total;
+        if (!state.body_started) {
+            state.body_started = true;
+            long status = 0;
+            curl_easy_getinfo(state.handle, CURLINFO_RESPONSE_CODE, &status);
+            state.body_to_sink =
+                state.on_chunk != nullptr && common::IsSuccessStatus(static_cast<int>(status));
+        }
+        if (!state.body_to_sink) {
+            state.response.body.append(ptr, total);
+            return total;
+        }
+        if (!(*state.on_chunk)(std::string_view(ptr, total))) {
+            state.cancelled_by_sink = true;
+            return 0;  // short count -> CURLE_WRITE_ERROR
+        }
         return total;
     }
     MaybeFireHeadersReady(state);
@@ -767,6 +790,10 @@ HttpResponse HttpClient::Post(const HttpRequest& request) const {
 // caller (a session worker or the command pool) for the chat-length timeout.
 HttpResponse HttpClient::Get(const HttpRequest& request) const {
     return PerformRequest(request, Mode::Get, nullptr, nullptr);
+}
+
+HttpResponse HttpClient::StreamGet(const HttpRequest& request, const HttpBodyChunkSink& on_chunk) const {
+    return PerformRequest(request, Mode::Get, nullptr, &on_chunk);
 }
 
 // DELETE with no body, for method-exact remote routes (the windbg tool's
