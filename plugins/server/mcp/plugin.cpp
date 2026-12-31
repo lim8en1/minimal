@@ -36,11 +36,13 @@
 #include "mcp_plugin_endpoint.hpp"
 #include "mcp_settings.hpp"
 #include "mcp_validation.hpp"
+#include "policy.hpp"
 #include "minimal/agent/signal_service.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/mcp/mcp_client_manager.hpp"
+#include "minimal/mcp/mcp_connection.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
 #include "minimal/mcp/mcp_tool_source.hpp"
 #include "minimal/mcp/naming.hpp"
@@ -200,6 +202,14 @@ void minimal_plugin_shutdown() {
     s.tool_source.reset();
     s.channel_source.reset();
     s.manager.reset();
+    // Every connection is torn down now; a teardown that found its worker
+    // wedged left it (and a stdio child's escalation) running. They log and
+    // run this plugin's code, so they end before the exit destroys the
+    // statics they reach.
+    if (!minimal::mcp::McpConnection::WaitForThreads(minimal::mcp::kTeardownWindDownCeiling)) {
+        minimal::common::DefaultLogger().warn(
+            "mcp: a server connection's thread was still stopping at shutdown");
+    }
 }
 
 }  // extern "C"

@@ -24,6 +24,7 @@
 #include <thread>
 #include <utility>
 
+#include "minimal/common/in_flight.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/llm/json_depth.hpp"
 #include "minimal/sidecar/process.hpp"
@@ -196,8 +197,8 @@ struct McpConnection::Transport {
     virtual std::string ServerCapabilitiesJson() const { return "{}"; }
     virtual std::string Instructions() const { return {}; }
     // Teardown support, called from the DESTROYING thread while the worker may
-    // be inside a blocking call: ask the stdio child to exit, which ends that
-    // call. A no-op for transports without a process. Returns the child, whose
+    // be inside a blocking call: end that call (the stdio child is asked to
+    // exit, an http transfer is aborted). Returns the stdio child, whose
     // ownership passes to the caller: it ends the child's life (TerminateAfter),
     // on whatever thread suits it -- the child outlives this transport.
     virtual std::shared_ptr<sidecar::Child> Abort() { return nullptr; }
@@ -722,6 +723,13 @@ public:
         slot.Complete(true, {});
     }
 
+    // Ends the transfer in flight and fails every later one: no process to
+    // hand over.
+    std::shared_ptr<sidecar::Child> Abort() override {
+        aborted_.store(true, std::memory_order_release);
+        return nullptr;
+    }
+
 protected:
     // Sends one request and extracts the JSON-RPC response with the matching
     // id -- from a JSON body, or from an SSE stream that is aborted the moment
@@ -740,6 +748,9 @@ private:
         request.url = endpoint_.url;
         request.body = body;
         request.request_timeout = request_timeout_;
+        // The teardown's abort ends a transfer in flight, so a worker wedged
+        // in one leaves at once rather than at the request timeout.
+        request.should_abort = [this] { return aborted_.load(std::memory_order_acquire); };
         for (const auto& [key, value] : endpoint_.headers) {
             request.headers.push_back({key, value});
         }
@@ -956,6 +967,7 @@ private:
     std::string session_id_;           // worker-thread only
     std::string response_session_id_;  // out-of-band: Rpc records what headers carried
     int64_t next_id_ = 1;
+    std::atomic<bool> aborted_{false};  // set by Abort, from the teardown's thread
 };
 
 }  // namespace
@@ -1061,6 +1073,23 @@ void Submit(Worker& worker, const std::shared_ptr<Slot<T>>& slot, const CallerWa
 
 // --- McpConnection ----------------------------------------------------------
 
+namespace {
+
+// Every thread a connection starts, process-wide: one a teardown detached
+// outlives its connection. Held by every thread's Hold, so one past the
+// shutdown's bound counts down into a live object, whatever the exit has
+// destroyed.
+const std::shared_ptr<common::InFlight>& ConnectionThreads() {
+    static const auto threads = std::make_shared<common::InFlight>();
+    return threads;
+}
+
+}  // namespace
+
+bool McpConnection::WaitForThreads(std::chrono::milliseconds bound) {
+    return ConnectionThreads()->WaitIdle(bound);
+}
+
 McpConnection::McpConnection(std::shared_ptr<WorkerState> worker,
                              std::shared_ptr<Transport> transport, std::thread loop)
     : worker_(std::move(worker)), transport_(std::move(transport)), loop_(std::move(loop)) {}
@@ -1109,10 +1138,22 @@ void McpConnection::Teardown() {
         } else {
             // Wedged past the grace: detach, never join. The thread references
             // only shared_ptr-held state, so it exits safely whenever its
-            // call returns. The child gets a detached escalation watcher,
-            // since this thread is done waiting.
+            // call returns -- the abort above ends it. The child gets a
+            // detached escalation watcher, since this thread is done waiting.
+            // Both are counted until their last act (WaitForThreads): they
+            // run this plugin's code and log, so the plugin's shutdown waits
+            // for them before the exit destroys what they touch.
             if (child) {
-                std::thread([child] { child->TerminateAfter(kChildTerminateGrace); }).detach();
+                try {
+                    std::thread([child, hold = common::InFlight::Hold(ConnectionThreads())]() mutable {
+                        child->TerminateAfter(kChildTerminateGrace);
+                        child.reset();
+                        hold.Release();
+                    }).detach();
+                } catch (const std::system_error&) {
+                    // No thread for the escalation: the child had SIGTERM,
+                    // and ~Child kills what is left when the last owner goes.
+                }
             }
             loop_.detach();
         }
@@ -1143,7 +1184,15 @@ std::unique_ptr<McpConnection> McpConnection::Open(const McpEndpoint& endpoint,
     }
 
     auto worker = std::make_shared<WorkerState>();
-    std::thread loop([worker, transport] { worker->Loop(); });
+    // Counted from before it starts to its last act, after its captures --
+    // the transport's release can join a reader and log (WaitForThreads).
+    std::thread loop([worker, transport,
+                      hold = common::InFlight::Hold(ConnectionThreads())]() mutable {
+        worker->Loop();
+        worker.reset();
+        transport.reset();
+        hold.Release();
+    });
 
     auto connection = std::unique_ptr<McpConnection>(new McpConnection(
         std::move(worker), transport, std::move(loop)));

@@ -9,6 +9,7 @@
 #include <cstdint>
 
 #include "minimal/common/units.hpp"
+#include "minimal/sidecar/policy.hpp"
 
 namespace minimal::mcp {
 
@@ -65,6 +66,16 @@ inline constexpr std::size_t kMaxToolResultText = common::kMiB;
 // detached, and how long a stdio child gets to exit before SIGKILL.
 inline constexpr std::chrono::milliseconds kWorkerJoinGrace{250};
 inline constexpr std::chrono::milliseconds kChildTerminateGrace = std::chrono::seconds(5);
+// How long the plugin's shutdown waits for the threads a teardown detached
+// (McpConnection::WaitForThreads): a wedged worker, and the stdio child's
+// escalation. Each one is ending by then: the child had SIGTERM, and is
+// SIGKILLed past the grace and reaped (kPostKillReapCeiling), which ends a
+// stdio call; an http call's transfer is aborted, noticed at libcurl's next
+// progress check (about once a second while idle) -- plus a second for that
+// and the call's unwinding. Past it a thread is stuck (a D-state child); the
+// exit goes on without it.
+inline constexpr std::chrono::milliseconds kTeardownWindDownCeiling =
+    kChildTerminateGrace + sidecar::kPostKillReapCeiling + std::chrono::seconds(1);
 // The dead-connection reaper's backstop wakeup (a notify normally wakes it).
 inline constexpr std::chrono::milliseconds kReaperBackstop{500};
 // How often a write the server's pipe is not taking checks whether the
