@@ -75,6 +75,7 @@ names. Configured in providers.json, not plugins.json
 | auto-naming | LLM-generated session titles after turn 1, and run-group display titles. **Ships disabled** — enable in plugins.json | [README](server/auto-naming/README.md) |
 | sdk-tools | tools served by a connected SDK client: toolsets as tool source `sdk` (`tool_sources: {sdk: [...]}`) | [README](server/sdk-tools/README.md) |
 | signals-message | `message_session` and `search_sessions` tools (cross-session talk) | [README](server/signals-message/README.md) |
+| scheduler | `schedule_prompt_after`, `schedule_prompt_at`, `schedule_recurring_prompt`, `list_schedules`, `cancel_schedule` tools; `/schedules`, `/unschedule` (a prompt back to the session later) | [README](server/scheduler/README.md) |
 | skills | `skill` tool + per-skill permission model (a preset's `plugins: - skills: ...` entry), per-preset listing and preloads | [README](server/skills/README.md) |
 | project-context | AGENTS.md / CLAUDE.md as the first context section of every session | [README](server/project-context/README.md) |
 | compaction-structured | the `structured` compaction strategy (`record_summary` tool call → typed summary sections) | [README](server/compaction-structured/README.md) |

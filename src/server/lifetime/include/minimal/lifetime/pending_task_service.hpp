@@ -15,7 +15,9 @@
 // THE HANDLE IS THE TASK. Begin registers it; destroying the handle ends it.
 // Hold it while the work runs and no longer: a thread that idles between
 // passes begins one task per pass, never one for its whole life, or the
-// server would never exit.
+// server would never exit. A wait the server was ASKED for is work: the
+// scheduler plugin holds one task while any schedule is pending, as a
+// starting server holds "awaiting first client".
 //
 // SHUTDOWN IS COOPERATIVE. Once the server has stopped serving -- after a
 // signal, or the idle exit -- every task's cancel signal is raised, before
