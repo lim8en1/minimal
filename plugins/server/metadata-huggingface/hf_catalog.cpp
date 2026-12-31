@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -147,6 +148,64 @@ void Apply(StoredAnswer& answer, const TemplateFacts& facts) {
     answer.thinking_toggle = facts.thinking_toggle;
     answer.efforts = facts.efforts;
 }
+
+// The stored answers parsed entry by entry, as a json::parse callback: each
+// entry under the answers object is read back once complete and then
+// dropped, the rest of the document kept. An entry or answers member named
+// twice is the second, as in a DOM.
+class StoredAnswersReader {
+public:
+    explicit StoredAnswersReader(std::int64_t now) : now_(now) {}
+
+    bool operator()(int depth, json::parse_event_t event, json& parsed) {
+        switch (event) {
+            case json::parse_event_t::object_start:
+            case json::parse_event_t::array_start:
+                if (depth == 0) root_object_ = event == json::parse_event_t::object_start;
+                if (depth == 1) {
+                    in_answers_ = root_object_ && key_ == "answers" &&
+                                  event == json::parse_event_t::object_start;
+                }
+                return true;
+            case json::parse_event_t::key:
+                if (depth == 1) {
+                    key_ = parsed.get<std::string>();
+                    in_answers_ = false;
+                    if (key_ == "answers") answers_.clear();
+                } else if (depth == 2 && in_answers_) {
+                    name_ = parsed.get<std::string>();
+                    answers_.erase(name_);
+                }
+                return true;
+            case json::parse_event_t::object_end:
+                if (depth != 2 || !in_answers_) return true;
+                Keep(parsed);
+                return false;
+            default: return true;
+        }
+    }
+
+    std::map<std::string, StoredAnswer> Take() { return std::move(answers_); }
+
+private:
+    void Keep(const json& entry) {
+        // A damaged entry is looked up again, never answered from; the
+        // others stand.
+        try {
+            StoredAnswer answer = StoredAnswerOf(entry, now_);
+            if (!UpstreamName(answer.name) || Lowercase(answer.name) != name_) return;
+            answers_.emplace(name_, std::move(answer));
+        } catch (const std::exception&) {
+        }
+    }
+
+    const std::int64_t now_;
+    bool root_object_ = false;
+    bool in_answers_ = false;  // inside the root's answers object
+    std::string key_;          // the root member being parsed
+    std::string name_;         // the entry being parsed
+    std::map<std::string, StoredAnswer> answers_;
+};
 
 // A GGUF copy's model info's template, when the info still declares it a
 // quantization of `upstream` (what was chosen from a search result is
@@ -433,7 +492,10 @@ void HuggingFaceCatalog::LoadStoredLocked() const {
         if (raw.status == common::ReadFileResult::Status::kNotFound) return;
         if (!raw.ok()) throw std::runtime_error(raw.error);
         if (!llm::JsonDepthWithinLimit(raw.contents)) throw std::runtime_error("nested too deeply");
-        const json stored = json::parse(raw.contents);
+        // Each entry read back as it is parsed: the file's DOM is several
+        // times its text.
+        StoredAnswersReader reader(now_());
+        const json stored = json::parse(raw.contents, std::ref(reader));
         const auto version = stored.is_object() ? stored.find("version") : stored.end();
         // An older version's answers were read the old way: looked up again,
         // quietly -- an upgrade is no damage.
@@ -449,18 +511,7 @@ void HuggingFaceCatalog::LoadStoredLocked() const {
         }
         const auto entries = stored.find("answers");
         if (entries == stored.end() || !entries->is_object()) throw std::runtime_error("no answers");
-        const std::int64_t now = now_();
-        std::map<std::string, StoredAnswer> loaded;
-        for (const auto& [key, entry] : entries->items()) {
-            // A damaged entry is looked up again, never answered from; the
-            // others stand.
-            try {
-                StoredAnswer answer = StoredAnswerOf(entry, now);
-                if (!UpstreamName(answer.name) || Lowercase(answer.name) != key) continue;
-                loaded.emplace(key, std::move(answer));
-            } catch (const std::exception&) {
-            }
-        }
+        std::map<std::string, StoredAnswer> loaded = reader.Take();
         PruneOldest(loaded);
         answers_ = std::move(loaded);
     } catch (const std::exception& error) {

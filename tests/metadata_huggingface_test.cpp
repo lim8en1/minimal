@@ -1161,6 +1161,52 @@ TEST_CASE("huggingface catalog: a damaged stored file or entry is looked up agai
     CHECK(third.Count() == 0);
 }
 
+TEST_CASE("huggingface catalog: a stored entry named twice is the second, wherever the version is",
+          "[metadata_huggingface][catalog]") {
+    // Read entry by entry as the file is parsed, then judged as the whole
+    // document: the version after the answers still decides, and a repeated
+    // name or answers member is the later one's, as a DOM has it.
+    Harness harness;
+    std::filesystem::create_directories(harness.Store().parent_path());
+    const std::string answer =
+        json{{"name", "Qwen3.5-4B"}, {"repo", "Qwen/Qwen3.5-4B"}, {"etag", kQwenEtag},
+             {"template_repo", "Qwen/Qwen3.5-4B"}, {"fetched_at", harness.now},
+             {"thinking_toggle", true}}
+            .dump();
+    const auto lookups = [&](const std::string& text) {
+        std::ofstream(harness.Store()) << text;
+        FakeApi api;
+        const auto catalog = harness.Make(api);
+        CHECK(Ask(*catalog, "Qwen3.5-4B-IQ4_XS").answer.has_value());
+        return api.Count();
+    };
+    std::string text = R"({"answers": {"qwen3.5-4b": )";
+    text += answer;
+    text += R"(}, "version": 2})";
+    CHECK(lookups(text) == 0);
+    text = R"({"answers": {"qwen3.5-4b": 5, "qwen3.5-4b": )";
+    text += answer;
+    text += R"(}, "version": 2})";
+    CHECK(lookups(text) == 0);
+    text = R"({"answers": {"qwen3.5-4b": )";
+    text += answer;
+    text += R"(, "qwen3.5-4b": [1]}, "version": 2})";
+    CHECK(lookups(text) == 2);
+    text = R"({"answers": {"qwen3.5-4b": )";
+    text += answer;
+    text += R"(}, "answers": {}, "version": 2})";
+    CHECK(lookups(text) == 2);
+    text = R"({"answers": {"qwen3.5-4b": )";
+    text += answer;
+    text += R"(}, "version": 1})";
+    CHECK(lookups(text) == 2);
+    // Entries anywhere but the root's answers object are no answers.
+    text = R"({"version": 2, "answers": {}, "other": {"qwen3.5-4b": )";
+    text += answer;
+    text += "}}";
+    CHECK(lookups(text) == 2);
+}
+
 TEST_CASE("huggingface catalog: without storage it answers from memory",
           "[metadata_huggingface][catalog]") {
     Harness harness;
