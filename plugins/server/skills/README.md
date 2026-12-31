@@ -61,6 +61,12 @@ else `*`, else **deny**. Learned skills are the agent's own notes, so it may
 load them by default; every other skill is denied until a slice names it. A
 list (`["a", "b"]`) is shorthand for each entry = `allow`.
 
+A preset that turns a memory scope `off` (the memory plugin's
+`tool_config.memory.scopes`) gets no learned skill of that scope in its
+listing or preloads: memory answers which learned skills a preset sees
+(`minimal/ext/skills/learned_visibility.hpp`). The gate still rules by the
+selectors above, so to refuse learned skills outright, deny `@learned`.
+
 ```yaml
 # agents/<name>.md
 plugins:

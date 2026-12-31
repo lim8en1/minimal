@@ -7,13 +7,27 @@
 #include "skills_model.hpp"
 
 #include "minimal/agent/agent_preset.hpp"
+#include "minimal/ext/skills/learned_visibility.hpp"
 
 namespace minimal::skills {
 
-SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry& registry) {
+SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry& registry,
+                        const plugins::ServiceRegistry* services) {
     const auto merged = registry.AllFor(ctx.project_root);
     const auto* layer = FindSkillsLayer(ctx.preset.permission_models);
-    return ResolveLayerForRoot(layer, merged);
+    SkillAccess resolved = ResolveLayerForRoot(layer, merged);
+    // Found per resolve: the writer may Provide it after this plugin loads.
+    const auto* visibility =
+        services != nullptr
+            ? static_cast<const LearnedVisibility*>(services->Find(kLearnedVisibilityServiceName))
+            : nullptr;
+    if (visibility == nullptr) return resolved;
+    for (const auto& meta : merged) {
+        if (meta.learned && !visibility->Sees(ctx.preset.tool_config, meta.body_path)) {
+            resolved.erase(meta.name);
+        }
+    }
+    return resolved;
 }
 
 namespace {
@@ -38,10 +52,11 @@ SkillMode SavedSkillMode(const agent::PresetToolContext& ctx) {
 
 }  // namespace
 
-agent::PresetToolDefinitionBuilder MakeSkillDefinitionBuilder(const SkillRegistry& registry) {
-    return [&registry](const agent::PresetToolContext& ctx) {
-        std::string listing =
-            RenderListing(ResolvedFor(ctx, registry), registry.AllFor(ctx.project_root));
+agent::PresetToolDefinitionBuilder MakeSkillDefinitionBuilder(
+    const SkillRegistry& registry, const plugins::ServiceRegistry* services) {
+    return [&registry, services](const agent::PresetToolContext& ctx) {
+        std::string listing = RenderListing(ResolvedFor(ctx, registry, services),
+                                            registry.AllFor(ctx.project_root));
         const SkillMode saved = SavedSkillMode(ctx);
         llm::ToolDefinition def;
         // Nothing listed and nothing a session could save would load: withhold
@@ -56,9 +71,10 @@ agent::PresetToolDefinitionBuilder MakeSkillDefinitionBuilder(const SkillRegistr
     };
 }
 
-agent::PresetPromptAppendix MakePreloadAppendix(const SkillRegistry& registry) {
-    return [&registry](const agent::PresetToolContext& ctx) {
-        return RenderPreloads(ResolvedFor(ctx, registry), registry, ctx.project_root);
+agent::PresetPromptAppendix MakePreloadAppendix(const SkillRegistry& registry,
+                                                const plugins::ServiceRegistry* services) {
+    return [&registry, services](const agent::PresetToolContext& ctx) {
+        return RenderPreloads(ResolvedFor(ctx, registry, services), registry, ctx.project_root);
     };
 }
 

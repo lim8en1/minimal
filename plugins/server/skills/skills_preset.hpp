@@ -4,21 +4,28 @@
 // minimal_plugin_register_preset_extensions): what each resolved preset gets.
 
 #include "minimal/agent/preset_extensions.hpp"
+#include "minimal/plugins/service_registry.hpp"
 #include "skill_access.hpp"
 #include "skill_registry.hpp"
 
 namespace minimal::skills {
 
 // The preset's skills for its project root: its bound "skills" layer resolved
-// against the loaded skills -- a child session's are its own preset's.
-SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry& registry);
+// against the loaded skills -- a child session's are its own preset's. A
+// learned skill the writer says the preset does not see (its memory scope is
+// off there: minimal/ext/skills/learned_visibility.hpp, Found in `services`
+// when given) is left out.
+SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry& registry,
+                        const plugins::ServiceRegistry* services = nullptr);
 
 // The `skill` tool's per-preset definition: the base schema plus the preset's
 // listing, or an EMPTY-named definition (tool withheld) when nothing is
 // listed and a skill saved during the session would not load either.
-agent::PresetToolDefinitionBuilder MakeSkillDefinitionBuilder(const SkillRegistry& registry);
+agent::PresetToolDefinitionBuilder MakeSkillDefinitionBuilder(
+    const SkillRegistry& registry, const plugins::ServiceRegistry* services = nullptr);
 
 // The preloaded skill bodies appended to the preset's system prompt.
-agent::PresetPromptAppendix MakePreloadAppendix(const SkillRegistry& registry);
+agent::PresetPromptAppendix MakePreloadAppendix(
+    const SkillRegistry& registry, const plugins::ServiceRegistry* services = nullptr);
 
 }  // namespace minimal::skills
