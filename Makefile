@@ -1,4 +1,5 @@
 # Classic flow: ./configure && make build && sudo make install
+# A bare `make` is `make build`: it configures first only if needed.
 #
 # ./configure does the real work (vcpkg bootstrap, preset selection, install
 # prefix) and writes build/config.mk recording the chosen preset and prefix.
@@ -33,6 +34,10 @@ endif
 # Extra build targets: the test binaries, when asked for.
 TEST_TARGETS := --target all minimal_test_binaries
 BUILD_TARGETS := $(if $(filter-out 0,$(TESTS)),$(TEST_TARGETS))
+
+# Explicit, not "the first rule": that was `configure`, so a bare `make`
+# re-ran ./configure every time and built nothing.
+.DEFAULT_GOAL := build
 
 .PHONY: configure build build-tests install test debug server-only asan tsan \
         debug-test asan-test tsan-test clean distclean vcpkg-clean help
@@ -148,7 +153,7 @@ vcpkg-clean:
 help:
 	@echo "minimal build targets:"
 	@echo "  ./configure          set up vcpkg + cmake (run this first; see --help)"
-	@echo "  make build           build the configured preset (no tests; TESTS=1 adds them)"
+	@echo "  make, make build     build the configured preset (no tests; TESTS=1 adds them)"
 	@echo "  make build-tests     build the configured preset including test binaries"
 	@echo "  make test            build the test binaries and run the test suite"
 	@echo "  make install         install to the configured prefix (PREFIX=... to override)"

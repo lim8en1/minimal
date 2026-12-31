@@ -13,7 +13,8 @@ package, are vendored via `FetchContent`, pinned, and fetched automatically.
 
 `./configure` checks prerequisites, resolves vcpkg (see below), configures the
 default preset, and records the choice in `build/config.mk`; the `make` targets
-replay that state and auto-configure first if the build tree is missing.
+replay that state and auto-configure first if the build tree is missing (a
+bare `make` is `make build`).
 Options: `--prefix=DIR`, `--debug`, `--server-only`, `--asan`, `--tsan`,
 `--vcpkg-root=DIR`, `--no-state` (configure without recording the preset).
 Re-running `./configure` with different flags switches the preset `make build`
@@ -32,7 +33,7 @@ too. The rest of this document describes what runs underneath.
 | CMake | ≥ 3.28 | needed for `EXCLUDE_FROM_ALL` on FetchContent |
 | Ninja | any recent | all presets use the Ninja generator |
 | C++ compiler | C++20 | Clang or GCC; macOS and Linux. Native Windows is not supported (use WSL) |
-| vcpkg | current | `$VCPKG_ROOT` must point at a vcpkg checkout |
+| vcpkg | current | optional: `$VCPKG_ROOT` or `--vcpkg-root` names a checkout; else `./configure` bootstraps one |
 
 On Linux, vcpkg itself also needs `curl`, `zip`, `unzip`, `tar`, and
 `pkg-config` (on Debian/Ubuntu, with `build-essential`, `git`, `ninja-build`, and
@@ -52,6 +53,15 @@ checkout:
 ```sh
 export VCPKG_ROOT=/path/to/vcpkg   # optional; ./configure bootstraps one otherwise
 ```
+
+The bootstrapped `./.vcpkg` belongs to its checkout, so every clone or
+`git worktree` bootstraps its own (a full vcpkg clone). To share one, point
+the new tree at the first's: `VCPKG_ROOT=/path/to/main/.vcpkg ./configure`
+(or `--vcpkg-root=`). `./configure` pins and updates only this tree's own
+`./.vcpkg`, so the shared checkout stays at the baseline its owning tree
+pinned: that works while both trees' `vcpkg.json` name the same
+`builtin-baseline`. A branch that changes the baseline builds with its own
+`./.vcpkg` (leave `VCPKG_ROOT` unset).
 
 If `vcpkg install` fails with "failed to unpack tree object" / "cloned as a
 shallow repository", the vcpkg checkout in use is missing history that a

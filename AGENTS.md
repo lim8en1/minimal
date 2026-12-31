@@ -15,6 +15,10 @@ cmake --build --preset default --target minimal_tests   # rebuild tests only
 build/tests/minimal_tests "[tools_bash]"                 # one Catch2 tag
 ```
 
+A git worktree's first `make` bootstraps its own `.vcpkg/` clone; set
+`VCPKG_ROOT=<main checkout>/.vcpkg` to reuse the main checkout's instead
+(once it has one, and while both pin the same vcpkg baseline; BUILD.md).
+
 The test binaries are `EXCLUDE_FROM_ALL`: a plain build leaves
 `build/tests/minimal_tests` stale. Rebuild it explicitly before running tests
 you changed.
