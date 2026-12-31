@@ -92,7 +92,9 @@ public:
     // was given). Throws as FromStored, and nlohmann::json::parse_error on
     // text that is not JSON.
     static ModelsDevIndex ParseStored(std::string_view text, nlohmann::json& header);
-    // The stored form's text: the object `header`'s members, and the tables.
+    // The stored form's text: the object `header`'s members, and the
+    // index's format and tables (a header member of either name is not
+    // written).
     std::string ToStored(const nlohmann::json& header) const;
 
     std::size_t TableCount() const { return tables_.size(); }

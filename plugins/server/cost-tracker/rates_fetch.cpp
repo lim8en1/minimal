@@ -65,6 +65,9 @@ std::map<std::string, Rate> FetchSource(const RateSourceSettings& source, int ti
     } catch (const nlohmann::json::exception& err) {
         error = label + " snapshot is not valid JSON: " + err.what();
         return {};
+    } catch (const std::exception& err) {
+        error = label + " snapshot could not be read: " + err.what();
+        return {};
     }
     std::string().swap(response.body);
     if (rates.empty()) {
