@@ -934,10 +934,12 @@ void minimal_plugin_register_reloadables(minimal::agent::ReloadRegistry& registr
 ```
 
 - **When it runs**: core runs every refresh at each session build (create,
-  resume, fork, spawn -- before the preset resolves) and when a person types
-  `/reload` in a session. The registry is process-wide: a refresh updates
-  the cache for every session, and a live session's own prompt changes only
-  at its `/reload`.
+  resume, fork, spawn -- after the preset resolves, before the session's
+  prompt is assembled) and when a person types `/reload` in a session. The
+  registry is process-wide: a refresh updates the cache for every session.
+  So keep what a cache feeds out of a live session's request (its system
+  prompt and tools change only at its own `/reload`); text read at its use
+  -- a compaction instruction, a command body -- may follow the refresh.
 - **Cheap and thread-safe**: refreshes run on whatever thread builds the
   session, sometimes beside each other. Check a stamp (mtime and size) and
   parse only on change; hand readers a `LiveValue<T>`
@@ -945,8 +947,9 @@ void minimal_plugin_register_reloadables(minimal::agent::ReloadRegistry& registr
 - **The report** is what `/reload` shows: `changed` for what this call
   re-read (empty when nothing moved), `problems` for what does not load now,
   and why, every time it is asked -- a broken edit keeps the last good value
-  in use. Name files the way the user knows them, never a path. A throw is
-  reported as that cache's problem; the other refreshes still run.
+  in use. The lines reach the person (and the server log), never the
+  model; name things the way the person knows them. A throw is reported as
+  that cache's problem; the other refreshes still run.
 - **Not needed** for content read per use (a file opened at every call is
   already fresh) or for content another plugin re-reads.
 

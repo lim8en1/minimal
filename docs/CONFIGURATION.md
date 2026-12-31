@@ -2738,15 +2738,19 @@ Prompt content is read when it is used, so editing it needs no restart:
   `compression-structured.md`), skills, context sources (`AGENTS.md`,
   memory) and command files as they are on disk now. A preset or prompt an
   edit broke refuses the spawn, naming the preset and the reason.
-- **A live session** keeps the prompt it started with until you type
-  **`/reload`** in it, so an edit never changes a running conversation
-  behind your back (it would re-send the whole context uncached). `/reload`
+- **A live session** keeps the prompt it started with — its preset, its
+  prefix, its context sections — until you type **`/reload`** in it, so an
+  edit never changes a running conversation's request behind your back (it
+  would re-send the whole context uncached). What is read only when used
+  reaches every session at its next use: a skill's body, a command file,
+  the structured compaction instruction. `/reload`
   re-reads everything above for that session and applies it at once —
   typed mid-turn, at the next tool-call return, then the turn continues;
   the model is not told. The answer lists what changed and about how many
   tokens the next request re-sends without the provider's prompt cache, or
   says nothing changed (the cache is kept); it names what did not load,
-  and the sessions this one launched, which reload in their own tabs. An
+  and the sessions this one launched, which it leaves as they are (type
+  `/reload` in their tabs). An
   edit that broke the preset leaves the session as it was. Headless:
   `minimal run --resume <id> /reload`.
 - **Commands**: an edit to a command file runs at its next invocation, in
