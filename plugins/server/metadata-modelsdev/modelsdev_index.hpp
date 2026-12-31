@@ -38,6 +38,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -59,6 +60,8 @@ struct ModelFacts {
 struct ProviderTable {
     std::string api;  // the platform's base URL; empty when models.dev has none
     std::map<std::string, ModelFacts> models;
+
+    bool operator==(const ProviderTable&) const = default;
 };
 
 // Lookup's result: the answer, or why there is none when that is worth
@@ -75,16 +78,23 @@ public:
     // wrong shape is skipped, a non-positive or fractional limit is absent,
     // and a record that says nothing usable is left out.
     static ModelsDevIndex FromModelsDev(const nlohmann::json& document);
+    // The same from the document's text, translated as it is parsed: its
+    // DOM, several times the text, is never built whole. Throws
+    // nlohmann::json::parse_error on text that is not JSON, as json::parse.
+    static ModelsDevIndex ParseModelsDev(std::string_view text);
 
     // The plugin's stored form (ToStored), read back. Throws
     // std::runtime_error on a document that is not one.
     static ModelsDevIndex FromStored(const nlohmann::json& stored);
-    nlohmann::json ToStored() const;
+    // The stored form's text: the object `header`'s members, and the tables.
+    std::string ToStored(const nlohmann::json& header) const;
 
     std::size_t TableCount() const { return tables_.size(); }
     std::size_t ModelCount() const;
 
     LookupResult Lookup(const llm::MetadataQuery& query, llm::MetadataMatch match) const;
+
+    bool operator==(const ModelsDevIndex&) const = default;
 
 private:
     std::map<std::string, ProviderTable> tables_;

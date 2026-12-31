@@ -14,6 +14,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -50,7 +51,7 @@ std::string FixtureText() {
 }
 
 const ModelsDevIndex& Fixture() {
-    static const ModelsDevIndex index = ModelsDevIndex::FromModelsDev(json::parse(FixtureText()));
+    static const ModelsDevIndex index = ModelsDevIndex::ParseModelsDev(FixtureText());
     return index;
 }
 
@@ -260,7 +261,10 @@ TEST_CASE("models.dev: a note names remote ids bounded and without control chara
 
 TEST_CASE("models.dev: the stored copy answers exactly as the download did",
           "[metadata_modelsdev]") {
-    const auto restored = ModelsDevIndex::FromStored(json::parse(Fixture().ToStored().dump()));
+    const json stored = json::parse(Fixture().ToStored(json{{"fetched_at", 7}}));
+    const auto restored = ModelsDevIndex::FromStored(stored);
+    CHECK(restored == Fixture());
+    CHECK(stored.at("fetched_at") == 7);
     CHECK(restored.ModelCount() == Fixture().ModelCount());
     CHECK(restored.TableCount() == Fixture().TableCount());
     for (const auto& [model, base_url] : std::vector<std::pair<std::string, std::string>>{
@@ -305,6 +309,158 @@ TEST_CASE("models.dev: the stored copy answers exactly as the download did",
     const auto m = damaged.Lookup(Query("m"), llm::MetadataMatch::Full);
     REQUIRE(m.answer.has_value());
     CHECK(m.answer->efforts == Efforts{"low"});
+}
+
+// --- streamed parse: the same index as the whole document's DOM -------------------
+
+namespace {
+
+// What a parse came to: the index, or the exception's message.
+struct Outcome {
+    std::optional<ModelsDevIndex> index;
+    std::string error;
+    json header;  // ParseStored's, its tables taken out
+};
+
+template <typename Parse>
+Outcome OutcomeOf(Parse parse) {
+    Outcome outcome;
+    try {
+        outcome.index = parse(outcome.header);
+    } catch (const std::exception& error) {
+        outcome.error = error.what();
+    }
+    if (outcome.header.is_object()) outcome.header.erase("tables");
+    return outcome;
+}
+
+void CheckSameDownload(const std::string& text) {
+    CAPTURE(text);
+    const auto dom =
+        OutcomeOf([&](json&) { return ModelsDevIndex::FromModelsDev(json::parse(text)); });
+    const auto streamed = OutcomeOf([&](json&) { return ModelsDevIndex::ParseModelsDev(text); });
+    CHECK(streamed.error == dom.error);
+    CHECK(streamed.index == dom.index);
+}
+
+// `prefix` and `n`, appended: GCC 13 at -O2 reads a concatenated temporary's
+// buffer copy as out of bounds (-Warray-bounds).
+std::string Named(const char* prefix, int n, const char* suffix = "") {
+    std::string out = prefix;
+    out += std::to_string(n);
+    out += suffix;
+    return out;
+}
+
+// A models.dev-shaped document of `tables` tables of `models` records each,
+// every record carrying the members a translation skips as well as the ones
+// it reads.
+std::string SyntheticCatalog(int tables, int models) {
+    json document = json::object();
+    for (int t = 0; t < tables; ++t) {
+        const std::string name = Named("provider-", t);
+        json table = {{"id", name}, {"name", "Provider"}, {"npm", "@ai-sdk/x"},
+                      {"env", {"KEY_A", "KEY_B"}}, {"doc", "https://example.com/docs"}};
+        if (t % 3 != 0) table["api"] = Named("https://api", t, ".example.com/v1");
+        json records = json::object();
+        for (int m = 0; m < models; ++m) {
+            std::string id = Named("family-", m % 17);
+            id += Named("/model-", m);
+            json record = {{"id", id}, {"name", Named("Model ", m)},
+                           {"family", "family"}, {"attachment", m % 2 == 0},
+                           {"reasoning", true}, {"tool_call", true}, {"temperature", true},
+                           {"knowledge", "2026-01"}, {"release_date", "2026-02-03"},
+                           {"last_updated", "2026-04-05"},
+                           {"modalities", {{"input", {"text", "image"}}, {"output", {"text"}}}},
+                           {"open_weights", false},
+                           {"cost", {{"input", 1.25}, {"output", 10}, {"cache_read", 0.125}}},
+                           {"limit", {{"context", 1000 * (m + 1)}, {"output", 100 * (m + 1)}}}};
+            if (m % 4 == 0) {
+                record["reasoning_options"] = json::array(
+                    {{{"type", "toggle"}},
+                     {{"type", "effort"}, {"values", {"low", "medium", "high"}}}});
+            }
+            if (m % 5 == 0) record["canonical_model_id"] = std::string("provider-0/").append(id);
+            if (m % 7 == 0) record["limit"]["context"] = -1;
+            records[id] = std::move(record);
+        }
+        table["models"] = std::move(records);
+        document[name] = std::move(table);
+    }
+    return document.dump();
+}
+
+}  // namespace
+
+TEST_CASE("models.dev: the streamed download parse builds the DOM parse's index",
+          "[metadata_modelsdev][invariant]") {
+    CheckSameDownload(FixtureText());
+    CheckSameDownload(SyntheticCatalog(12, 40));
+    for (const char* text : {
+             // Not a catalog at all, and not JSON.
+             "[]", "5", "null", "{}", R"([{"t": {"models": {"m": {"limit": {"context": 1}}}}}])",
+             "", "{", R"({"t": {"models": {"m": {"limit": {"context": 1}}}})",
+             R"({"t": 1,})", R"({"a": {}} x)", "{\"t\": \"\xff\"}",
+             // Tables and records of the wrong shape.
+             R"({"t": 5, "u": [1, {"models": {}}], "v": {"models": 5}, "w": {"api": 7}})",
+             R"({"t": {"api": {"x": {"y": 1}}, "models": {"m": 5, "n": [], "o": {"limit": 5},
+                  "p": {"limit": [{"context": 1}]}, "q": {"limit": {"context": "big", "output": 1.5}},
+                  "r": {"limit": {"context": 1}, "id": {"a": "b"}, "canonical_model_id": 3}}}})",
+             // Limits at and past their types' bounds.
+             R"({"t": {"models": {"a": {"limit": {"context": 0, "output": 0}},
+                  "b": {"limit": {"context": 18446744073709551615, "output": 2147483648}},
+                  "c": {"limit": {"context": 9223372036854775807, "output": 2147483647}},
+                  "d": {"limit": {"context": -5, "output": true}}}}})",
+             // The effort ladder, its rungs and its look-alikes.
+             R"({"t": {"models": {
+                  "a": {"reasoning_options": {"type": "effort", "values": ["low"]}},
+                  "b": {"reasoning_options": [[{"type": "effort", "values": ["low"]}],
+                        {"type": "effort", "values": "high"},
+                        {"type": "effort", "values": ["low", {"x": "y"}, ["z"], "", "low", "max"]},
+                        {"type": ["effort"], "values": ["mid"]},
+                        {"values": ["none"], "type": "effort"},
+                        {"type": "effort", "values": ["low"], "type": "toggle"}]}}}})",
+             // A name given twice is the second, whatever either is.
+             R"({"t": {"models": {"a": {"limit": {"context": 1}}}},
+                 "t": {"models": {"b": {"limit": {"context": 2}}}}})",
+             R"({"t": {"models": {"a": {"limit": {"context": 1}}}}, "t": 3})",
+             R"({"t": 3, "t": {"models": {"a": {"limit": {"context": 1}}}}})",
+             R"({"t": {"models": {"a": {"limit": {"context": 1}}},
+                       "models": {"b": {"limit": {"context": 2}}}}})",
+             R"({"t": {"models": {"a": {"limit": {"context": 1}, "limit": {"output": 2}}}}})",
+             // Two keys with one id: the later key, in name order, holds it.
+             R"({"t": {"models": {"b": {"id": "x", "limit": {"context": 1}},
+                                  "a": {"id": "x", "limit": {"context": 2}}}}})",
+             // Members nested deep under kept and skipped keys alike.
+             R"({"t": {"deep": [[[[[{"a": {"b": {"c": [1, {"d": 2}]}}}]]]]],
+                 "models": {"m": {"cost": {"x": [[[{"limit": {"context": 9}}]]]},
+                   "limit": {"context": 5, "extra": [[[{"context": 7}]]]},
+                   "reasoning_options": [{"type": "effort", "values": ["low"],
+                     "more": {"values": ["high"]}}]}}}})",
+             // Escaped and non-ASCII names.
+             R"({"t\u00e9\n": {"api": "https://x/\u00e9",
+                 "models": {"m\"\\": {"limit": {"context": 3}}}}})",
+         }) {
+        CheckSameDownload(text);
+    }
+}
+
+TEST_CASE("models.dev: the stored text is the header's members and the tables, valid JSON",
+          "[metadata_modelsdev]") {
+    // A name that is not UTF-8 is replaced, as a dump replaces it, never a
+    // text the next run cannot read.
+    json document = json::object();
+    document["t\xff"]["models"]["m\xfe"] = json{{"limit", {{"context", 1}}}};
+    const auto index = ModelsDevIndex::FromModelsDev(document);
+    const std::string text =
+        index.ToStored(json{{"fetched_at", 5}, {"etag", "e"}, {"tables", "ignored"}});
+    const json parsed = json::parse(text);
+    CHECK(parsed.at("format") == 1);
+    CHECK(parsed.at("fetched_at") == 5);
+    CHECK(parsed.at("etag") == "e");
+    CHECK(ModelsDevIndex::FromStored(parsed).ModelCount() == 1);
+    // And with no header at all.
+    CHECK(ModelsDevIndex::FromStored(json::parse(index.ToStored(json()))).ModelCount() == 1);
 }
 
 // --- settings -------------------------------------------------------------------
