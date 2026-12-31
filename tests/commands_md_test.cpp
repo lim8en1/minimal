@@ -1,7 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -1429,10 +1431,45 @@ TEST_CASE("commands-md: the reload refresh reports edits, broken files and what 
     CHECK(report.changed == std::vector<std::string>{"/edit re-read"});
     REQUIRE(report.problems.size() == 2);
     CHECK(report.problems[0].rfind("/drop: its file was removed", 0) == 0);
-    CHECK(report.problems[1] == "/new is not loaded; a restart loads it");
+    CHECK(report.problems[1] == "/new is new; a restart loads it");
 
     // An edit is taken once; a standing problem is reported until fixed.
     report = ReloadCommands(loaded, dirs);
     CHECK(report.changed.empty());
     CHECK(report.problems.size() == 2);
+}
+
+TEST_CASE("commands-md: a fix is seen even when it keeps the broken file's stamp",
+          "[commands_md][hot_reload][regression]") {
+    // The stamp is mtime and size: a fix at the same size within one mtime
+    // tick looked unchanged, and the command kept refusing.
+    testing::TempDir files;
+    const auto path = files.path() / "ship.md";
+    std::ofstream(path) << "first\n";
+    auto loaded = LoadCommands({{files.path(), true}});
+    REQUIRE(loaded.size() == 1);
+    const auto when = std::filesystem::last_write_time(path);
+
+    // Both the same length, both stamped `when`.
+    std::ofstream(path) << "$ARGUMENTS\n";
+    std::filesystem::last_write_time(path, when + std::chrono::seconds(1));
+    CHECK_FALSE(RefreshCommand(*loaded[0])->error.empty());
+    std::ofstream(path) << "fixed ok\n";
+    std::filesystem::last_write_time(path, when + std::chrono::seconds(1));
+    const auto fixed = RefreshCommand(*loaded[0]);
+    CHECK(fixed->error.empty());
+    CHECK(fixed->reread);
+}
+
+TEST_CASE("commands-md: the reload refresh says why a file broken at startup is not loaded",
+          "[commands_md][hot_reload]") {
+    testing::TempDir files;
+    std::ofstream(files.path() / "bad.md") << "Review $ARGUMENTS.\n";
+    const std::vector<CommandDir> dirs{{files.path(), true}};
+    const auto commands = LoadCommands(dirs);
+    REQUIRE(commands.empty());
+    const auto report = ReloadCommands({}, dirs);
+    REQUIRE(report.problems.size() == 1);
+    CHECK(report.problems[0].rfind("/bad is not loaded: ", 0) == 0);
+    CHECK(report.problems[0].find("write {args}") != std::string::npos);
 }
