@@ -580,6 +580,18 @@ void SessionServiceImpl::DispatchCommand(const v1::CommandInvocation& invocation
             const commands::ProjectCommandSource* source = project_commands_;
             (void)command_executor_.TryPost([source, root] { (void)source->For(root); },
                                             "project-commands:" + root.string());
+            // A fencing command is known without the project half: queued
+            // plainly, /compact or /reload would wait out the whole turn
+            // instead of landing at its next tool-call return.
+            const commands::Command* global =
+                commands_ != nullptr ? commands::FindEffective(*commands_, nullptr, queued.name)
+                                     : nullptr;
+            if (global != nullptr && !global->RunsBesideTurnFor(queued.args) &&
+                global->FencesTurn()) {
+                session.SubmitFenced(std::move(queued),
+                                     dynamic_cast<const commands::LLMCommand*>(global) != nullptr);
+                return;
+            }
             session.SubmitCommand(std::move(queued));
             return;
         }
