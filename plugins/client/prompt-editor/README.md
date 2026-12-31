@@ -15,7 +15,8 @@ help and rebindable in `keybindings.json`: `prompt.newline` (alt+enter),
 (ctrl+alt+u), and readline's line keys `prompt.line_start` /
 `prompt.line_end` (ctrl+a / ctrl+e: the start / end of the whole prompt) and
 `prompt.kill_to_start` / `prompt.kill_to_end` (ctrl+u / ctrl+k: delete
-before / after the caret).
+before / after the caret, one undo step each). A ctrl+letter bound to
+nothing types nothing.
 
 Word editing follows readline: a word is a run of letters and digits (any
 non-ASCII character counts as a letter, punctuation such as `—` included),

@@ -1148,12 +1148,14 @@ TEST_CASE("PromptEditor: the readline line keys are declared actions that follow
         PromptEditorState state;
         auto editor = MakeTestPromptEditor(TestTheme(), state, {}, {}, {});
         TypeInto(editor, "one two");
-        REQUIRE(editor->OnEvent(Key("ctrl+a")));
+        // The bytes a terminal sends (ctrl+a, ctrl+k), and the parser's
+        // other encoding (ctrl+e, ctrl+u): both are the action's key.
+        REQUIRE(editor->OnEvent(ftxui::Event::Character(std::string(1, '\x01'))));
         CHECK(state.cursor_position == 0);
         REQUIRE(editor->OnEvent(Key("ctrl+e")));
         CHECK(state.cursor_position == 7);
         state.cursor_position = 3;
-        REQUIRE(editor->OnEvent(Key("ctrl+k")));
+        REQUIRE(editor->OnEvent(ftxui::Event::Character(std::string(1, '\x0B'))));
         CHECK(state.content == "one");
         REQUIRE(editor->OnEvent(Key("ctrl+u")));
         CHECK(state.content.empty());
@@ -1176,8 +1178,10 @@ TEST_CASE("PromptEditor: the readline line keys are declared actions that follow
     state.cursor_position = 3;
     REQUIRE(editor->OnEvent(Key("alt+h")));
     CHECK(state.cursor_position == 0);
-    editor->OnEvent(Key("ctrl+u"));
-    CHECK(state.content.rfind("after", 0) == 0);   // nothing before the caret was killed
+    // The byte a terminal sends for ctrl+u (Key() gives the parser's other
+    // encoding): no longer a kill, and not typed into the prompt either.
+    CHECK(editor->OnEvent(ftxui::Event::Character(std::string(1, '\x15'))));
+    CHECK(state.content == "after");
 }
 
 TEST_CASE("PromptEditor: a global binding on a readline line key is said at startup",
