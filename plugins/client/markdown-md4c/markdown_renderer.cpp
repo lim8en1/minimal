@@ -15,6 +15,7 @@
 #include "minimal/client/sdk/highlighter.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/client/sdk/wrapped_line.hpp"
+#include "inline_flow.hpp"
 #include "policy.hpp"
 
 namespace minimal::client::markdown_md4c {
@@ -35,11 +36,32 @@ struct InlineStyle {
     bool muted = false;
 };
 
-// One GFM table cell, kept as its runs: the table is laid out at its leave,
+// One piece of inline text as md4c delivered it: a word with the space after
+// it, or the part of a word one callback held.
+struct InlinePiece {
+    std::size_t begin = 0;   // into InlineLine::text
+    std::size_t end = 0;
+    InlineStyle style;
+    bool annotation = false;  // PushMuted's: muted around its style
+    bool breakable = false;   // may break mid-word (Breakable)
+    bool glued = false;       // continues the previous piece's word
+};
+
+// A line of inline content until it is laid out: its text once, and its
+// pieces. Each piece not glued to the one before starts a word -- one item
+// of the line's wrapping layout (LineElement).
+struct InlineLine {
+    std::string text;
+    std::vector<InlinePiece> pieces;
+
+    bool empty() const { return pieces.empty(); }
+};
+
+// One GFM table cell, kept as its lines: the table is laid out at its leave,
 // as a grid while it fits the width and as stacked rows while it does not
 // (FitOrNode), and each layout builds its own cell Elements from these.
 struct TableCell {
-    std::vector<Elements> lines;
+    std::vector<InlineLine> lines;
     std::string text;   // its plain text: the stacked layout's row labels
     bool header = false;
     MD_ALIGN align = MD_ALIGN_DEFAULT;
@@ -52,11 +74,11 @@ struct Block {
     MD_BLOCKTYPE type;
     // Inline state.
     std::vector<InlineStyle> style_stack;
-    Elements current_runs;       // styled runs on the current line
-    // The last run in current_runs ended mid-word (no trailing space): the
+    InlineLine current_line;       // the styled pieces of the current line
+    // The last piece in current_line ended mid-word (no trailing space): the
     // next text, if it starts without a space, continues that word.
     bool last_run_open = false;
-    std::vector<Elements> lines; // completed lines (hard breaks)
+    std::vector<InlineLine> lines; // completed lines (hard breaks)
     // Container state.
     Elements children;
     // Block parameters.
@@ -131,40 +153,17 @@ std::string DecodeEntity(std::string_view entity) {
     return out;
 }
 
-Element ApplyStyle(Element element, const InlineStyle& style, const Theme* theme) {
-    if (style.code) {
-        const ftxui::Color c =
-            theme != nullptr ? theme->ColorFor("syntax_string") : ftxui::Color::Default;
-        if (c != ftxui::Color::Default) element = element | ftxui::color(c);
+// The decorators `style` stands for, around one word: each colour wraps
+// the ones after it, so the last is innermost and shows (CellStyle).
+Element Decorate(Element element, const CellStyle& style) {
+    for (std::size_t i = style.color_count; i-- > 0;) {
+        element = element | ftxui::color(style.colors[i]);
     }
     if (style.bold) element = element | ftxui::bold;
     if (style.italic) element = element | ftxui::italic;
     if (style.strikethrough) element = element | ftxui::strikethrough;
-    if (style.underline) element = element | ftxui::underlined;
-    if (style.muted && theme != nullptr) element = element | Muted(*theme);
+    if (style.underlined) element = element | ftxui::underlined;
     return element;
-}
-
-// Folds the accumulated runs of one line into one Element.
-Element RunsToElement(Elements runs) {
-    if (runs.empty()) return ftxui::text("");
-    if (runs.size() == 1) return runs.front();
-    // flexbox wraps its children to the available width by default, unlike
-    // hbox -- this is what lets a source line with no explicit break still
-    // reflow instead of clipping at the terminal edge. It lays out pre-built
-    // Elements, so each run's own style (bold/italic/code/link/etc, already
-    // applied in PushStyledText) survives untouched.
-    return ftxui::flexbox(std::move(runs));
-}
-
-// The inline content of a block: lines stacked vertically.
-Element LinesToElement(std::vector<Elements> lines) {
-    if (lines.empty()) return ftxui::text("");
-    Elements as_elements;
-    as_elements.reserve(lines.size());
-    for (Elements& line : lines) as_elements.push_back(RunsToElement(std::move(line)));
-    if (as_elements.size() == 1) return as_elements.front();
-    return ftxui::vbox(std::move(as_elements));
 }
 
 // The wide layout while it fits the width the parent gives, the narrow one
@@ -217,7 +216,11 @@ public:
     // otherwise.
     Renderer(const Theme* theme, const CodeHighlighter* highlighter,
              std::string_view indent_source = {})
-        : theme_(theme), highlighter_(highlighter), indent_source_(indent_source) {
+        : theme_(theme),
+          highlighter_(highlighter),
+          indent_source_(indent_source),
+          code_color_(theme != nullptr ? theme->ColorFor("syntax_string") : ftxui::Color::Default),
+          muted_color_(theme != nullptr ? MutedColor(*theme) : ftxui::Color::Default) {
         Block doc{};
         doc.type = MD_BLOCK_DOC;
         stack_.push(std::move(doc));
@@ -338,7 +341,7 @@ public:
                 // reports it per cell; the first draft ignored it, so every
                 // numeric column LLMs love to right-align rendered left.
                 const auto* d = static_cast<const MD_BLOCK_TD_DETAIL*>(detail);
-                block.lines.push_back(std::move(block.current_runs));
+                block.lines.push_back(std::move(block.current_line));
                 stack_.top().cells.push_back(TableCell{std::move(block.lines),
                                                        std::move(block.cell_text),
                                                        type == MD_BLOCK_TH, d->align});
@@ -426,26 +429,25 @@ public:
     int Text(MD_TEXTTYPE type, const MD_CHAR* data, MD_SIZE size) {
         const std::string_view value(data, size);
         Block& top = stack_.top();
-        if (top.current_runs.empty()) KeepIndent(top, data);
+        if (top.current_line.empty()) KeepIndent(top, data);
         switch (type) {
             case MD_TEXT_SOFTBR:
                 // A soft break is the source's own line wrapping, which reads
                 // as a space: the line reflows to the terminal's width
-                // (RunsToElement's flexbox). Hard-wrapped source used to keep
+                // (LineElement). Hard-wrapped source used to keep
                 // its source width, ragged on a narrow terminal. A typed
                 // message (keep_indent) keeps the lines the user typed.
                 if (!indent_source_.empty()) {
-                    top.lines.push_back(std::move(top.current_runs));
-                    top.current_runs.clear();
-                } else if (top.last_run_open && !top.current_runs.empty()) {
-                    top.current_runs.back() =
-                        ftxui::hbox({std::move(top.current_runs.back()), ftxui::text(" ")});
+                    top.lines.push_back(std::move(top.current_line));
+                    top.current_line = {};
+                } else if (top.last_run_open && !top.current_line.empty()) {
+                    AddPiece(top.current_line, " ", InlineStyle{}, /*glued=*/true, false);
                     top.last_run_open = false;
                 }
                 break;
             case MD_TEXT_BR:
-                top.lines.push_back(std::move(top.current_runs));
-                top.current_runs.clear();
+                top.lines.push_back(std::move(top.current_line));
+                top.current_line = {};
                 break;
             case MD_TEXT_CODE:
                 // md4c reports code-BLOCK content as MD_TEXT_CODE too ("includes
@@ -519,32 +521,28 @@ private:
         if (!block.link_href.empty()) block.link_text += text;
         if (block.type == MD_BLOCK_TH || block.type == MD_BLOCK_TD) block.cell_text += text;
         if (text.empty()) {
-            block.current_runs.push_back(ApplyStyle(ftxui::text(""), style, theme_));
+            AddPiece(block.current_line, "", style, /*glued=*/false, false);
             return;
         }
-        // One run per word (space kept attached to the PRECEDING word, not
-        // pushed as its own run, so flexbox's inter-run gap doesn't double
-        // it up): RunsToElement's flexbox only wraps between runs, so a
-        // whole phrase pushed as a single run -- the old behavior -- could
-        // never break mid-phrase and just clipped at the terminal edge.
+        // One piece per word (space kept attached to the PRECEDING word, not
+        // pushed as its own piece, so the layout's items do not double it
+        // up): the line wraps only between words, so a whole phrase pushed
+        // as a single piece -- the old behavior -- could never break
+        // mid-phrase and just clipped at the terminal edge.
         //
         // A word split across md4c callbacks (`code`, -- **bold**. --
         // (`x`)) is still ONE word: its first piece of this text is glued
-        // onto the previous run, or flexbox was free to wrap the "," or "."
-        // onto a line of its own.
-        const bool continues = glue && block.last_run_open && !block.current_runs.empty() &&
+        // onto the previous one, or the line was free to wrap the "," or
+        // "." onto a line of its own.
+        const bool continues = glue && block.last_run_open && !block.current_line.empty() &&
                                text.front() != ' ';
         std::size_t start = 0;
         while (start < text.size()) {
             const std::size_t space = text.find(' ', start);
             const std::size_t end = (space == std::string::npos) ? text.size() : space + 1;
-            Element run = ApplyStyle(Word(block, text.substr(start, end - start)), style, theme_);
-            if (start == 0 && continues) {
-                block.current_runs.back() =
-                    ftxui::hbox({std::move(block.current_runs.back()), std::move(run)});
-            } else {
-                block.current_runs.push_back(std::move(run));
-            }
+            const std::string_view word = std::string_view(text).substr(start, end - start);
+            AddPiece(block.current_line, word, style, start == 0 && continues,
+                     Breakable(block, word));
             start = end;
         }
         // Even an annotation can be followed by its sentence's "." -- which
@@ -552,20 +550,129 @@ private:
         block.last_run_open = text.back() != ' ';
     }
 
-    // One word's Element. A word too wide for any line (a URL, a path,
-    // base64) used to clip at the edge as one flexbox item: a long one may
-    // break mid-word instead, behind the SDK's continuation marker. Not in a
-    // table cell, which lays itself out by its cells' natural widths
-    // (FitOrNode).
-    Element Word(const Block& block, std::string word) const {
+    static void AddPiece(InlineLine& line, std::string_view text, InlineStyle style, bool glued,
+                         bool breakable) {
+        InlinePiece piece;
+        piece.begin = line.text.size();
+        line.text += text;
+        piece.end = line.text.size();
+        piece.style = style;
+        piece.breakable = breakable;
+        piece.glued = glued;
+        line.pieces.push_back(piece);
+    }
+
+    // Whether a word may break mid-word. One too wide for any line (a URL,
+    // a path, base64) used to clip at the edge as one item: a long one may
+    // break instead, behind the SDK's continuation marker. Not in a table
+    // cell, which lays itself out by its cells' natural widths (FitOrNode).
+    static bool Breakable(const Block& block, std::string_view word) {
         const bool cell = block.type == MD_BLOCK_TH || block.type == MD_BLOCK_TD;
         // Measured without the trailing space PushStyledText keeps on it.
         const std::size_t columns =
             Utf8ColumnWidth(word) - (!word.empty() && word.back() == ' ' ? 1 : 0);
-        if (cell || columns < kBreakableWordColumns) {
-            return ftxui::text(std::move(word));
+        return !cell && columns >= kBreakableWordColumns;
+    }
+
+    // What the decorators around a piece set on its cells: an
+    // annotation's mute outermost, then math's, then code's colour.
+    CellStyle StyleOf(const InlinePiece& piece) const {
+        CellStyle style;
+        const auto add = [&](ftxui::Color color) {
+            if (color != ftxui::Color::Default) style.colors[style.color_count++] = color;
+        };
+        if (piece.annotation) add(muted_color_);
+        if (piece.style.muted) add(muted_color_);
+        if (piece.style.code) add(code_color_);
+        style.bold = piece.style.bold;
+        style.italic = piece.style.italic;
+        style.strikethrough = piece.style.strikethrough;
+        style.underlined = piece.style.underline;
+        return style;
+    }
+
+    // One piece as the Element it stands for: ftxui::text, or a line that
+    // breaks behind the continuation marker, inside its decorators.
+    Element PieceElement(const InlineLine& line, const InlinePiece& piece) const {
+        std::string text = line.text.substr(piece.begin, piece.end - piece.begin);
+        Element element = piece.breakable ? WrappedLine({TextRun{std::move(text)}}, MarkerColor())
+                                          : ftxui::text(std::move(text));
+        return Decorate(std::move(element), StyleOf(piece));
+    }
+
+    // Pieces [first, end), one word, as hbox({hbox({a, b}), c}): what the
+    // wrapping layout drew it as.
+    Element ItemElement(const InlineLine& line, std::size_t first, std::size_t end) const {
+        Element item = PieceElement(line, line.pieces[first]);
+        for (std::size_t i = first + 1; i < end; ++i) {
+            item = ftxui::hbox({std::move(item), PieceElement(line, line.pieces[i])});
         }
-        return WrappedLine({TextRun{std::move(word)}}, MarkerColor());
+        return item;
+    }
+
+    // `visit(first, end)` for each word's pieces, in order.
+    template <typename Visit>
+    static void ForEachItem(const InlineLine& line, Visit&& visit) {
+        std::size_t first = 0;
+        for (std::size_t i = 1; i <= line.pieces.size(); ++i) {
+            if (i == line.pieces.size() || !line.pieces[i].glued) {
+                visit(first, i);
+                first = i;
+            }
+        }
+    }
+
+    Elements ItemElements(const InlineLine& line) const {
+        Elements items;
+        ForEachItem(line, [&](std::size_t first, std::size_t end) {
+            items.push_back(ItemElement(line, first, end));
+        });
+        return items;
+    }
+
+    // One line, wrapped to the width it is given at its words. A source
+    // line with no explicit break reflows instead of clipping at the
+    // terminal edge; each word keeps its own style.
+    Element LineElement(const InlineLine& line) const {
+        std::size_t items = 0;
+        ForEachItem(line, [&](std::size_t, std::size_t) { ++items; });
+        if (items == 0) return ftxui::text("");
+        if (items == 1) return ItemElement(line, 0, line.pieces.size());
+        InlineFlow flow;
+        ForEachItem(line, [&](std::size_t first, std::size_t end) {
+            // A word that may break, or a text holding a newline (an HTML
+            // block's), keeps its Elements: neither is the one-row text the
+            // flow draws itself.
+            const bool own_element =
+                std::any_of(line.pieces.begin() + static_cast<std::ptrdiff_t>(first),
+                            line.pieces.begin() + static_cast<std::ptrdiff_t>(end),
+                            [&](const InlinePiece& piece) {
+                                return piece.breakable ||
+                                       std::string_view(line.text)
+                                               .substr(piece.begin, piece.end - piece.begin)
+                                               .find('\n') != std::string_view::npos;
+                            });
+            if (own_element) {
+                flow.AddElement(ItemElement(line, first, end));
+                return;
+            }
+            for (std::size_t i = first; i < end; ++i) {
+                const InlinePiece& piece = line.pieces[i];
+                flow.AddText(std::string_view(line.text).substr(piece.begin, piece.end - piece.begin),
+                             StyleOf(piece), /*glued=*/i != first);
+            }
+        });
+        return std::move(flow).Build();
+    }
+
+    // The inline content of a block: lines stacked vertically.
+    Element LinesToElement(const std::vector<InlineLine>& lines) const {
+        if (lines.empty()) return ftxui::text("");
+        Elements as_elements;
+        as_elements.reserve(lines.size());
+        for (const InlineLine& line : lines) as_elements.push_back(LineElement(line));
+        if (as_elements.size() == 1) return as_elements.front();
+        return ftxui::vbox(std::move(as_elements));
     }
 
     ftxui::Color MarkerColor() const {
@@ -586,7 +693,8 @@ private:
             ++width;
         }
         if (width > 0) {
-            top.current_runs.push_back(ftxui::text(std::string(width, ' ')));
+            AddPiece(top.current_line, std::string(width, ' '), InlineStyle{}, /*glued=*/false,
+                     false);
             top.last_run_open = false;
         }
     }
@@ -598,20 +706,21 @@ private:
         return [](Element e) { return e; };
     }
 
-    // Unstyled text in the muted role -- EVERY run of it: PushStyledText
-    // splits text into one run per word, and muting only the last left
+    // Unstyled text in the muted role -- EVERY piece of it: PushStyledText
+    // splits text into one piece per word, and muting only the last left
     // "[image: " and all but the last word of raw HTML in body colour.
     void PushMuted(Block& block, std::string text) {
-        const std::size_t first = block.current_runs.size();
+        const std::size_t first = block.current_line.pieces.size();
         PushStyledText(block, std::move(text), InlineStyle{}, /*glue=*/false);
-        for (std::size_t i = first; i < block.current_runs.size(); ++i) {
-            block.current_runs[i] = block.current_runs[i] | Mute();
+        for (std::size_t i = first; i < block.current_line.pieces.size(); ++i) {
+            block.current_line.pieces[i].annotation = true;
         }
     }
 
     Element RenderInlineBlock(Block& block) {
-        block.lines.push_back(std::move(block.current_runs));
-        return LinesToElement(std::move(block.lines));
+        block.lines.push_back(std::move(block.current_line));
+        block.current_line = {};
+        return LinesToElement(block.lines);
     }
 
     Element RenderCode(Block& block) {
@@ -666,13 +775,13 @@ private:
     // A cell's runs as Elements: `wrap` lets its lines reflow (the stacked
     // layout); a grid cell keeps each line whole, so the grid's width is its
     // cells' natural width.
-    static Element CellElement(const TableCell& cell, bool wrap) {
+    Element CellElement(const TableCell& cell, bool wrap) const {
         Elements lines;
-        for (const Elements& line : cell.lines) {
+        for (const InlineLine& line : cell.lines) {
             if (wrap) {
-                lines.push_back(RunsToElement(line));
+                lines.push_back(LineElement(line));
             } else {
-                lines.push_back(line.empty() ? ftxui::text("") : ftxui::hbox(line));
+                lines.push_back(line.empty() ? ftxui::text("") : ftxui::hbox(ItemElements(line)));
             }
         }
         Element element = lines.size() == 1 ? lines.front() : ftxui::vbox(std::move(lines));
@@ -777,7 +886,7 @@ private:
         // content comes first; nested blocks (a loose paragraph, a sublist)
         // follow. The marker prefixes the first; the rest indent under it.
         Elements body;
-        if (!block.current_runs.empty() || !block.lines.empty()) {
+        if (!block.current_line.empty() || !block.lines.empty()) {
             body.push_back(RenderInlineBlock(block));
         }
         for (Element& child : block.children) body.push_back(std::move(child));
@@ -807,6 +916,9 @@ private:
     const Theme* theme_;
     const CodeHighlighter* highlighter_;
     std::string_view indent_source_;
+    // The theme's colours a word's style draws in, looked up once.
+    ftxui::Color code_color_;
+    ftxui::Color muted_color_;
     int in_container_ = 0;   // open list items and quotes (KeepIndent)
     std::stack<Block> stack_;
     Element finished_doc_ = ftxui::text("");
