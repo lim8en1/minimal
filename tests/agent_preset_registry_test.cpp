@@ -1050,11 +1050,19 @@ TEST_CASE("AgentPresetRegistry: the listings hold a bounded number of project ro
     config.Write("proj/.minimal/agents/build.md", "---\nname: build\n---\nsecond\n");
     CHECK(registry.Resolve("build", project).system_prompt == "second\n");
 
-    for (std::size_t i = 0; i < kMaxCachedPresetRoots; ++i) {
+    (void)registry.ListAvailable(project);
+    for (std::size_t i = 0; i < kMaxCachedPresetRoots + 3; ++i) {
         const std::string dir = "other" + std::to_string(i);
         config.Write(dir + "/.git/HEAD", "ref: refs/heads/main\n");
-        (void)registry.Resolve("build", config.dir / dir);
+        (void)registry.ListAvailable(config.dir / dir);
+        CHECK(registry.CachedRootCountForTesting() <= kMaxCachedPresetRoots);
     }
+    CHECK(registry.CachedRootCountForTesting() == kMaxCachedPresetRoots);
+    // The evicted project lists and resolves as before.
+    config.Write("proj/.minimal/agents/plan.md", "---\nname: plan\n---\nplans\n");
+    const auto listed = registry.ListAvailable(project);
+    CHECK(std::any_of(listed.begin(), listed.end(),
+                      [](const auto& summary) { return summary.name == "plan"; }));
     CHECK(registry.Resolve("build", project).system_prompt == "second\n");
 }
 
