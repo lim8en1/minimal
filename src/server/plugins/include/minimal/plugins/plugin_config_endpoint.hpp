@@ -41,7 +41,9 @@
 // Core files (CoreConfigFile: settings.json) are entries too, named by
 // their file name -- which no plugin stem can be. Their rows carry
 // kind: "core" (plugins: "plugin"); describe/set/unset work as for a
-// plugin, every change waits for a restart, and enable refuses them. A core
+// plugin -- a change to live fields applies at once when the file has a
+// `reconfigure`, anything else waits for a restart -- and enable refuses
+// them. A core
 // field whose values are plugin names (settings.json's permissions.advisor) is
 // described as an enum over the plugins that registered under its label,
 // and a plugin row registering under that label carries
@@ -85,6 +87,11 @@ struct CoreConfigFile {
     // Fields naming a plugin: {field path: registry label} ("advisor":
     // "advisor"), offered as a choice of the plugins registered under it.
     std::map<std::string, std::string> plugin_choices;
+    // Takes a saved file whose every changed field is live (the schema's
+    // apply), as a plugin's minimal_plugin_reconfigure does: true when the
+    // server now runs with it, else false with `error`. Unset: every change
+    // waits for a restart.
+    std::function<bool(const nlohmann::json& file, std::string& error)> reconfigure;
 };
 
 // The `"permissions"` member every plugins.d/<plugin>.json may carry: the
@@ -152,6 +159,8 @@ private:
         nlohmann::json permissions_field;
         std::function<std::string(const nlohmann::json&)> validate_permissions;
         std::map<std::string, std::string> plugin_choices;  // CoreConfigFile's
+        // CoreConfigFile's; a plugin's is symbols.reconfigure.
+        std::function<bool(const nlohmann::json&, std::string&)> core_reconfigure;
         nlohmann::json schema;   // null: the plugin takes no configuration
         nlohmann::json applied;  // the config the plugin is running with
         // False for a disabled plugin whose config symbols are not resolved
