@@ -160,6 +160,34 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
     // allocation work that can block or take real time, and holding a
     // process-wide start gate across them would wedge every other session's
     // Start -- including its refusals -- behind one slow callback.
+    // The watcher is counted from here, before anything of the task exists:
+    // a WaitForWatchers beside this Start must not read zero while a watcher
+    // is still to come. The slot goes to the watcher, which gives it back as
+    // its very last act; every other way out of Start gives it back on the
+    // way.
+    class WatcherSlot {
+    public:
+        explicit WatcherSlot(std::shared_ptr<Watchers> watchers)
+            : watchers_(std::move(watchers)) {
+            std::lock_guard<std::mutex> lock(watchers_->mu);
+            ++watchers_->live;
+        }
+        WatcherSlot(WatcherSlot&&) noexcept = default;
+        WatcherSlot& operator=(WatcherSlot&&) = delete;
+        ~WatcherSlot() { Release(); }
+        void Release() {
+            if (!watchers_) return;
+            const std::shared_ptr<Watchers> watchers = std::move(watchers_);
+            std::lock_guard<std::mutex> lock(watchers->mu);
+            --watchers->live;
+            watchers->cv.notify_all();
+        }
+
+    private:
+        std::shared_ptr<Watchers> watchers_;
+    };
+    WatcherSlot slot(watchers_);
+
     std::shared_ptr<TaskState> task;
     bool refused = false;
     {
@@ -284,31 +312,17 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
                 contain("unknown exception");
             }
         };
-        // Counted in before the thread exists, out as its very last act --
-        // after `guarded` and every capture in it are released (a capture's
-        // destructor can close a pipe, end a session's channels), which is
-        // why it is boxed: released by hand, not by the thread's teardown
-        // after the count.
+        // The slot is given back after `guarded` and every capture in it
+        // are released (a capture's destructor can close a pipe, end a
+        // session's channels) -- which is why it is boxed: released by hand,
+        // not by the thread's teardown after the count. A thread that fails
+        // to start destroys the lambda, and the slot with it.
         auto work = std::make_unique<decltype(guarded)>(std::move(guarded));
-        const auto leave = [](Watchers& watchers) {
-            std::lock_guard<std::mutex> lock(watchers.mu);
-            --watchers.live;
-            watchers.cv.notify_all();
-        };
-        {
-            std::lock_guard<std::mutex> lock(watchers_->mu);
-            ++watchers_->live;
-        }
-        try {
-            std::thread([watchers = watchers_, work = std::move(work), leave]() mutable {
-                (*work)();
-                work.reset();
-                leave(*watchers);
-            }).detach();
-        } catch (...) {
-            leave(*watchers_);
-            throw;
-        }
+        std::thread([slot = std::move(slot), work = std::move(work)]() mutable {
+            (*work)();
+            work.reset();
+            slot.Release();
+        }).detach();
     } catch (...) {
         if (args.cleanup) {
             try {

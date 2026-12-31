@@ -1135,7 +1135,7 @@ on it instead of forking process code again:
 | `minimal/sidecar/process.hpp` | `fork`+`execve` launcher with pipe plans (which pipe end lands on which child fd, incl. `>2` passthrough fds), rlimits, `setsid` + `killpg`, the process-global pgid set with the atexit sweep |
 | `minimal/sidecar/drain.hpp` | `DrainAndReap`: sliced poll of the launched pipes into per-pipe sinks (`kCapped` head+tail with an optional live emit tap, `kBounded` all-or-nothing accumulate, `kDiscard`), deadline + cancellation, bounded post-kill reap; `DrainOptions::handoff` stops draining without killing and returns the live process for a later drain |
 | `minimal/sidecar/capped_buffer.hpp` | The head+tail capped output buffer |
-| `minimal/sidecar/task_registry.hpp` | The generic background-task registry: id minting, per-session records/limits, `STARTED`-before-watch ordering, result injection at a turn boundary staged before the lifecycle event that ends the task, terminal-state-stored-last quiescence, watcher containment; `WaitForWatchers` (and the destructor) waits for its watchers to end |
+| `minimal/sidecar/task_registry.hpp` | The generic background-task registry: id minting, per-session records/limits, `STARTED`-before-watch ordering, result injection at a turn boundary staged before the lifecycle event that ends the task, terminal-state-stored-last quiescence, watcher containment; `WaitForWatchers` (and the destructor) waits, bounded, for its watchers to end |
 
 The non-blocking contract a tool gets by combining the task registry with the
 deferred-completion handles on `ToolContext` (`emit_output`,
@@ -1150,7 +1150,8 @@ the result not yet queued. The watchers are detached, but a registry does not
 go before them: one still stopping its task when the process exits would log
 through statics the exit has destroyed. A plugin that holds its registry for
 the process waits for them in `minimal_plugin_shutdown`
-(`WaitForWatchers(kWatcherWindDownCeiling)`), after every session has ended.
+(`WaitForWatchers(kWatcherWindDownCeiling)`), after every session has ended;
+a watcher stuck past that bound is left to the exit.
 `tools-bash` (background tasks) is the worked example.
 
 A tool whose call can run long may also let the operator move a running call

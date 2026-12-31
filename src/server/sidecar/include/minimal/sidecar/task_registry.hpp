@@ -64,6 +64,8 @@ public:
     // Waits for the watchers, as WaitForWatchers(kWatcherWindDownCeiling):
     // an owner that let them run on would leave them to the exit's static
     // destruction (the header comment). Immediate once the owner has waited.
+    // Bounded: a watcher stuck past it outlives the registry, touching
+    // nothing of it.
     ~TaskRegistry();
     TaskRegistry(const TaskRegistry&) = delete;
     TaskRegistry& operator=(const TaskRegistry&) = delete;
@@ -155,12 +157,12 @@ public:
     // have started tasks when it arrives.
     void EraseSession(const std::string& session_id);
 
-    // Waits until every watcher this registry started has ended -- its body
-    // returned and its captures released -- or `bound` passes; true if none
-    // is left. For shutdown, once every session has ended: each watcher is
-    // then stopping on its own (SessionGone), and this is what keeps the
-    // process from exiting under it. A watcher left past the bound touches
-    // nothing of the registry's.
+    // Waits until every watcher this registry started (or is starting) has
+    // ended -- its body returned and its captures released -- or `bound`
+    // passes; true if none is left. For shutdown, once every session has
+    // ended: each watcher is then stopping on its own (SessionGone), and this
+    // is what keeps the process from exiting under it. A watcher left past
+    // the bound runs on, into the exit; it touches nothing of the registry's.
     bool WaitForWatchers(std::chrono::milliseconds bound);
 
     // --- Shared helpers for bodies ------------------------------------------

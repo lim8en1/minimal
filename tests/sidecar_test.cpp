@@ -990,15 +990,44 @@ TEST_CASE("TaskRegistry does not go before its watchers",
         registry.reset();
         shared->destroyed.store(true);
     });
-    // A destructor that does not wait is done by now; this one is still
-    // waiting. Not asserted: what the body did by the join says which.
+    // A destructor that does not wait is done by now; this one cannot be
+    // while the body is held.
     (void)WaitFor([&] { return shared->destroyed.load(); }, 200ms);
+    CHECK_FALSE(shared->destroyed.load());
     shared->release.store(true);
     destroyer.join();
     CHECK(shared->ended.load());
     // The body's captures were released before the wait ended, not by the
     // thread's teardown after it.
     CHECK(token_alive.expired());
+}
+
+TEST_CASE("TaskRegistry counts a watcher from the moment its Start begins",
+          "[sidecar][task_registry][regression]") {
+    // Counted only once the thread was about to start, a Start still in its
+    // STARTED emission read as no watcher at all: a wait beside it returned
+    // at once, and the watcher came after.
+    TaskRegistry registry;
+    CapturingHandles captor;
+    const auto gate = std::make_shared<std::atomic<int>>(0);  // 1 = in STARTED, 2 = released
+    captor.handles.emit_task_event = [gate](const BackgroundTaskEvent& event) {
+        if (event.state != BackgroundTaskEvent::State::kStarted) return;
+        gate->store(1);
+        while (gate->load() != 2) std::this_thread::sleep_for(1ms);
+    };
+    TaskRegistry::StartArgs args;
+    args.session_id = "s1";
+    args.label = "announced";
+    args.body = [](TaskRegistry::TaskState& task, const TaskRegistry::WatchHandles& h) {
+        TaskRegistry::Finish(task, h, BackgroundTaskEvent::State::kCompleted, "done", false);
+    };
+    args.handles = captor.handles;
+    std::thread starter([&] { (void)registry.Start(std::move(args), nullptr); });
+    REQUIRE(WaitFor([&] { return gate->load() == 1; }));
+    CHECK_FALSE(registry.WaitForWatchers(0ms));
+    gate->store(2);
+    starter.join();
+    CHECK(registry.WaitForWatchers(30s));
 }
 
 TEST_CASE("TaskRegistry::WaitForWatchers says whether a watcher is left past its bound",
