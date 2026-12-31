@@ -9,7 +9,7 @@ this order (both server and client):
 
 Runtime state (SQLite session store, logs, plugin KV storage) lives in a
 separate data dir: `$XDG_DATA_HOME/minimal`, else `$HOME/.local/share/minimal`. So do
-stored keys (`secrets.json`, mode 0600 — see [Secrets](#secrets)). The TUI keeps its up-arrow prompt history there too (`prompt_history.json`: the newest 500 submitted lines, at most 1 MiB); delete the file to clear it. And the last agent/model you picked, per project (`last_selection.json`): every new tab starts on it, `--agent`/`--model` outrank it, and a remembered pick that no longer resolves (a preset deleted, a provider removed) is dropped with a one-line notice instead of failing the tab. Picking **default** in the `/model` picker (or `/model default`) returns to `settings.json` `default_model` and is remembered as such. The headless client (`minimal run`) never reads it.
+stored keys (`secrets.json`, mode 0600 — see [Secrets](#secrets)). The TUI keeps its up-arrow prompt history there too (`prompt_history.json`: the newest 500 submitted lines, at most 1 MiB); delete the file to clear it. And the last agent/model you picked, per project (`last_selection.json`): every new tab starts on it, `--agent`/`--model` outrank it, and a remembered pick that no longer resolves (a preset deleted, a provider removed) is dropped with a one-line notice instead of failing the tab. Picking **default** in the `/model` picker (or `/model default`) returns to `settings.json` `default_model` and is remembered as such; **default** in the `/agent` picker (or `/agent default`) does the same for `default_agent_preset`. The headless client (`minimal run`) never reads it.
 
 The config dir is seeded from `bundled/` at `cmake --install` time (see
 BUILD.md); seeding never replaces an existing file. To pick up a newer
@@ -449,8 +449,13 @@ sessions already running keep theirs. A pick you made in the TUI is
 remembered (`last_selection.json`: per project, and as the last pick for a
 project with none of its own) and still comes first for a new tab: picking
 **default** in the `/model` picker (or `/model default`) returns to
-following `default_model`, and a remembered agent stays until you pick
-another. An edit made to `settings.json` by hand waits for a restart.
+following `default_model`, and **default** in the `/agent` picker (or
+`/agent default`) to following `default_agent_preset`. Either is remembered
+as "the default", so a new tab then starts on the default as it is at that
+moment. On a running session, `/agent default` switches to the current
+default preset (`default` there always means the default; a preset named
+`default` is picked from the picker). An edit made to `settings.json` by
+hand waits for a restart.
 
 `max_concurrent_subagents` and `default_subagent_model` moved to the
 `subagents` plugin's own file ([`plugins.d/subagents.json`](#per-plugin-tool-settings-pluginsdnamejson)):

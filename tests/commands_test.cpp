@@ -146,6 +146,22 @@ TEST_CASE("/model default clears the session's choice and returns to default_mod
     CHECK_FALSE(fixture.model_override().has_value());
 }
 
+TEST_CASE("/agent default switches to default_agent_preset as it is now", "[commands]") {
+    CommandFixture fixture;
+    // Two presets and no default_agent_preset: nothing to follow.
+    const auto none = fixture.Run("agent", {"default"});
+    CHECK(none.status == Status::kError);
+    CHECK(none.message.find("no default agent") != std::string::npos);
+    CHECK(fixture.preset().name == "build");
+
+    fixture.WriteSettings(R"({"default_model":"main/fast","default_agent_preset":"other"})");
+    fixture.ReloadPresets();
+    const auto result = fixture.Run("agent", {"default"});
+    REQUIRE(result.status == Status::kOk);
+    CHECK(fixture.preset().name == "other");
+    CHECK(result.message.find("agent: other") != std::string::npos);
+}
+
 TEST_CASE("agent switch by name reports the status line, not the picker view",
           "[commands][regression]") {
     // AgentCommand's static Display()/ViewHint() (kView/"agents") describe

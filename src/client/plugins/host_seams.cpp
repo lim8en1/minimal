@@ -722,6 +722,10 @@ void HostActionQueue::ChooseDefaultModel(const std::string& default_ref) {
     Enqueue([default_ref](HostActions& host) { host.ChooseDefaultModel(default_ref); });
 }
 
+void HostActionQueue::ChooseDefaultAgent(const std::string& default_name) {
+    Enqueue([default_name](HostActions& host) { host.ChooseDefaultAgent(default_name); });
+}
+
 void HostActionQueue::SetSubagentModel(const std::string& ref) {
     Enqueue([ref](HostActions& host) { host.SetSubagentModel(ref); });
 }

@@ -224,7 +224,7 @@ public:
     // default_agent_preset when it names a resolvable preset, else the only
     // picker-visible preset for `project_root`, else nullopt.
     std::optional<std::string> DefaultAgentPreset(
-        const std::filesystem::path& project_root = {}) const;
+        const std::filesystem::path& project_root = {}) const override;
     // "a, b, c" -- what a "pick one" error lists.
     std::string DescribeAgentPresets(const std::filesystem::path& project_root = {}) const;
 

@@ -211,6 +211,25 @@ void PickerController::ChooseDefaultModel(const std::string& default_ref) {
     ContinuePendingSelection(/*chosen=*/true);
 }
 
+// Back to the default agent (settings.json default_agent_preset, or the only
+// preset): the tab follows the default, and is remembered as following it.
+// `default_name` is what the server named the default: the preset a
+// sessioned tab switches to at its next turn, and the status bar's until the
+// session confirms it.
+void PickerController::ChooseDefaultAgent(const std::string& default_name) {
+    if (const std::string tab = ChoiceTab(); !tab.empty()) {
+        deps_.app.StageAgentPreset(tab, default_name, /*is_default=*/true);
+        if (default_name.empty() && deps_.app.SelectionFor(tab).sessioned) {
+            // No name to converge to: the server switches it, as for
+            // /agent default typed there.
+            deps_.app.SubmitCommand(tab, "/agent default");
+        } else {
+            deps_.app.TabNotice(tab, "the default agent will be used on your next message");
+        }
+    }
+    ContinuePendingSelection(/*chosen=*/true);
+}
+
 // NOT desired state: the subagent model is a session's own setting, so it
 // is the /subagent-model command (whose result surfaces as the tab notice).
 void PickerController::SetSubagentModel(const std::string& ref) {
@@ -422,10 +441,12 @@ void PickerController::StepFront() {
     const std::string tab = pending.tab;
     const auto selection = deps_.app.SelectionFor(tab);
     std::string role;
+    // A pick of "the default" is a choice: the view offered it, so the
+    // server named one.
     if (selection.exists && !selection.sessioned) {
-        if (pending.need_agent && selection.agent.empty()) {
+        if (pending.need_agent && selection.agent.empty() && !selection.agent_default) {
             role = "agents";
-        } else if (pending.need_model && (selection.model.empty() || selection.model_default)) {
+        } else if (pending.need_model && selection.model.empty() && !selection.model_default) {
             role = "models";
         }
     }

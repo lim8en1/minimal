@@ -47,6 +47,9 @@ public:
     void ChooseAgent(const std::string& name) override { calls.push_back("agent " + name); }
     void ChooseModel(const std::string& ref) override { calls.push_back("model " + ref); }
     void ChooseDefaultModel(const std::string& ref) override { calls.push_back("default " + ref); }
+    void ChooseDefaultAgent(const std::string& name) override {
+        calls.push_back("default agent " + name);
+    }
     void SetSubagentModel(const std::string& ref) override { calls.push_back("subagent " + ref); }
     void NewTab() override {}
     void OpenSession(const std::string&, bool) override {}
@@ -72,6 +75,7 @@ public:
         v1::ListAgentPresetsResponse response;
         *response.add_presets() = Preset("build", "Builds things.");
         *response.add_presets() = Preset("plan", "Plans work.");
+        response.set_default_agent_preset(default_agent);
         return response;
     }
     std::optional<minimal::v1::ListSessionsResponse> ListSessions(const SessionQuery&,
@@ -87,6 +91,7 @@ public:
 
     selection_view::Seams seams() { return {this, this, &minimal_test::CoreWidgetKit(), this}; }
     std::vector<std::string> calls, closed;
+    std::string default_agent;  // the server's default preset ("" = none)
 };
 
 client::Theme TestTheme() {
@@ -133,6 +138,43 @@ TEST_CASE("the agents view lists the project's presets and chooses through the h
     minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
     minimal_test::SendEvent(component, ftxui::Event::Return);
     CHECK(host.calls == std::vector<std::string>{"agent plan"});
+    CHECK(host.closed == std::vector<std::string>{"agents"});
+}
+
+TEST_CASE("agent rows: a default row tops the list when the server names a default",
+          "[selection_view]") {
+    const std::vector<v1::AgentPresetSummary> presets = {Preset("build", ""), Preset("plan", "")};
+    const auto rows = selection_view::BuildAgentRows(presets, "", "", "plan");
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[0].label == "default (plan)");
+    CHECK(rows[1].id == "build");
+    // A filter applies to it too, and puts it after the presets: Enter on a
+    // typed name picks that preset, the default's own name included.
+    const auto typed = selection_view::BuildAgentRows(presets, "bui", "", "plan");
+    REQUIRE(typed.size() == 1);
+    CHECK(typed[0].id == "build");
+    const auto named = selection_view::BuildAgentRows(presets, "pla", "", "plan");
+    REQUIRE(named.size() == 2);
+    CHECK(named[0].id == "plan");
+    CHECK(named[1].label == "default (plan)");
+    const auto asked = selection_view::BuildAgentRows(presets, "defa", "", "plan");
+    REQUIRE(asked.size() == 1);
+    CHECK(asked[0].label == "default (plan)");
+}
+
+TEST_CASE("the agents view: back to the server's default agent", "[selection_view]") {
+    FakeHost host;
+    host.default_agent = "plan";
+    selection_view::AgentsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    REQUIRE(Eventually([&] {
+        return minimal_test::RenderFrame(component, 80, 20).find("default (plan)") !=
+               std::string::npos;
+    }));
+    minimal_test::SendEvent(component, ftxui::Event::Return);  // the default row
+    CHECK(host.calls == std::vector<std::string>{"default agent plan"});
     CHECK(host.closed == std::vector<std::string>{"agents"});
 }
 

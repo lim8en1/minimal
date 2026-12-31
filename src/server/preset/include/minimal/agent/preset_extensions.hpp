@@ -155,6 +155,11 @@ public:
     // settings.json default_model when it resolves, else the only model, else
     // nullopt.
     virtual std::optional<common::ModelRef> DefaultModel() const = 0;
+    // The agent preset a new session for `project_root` starts on:
+    // settings.json default_agent_preset when it resolves, else the only
+    // preset, else nullopt (/agent default).
+    virtual std::optional<std::string> DefaultAgentPreset(
+        const std::filesystem::path& project_root) const = 0;
     // Null when no trust store is wired (tests, tools).
     virtual config::ProjectTrust* project_trust() const = 0;
     virtual const config::ProvidersConfig& providers() const = 0;

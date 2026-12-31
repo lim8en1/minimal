@@ -104,6 +104,9 @@ public:
         throw std::logic_error("unused");
     }
     std::optional<minimal::config::ModelRef> DefaultModel() const override { return std::nullopt; }
+    std::optional<std::string> DefaultAgentPreset(const std::filesystem::path&) const override {
+        return std::nullopt;
+    }
     minimal::config::ProjectTrust* project_trust() const override { return nullptr; }
     const minimal::config::ProvidersConfig& providers() const override {
         throw std::logic_error("unused");

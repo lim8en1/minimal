@@ -114,6 +114,7 @@ private:
     void ChooseAgent(const std::string& name) override;
     void ChooseModel(const std::string& ref) override;
     void ChooseDefaultModel(const std::string& default_ref) override;
+    void ChooseDefaultAgent(const std::string& default_name) override;
     void SetSubagentModel(const std::string& ref) override;
     // The "+ new session" row: a sessionless tab, focused.
     void NewTab() override;

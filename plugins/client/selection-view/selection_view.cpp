@@ -15,6 +15,8 @@ namespace minimal::selection_view {
 // collide with them.
 namespace {
 constexpr const char* kDefaultRowId = "<default>";
+// The agents view's: a preset's name is a file stem, never with a '/'.
+constexpr const char* kDefaultAgentRowId = "/default";
 constexpr const char* kInheritRowId = "<inherit>";
 
 // The focused tab (Tabs() lists it first); empty when the host offers no
@@ -28,9 +30,17 @@ plugins::TabInfo FocusedTab(const Seams& seams) {
 
 std::vector<client::MenuRow> BuildAgentRows(const std::vector<v1::AgentPresetSummary>& presets,
                                             const std::string& filter,
-                                            const std::string& current) {
+                                            const std::string& current,
+                                            const std::string& default_name) {
     const std::string needle = client::ToLower(filter);
     std::vector<client::MenuRow> rows;
+    // First with no filter; with one, after the presets it matches, so
+    // Enter on a typed name picks that preset, never the default for it.
+    const bool with_default =
+        !default_name.empty() && client::MatchesFilter(needle, {"default", default_name});
+    if (with_default && needle.empty()) {
+        rows.push_back({"default (" + default_name + ")", kDefaultAgentRowId, /*header=*/false});
+    }
     for (const auto& preset : presets) {
         if (!client::MatchesFilter(needle, {preset.name(), preset.description()})) continue;
         std::string label = preset.name();
@@ -38,12 +48,16 @@ std::vector<client::MenuRow> BuildAgentRows(const std::vector<v1::AgentPresetSum
         if (!current.empty() && preset.name() == current) label += "  (current)";
         rows.push_back({std::move(label), preset.name(), /*header=*/false, preset.color()});
     }
+    if (with_default && !needle.empty()) {
+        rows.push_back({"default (" + default_name + ")", kDefaultAgentRowId, /*header=*/false});
+    }
     return rows;
 }
 
 struct AgentsState {
     std::mutex mtx;
     std::vector<v1::AgentPresetSummary> presets;
+    std::string default_name;  // the server's default preset ("" = none)
     bool loading = true;
     std::string error;
     // The filter and cursor, kept across the rebuild an arriving list causes.
@@ -75,6 +89,7 @@ void AgentsView::OnShow() const {
         state_->loading = true;
         state_->error.clear();
         state_->presets.clear();
+        state_->default_name.clear();
         state_->memory = std::make_shared<client::MenuMemory>();  // a fresh open, a fresh filter
         open = ++state_->open;
     }
@@ -87,6 +102,7 @@ void AgentsView::OnShow() const {
         state->loading = false;
         if (answer) {
             state->presets.assign(answer->presets().begin(), answer->presets().end());
+            state->default_name = answer->default_agent_preset();
         } else {
             state->error = error.empty() ? "the agent list is unavailable" : error;
         }
@@ -98,6 +114,7 @@ ftxui::Component AgentsView::component() {
     return ftxui::Make<client::RebuildingComponent>(stale_, [seams = seams_, state = state_,
                                                              theme = &theme_] {
         std::vector<v1::AgentPresetSummary> presets;
+        std::string default_name;
         client::FilterableMenuSpec spec{
             .window_title = "switch agent preset",
             .hint_line = " enter: switch  ·  esc: close",
@@ -106,18 +123,23 @@ ftxui::Component AgentsView::component() {
         {
             std::lock_guard<std::mutex> lock(state->mtx);
             presets = state->presets;
+            default_name = state->default_name;
             spec.status = {state->loading, state->error, state->memory};
         }
         const auto close = [ui = seams.ui] { ui->CloseView(kAgentsViewId); };
         return seams.widgets->FilterableMenuModal(
-            [presets = std::move(presets),
-             current = FocusedTab(seams).agent_preset](const std::string& filter) {
-                return BuildAgentRows(presets, filter, current);
+            [presets = std::move(presets), current = FocusedTab(seams).agent_preset,
+             default_name](const std::string& filter) {
+                return BuildAgentRows(presets, filter, current, default_name);
             },
             spec,
             {.on_select =
-                 [actions = seams.actions, close](const client::MenuRow& row) {
-                     actions->ChooseAgent(row.id);
+                 [actions = seams.actions, close, default_name](const client::MenuRow& row) {
+                     if (row.id == kDefaultAgentRowId) {
+                         actions->ChooseDefaultAgent(default_name);
+                     } else {
+                         actions->ChooseAgent(row.id);
+                     }
                      close();
                  },
              .on_close = close},

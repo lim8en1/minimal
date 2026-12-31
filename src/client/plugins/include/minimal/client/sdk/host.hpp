@@ -267,6 +267,12 @@ public:
     // Back to the default model; `default_ref` is the server's name for it
     // (ListModelsResponse::default_model), shown until the session confirms.
     virtual void ChooseDefaultModel(const std::string& default_ref) = 0;
+    // Back to the default agent preset; `default_name` is the server's name
+    // for it (ListAgentPresetsResponse::default_agent_preset). The project's
+    // remembered pick follows the default from then on, and so does a
+    // sessionless tab's create; a sessioned tab switches to `default_name`
+    // at its next turn.
+    virtual void ChooseDefaultAgent(const std::string& default_name) = 0;
     // The focused session's subagent model: a `<provider>/<model>` ref, or
     // "inherit" (children run the parent's model).
     virtual void SetSubagentModel(const std::string& ref) = 0;
