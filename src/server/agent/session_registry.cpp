@@ -1156,9 +1156,10 @@ std::unordered_map<std::string, std::size_t> SessionRegistry::LiveChildCountsLoc
 bool SessionRegistry::DetachedQuiescentLocked(
     const std::string& session_id, const Session& session,
     const std::unordered_map<std::string, std::size_t>& live_child_counts) const {
-    // No live task before settled: a task ending between the two reads
-    // makes its result due first (SessionChannels::TrackTask), which the
-    // later settled() sees -- the other order read neither.
+    // No live task before settled: a task stages its result before it
+    // reports its end, so one ending between the two reads has its result
+    // queued for the later settled() to see -- the other order read
+    // neither.
     return session.ever_attached() && !session.has_subscribers() &&
            session.background_tasks_live() == 0 && session.settled() &&
            live_child_counts.find(session_id) == live_child_counts.end();

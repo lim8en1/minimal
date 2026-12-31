@@ -286,7 +286,7 @@ private:
     bool Paused() const;
     // Blocks until every background task this turn started (the started-task
     // log, SessionContext::started_tasks, cleared at the turn's start)
-    // has ended and its result is staged, or the turn is cancelled or
+    // has ended (and so has staged its result), or the turn is cancelled or
     // paused. See THE TURN'S WORK in RunTurnLoop.
     void AwaitTurnWork();
     // Rebindable for /model across providers, hence the wrapper rather than a

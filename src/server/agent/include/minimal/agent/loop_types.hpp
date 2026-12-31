@@ -399,8 +399,8 @@ struct SessionContext {
     // running_tasks); backed by the same channels block. Null where
     // task_event_sink is.
     std::function<std::vector<tools::RunningBackgroundTask>()> running_tasks;
-    // The tasks started since the log was last cleared, with when each ended
-    // (SessionChannels::StartedTasks), and the clear: which tasks a turn
+    // The tasks started since the log was last cleared, with whether each
+    // ended (SessionChannels::StartedTasks), and the clear: which tasks a turn
     // started, for the wait before its last round. Null where running_tasks
     // is.
     std::function<std::vector<StartedTask>()> started_tasks;

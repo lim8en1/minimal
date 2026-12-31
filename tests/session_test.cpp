@@ -394,7 +394,7 @@ TEST_CASE("a claimed task result is taken out of the session's injection queue",
 }
 
 // Starts a background task and keeps its producer's handles, so the test
-// plays the watcher: it reports the end, then stages the result, one step at
+// plays the watcher: it stages the result, then reports the end, one step at
 // a time.
 class TaskProbeTool : public tools::Tool {
 public:
@@ -426,12 +426,14 @@ private:
     tools::ToolSpec spec_;
 };
 
-TEST_CASE("a task that ended keeps the session unsettled until its result is staged",
+TEST_CASE("a task's staged result keeps the session from idle through the task's end",
           "[session][background][idle]") {
-    // A producer reports a task's end before it stages the result. In
-    // between, the session read settled -- no task live, nothing queued --
-    // and a sweep there announced idle: a `minimal run --until-idle` ended
-    // before the turn the result woke.
+    // A producer stages its result, then reports the end. What a
+    // SessionIdleEvent needs -- settled, and no task live -- never holds
+    // before the turn the result wakes: until the end the task is live, and
+    // from the stage on the result is queued or the worker is running it.
+    // (The other order left an instant with the task over and its result
+    // nowhere: a `minimal run --until-idle` ended before the woken turn.)
     SessionFixture fixture;
     fixture.wake_on_injection = true;
     auto tool = std::make_unique<TaskProbeTool>();
@@ -447,27 +449,27 @@ TEST_CASE("a task that ended keeps the session unsettled until its result is sta
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
     REQUIRE(probe->emit);
     CHECK(fixture.session->background_tasks_live() == 1);
+    CHECK(fixture.session->settled());  // nothing staged: only the live task holds it
 
-    const auto ended = std::chrono::steady_clock::now();
+    // As the registry reads them: the live count, then settled. Each read
+    // that finds both "idle" must already see the woken turn's request.
+    const auto reads_idle = [&] {
+        return fixture.session->background_tasks_live() == 0 && fixture.session->settled();
+    };
+    REQUIRE(probe->stage(llm::MakeTaskResultMessage("call-1", false, "built")));
+    CHECK_FALSE(reads_idle());  // the task is still live
     probe->Report(tools::BackgroundTaskEvent::State::kCompleted);
     CHECK(fixture.session->background_tasks_live() == 0);
-    const bool settled = fixture.session->settled();
-    // The result is still due -- for the grace; a test thread held past it
-    // proves nothing either way.
-    if (std::chrono::steady_clock::now() - ended < agent::kTaskResultGrace) {
-        CHECK_FALSE(settled);
-    }
+    if (reads_idle()) CHECK(fixture.provider->call_count() == 3);
 
-    REQUIRE(probe->stage(llm::MakeTaskResultMessage("call-1", false, "built")));
     REQUIRE(WaitForCallCount(*fixture.provider, 3));
-    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
-    CHECK(fixture.session->settled());
+    CHECK(testing::WaitForDeadline(5s, reads_idle));
 }
 
-TEST_CASE("a task's result that never comes holds the session only for a grace",
+TEST_CASE("a task that ends with no result settles the session at once",
           "[session][background][idle]") {
-    // A producer that stages nothing after the end (a full queue, a throw)
-    // must not keep the session from ever settling.
+    // A producer whose result was refused (a full queue, a throw) still
+    // reports the end: nothing is owed, so nothing holds the session.
     SessionFixture fixture;
     fixture.wake_on_injection = true;
     auto tool = std::make_unique<TaskProbeTool>();
@@ -481,11 +483,9 @@ TEST_CASE("a task's result that never comes holds the session only for a grace",
     REQUIRE(WaitForCallCount(*fixture.provider, 2));
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
     REQUIRE(probe->emit);
-    const auto ended = std::chrono::steady_clock::now();
     probe->Report(tools::BackgroundTaskEvent::State::kFailed);
-    const bool held = !fixture.session->settled();
-    if (std::chrono::steady_clock::now() - ended < agent::kTaskResultGrace) CHECK(held);
-    CHECK(testing::WaitForDeadline(30s, [&] { return fixture.session->settled(); }));
+    CHECK(fixture.session->background_tasks_live() == 0);
+    CHECK(fixture.session->settled());
     CHECK(fixture.provider->call_count() == 2);
 }
 
@@ -3748,49 +3748,6 @@ TEST_CASE("the session's running tasks are the STARTED ones with no terminal eve
     // A duplicated terminal event changes nothing.
     channels.TrackTask(event("bash", "bg-1", State::kFailed, ""));
     CHECK(channels.RunningTasks().size() == 1);
-}
-
-TEST_CASE("a task's result is due from its end until it is pushed",
-          "[session][background][idle]") {
-    // SessionChannels::ResultDue: what keeps a session unsettled between a
-    // producer reporting the end and staging the result.
-    agent::SessionChannels channels;
-    using State = tools::BackgroundTaskEvent::State;
-    const auto event = [](std::string id, std::string tool_use_id, State state) {
-        tools::BackgroundTaskEvent e;
-        e.tool_name = "bash";
-        e.task_id = std::move(id);
-        e.state = state;
-        e.tool_use_id = std::move(tool_use_id);
-        return e;
-    };
-    const auto result = llm::MakeTaskResultMessage("tu-1", false, "done");
-    channels.TrackTask(event("bg-1", "tu-1", State::kStarted));
-    CHECK_FALSE(channels.ResultDue());  // running is not due
-    CHECK_FALSE(channels.DueResultOf(result).has_value());
-
-    const auto ended = std::chrono::steady_clock::now();
-    channels.TrackTask(event("bg-1", "tu-1", State::kCompleted));
-    CHECK(channels.DueResultOf(result) == std::optional<std::string>("tu-1"));
-    // Another task's result, or no task result at all, settles nothing.
-    CHECK_FALSE(channels.DueResultOf(llm::MakeTaskResultMessage("tu-2", false, "x")).has_value());
-    CHECK_FALSE(
-        channels.DueResultOf(llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}}).has_value());
-    // Due for the grace; a test thread held past it proves nothing either way.
-    const bool due = channels.ResultDue();
-    if (std::chrono::steady_clock::now() - ended < agent::kTaskResultGrace) CHECK(due);
-
-    channels.ResultArrived("tu-1");
-    CHECK_FALSE(channels.ResultDue());
-    // A duplicated terminal event does not make it due again.
-    channels.TrackTask(event("bg-1", "tu-1", State::kFailed));
-    CHECK_FALSE(channels.ResultDue());
-
-    // A kill makes it due too: a cancelled subagent still reports its result.
-    channels.TrackTask(event("bg-2", "tu-2", State::kStarted));
-    channels.TrackTask(event("bg-2", "tu-2", State::kKilled));
-    CHECK(channels.DueResultOf(llm::MakeTaskResultMessage("tu-2", true, "cancelled")) ==
-          std::optional<std::string>("tu-2"));
 }
 
 TEST_CASE("an overflow resync snapshots what is owed, queued and open, and replays the prompt",

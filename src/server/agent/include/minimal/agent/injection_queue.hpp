@@ -18,7 +18,7 @@
 // or AgentLoop: neither type is plugin surface.
 //
 // THREAD CONTRACT: Push/PushSteered/RemoveSteered/RemoveAllSteered/
-// TakeSteered/SteeredTurns/HasUserText/ClaimTaskResult/HasTaskResult are
+// TakeSteered/SteeredTurns/HasUserText/ClaimTaskResult are
 // callable from ANY thread. DrainAll, Clear and empty
 // are session-worker-only (DrainAll via the agent loop's flush; Clear via
 // /clear; empty via Session's wake predicate, which holds the session mutex).
@@ -172,8 +172,8 @@ public:
     // second time -- and from waking an idle session for it. Only an ungated,
     // out-of-band message matches: a steered turn is the user's, and a gated
     // one must pass its gate at the flush. nullopt: none is staged -- not yet
-    // (its producer stages it after reporting the task finished), or already
-    // drained into the history.
+    // (the task still runs: its producer stages the result before reporting
+    // the end), no longer (drained into the history), or never (refused).
     std::optional<llm::Message> ClaimTaskResult(const std::string& tool_use_id) {
         if (tool_use_id.empty()) return std::nullopt;
         const std::string opening = llm::TaskResultOpening(tool_use_id);
@@ -185,20 +185,6 @@ public:
             return claimed;
         }
         return std::nullopt;
-    }
-
-    // Any thread (the agent loop, waiting for a turn's background work before
-    // its last round). Whether the <task-result> for `tool_use_id` is staged:
-    // a producer reports its task finished BEFORE it stages the result, so a
-    // task gone from the running list may not have its result here yet.
-    bool HasTaskResult(const std::string& tool_use_id) const {
-        if (tool_use_id.empty()) return false;
-        const std::string opening = llm::TaskResultOpening(tool_use_id);
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto& staged : pending_) {
-            if (IsTaskResult(staged, opening)) return true;
-        }
-        return false;
     }
 
     // Session worker. Drains everything staged so far, in arrival order,
