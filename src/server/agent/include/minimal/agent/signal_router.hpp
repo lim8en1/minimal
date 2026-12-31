@@ -64,6 +64,10 @@ public:
     SignalDelivery DeliverExternal(const std::string& channel, const std::string& signal,
                                    const std::string& content,
                                    const std::map<std::string, std::string>& meta) override;
+    SignalDelivery DeliverExternalTo(const std::string& target_session,
+                                     const std::string& channel, const std::string& signal,
+                                     const std::string& content,
+                                     const std::map<std::string, std::string>& meta) override;
 
     // Validated like a declared selector; a repeat is a no-op.
     bool AddDefaultSubscription(const std::string& selector, std::string& error) override;
@@ -152,9 +156,21 @@ private:
     // EXTERNAL delivery: collect live matching sessions under the lock,
     // deliver outside it. `filter_signal` empty matches every subscription of
     // the channel (extended sources are subscribed channel-level).
+    // `target_session` non-empty: that session's subscriptions only.
     Delivery Deliver(const std::string& channel, const std::string& filter_signal,
                      const std::string& wrapped_content,
-                     const std::optional<InjectionGate>& gate = std::nullopt);
+                     const std::optional<InjectionGate>& gate = std::nullopt,
+                     const std::string& target_session = std::string());
+
+    // DeliverExternal's validation and framing: the gate and the wrapped
+    // content, or nullopt (logged) for a signal the channel may not carry.
+    struct Framed {
+        std::optional<InjectionGate> gate;
+        std::string wrapped;
+    };
+    std::optional<Framed> FrameExternal(const std::string& channel, const std::string& signal,
+                                        const std::string& content,
+                                        const std::map<std::string, std::string>& meta) const;
 
     struct Channel {
         ExternalChannel declaration;

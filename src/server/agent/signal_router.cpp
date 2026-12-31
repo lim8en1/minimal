@@ -172,19 +172,18 @@ bool SignalRouter::EnsureChannelAlive(const std::string& channel, std::string& e
     return source == nullptr || source->EnsureAlive(channel, error);
 }
 
-SignalDelivery SignalRouter::DeliverExternal(const std::string& channel, const std::string& signal,
-                                             const std::string& content,
-                                             const std::map<std::string, std::string>& meta) {
+std::optional<SignalRouter::Framed> SignalRouter::FrameExternal(
+    const std::string& channel, const std::string& signal, const std::string& content,
+    const std::map<std::string, std::string>& meta) const {
     if (!IsValidSignalName(signal)) {
         // A bad NAME is a contract violation worth one line per drop (config
         // drift or a misbehaving producer), unlike a bad meta key.
         minimal::common::DefaultLogger().warn("signal channel '{}': dropped a signal with invalid name '{}'",
                              channel, signal);
-        return Delivery::kInvalid;
+        return std::nullopt;
     }
 
-    // The owner's per-session gate, applied by each receiving worker.
-    std::optional<InjectionGate> gate;
+    Framed framed;
     // Restricted allowlist check: the declared signals are what the operator
     // reviewed. A name outside the list is exactly the config-drift case this
     // mode exists to catch, so it is loud.
@@ -194,14 +193,16 @@ SignalDelivery SignalRouter::DeliverExternal(const std::string& channel, const s
         if (it == channels_.end()) {
             minimal::common::DefaultLogger().warn("signal channel '{}': not registered; dropping",
                                  channel);
-            return Delivery::kInvalid;
+            return std::nullopt;
         }
         const auto& declared = it->second.declaration;
+        // The owner's per-session gate, applied by each receiving worker.
         if (!declared.owner.empty()) {
-            gate = InjectionGate{declared.owner,
-                                 tools::PermissionSubject{"signal", channel + "/" + signal,
-                                                          {{"channel", channel}, {"signal", signal}}},
-                                 "signal " + channel + "/" + signal};
+            framed.gate = InjectionGate{
+                declared.owner,
+                tools::PermissionSubject{"signal", channel + "/" + signal,
+                                         {{"channel", channel}, {"signal", signal}}},
+                "signal " + channel + "/" + signal};
         }
         if (!declared.extended &&
             std::find(declared.signals.begin(), declared.signals.end(), signal) ==
@@ -209,11 +210,31 @@ SignalDelivery SignalRouter::DeliverExternal(const std::string& channel, const s
             minimal::common::DefaultLogger().warn(
                 "signal channel '{}': signal '{}' is not in the declared signals list; dropping",
                 channel, signal);
-            return Delivery::kInvalid;
+            return std::nullopt;
         }
     }
+    framed.wrapped = WrapSignal(channel, signal, SanitizeMeta(meta), content);
+    return framed;
+}
 
-    const std::string wrapped = WrapSignal(channel, signal, SanitizeMeta(meta), content);
+SignalDelivery SignalRouter::DeliverExternalTo(const std::string& target_session,
+                                               const std::string& channel,
+                                               const std::string& signal,
+                                               const std::string& content,
+                                               const std::map<std::string, std::string>& meta) {
+    if (target_session.empty()) return Delivery::kInvalid;
+    auto framed = FrameExternal(channel, signal, content, meta);
+    if (!framed) return Delivery::kInvalid;
+    // No log line for a miss: the producer named the session and decides
+    // what a miss means (SignalService::DeliverExternalTo).
+    return Deliver(channel, signal, framed->wrapped, framed->gate, target_session);
+}
+
+SignalDelivery SignalRouter::DeliverExternal(const std::string& channel, const std::string& signal,
+                                             const std::string& content,
+                                             const std::map<std::string, std::string>& meta) {
+    auto framed = FrameExternal(channel, signal, content, meta);
+    if (!framed) return Delivery::kInvalid;
     // Every other drop path above logs a line; a well-formed, allowlisted
     // signal that never reaches a session must too, or these specific (and
     // likely common) cases are invisible to an operator debugging "why
@@ -222,7 +243,7 @@ SignalDelivery SignalRouter::DeliverExternal(const std::string& channel, const s
     // session whose InjectionQueue refused every delivery attempt (it is
     // terminating, or already staged kMaxPendingInjections messages) -- so they get
     // distinct messages rather than one that fits neither.
-    const Delivery delivery = Deliver(channel, signal, wrapped, gate);
+    const Delivery delivery = Deliver(channel, signal, framed->wrapped, framed->gate);
     switch (delivery) {
         case Delivery::kNoSubscriber:
             minimal::common::DefaultLogger().warn(
@@ -294,13 +315,15 @@ SignalDelivery SignalRouter::DeliverInternal(const std::string& from_session,
 SignalDelivery SignalRouter::Deliver(const std::string& channel,
                                      const std::string& filter_signal,
                                      const std::string& wrapped_content,
-                                     const std::optional<InjectionGate>& gate) {
+                                     const std::optional<InjectionGate>& gate,
+                                     const std::string& target_session) {
     // Collect under the lock, inject outside it: QueueInjectedMessage takes
     // the session's own mutex and notifies its worker -- held under mu_ that
     // would invert against nothing today but would be one config edit away
     // from a lock-order surprise, and the deliver path runs on a channel's
     // read thread where blocking costs every later frame.
     std::vector<std::shared_ptr<Session>> targets;
+    const bool addressed = !target_session.empty();
     {
         std::lock_guard<std::mutex> lock(mu_);
         for (auto entry = subs_.begin(); entry != subs_.end();) {
@@ -317,7 +340,9 @@ SignalDelivery SignalRouter::Deliver(const std::string& channel,
                 entry = subs_.erase(entry);
                 continue;
             }
+            const bool wanted = !addressed || entry->first == target_session;
             ++entry;
+            if (!wanted) continue;
             for (auto& sub : subs) {
                 if (sub.channel != channel) continue;
                 // Restricted subscriptions name ONE signal; extended and
@@ -330,6 +355,8 @@ SignalDelivery SignalRouter::Deliver(const std::string& channel,
                 // refuse, beside the live one under the same id.
                 if (auto session = sub.session.lock(); session != nullptr && !session->terminated()) {
                     targets.push_back(std::move(session));
+                    // One session, one copy: its matching subscription is found.
+                    if (addressed) break;
                 }
             }
         }

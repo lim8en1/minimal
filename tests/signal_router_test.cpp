@@ -426,6 +426,51 @@ TEST_CASE("restricted channel: undeclared signals are loud drops, extended pass 
     CHECK(not_for_frank == 0);
 }
 
+TEST_CASE("DeliverExternalTo: one subscribed session, framed and gated like a broadcast",
+          "[signals][router]") {
+    // The scheduler's shape: a channel whose every event belongs to one
+    // session. Both sessions subscribe; only the addressed one hears it.
+    agent::SignalRouter router;
+    Register(router, CiChannel());
+    RouterSessionFixture grace;
+    grace.Script("ack");
+    grace.Start("grace");
+    RouterSessionFixture heidi;
+    heidi.Script("ack");
+    heidi.Start("heidi");
+    std::string error;
+    REQUIRE(router.Subscribe(grace.session, "ci/build.failed", error));
+    REQUIRE(router.Subscribe(heidi.session, "ci/build.failed", error));
+
+    CHECK(router.DeliverExternalTo("grace", "ci", "build.failed", "for grace only",
+                                   {{"run_id", "9"}, {"source", "forged"}}) ==
+          agent::SignalDelivery::kDelivered);
+    CHECK(WaitForInTranscript(
+        grace.store, "<signal source=\"ci\" signal=\"build.failed\" run_id=\"9\">"));
+    CHECK(WaitForInTranscript(grace.store, "for grace only"));
+
+    // Not subscribed to that signal, not live, or no id: no subscriber.
+    CHECK(router.DeliverExternalTo("grace", "ci", "build.completed", "x", {}) ==
+          agent::SignalDelivery::kNoSubscriber);
+    CHECK(router.DeliverExternalTo("nobody", "ci", "build.failed", "x", {}) ==
+          agent::SignalDelivery::kNoSubscriber);
+    CHECK(router.DeliverExternalTo("", "ci", "build.failed", "x", {}) ==
+          agent::SignalDelivery::kInvalid);
+    // The channel's rules hold as for a broadcast.
+    CHECK(router.DeliverExternalTo("grace", "ci", "not.declared", "x", {}) ==
+          agent::SignalDelivery::kInvalid);
+    CHECK(router.DeliverExternalTo("grace", "nope", "build.failed", "x", {}) ==
+          agent::SignalDelivery::kInvalid);
+
+    for (const auto& message : heidi.store->Snapshot()) {
+        for (const auto& block : message.content) {
+            if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
+                CHECK(text->text.find("for grace only") == std::string::npos);
+            }
+        }
+    }
+}
+
 TEST_CASE("Unsubscribe stops delivery; resume semantics replace the whole set",
           "[signals][router]") {
     agent::SignalRouter router;

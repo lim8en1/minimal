@@ -145,6 +145,28 @@ public:
                                            const std::string& content,
                                            const std::map<std::string, std::string>& meta) = 0;
 
+    // The same signal for ONE session: for a producer whose events each
+    // belong to a session -- the scheduler plugin fires a schedule into the
+    // session that set it -- not to whoever subscribed. Validated, gated and
+    // framed exactly as DeliverExternal; delivered only to `target_session`,
+    // and only when it is live and subscribed to the channel or the signal.
+    // kNoSubscriber is an answer here, not a drop worth a log line: the
+    // producer that named the session decides what follows (reopen it,
+    // subscribe it, give up). Non-blocking and never throws. A host that
+    // does not address deliveries refuses every one (kInvalid).
+    virtual SignalDelivery DeliverExternalTo(const std::string& target_session,
+                                             const std::string& channel,
+                                             const std::string& signal,
+                                             const std::string& content,
+                                             const std::map<std::string, std::string>& meta) {
+        (void)target_session;
+        (void)channel;
+        (void)signal;
+        (void)content;
+        (void)meta;
+        return SignalDelivery::kInvalid;
+    }
+
     // --- Default subscriptions -----------------------------------------------
 
     // Subscribes every top-level and resumed session created from now on to
