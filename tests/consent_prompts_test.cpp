@@ -1668,6 +1668,54 @@ TEST_CASE("approvals: a request joining a list keeps what the user ticked",
     CHECK(shown.find("[ ] ") > shown.find("run c1"));
 }
 
+TEST_CASE("approvals: ticks outlast a prompt shown between two lists; arming does not",
+          "[consent_prompts][unit][layer][batch]") {
+    // A single prompt between two lists took the user's keys meanwhile: the
+    // next list starts unarmed, but what they ticked in the last one stays.
+    LayerHarness h;
+    const auto offer = MakeGrant("bash:/usr/bin/rg", "/usr/bin/rg *");
+    std::vector<client::AppState::UnitPrompt> prompts = {
+        UnitPermission("r1", "s-root", "", /*shown=*/true, {offer}),
+        UnitPermission("c1", "s-c1", "find callers", false, {offer}),
+        UnitPermission("c2", "s-c2", "read docs", false, {offer})};
+    h.layer->MaintainModals(prompts);
+    REQUIRE(h.Shown().find("3 of 3 waiting") != std::string::npos);
+    REQUIRE(h.Send(ftx::Event::ArrowUp));            // arms; on r1
+    REQUIRE(h.Send(ftx::Event::Character(" ")));     // tick its grant
+    REQUIRE(h.Send(ftx::Event::ArrowDown));          // onto c1
+
+    SECTION("an opened item") {
+        REQUIRE(h.Send(ftx::Event::Return));         // open c1
+        h.layer->MaintainModals(prompts);
+        REQUIRE(h.Shown().find("waiting --") == std::string::npos);
+        // A request joins while c1 is open; c1 is answered in its prompt.
+        prompts.push_back(UnitPermission("c3", "s-c3", "write docs", false, {offer}));
+        h.layer->MaintainModals(prompts);
+        REQUIRE(h.Shown().find("waiting --") == std::string::npos);
+        prompts.erase(prompts.begin() + 1);
+    }
+    SECTION("one item left alone") {
+        // c1 and c2 answered elsewhere: r1 is asked on its own.
+        prompts.resize(1);
+        h.layer->MaintainModals(prompts);
+        REQUIRE(h.Shown().find("waiting --") == std::string::npos);
+        prompts.push_back(UnitPermission("c3", "s-c3", "write docs", false, {offer}));
+    }
+
+    h.layer->MaintainModals(prompts);
+    const std::string shown = h.Shown();
+    INFO(shown);
+    const auto ticked = shown.find("[x] ");
+    REQUIRE(ticked != std::string::npos);
+    CHECK(ticked < shown.find("run c3"));
+    CHECK(shown.find("[x] ", ticked + 1) == std::string::npos);
+    // Unarmed: the first key only arms, answering nothing.
+    const std::string count = prompts.size() == 3 ? "3 of 3 waiting" : "2 of 2 waiting";
+    REQUIRE(shown.find(count) != std::string::npos);
+    REQUIRE(h.Send(ftx::Event::Character("a")));
+    CHECK(h.Shown().find(count) != std::string::npos);
+}
+
 TEST_CASE("approvals: a batch no renderer could draw is denied once",
           "[consent_prompts][unit][layer][batch]") {
     // Its items are denied at once. A send the stream refused marked the

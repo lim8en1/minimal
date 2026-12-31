@@ -132,17 +132,26 @@ public:
     ftxui::Component Make(const plugins::PromptView& prompt, const Theme& theme,
                           std::function<void(plugins::PromptReply)> on_reply) const override {
         auto items = ParseBatch(prompt.payload);
-        // `engaged`: core says this list replaces one the user was working
-        // in. Which one: a list another of its items was in (an item's id is
-        // its session/request key, so one tab's list never finds another's).
+        // The list this one follows: one another of its items was in (an
+        // item's id is its session/request key, so one tab's list never
+        // finds another's). Its ticks carry either way. `engaged`: core says
+        // the user was working in it up to now, so its cursor, arming and
+        // typing carry too; not after a single prompt showed between the two
+        // (an opened item, or one left alone), where a key may have been
+        // meant for that prompt.
         const auto engaged_at = prompt.payload.find("engaged");
         const bool engaged = engaged_at != prompt.payload.end() && engaged_at->is_boolean() &&
                              engaged_at->get<bool>();
         std::shared_ptr<BatchCarry> from;
-        for (std::size_t i = 0; engaged && from == nullptr && i < items.size(); ++i) {
+        for (std::size_t i = 0; from == nullptr && i < items.size(); ++i) {
             if (const auto at = carries_.find(items[i].request.request_id); at != carries_.end()) {
                 from = at->second.lock();
             }
+        }
+        if (from != nullptr && !engaged) {
+            auto ticks = std::make_shared<BatchCarry>();
+            ticks->ticked = from->ticked;
+            from = std::move(ticks);
         }
         const auto carry = std::make_shared<BatchCarry>();
         for (const auto& item : items) carries_[item.request.request_id] = carry;

@@ -183,13 +183,14 @@ struct BatchCarry {
     std::map<std::string, std::vector<std::string>> ticked;
 };
 
-// `carry`: this list's, written as it changes (null: not kept). `from`: the
-// carry of the list this one replaces while the user was answering in it
-// (the payload's `engaged`; null otherwise). The new list keeps the typing
-// rule where the old one stood, and it starts armed on the old cursor's item
-// only if the old list was armed and that item is still listed: a key meant
-// for the old list must not be spent re-arming, and no key lands on an item
-// the user was not on. Otherwise it starts unarmed at the top. Ticks follow
+// `carry`: this list's, written as it changes (null: not kept). `from`: what
+// this list takes from the one it follows (null: nothing) -- all of its
+// carry when the user was answering in that one up to now (the payload's
+// `engaged`), else only its ticks. The new list keeps the typing rule where
+// the old one stood, and it starts armed on the old cursor's item only if
+// the old list was armed and that item is still listed: a key meant for the
+// old list must not be spent re-arming, and no key lands on an item the
+// user was not on. Otherwise it starts unarmed at the top. Ticks follow
 // their items by id, armed or not: an item still listed with the same offers
 // keeps its tick (a tick is never read as one for offers the user did not
 // see), a new one arrives unticked, and a gone one's tick goes with it.
