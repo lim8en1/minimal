@@ -72,9 +72,9 @@ public:
                  "the " +
                      std::to_string(kStoredSessionScanLimit) +
                      " most recently active are searched, before the pattern applies; the result "
-                     "says when older ones went unchecked. Stored runs that another session "
-                     "started, and the members of a run group, are not listed: the session that "
-                     "started them is."}}}}}};
+                     "says when older ones went unchecked. Stored runs another session started "
+                     "in its own project, and run-group members, are not listed: the session "
+                     "that started them is."}}}}}};
         spec_.definition.input_schema["additionalProperties"] = false;
     }
 
@@ -167,8 +167,8 @@ public:
         // read as "no such run" when the run was folded under its launcher.
         const std::string fold_note =
             *active ? std::string()
-                    : "(stored runs another session started, and run-group members, are not "
-                      "listed; search for the session that started them)\n";
+                    : "(stored runs another session started in its own project, and run-group "
+                      "members, are not listed; search for the session that started them)\n";
         if (lines.empty()) {
             return tools::ToolResult{false, "no " + std::string(*active ? "live " : "") +
                                                 "sessions match" +

@@ -57,7 +57,8 @@ public:
                {{"type", "string"},
                 {"description", "The message body. Written as from one agent to another: "
                                 "say what happened and what, if anything, the recipient "
-                                "should do about it. Each < reaches the recipient as &lt;."}}}}},
+                                "should do about it. Each < and & reaches the recipient as "
+                                "&lt; and &amp;."}}}}},
             {"required", nlohmann::json::array({"target_session", "content"})}};
         spec_.definition.input_schema["additionalProperties"] = false;
     }

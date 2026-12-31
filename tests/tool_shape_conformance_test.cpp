@@ -278,8 +278,12 @@ TEST_CASE("the reshaped tools cost about what they did", "[tool_conformance]") {
         REQUIRE(definition != nullptr);
         total += DefinitionBytes(*definition);
     }
+    // Wording added since that no split repeats, approved for what it tells
+    // the model: ask_user's stated caps, memory_save's type and body rules,
+    // search_sessions' fold scope (net, as dumped).
+    constexpr std::size_t kWordingAddedSince = 89;
     INFO("after: " << total << " bytes, before: " << kBytesBefore);
-    CHECK(total * 100 <= kBytesBefore * 105);
+    CHECK(total * 100 <= kBytesBefore * 105 + kWordingAddedSince * 100);
 }
 
 TEST_CASE("dump the bundled tool definitions", "[.tool_dump]") {

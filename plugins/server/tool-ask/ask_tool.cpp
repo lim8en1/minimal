@@ -50,18 +50,21 @@ tools::ToolSpec MakeSpec() {
     option_schema["type"] = "object";
     option_schema["properties"]["label"]["type"] = "string";
     option_schema["properties"]["label"]["description"] =
-        "The choice, short and on one line; unique within the question, control characters "
-        "read as spaces. Returned to you as written if picked, control characters as spaces.";
+        "The choice: one short line, at most " + std::to_string(kMaxLabelChars) +
+        " characters, unique within the question. Returned to you as written if picked, "
+        "control characters as spaces.";
     option_schema["properties"]["description"]["type"] = "string";
     option_schema["properties"]["description"]["description"] =
-        "One line on what choosing it means. May be empty.";
+        "One line, at most " + std::to_string(kMaxDescriptionChars) +
+        " characters, on what choosing it means. May be empty.";
     option_schema["required"] = nlohmann::json::array({"label"});
 
     nlohmann::json question_schema = nlohmann::json::object();
     question_schema["type"] = "object";
     question_schema["properties"]["question"]["type"] = "string";
     question_schema["properties"]["question"]["description"] =
-        "The question, one or two sentences, phrased so its answers are the options below.";
+        "The question, one or two sentences, at most " + std::to_string(kMaxQuestionChars) +
+        " characters, phrased so its answers are the options below.";
     question_schema["properties"]["header"]["type"] = "string";
     question_schema["properties"]["header"]["description"] =
         "Short one-line label for the question (1-6 words, at most " +
