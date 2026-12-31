@@ -672,8 +672,12 @@ std::map<std::string, StoredResult> StoredToolResults(HeadlessFixture& fixture,
 
 // For a `during` that must act once the client's first turn is OVER -- not
 // merely once its text was printed, which comes before TurnCompletedEvent: the
-// session the client named on stderr is idle (between turns, its detached
-// work still running). False on the deadline.
+// session the client named on stderr has been busy and is idle again (between
+// turns, its detached work still running). Idle alone is not enough: the
+// client names the session before it submits the turn, and the fresh session
+// is idle in between. Any busy span counts, so this means the first turn only
+// for a run that queues nothing ahead of it; one that does needs a wait that
+// names its turn. False on the deadline.
 // `err_path`: the client's stderr; RunClient's when empty.
 bool WaitForFirstTurnDone(HeadlessFixture& fixture, std::filesystem::path err_path = {}) {
     if (err_path.empty()) err_path = fixture.dir / "client.err";
@@ -690,7 +694,8 @@ bool WaitForFirstTurnDone(HeadlessFixture& fixture, std::filesystem::path err_pa
             if (session_id.empty()) return false;
         }
         const auto session = fixture.sessions->Find(session_id);
-        return session != nullptr && session->idle();
+        // The generation first: idle after a busy span seen means that span ended.
+        return session != nullptr && session->busy_generation() > 0 && session->idle();
     }, 20ms);
 }
 
