@@ -559,6 +559,19 @@ std::vector<std::filesystem::path> SkillRegistry::ReadRootsFor(
     return roots;
 }
 
+std::vector<std::string> SkillProblems(const SkillRegistry& registry,
+                                       const std::filesystem::path& project_root) {
+    std::vector<std::string> problems;
+    if (const std::string error = registry.scan_error(); !error.empty()) {
+        problems.push_back("the skills directory could not be read: " + error);
+    }
+    for (const auto& skill : registry.AllFor(project_root)) {
+        if (!skill.loaded) problems.push_back("skill '" + skill.name + "' not loaded: " +
+                                              skill.load_error);
+    }
+    return problems;
+}
+
 std::vector<SkillMeta> SkillRegistry::AllFor(const std::filesystem::path& project_root) const {
     if (!ProjectScoped(project_root)) return All();
     std::lock_guard<std::mutex> lock(cache_->mu);

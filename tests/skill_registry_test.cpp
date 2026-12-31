@@ -821,3 +821,18 @@ TEST_CASE("a description past the cap is cut, not inlined whole", "[skill_regist
     CHECK(meta->loaded);
     CHECK(meta->description.size() <= skills::kMaxSkillDescriptionBytes + std::string("…").size());
 }
+
+TEST_CASE("SkillProblems names each skill an edit left unloaded, with its reason",
+          "[skill_registry][hot_reload]") {
+    // What /reload shows of skills: the index is fresh on every lookup, but a
+    // broken edit only drops the skill from the listing, silently.
+    TempConfigDir config;
+    config.Write("skills/release/SKILL.md", "---\nname: release\ndescription: Ship it.\n---\nbody\n");
+    const SkillRegistry registry = SkillRegistry::Load(config.dir);
+    CHECK(SkillProblems(registry, {}).empty());
+
+    std::filesystem::remove(config.dir / "skills" / "release" / "SKILL.md");
+    const auto problems = SkillProblems(registry, {});
+    REQUIRE(problems.size() == 1);
+    CHECK(problems[0] == "skill 'release' not loaded: no SKILL.md in directory");
+}

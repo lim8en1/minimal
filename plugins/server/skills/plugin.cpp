@@ -12,6 +12,8 @@
 //                               overlays) for the trust prompt
 //   register_services           "skills.names" (minimal/ext/skills/skill_names.hpp):
 //                               whether a name is already a skill, for memory
+//   register_reloadables        "skills": what /reload says of skills that
+//                               do not load
 //
 // Skills live in <config dir>/skills/<name>/SKILL.md, plus a trusted project's
 // own .minimal/skills/, .claude/skills/ and .agents/skills/. Which skills a preset gets
@@ -27,6 +29,7 @@
 #include <vector>
 
 #include "minimal/agent/preset_extensions.hpp"
+#include "minimal/agent/reload_registry.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/config/project_trust.hpp"
@@ -129,6 +132,20 @@ void minimal_plugin_register_preset_extensions(
     extensions.AddDefinitionBuilder(minimal::skills::kSkillToolName,
                                     minimal::skills::MakeSkillDefinitionBuilder(registry));
     extensions.AddPromptAppendix(minimal::skills::MakePreloadAppendix(registry));
+}
+
+// The index re-stats its files on every lookup, so a new session lists an
+// edited or added skill already; /reload asks it for the one thing an edit
+// can leave unexplained -- a skill that no longer loads, and why.
+void minimal_plugin_register_reloadables(
+    minimal::agent::ReloadRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& context) {
+    const SkillRegistry& skills = EnsureRegistry(context);
+    registry.Register("skills", [&skills](const minimal::agent::ReloadScope& scope) {
+        minimal::agent::ReloadReport report;
+        report.problems = minimal::skills::SkillProblems(skills, scope.project_root);
+        return report;
+    });
 }
 
 void minimal_plugin_register_services(minimal::plugins::ServiceRegistry& services,
