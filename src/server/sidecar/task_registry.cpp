@@ -165,28 +165,7 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
     // is still to come -- or while Start still runs seams of a task that
     // failed. Shared with the watcher, which gives it back as its very last
     // act; otherwise it goes when Start returns.
-    class WatcherSlot {
-    public:
-        explicit WatcherSlot(std::shared_ptr<Watchers> watchers)
-            : watchers_(std::move(watchers)) {
-            std::lock_guard<std::mutex> lock(watchers_->mu);
-            ++watchers_->live;
-        }
-        WatcherSlot(const WatcherSlot&) = delete;
-        WatcherSlot& operator=(const WatcherSlot&) = delete;
-        ~WatcherSlot() { Release(); }
-        void Release() {
-            if (!watchers_) return;
-            const std::shared_ptr<Watchers> watchers = std::move(watchers_);
-            std::lock_guard<std::mutex> lock(watchers->mu);
-            --watchers->live;
-            watchers->cv.notify_all();
-        }
-
-    private:
-        std::shared_ptr<Watchers> watchers_;
-    };
-    const auto slot = std::make_shared<WatcherSlot>(watchers_);
+    const auto slot = std::make_shared<common::InFlight::Hold>(watchers_);
 
     std::shared_ptr<TaskState> task;
     bool refused = false;
@@ -404,8 +383,7 @@ std::size_t TaskRegistry::CountRunning(const std::string& session_id) {
 TaskRegistry::~TaskRegistry() { (void)WaitForWatchers(kWatcherWindDownCeiling); }
 
 bool TaskRegistry::WaitForWatchers(std::chrono::milliseconds bound) {
-    std::unique_lock<std::mutex> lock(watchers_->mu);
-    return watchers_->cv.wait_for(lock, bound, [this] { return watchers_->live == 0; });
+    return watchers_->WaitIdle(bound);
 }
 
 void TaskRegistry::EraseSession(const std::string& session_id) {

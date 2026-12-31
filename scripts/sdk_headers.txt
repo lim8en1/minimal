@@ -144,6 +144,7 @@ minimal/tools/pattern_match.hpp
 # includes only SDK headers).
 minimal/plugins/attributed_registry.hpp   # the base of every registry a hook fills
 minimal/common/serial_executor.hpp        # the observer/hook dispatch's ordered executor
+minimal/common/in_flight.hpp              # work a detached thread runs, waited for at shutdown (task_registry.hpp, the MCP plugin)
 minimal/tools/background_task_event.hpp   # ToolContext::emit_task_event's payload
 minimal/tools/prompt.hpp                  # ToolContext's prompt types
 minimal/tools/permission_checker.hpp      # PermissionAdvisor's input
