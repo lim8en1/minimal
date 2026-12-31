@@ -456,3 +456,104 @@ TEST_CASE("WrappedLine: a tab goes to its stop, and a control character reaches 
 }
 
 }  // namespace minimal::client
+
+namespace minimal::client {
+
+namespace {
+
+// Every cell of `element` drawn `width` cells wide: each row's characters,
+// then its foreground colors -- '.' for none, else a letter per distinct
+// color in first-seen order. A wide glyph's placeholder cell reads '_'.
+std::string DrawnCells(const ftxui::Element& element, int width, int height) {
+    ftxui::Screen screen(width, height);
+    ftxui::Render(screen, element);
+    std::vector<ftxui::Color> seen;
+    std::string out;
+    for (int y = 0; y < height; ++y) {
+        std::string chars;
+        std::string colors;
+        for (int x = 0; x < width; ++x) {
+            const auto& cell = screen.PixelAt(x, y);
+            if (cell.character.empty()) {
+                chars += '_';
+            } else {
+                chars += cell.character;
+            }
+            if (cell.foreground_color == ftxui::Color::Default) {
+                colors += '.';
+                continue;
+            }
+            auto it = std::find(seen.begin(), seen.end(), cell.foreground_color);
+            if (it == seen.end()) it = seen.insert(seen.end(), cell.foreground_color);
+            colors += static_cast<char>('a' + (it - seen.begin()));
+        }
+        out += chars;
+        out += '|';
+        out += colors;
+        out += '\n';
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("WrappedLine: every cell it draws, at widths that wrap and that do not",
+          "[syntax_highlighter][wrapped_line]") {
+    // Pinned cell for cell -- characters, wide-glyph placeholders, colors,
+    // the marker -- so a change to how the line is stored cannot change what
+    // it draws.
+    const ftxui::Color red = ftxui::Color::RGB(200, 0, 0);
+    const ftxui::Color blue = ftxui::Color::RGB(0, 0, 200);
+    const ftxui::Color marker = ftxui::Color::RGB(90, 90, 90);
+    const struct {
+        std::vector<TextRun> runs;
+        int width;
+        int height;
+        const char* expected;
+    } kCases[] = {
+        {{{"int value = ", red}, {"compute(alpha, beta);", blue}}, 40, 2,
+             "int value = compute(alpha, beta);_______|aaaaaaaaaaaabbbbbbbbbbbbbbbbbbbbb.......\n"
+             "________________________________________|........................................\n"},
+        {{{"int value = ", red}, {"compute(alpha, beta);", blue}}, 10, 5,
+             "int value |aaaaaaaaaa\n"
+             "↪ = comput|bbaacccccc\n"
+             "↪ e(alpha,|bbcccccccc\n"
+             "↪  beta);_|bbccccccc.\n"
+             "__________|..........\n"},
+        {{{"int value = ", red}, {"compute(alpha, beta);", ftxui::Color::Default}}, 7, 6,
+             "int val|aaaaaaa\n"
+             "↪ ue = |bbaaaaa\n"
+             "↪ compu|bb.....\n"
+             "↪ te(al|bb.....\n"
+             "↪ pha, |bb.....\n"
+             "↪ beta)|bb.....\n"},
+        {{{"abcdef", red}}, 3, 2,
+             "abc|aaa\n"
+             "___|...\n"},
+        {{{"ab", red}, {"日本語のテキスト", blue}, {"z", ftxui::Color::Default}}, 9, 4,
+             "ab日_本_語__|aab.b.b..\n"
+             "↪ の_テ_キ__|ccb.b.b..\n"
+             "↪ ス_ト_z__|ccb.b....\n"
+             "_________|.........\n"},
+        {{{"\tx\ty", red}, {"z\t", blue}, {"w", ftxui::Color::Default}}, 6, 4,
+             "    x |aaaaaa\n"
+             "↪   yz|bbaaac\n"
+             "↪   w_|bbcc..\n"
+             "______|......\n"},
+        {{{"e\xCC\x81x\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBDy", red}, {"", blue}, {"tail", blue}}, 5, 4,
+             "éx👍🏽y|aaaaa\n"
+             "↪ tai|bbccc\n"
+             "↪ l__|bbc..\n"
+             "_____|.....\n"},
+        {{}, 5, 1,
+             "_____|.....\n"},
+    };
+    for (const auto& test_case : kCases) {
+        const std::string drawn = DrawnCells(WrappedLine(test_case.runs, marker), test_case.width,
+                                             test_case.height);
+        INFO("width " << test_case.width << "\n" << drawn);
+        CHECK(drawn == test_case.expected);
+    }
+}
+
+}  // namespace minimal::client
