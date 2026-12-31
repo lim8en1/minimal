@@ -443,11 +443,30 @@ PluginLoader::~PluginLoader() = default;
 void PluginLoader::ShutdownAll() {
     if (shut_down_) return;
     shut_down_ = true;
-    if (registries_.observers != nullptr) registries_.observers->Shutdown();
-    if (registries_.permission_advisors != nullptr &&
-        !registries_.permission_advisors->WaitForAdvisorThreads(tools::kAdvisorWindDownCeiling)) {
-        common::DefaultLogger().warn(
-            "a permission advisor was still running at shutdown; the plugins stop without it");
+    // Contained like each plugin's shutdown below: a throw here (a join's
+    // system_error, a log sink) must not keep every plugin from stopping,
+    // and the flag above already turns away a second call.
+    const auto contained = [](const char* what, const auto& step) {
+        try {
+            step();
+        } catch (const std::exception& e) {
+            common::DefaultLogger().warn("plugin shutdown: {} threw: {}", what, e.what());
+        } catch (...) {
+            common::DefaultLogger().warn("plugin shutdown: {} threw", what);
+        }
+    };
+    if (registries_.observers != nullptr) {
+        contained("the observers' shutdown", [this] { registries_.observers->Shutdown(); });
+    }
+    if (registries_.permission_advisors != nullptr) {
+        contained("the advisor wait", [this] {
+            if (!registries_.permission_advisors->WaitForAdvisorThreads(
+                    tools::kAdvisorWindDownCeiling)) {
+                common::DefaultLogger().warn(
+                    "a permission advisor was still running at shutdown; the plugins stop "
+                    "without it");
+            }
+        });
     }
     using ShutdownFn = void (*)();
     for (auto it = loaded_.rbegin(); it != loaded_.rend(); ++it) {
