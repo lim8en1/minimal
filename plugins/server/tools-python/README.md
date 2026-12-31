@@ -118,8 +118,12 @@ Agent presets (agents/*.md) may declare a package contract in their
 }
 ```
 
-- `packages`: package specs, verbatim. A spec starting with `-` is refused:
-  the installer would read it as an option (`--index-url`, `-e`).
+- `packages`: pip requirement specs, verbatim: a registry name with optional
+  extras and version specifiers, or a URL, a path or `name @ url`, installed
+  from where it points (what a preset installs is its author's choice; the
+  presets this project ships name registry packages only). A spec starting
+  with `-` is refused: the installer would read it as an option
+  (`--index-url`, `-e`).
 - `requirements`: requirements files, project_root-relative paths.
 
 ## Permissions

@@ -54,8 +54,11 @@ PythonSlice ParseSlice(const nlohmann::json* tool_config) {
     config::Reader reader(*tool_config, "agent preset", "tool_config.python");
     slice.packages = reader.StringList("packages");
     // Specs go to pip/uv argv verbatim, where a leading '-' is an option
-    // (--index-url, -e): a package list must not choose where installs come
-    // from or how they run.
+    // (--index-url, -e): a spec must not change how the installer runs. A
+    // spec may still name where its own package comes from -- a URL, a path,
+    // `name @ url` -- as any pip requirement may: what a preset installs is its
+    // author's choice. The presets this project ships name registry packages
+    // only (bundled_assets_test).
     for (const auto& spec : slice.packages) {
         if (!spec.empty() && spec.front() == '-') {
             reader.Fail("packages", "'" + spec + "' starts with '-', which the installer would "

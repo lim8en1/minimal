@@ -2804,6 +2804,19 @@ TEST_CASE("python slice: a package spec the installer would read as an option is
     CHECK_THROWS_WITH(ParseSlice(&editable), ContainsSubstring("'-e'"));
 }
 
+TEST_CASE("python slice: a package spec may name where its package comes from",
+          "[tools_python][slice]") {
+    // Only an installer option is refused. A URL, a path or `name @ url` is a
+    // pip requirement like any other: what a preset installs is its author's
+    // choice (the shipped presets' own specs are held to registry names in
+    // bundled_assets_test).
+    const std::vector<std::string> specs{"https://example.com/pkg-1.0-py3-none-any.whl",
+                                         "pkg @ git+https://example.com/pkg.git", "./vendor/pkg",
+                                         "/opt/wheels/pkg-1.0.tar.gz"};
+    const nlohmann::json slice{{"packages", specs}};
+    CHECK(ParseSlice(&slice).packages == specs);
+}
+
 TEST_CASE("python slice: a requirements file must be the project's own",
           "[tools_python][slice]") {
     using Catch::Matchers::ContainsSubstring;
