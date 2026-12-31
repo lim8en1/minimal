@@ -113,9 +113,10 @@ the same rules. Each side answers with its most specific rule (tool, then
 toolset, then -- for the defaults -- default); a trusted preset's answer wins,
 and an untrusted (project-local) preset's answer applies only where it is
 stricter than the operator's answer (plugins.d: its most specific rule, else
-its default), so it can narrow but never widen. `/permissions show` marks an
-untrusted preset's rule that would widen it `(ignored: widens)`.
+its default), so it can narrow but never widen. `/permissions` marks
+`(ignored: widens)` an untrusted preset's rule that would widen the
+operator's answer wherever it applies.
 
 The startup check warns about a rule naming a toolset no client has served
-on this server yet (a typo, or a client not run yet); the warning clears once
-a client serves it.
+on this server yet (a typo, or a client not run yet). The check runs at
+startup: once a client has served the toolset, later startups no longer warn.

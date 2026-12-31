@@ -651,7 +651,14 @@ tools::ToolResult Hub::Invoke(const std::string& toolset, const std::string& too
         }
         if (pending->done) return pending->result;
     }
-    if (cancel_to) cancel_to->Push(json{{"type", "cancel"}, {"call_id", call_id}}.dump());
+    if (cancel_to) {
+        // Best effort, and guarded like every sink call: the answer below
+        // stands whatever the push does; a dead client is the watcher's.
+        try {
+            cancel_to->Push(json{{"type", "cancel"}, {"call_id", call_id}}.dump());
+        } catch (...) {
+        }
+    }
     if (was_cancelled) return Error("the call was cancelled");
     (void)timed_out;
     return Error("the SDK client did not answer within " + Duration(settings_.call_timeout));

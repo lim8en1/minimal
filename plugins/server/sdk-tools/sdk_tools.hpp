@@ -234,9 +234,9 @@ private:
     std::weak_ptr<Hub> hub_;
 };
 
-// `known_toolsets` (may be empty) answers Hub::LintableToolsets for the
-// startup lint of rules naming a toolset never served; empty or nullopt,
-// nothing is linted.
+// `known_toolsets` answers Hub::LintableToolsets for the startup lint of
+// rules naming a toolset never served. With no function, or one answering
+// nullopt, nothing is linted; an empty list means none was ever served.
 using KnownToolsetsFn = std::function<std::optional<std::vector<std::string>>()>;
 std::shared_ptr<const tools::PermissionModel> MakePermissionModel(
     KnownToolsetsFn known_toolsets = {});
