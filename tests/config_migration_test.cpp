@@ -2034,6 +2034,50 @@ TEST_CASE("command files with frontmatter keys commands-md does not read are rep
     CHECK_FALSE(std::filesystem::exists(claude.string() + ".pre-migrate"));
 }
 
+TEST_CASE("preset frontmatter keys starting with // are reported, at any depth, not rewritten",
+          "[config_migration][agent_preset]") {
+    // Such a key is a comment in a JSON file, not in YAML, and the preset
+    // parser refuses it: the migration names each one and where it sits, and
+    // leaves the file as written -- only its author can make it a # comment.
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    testing::TempDir project;
+    const auto top = config.path() / "agents" / "top.md";
+    const std::string top_text = "---\nname: top\n\"// why\": a note\n---\nGo.\n";
+    WriteFile(top, top_text);
+    WriteFile(config.path() / "agents" / "nested.md",
+              "---\nname: nested\nplugins:\n  - tools-bash: {default: ask, \"// note\": x}\n"
+              "tool_config:\n  python:\n    \"// pin\": later\n---\nGo.\n");
+    // A value that starts with // is not a key, and a # comment is fine.
+    WriteFile(config.path() / "agents" / "clean.md",
+              "---\nname: clean\n# a comment\ndescription: \"// not a key\"\n"
+              "plugins: [{tools-bash: {default: deny, allow: [\"rm -* //*\"]}}]\n---\nGo.\n");
+    const auto local = project.path() / ".minimal" / "agents" / "local.md";
+    const std::string local_text = "---\nname: local\n\"//\": x\n---\nGo.\n";
+    WriteFile(local, local_text);
+
+    for (const bool dry_run : {true, false}) {
+        INFO(dry_run);
+        const auto report = startup::MigrateConfig(config.path(), models, dry_run, project.path());
+        CHECK(report.errors.empty());
+        CHECK(report.files.empty());
+        CHECK(AnyContains(report.notes, "agents/top.md: frontmatter key '// why' starts with //, "
+                                        "which marks a comment in a JSON file, not in YAML, and "
+                                        "the preset does not load; write it as a # comment"));
+        CHECK(AnyContains(report.notes,
+                          "agents/nested.md: frontmatter key '// note' (under plugins[0].tools-bash)"));
+        CHECK(AnyContains(report.notes,
+                          "agents/nested.md: frontmatter key '// pin' (under tool_config.python)"));
+        CHECK(AnyContains(report.notes, "local.md: frontmatter key '//' starts with //"));
+        CHECK(AnyContains(report.notes, "(project files are not rewritten)"));
+        CHECK_FALSE(AnyContains(report.notes, "clean.md"));
+    }
+    CHECK(common::ReadFile(top).contents == top_text);
+    CHECK(common::ReadFile(local).contents == local_text);
+    CHECK_FALSE(std::filesystem::exists(top.string() + ".pre-migrate"));
+}
+
 TEST_CASE("a dry run reports a key commands-md does not read in a command it would convert",
           "[config_migration][commands][opencode]") {
     // The converted file is only in the dry run's report, not on disk: the

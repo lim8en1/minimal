@@ -383,7 +383,9 @@ plugins.d/tools-bash.json: timeout_ms: unknown field (known: inherit_env, ...)
 Nothing falls back to a default silently. This covers the server files,
 every plugin's own `plugins.d/<name>.json`, `secrets.json`, agent
 preset frontmatter, and (as warnings) the client files. Keys starting with
-`//` are comments, in every JSON file.
+`//` are comments, in every JSON file. A preset's frontmatter is YAML, whose
+comments start with `#`: a `//` key there is an error
+([agents/](#agents-and-prompts)).
 
 ---
 
@@ -2647,6 +2649,14 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   `plugin_permissions` — are refused with their replacement in the error
   (`minimal-server --migrate-config` rewrites them; see
   [Upgrading](#upgrading-from-permissionsjson)).
+- **No `//` comment keys.** A key starting with `//` is a comment in the JSON
+  config files, but the frontmatter is YAML: write a comment with `#`. A `//`
+  key is an error at any depth -- at the top, in a `tools:`/`plugins:` slice,
+  under `parameters:` or `tool_config:` -- naming the key and where it sits
+  (it used to be dropped silently, or sent to the provider under
+  `parameters:`). `minimal-server --migrate-config` lists each one, in the
+  config dir's presets and the project's, and rewrites none: turn it into a
+  `#` comment or delete it.
 - **`tool_sources:`** — dynamic tool members a plugin offers, per source:
   `tool_sources: {mcp: [github, search]}` allows those `mcps.json` servers'
   tools. Each member is brought up at session start and on `/agent`; one that

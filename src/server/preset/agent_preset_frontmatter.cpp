@@ -91,6 +91,21 @@ bool IsKnownKey(const std::string& key) {
     return kKnown.count(key) != 0;
 }
 
+// A key starting with "//" is a comment in the JSON config files, not in
+// this YAML, whose comments start with '#': one here is a comment carried over
+// from a JSON file. Refused at every depth, so it is neither dropped silently
+// (a plugin's slice reader skips "//" keys) nor sent on as a request field.
+bool IsJsonCommentKey(const std::string& key) { return key.rfind("//", 0) == 0; }
+
+constexpr const char* kJsonCommentAdvice =
+    "starts with //, which marks a comment in a JSON file, not in YAML frontmatter: write it "
+    "as a # comment";
+
+[[noreturn]] void RefuseJsonCommentKey(const std::string& where, const std::string& key) {
+    throw std::runtime_error("agent preset: " + where + ": key '" + key + "' " +
+                             kJsonCommentAdvice);
+}
+
 // Lowering for passthrough parameter values: typed scalars where the YAML type
 // survives the trip (bool / int / double), everything else as string. A
 // QUOTED scalar always stays a string (`user: "007"` is not 7). A map or
@@ -98,7 +113,10 @@ bool IsKnownKey(const std::string& key) {
 // copy each time it is named, so the count, not the byte cap, bounds the result.
 class Lowering {
 public:
-    nlohmann::json operator()(const YAML::Node& node) { return Lower(node, 0); }
+    // `where` names the field the value sits under, for a refused key.
+    nlohmann::json operator()(const YAML::Node& node, const std::string& where) {
+        return Lower(node, 0, where);
+    }
     // A list item another decoder copies out (a name, a member): the same
     // byte budget, so an alias repeated there is refused too.
     const std::string& Charge(const std::string& text) {
@@ -107,7 +125,7 @@ public:
     }
 
 private:
-    nlohmann::json Lower(const YAML::Node& node, int depth) {
+    nlohmann::json Lower(const YAML::Node& node, int depth, const std::string& where) {
         if (remaining_ == 0) {
             throw std::runtime_error("agent preset: more than " +
                                      std::to_string(kMaxPresetLoweredValues) +
@@ -121,15 +139,16 @@ private:
         if (node.IsNull()) return nullptr;
         if (node.IsSequence()) {
             nlohmann::json array = nlohmann::json::array();
-            for (const auto& item : node) array.push_back(Lower(item, depth + 1));
+            for (const auto& item : node) array.push_back(Lower(item, depth + 1, where));
             return array;
         }
         if (node.IsMap()) {
             nlohmann::json object = nlohmann::json::object();
             for (const auto& entry : node) {
                 std::string key = entry.first.as<std::string>();
+                if (IsJsonCommentKey(key)) RefuseJsonCommentKey(where, key);
                 Spend(key.size());
-                object[std::move(key)] = Lower(entry.second, depth + 1);
+                object[std::move(key)] = Lower(entry.second, depth + 1, where);
             }
             return object;
         }
@@ -209,9 +228,11 @@ void RejectUnknownKeys(const YAML::Node& node) {
     bool any_plain = false;
     for (const auto& entry : node) {
         const std::string key = entry.first.as<std::string>();
-        if (IsKnownKey(key) || key.rfind("//", 0) == 0) continue;
+        if (IsKnownKey(key)) continue;
         problems += problems.empty() ? "" : "; ";
-        if (const char* replacement = ReplacementFor(key)) {
+        if (IsJsonCommentKey(key)) {
+            problems += "unknown field '" + key + "' (it " + kJsonCommentAdvice + ")";
+        } else if (const char* replacement = ReplacementFor(key)) {
             problems += "'" + key + "' was removed -- " + replacement;
         } else {
             problems += "unknown field '" + key + "'";
@@ -233,6 +254,7 @@ nlohmann::json DecodeExtraParameters(const YAML::Node& node, Lowering& lower) {
         }
         for (const auto& entry : parameters) {
             const std::string key = entry.first.as<std::string>();
+            if (IsJsonCommentKey(key)) RefuseJsonCommentKey("parameters", key);
             // Request fields the provider builders own: a parameter spelled
             // like one would fight the structural field it names.
             if (key == "tools" || key == "tool_choice" || key == "messages" || key == "stream" ||
@@ -240,7 +262,7 @@ nlohmann::json DecodeExtraParameters(const YAML::Node& node, Lowering& lower) {
                 throw std::runtime_error("agent preset: parameters." + key +
                                          " is a request field the harness owns");
             }
-            extras[key] = lower(entry.second);
+            extras[key] = lower(entry.second, "parameters." + key);
         }
     }
     return extras;
@@ -312,7 +334,8 @@ nlohmann::json DecodeToolConfig(const YAML::Node& node, Lowering& lower) {
             throw std::runtime_error(
                 "agent preset: tool_config has an empty-string namespace key");
         }
-        result[ns] = lower(entry.second);
+        if (IsJsonCommentKey(ns)) RefuseJsonCommentKey("tool_config", ns);
+        result[ns] = lower(entry.second, "tool_config." + ns);
     }
     return result;
 }
@@ -334,6 +357,7 @@ std::map<std::string, std::vector<std::string>> DecodeToolSources(const YAML::No
         }
         for (const auto& entry : value) {
             const auto source = entry.first.as<std::string>();
+            if (IsJsonCommentKey(source)) RefuseJsonCommentKey("tool_sources", source);
             if (source.empty() || !entry.second.IsSequence()) {
                 throw std::runtime_error("agent preset: tool_sources entry '" + source +
                                          "' must be a named list of members");
@@ -370,12 +394,13 @@ void DecodeEntries(const YAML::Node& node, const std::string& key,
             name = lower.Charge(item.as<std::string>());
         } else if (item.IsMap() && item.size() == 1) {
             name = lower.Charge(item.begin()->first.as<std::string>());
+            if (IsJsonCommentKey(name)) RefuseJsonCommentKey(key, name);
             if (!name.empty()) {
                 if (slices.contains(name)) {
                     throw std::runtime_error("agent preset: " + key + " lists '" + name +
                                              "' twice with permissions");
                 }
-                slices[name] = lower(item.begin()->second);
+                slices[name] = lower(item.begin()->second, key + " entry '" + name + "'");
             }
         } else {
             throw std::runtime_error("agent preset: each " + key +

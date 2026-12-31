@@ -492,3 +492,41 @@ TEST_CASE("ParseAgentPresetFrontmatter: aliases and nesting cannot grow a value 
     const auto ok = Parse("---\nname: a\nparameters:\n  stop: &s [\"x\"]\n  again: *s\n---\nb\n");
     CHECK(ok.extra_parameters.at("again") == json::array({"x"}));
 }
+
+TEST_CASE("ParseAgentPresetFrontmatter: a key starting with // is refused, at any depth",
+          "[agent_preset_frontmatter]") {
+    using Catch::Matchers::ContainsSubstring;
+    // "//" keys are comments in the JSON config files, not in this YAML: one
+    // here was silently dropped (a plugin's slice reader skips them too) or,
+    // under parameters:, sent to the provider. Each is named with where it sits.
+    const auto refused = [](const std::string& frontmatter, const std::string& where) {
+        CAPTURE(frontmatter);
+        CHECK_THROWS_WITH(Parse("---\nname: a\n" + frontmatter + "---\nb\n"),
+                          ContainsSubstring(where) &&
+                              ContainsSubstring("starts with //, which marks a comment in a "
+                                                "JSON file, not in YAML frontmatter: write it "
+                                                "as a # comment"));
+    };
+    // At the top, among the other unknown fields, all at once.
+    refused("\"// why\": a note\n", "unknown field '// why'");
+    CHECK_THROWS_WITH(Parse("---\nname: a\n\"//\": x\ntemprature: 1\n---\nb\n"),
+                      ContainsSubstring("unknown field '//'") &&
+                          ContainsSubstring("unknown field 'temprature'"));
+    // Inside the values the parser lowers, and the keys it decodes itself.
+    refused("plugins:\n  - tools-bash: {default: ask, \"// note\": x}\n",
+            "plugins entry 'tools-bash': key '// note'");
+    refused("tools:\n  - bash: {deep: [{\"//\": x}]}\n", "tools entry 'bash': key '//'");
+    refused("tools:\n  - \"// bash\": allow\n", "tools: key '// bash'");
+    refused("parameters:\n  \"// temp\": 1\n", "parameters: key '// temp'");
+    refused("parameters:\n  response_format: {\"// x\": 1}\n",
+            "parameters.response_format: key '// x'");
+    refused("tool_config:\n  \"// python\": {}\n", "tool_config: key '// python'");
+    refused("tool_config:\n  python:\n    \"// pin\": later\n", "tool_config.python: key '// pin'");
+    refused("tool_sources:\n  \"// mcp\": [a]\n", "tool_sources: key '// mcp'");
+
+    // A VALUE starting with // is no key, and a # comment is a comment.
+    const auto ok = Parse("---\nname: a\n# a comment\ndescription: \"// not a key\"\n"
+                          "plugins:\n  - tools-bash: {allow: [\"rm -* //*\"]}\n---\nb\n");
+    CHECK(ok.description == "// not a key");
+    CHECK(ok.plugin_slices.at("tools-bash").at("allow") == json::array({"rm -* //*"}));
+}
