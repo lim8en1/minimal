@@ -1866,7 +1866,8 @@ plugins::CoreConfigFile SettingsCoreFile(const std::filesystem::path& dir) {
             .path = dir / "settings.json",
             .schema = config::DescribeSettingsConfig(),
             .validate = config::ValidateSettingsConfig,
-            .plugin_choices = {{"permissions.advisor", "advisor"}}};
+            .plugin_choices = {{"permissions.advisor", "advisor"}},
+            .reconfigure = {}};
 }
 
 // A running plugin that registered an advisor -- a record, not a module: the
