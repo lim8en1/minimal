@@ -136,9 +136,9 @@ public:
         // item's id is its session/request key, so one tab's list never
         // finds another's). Its ticks carry either way. `engaged`: core says
         // the user was working in it up to now, so its cursor, arming and
-        // typing carry too; not after a single prompt showed between the two
-        // (an opened item, or one left alone), where a key may have been
-        // meant for that prompt.
+        // typing carry too; not after a single prompt showed since (an
+        // opened item, one left alone, another kind of question), where the
+        // user's keys went to that prompt.
         const auto engaged_at = prompt.payload.find("engaged");
         const bool engaged = engaged_at != prompt.payload.end() && engaged_at->is_boolean() &&
                              engaged_at->get<bool>();

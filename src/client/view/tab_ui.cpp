@@ -704,13 +704,24 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         std::erase_if(waiting, [&asked](const auto& permission) { return !asked(permission); });
     }
 
+    // A single prompt is up, over a standing list or none: the user's keys
+    // go to it now, so a list built after it is not one they were answering
+    // in up to now (`engaged`), whatever they did in the list before.
+    const auto single_shown = [&ui] {
+        ui.batch_engaged = false;
+        if (ui.batch_touched != nullptr) *ui.batch_touched = false;
+    };
+
     // The opened item first: the user is answering it. One no prompt could
     // be drawn for was answered no at once (ShowSingle) and must not hold
     // the other questions back: settled, it is not asked again.
     if (!ui.opened.empty()) {
         if (const AppState::UnitPrompt* permission = waiting_as(ui.opened)) {
             ShowSingle(ui, *permission);
-            if (SingleDrawn(ui)) return;
+            if (SingleDrawn(ui)) {
+                single_shown();
+                return;
+            }
             settle(ui.opened);
             ui.opened.clear();
             clear_single();
@@ -724,7 +735,10 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
     // head, a refused answer kept the unit's whole prompt layer on it.
     const auto lone = [&](const AppState::UnitPrompt& prompt) {
         ShowSingle(ui, prompt);
-        if (SingleDrawn(ui)) return true;
+        if (SingleDrawn(ui)) {
+            single_shown();
+            return true;
+        }
         settle(prompt.key());
         clear_single();
         std::erase_if(waiting, [&asked](const auto& p) { return !asked(p); });

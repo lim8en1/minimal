@@ -204,7 +204,9 @@ struct UnitPromptUi {
     // may carry state across from it (the payload's `engaged` says how
     // much), and nothing else holds it -- the slot not once another tab's
     // prompt was presented, the tab not once a single prompt (an opened
-    // item, or one left alone) showed between the two lists.
+    // item, or one left alone) showed between the two lists. A single
+    // prompt shown at all ends the engagement (batch_engaged and
+    // batch_touched reset): the user's keys go to it.
     ftxui::Component batch_replaced;
     // Items a batch that is gone answered and that still wait (a failed
     // batch's refused sends), and a question asked on its own (an opened
