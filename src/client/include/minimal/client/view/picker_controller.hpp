@@ -15,10 +15,10 @@
 // TabMaintenance::Run().
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,6 +43,9 @@ public:
         // the server's view_hint names) -- a plugin's picker. False, with a
         // notice saying so, when no view answers to it.
         std::function<bool(const std::string& role)> open_role_view;
+        // A plugin modal is up, a role view or any other (null: none ever
+        // is). A waiting message is not asked over one the user opened.
+        std::function<bool()> modal_up{};
     };
 
     explicit PickerController(Dependencies deps);
@@ -57,18 +60,24 @@ public:
     // `send` without asking -- after an older message for the same tab
     // still waiting on its choice or its listings, which goes first, so the
     // two keep their order. Loop thread only.
-    // While the check's listings are out the message is queued work: the
-    // tab's close and quit ask first (AppState::NoteSelectionCheck), and
-    // their answer settles it (SettleChecksAtClose).
+    // Several tabs' first messages waiting on a choice queue, oldest first:
+    // the views serve one at a time, focused on its tab, and the next opens
+    // once the last one's view has closed (WatchPendingView). None cancels
+    // another.
+    // Until it is sent or cancelled the message is queued work -- through
+    // its listings and its wait for a choice alike: the tab's close and quit
+    // ask first (AppState::NoteSelectionCheck), and their answer settles it
+    // (SettleChecksAtClose).
     void EnsureSelectionThen(const std::string& tab, std::function<void()> send,
                              std::function<void()> cancel);
 
     // `tabs` close (quit's included): each first message there still
-    // waiting -- on its selection check, or on a choice -- goes now, oldest
-    // first, when `send` (a detach), with the choice in effect: none, so the
-    // server's default or the project's remembered pick. Not `send` ("close
-    // anyway", "stop all"): dropped, as a backlog not yet sent is. The
-    // check's own answer, landing later, finds nothing to do. Loop thread.
+    // waiting -- on its selection check, or on a choice, asked or queued --
+    // goes now, oldest first, when `send` (a detach), with the choice in
+    // effect: none, so the server's default or the project's remembered
+    // pick. Not `send` ("close anyway", "stop all"): dropped, as a backlog
+    // not yet sent is. Other tabs' waits are untouched. The check's own
+    // answer, landing later, finds nothing to do. Loop thread.
     void SettleChecksAtClose(const std::vector<std::string>& tabs, bool send);
 
     // The bare /agent and /model (and their keys): the "agents" / "models"
@@ -100,9 +109,12 @@ public:
     void PopOut(const std::string& session_id);
     void StopMember(const std::string& session_id, bool terminate);
 
-    // Every pump pass, with the plugin modal showing ("" = none): a waiting
+    // Every pump pass, after the plugins' view requests, with the role of
+    // the plugin modal showing ("" = none, or one with no role): a waiting
     // first message whose role view is gone without a choice is cancelled
-    // (Escape closes a plugin modal in the host, unseen by the plugin).
+    // (Escape closes a plugin modal in the host, unseen by the plugin); and
+    // with no plugin modal up (Dependencies::modal_up), the next waiting one
+    // is asked.
     void WatchPendingView(const std::string& shown_modal);
 
     // Drains completed async work onto the loop thread. Call every pass,
@@ -129,18 +141,37 @@ private:
         bool need_model = false;
         std::string awaiting{};  // the role view it waits on ("" = none open)
     };
-    // After a choice (`chosen`) or a view closed without one: opens the next
-    // view still needed, or sends / cancels the message.
+    // After a choice (`chosen`) or a view closed without one, for the wait
+    // the open view serves: opens the next view it still needs, or sends /
+    // cancels it. The next wait is not asked here: the answered view's own
+    // close is still queued, and would close the view opened for it.
     void ContinuePendingSelection(bool chosen);
+    // Asks the oldest wait no view serves yet, then the next, until one
+    // waits on an open view or none is left -- not while a plugin modal is
+    // up, unless it is the view of a wait just settled (`over_own_view`):
+    // the next wait's view replaces it.
+    void ServeWaiting(bool over_own_view = false);
+    // Takes the waits whose tab `match`es out of the queue, oldest first.
+    // `view_left`: the asked one is among them, its view still up -- the
+    // caller hands it to the next wait (ServeWaiting(true)) once it has
+    // settled them.
+    std::vector<PendingSelection> TakeWaits(const std::function<bool(const std::string&)>& match,
+                                            bool& view_left);
+    // The front wait's next step: its next view, or its send (cancel when
+    // its tab is gone, or no view opens).
+    void StepFront();
     // Before a newer message for `tab` goes ahead without a choice: sends
-    // (or, the tab gone, cancels) an older one still waiting there.
+    // (or, the tab gone, cancels) the older ones still waiting there.
     void SettlePendingFor(const std::string& tab, bool tab_exists);
     // The tab a choice is staged on (see ChooseAgent).
     std::string ChoiceTab();
-    void OpenRole(const std::string& role);
 
     Dependencies deps_;
-    std::optional<PendingSelection> pending_selection_;
+    // The first messages waiting on a choice, oldest first. The front one is
+    // the one a view is open for (`awaiting`), or the next to be asked; the
+    // rest wait their turn. A deque: it is pushed at the back and served from
+    // the front. Loop thread only.
+    std::deque<PendingSelection> waiting_;
     // The first messages whose listings are still out, by check id: the bulk
     // lane's FIFO, then QueueApply's, so oldest first. A newer message for a
     // tab waits behind its checks (Asking). Held here, not in the queued job:

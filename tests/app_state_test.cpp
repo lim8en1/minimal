@@ -365,7 +365,8 @@ struct WaitingPicker {
                   [this](const std::string& role) {
                       opened.push_back(role);
                       return true;
-                  }}) {}
+                  },
+                  [this] { return modal; }}) {}
     void Ensure(const std::string& tab, const std::string& name) {
         picker.EnsureSelectionThen(
             tab, [this, name] { log.push_back("send " + name); },
@@ -378,6 +379,7 @@ struct WaitingPicker {
         });
     }
     std::string focused;
+    bool modal = false;   // a plugin modal is up (Dependencies::modal_up)
     std::vector<std::string> opened;
     std::vector<std::string> log;
     client::PickerController picker;
@@ -476,6 +478,151 @@ TEST_CASE("a tab's close settles a first message waiting on a choice there",
         w.picker.ChooseAgent("other");
         w.picker.WatchPendingView("");
         CHECK(w.log.size() == (send ? 1U : 0U));
+    }
+}
+
+namespace {
+
+// First messages on two tabs, both waiting on a choice: their listings have
+// answered, and the "agents" view is open for the older one.
+struct TwoWaiting {
+    explicit TwoWaiting(PickerFixture& fixture) : f(fixture), a(f.Tab()), b(f.Tab()), w(f) {
+        w.focused = b;
+        f.app->SetFocusedTab(b);
+        w.Ensure(a, "a");
+        w.Ensure(b, "b");
+        REQUIRE(w.PollUntil([&] { return !w.opened.empty() && !f.app->RpcQueueBusy(); }));
+        w.picker.Poll();   // the later answer, queued as the job ended
+    }
+    bool Busy(const std::string& tab) {
+        for (const auto& snapshot : f.app->GetAllTabs()) {
+            if (snapshot.tab_id == tab) return snapshot.unit_busy;
+        }
+        return false;
+    }
+    PickerFixture& f;
+    std::string a;
+    std::string b;
+    WaitingPicker w;
+};
+
+}  // namespace
+
+TEST_CASE("first messages on two tabs waiting on a choice are asked in turn",
+          "[app_state][picker]") {
+    // There was one wait: the second tab's answer cancelled the first tab's
+    // message, and the user's text was lost.
+    PickerFixture f;
+    TwoWaiting two(f);
+    auto& w = two.w;
+    CHECK(w.log.empty());
+    CHECK(w.opened == std::vector<std::string>{"agents"});
+    // The view opens on the tab it asks for.
+    CHECK(f.app->FocusedTabId() == two.a);
+    w.picker.WatchPendingView("agents");
+    w.picker.ChooseAgent("other");
+    CHECK(w.log == std::vector<std::string>{"send a"});
+    // The next is asked once the answered view has closed, not before: its
+    // close is still queued and would take the new view with it.
+    CHECK(w.opened.size() == 1);
+    w.picker.WatchPendingView("");
+    CHECK(w.opened == std::vector<std::string>{"agents", "agents"});
+    CHECK(f.app->FocusedTabId() == two.b);
+    w.picker.ChooseAgent("other");
+    CHECK(w.log == std::vector<std::string>{"send a", "send b"});
+    CHECK(f.app->SelectionFor(two.a).agent == "other");
+    CHECK(f.app->SelectionFor(two.b).agent == "other");
+    CHECK_FALSE(f.app->HasQueuedWork());   // each went, and was counted out
+}
+
+TEST_CASE("a view closed without a choice cancels only the message it asked for",
+          "[app_state][picker]") {
+    PickerFixture f;
+    TwoWaiting two(f);
+    auto& w = two.w;
+    w.picker.WatchPendingView("");   // Escape on the first tab's view
+    CHECK(w.log == std::vector<std::string>{"cancel a"});
+    CHECK(w.opened == std::vector<std::string>{"agents", "agents"});
+    CHECK(f.app->FocusedTabId() == two.b);
+    w.picker.ChooseAgent("other");
+    CHECK(w.log == std::vector<std::string>{"cancel a", "send b"});
+    CHECK(f.app->SelectionFor(two.a).agent.empty());
+    CHECK_FALSE(f.app->HasQueuedWork());
+}
+
+TEST_CASE("a message waiting on a choice is work quit and close ask about, asked or queued",
+          "[app_state][picker][quit]") {
+    PickerFixture f;
+    TwoWaiting two(f);
+    CHECK(f.app->HasQueuedWork());
+    CHECK(two.Busy(two.a));
+    CHECK(two.Busy(two.b));
+    // Quit's detach sends both, oldest first, with the choice in effect.
+    two.w.picker.SettleChecksAtClose({two.a, two.b}, /*send=*/true);
+    CHECK(two.w.log == std::vector<std::string>{"send a", "send b"});
+    CHECK_FALSE(f.app->HasQueuedWork());
+    two.w.picker.ChooseAgent("other");
+    two.w.picker.WatchPendingView("");
+    CHECK(two.w.log.size() == 2);
+    CHECK(two.w.opened.size() == 1);
+}
+
+TEST_CASE("a waiting first message is not asked over a modal the user opened",
+          "[app_state][picker]") {
+    PickerFixture f;
+    const auto tab = f.Tab();
+    WaitingPicker w(f);
+    w.focused = tab;
+    w.modal = true;   // /help, say: a plugin modal with no role
+    w.Ensure(tab, "first");
+    REQUIRE(w.PollUntil([&] { return !f.app->RpcQueueBusy(); }));
+    w.picker.Poll();
+    w.picker.WatchPendingView("");
+    CHECK(w.opened.empty());
+    CHECK(w.log.empty());
+    // Closed: asked now.
+    w.modal = false;
+    w.picker.WatchPendingView("");
+    CHECK(w.opened == std::vector<std::string>{"agents"});
+    w.picker.ChooseAgent("other");
+    CHECK(w.log == std::vector<std::string>{"send first"});
+}
+
+TEST_CASE("a closing tab settles only its own waits", "[app_state][picker][quit]") {
+    SECTION("the tab asked for, dropped: the next tab is asked in its view") {
+        PickerFixture f;
+        TwoWaiting two(f);
+        two.w.modal = true;   // the settled wait's view, still up
+        two.w.picker.SettleChecksAtClose({two.a}, /*send=*/false);
+        CHECK(two.w.log.empty());
+        CHECK_FALSE(two.Busy(two.a));
+        CHECK(two.Busy(two.b));
+        // Not left behind a view no one waits on: the next one's replaces it.
+        CHECK(two.w.opened.size() == 2);
+        CHECK(f.app->FocusedTabId() == two.b);
+        two.w.picker.WatchPendingView("agents");
+        two.w.picker.ChooseAgent("other");
+        CHECK(two.w.log == std::vector<std::string>{"send b"});
+        CHECK(f.app->SelectionFor(two.b).agent == "other");
+    }
+    SECTION("the queued tab, detached: the open view still asks for the first") {
+        PickerFixture f;
+        TwoWaiting two(f);
+        two.w.picker.SettleChecksAtClose({two.b}, /*send=*/true);
+        CHECK(two.w.log == std::vector<std::string>{"send b"});
+        two.w.picker.WatchPendingView("agents");
+        two.w.picker.ChooseAgent("other");
+        CHECK(two.w.log == std::vector<std::string>{"send b", "send a"});
+        CHECK(f.app->SelectionFor(two.a).agent == "other");
+    }
+    SECTION("the queued tab gone without a settle: cancelled when its turn comes") {
+        PickerFixture f;
+        TwoWaiting two(f);
+        f.app->CloseTab(two.b);
+        two.w.picker.ChooseAgent("other");
+        two.w.picker.WatchPendingView("");
+        CHECK(two.w.log == std::vector<std::string>{"send a", "cancel b"});
+        CHECK(two.w.opened.size() == 1);
     }
 }
 

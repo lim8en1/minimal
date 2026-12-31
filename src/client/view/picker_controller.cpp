@@ -180,7 +180,7 @@ void PickerController::Poll() {
 // while the listings ran: staged on the focused tab, the waiting tab never
 // had its pick, and ContinuePendingSelection reopened the picker for it.
 std::string PickerController::ChoiceTab() {
-    if (pending_selection_ && !pending_selection_->awaiting.empty()) return pending_selection_->tab;
+    if (!waiting_.empty() && !waiting_.front().awaiting.empty()) return waiting_.front().tab;
     return deps_.focused_or_new_tab();
 }
 
@@ -219,27 +219,22 @@ void PickerController::SetSubagentModel(const std::string& ref) {
     }
 }
 
-void PickerController::OpenAgentPicker() { OpenRole("agents"); }
+void PickerController::OpenAgentPicker() { deps_.open_role_view("agents"); }
 
-void PickerController::OpenModelPicker() { OpenRole("models"); }
-
-void PickerController::OpenRole(const std::string& role) {
-    if (!deps_.open_role_view(role)) {
-        // Nothing to choose with (open_role_view said so in a notice): a
-        // first message waiting on a choice cannot proceed.
-        if (pending_selection_) ContinuePendingSelection(/*chosen=*/false);
-        return;
-    }
-    if (pending_selection_) pending_selection_->awaiting = role;
-}
+void PickerController::OpenModelPicker() { deps_.open_role_view("models"); }
 
 void PickerController::WatchPendingView(const std::string& shown_modal) {
-    // The awaited view went away -- Escape (the host's), or another modal
-    // replaced it -- with no choice having moved the selection on: the
-    // message is not sent.
-    if (!pending_selection_ || pending_selection_->awaiting.empty()) return;
-    if (shown_modal == pending_selection_->awaiting) return;
-    ContinuePendingSelection(/*chosen=*/false);
+    if (!waiting_.empty() && !waiting_.front().awaiting.empty()) {
+        if (shown_modal == waiting_.front().awaiting) return;
+        // The awaited view went away -- Escape (the host's), or another
+        // modal replaced it -- with no choice having moved the selection
+        // on: the message is not sent.
+        ContinuePendingSelection(/*chosen=*/false);
+    }
+    // The next waiting message is asked once no plugin modal is up: by now
+    // the answered view's own close has been applied, and another modal the
+    // user opened is not taken over (ServeWaiting).
+    ServeWaiting();
 }
 
 void PickerController::EnsureSelectionThen(const std::string& tab, std::function<void()> send,
@@ -280,7 +275,6 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
                 const std::string tab = node.mapped().tab;
                 auto send = std::move(node.mapped().send);
                 auto cancel = std::move(node.mapped().cancel);
-                deps_.app.NoteSelectionCheck(tab, /*begun=*/false);
                 // The tab as it is now, not as it was asked about: closed
                 // meanwhile, nothing is sent; given a session or a choice
                 // meanwhile, nothing is asked -- a picker opened for it then
@@ -288,6 +282,7 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
                 const auto now = deps_.app.SelectionFor(tab);
                 if (!now.exists) {
                     SettlePendingFor(tab, /*tab_exists=*/false);
+                    deps_.app.NoteSelectionCheck(tab, /*begun=*/false);
                     if (cancel) cancel();
                     return;
                 }
@@ -295,6 +290,7 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
                 const bool chose_model = !now.model.empty() && !now.model_default;
                 if (now.sessioned || (chose_agent && chose_model)) {
                     SettlePendingFor(tab, /*tab_exists=*/true);
+                    deps_.app.NoteSelectionCheck(tab, /*begun=*/false);
                     send();
                     return;
                 }
@@ -309,12 +305,17 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
                                      models->models_size() > 0;
                 if (!pending.need_agent && !pending.need_model) {
                     SettlePendingFor(tab, /*tab_exists=*/true);
+                    deps_.app.NoteSelectionCheck(tab, /*begun=*/false);
                     pending.send();
                     return;
                 }
-                if (pending_selection_ && pending_selection_->cancel) pending_selection_->cancel();
-                pending_selection_ = std::move(pending);
-                ContinuePendingSelection(/*chosen=*/true);
+                // Behind any other tab's wait (its view is open, or about
+                // to be): asked when that one is answered. Still queued
+                // work for its tab until it goes. Asked now when it is the
+                // only one and no modal is up; else the pump's
+                // WatchPendingView asks it once the modal is gone.
+                waiting_.push_back(std::move(pending));
+                if (waiting_.size() == 1) ServeWaiting();
             });
         },
         /*must_run=*/true, AppState::RpcLane::kBulk);
@@ -327,19 +328,14 @@ bool PickerController::Asking(const std::string& tab) const {
 
 void PickerController::SettleChecksAtClose(const std::vector<std::string>& tabs, bool send) {
     const std::set<std::string> closing(tabs.begin(), tabs.end());
-    // A message there whose listings answered and that waits on a choice
-    // is older than any check still out for its tab: it goes (or is
-    // dropped) first. Dropped without its cancel: its text has no tab to
-    // go back to.
-    if (pending_selection_ && closing.count(pending_selection_->tab) != 0) {
-        if (send) {
-            SettlePendingFor(pending_selection_->tab, /*tab_exists=*/true);
-        } else {
-            pending_selection_.reset();
-        }
-    }
     // Taken out first: a send runs the caller's code, which must find the
-    // checks it settles gone.
+    // waits and checks it settles gone. A message there whose listings
+    // answered and that waits on a choice is older than any check still out
+    // for its tab: it goes (or is dropped) first. Dropped without its
+    // cancel: its text has no tab to go back to.
+    bool view_left = false;
+    auto waits = TakeWaits(
+        [&closing](const std::string& tab) { return closing.count(tab) != 0; }, view_left);
     std::vector<Check> settled;
     for (auto it = checks_.begin(); it != checks_.end();) {
         if (closing.count(it->second.tab) == 0) {
@@ -349,58 +345,118 @@ void PickerController::SettleChecksAtClose(const std::vector<std::string>& tabs,
         settled.push_back(std::move(it->second));
         it = checks_.erase(it);
     }
+    for (auto& wait : waits) {
+        deps_.app.NoteSelectionCheck(wait.tab, /*begun=*/false);
+        if (send) wait.send();
+    }
     for (auto& check : settled) {
         deps_.app.NoteSelectionCheck(check.tab, /*begun=*/false);
         if (send) check.send();
     }
+    if (view_left) ServeWaiting(/*over_own_view=*/true);
 }
 
-// A newer message for the tab an older one still waits on goes ahead with
-// no choice asked: the choice in effect now (a session, a pick, a server
-// default) serves the older one too, so it is sent first and the two keep
-// their order. Left armed, it went out whenever its view next closed --
-// after the newer one -- or was cancelled with its text put back over the
-// newer one's draft. A tab that is gone cancels it. Another tab's wait is
-// its own.
+// A newer message for the tab older ones still wait on goes ahead with no
+// choice asked: the choice in effect now (a session, a pick, a server
+// default) serves the older ones too, so they are sent first and keep their
+// order. Left armed, one went out whenever its view next closed -- after the
+// newer one -- or was cancelled with its text put back over the newer one's
+// draft. A tab that is gone cancels them. Another tab's waits are its own.
 void PickerController::SettlePendingFor(const std::string& tab, bool tab_exists) {
-    if (!pending_selection_ || pending_selection_->tab != tab) return;
-    if (!tab_exists) {
-        ContinuePendingSelection(/*chosen=*/false);
-        return;
+    bool view_left = false;
+    auto mine =
+        TakeWaits([&tab](const std::string& wait_tab) { return wait_tab == tab; }, view_left);
+    for (auto& wait : mine) {
+        deps_.app.NoteSelectionCheck(wait.tab, /*begun=*/false);
+        if (!tab_exists) {
+            if (wait.cancel) wait.cancel();
+        } else {
+            wait.send();
+        }
     }
-    auto send = std::move(pending_selection_->send);
-    pending_selection_.reset();
-    send();
+    if (view_left) ServeWaiting(/*over_own_view=*/true);
 }
 
 void PickerController::ContinuePendingSelection(bool chosen) {
-    if (!pending_selection_) return;
-    pending_selection_->awaiting.clear();
+    // Only the wait an open view serves moves on a choice or a close.
+    if (waiting_.empty() || waiting_.front().awaiting.empty()) return;
+    waiting_.front().awaiting.clear();
     if (!chosen) {
-        auto cancel = std::move(pending_selection_->cancel);
-        pending_selection_.reset();
-        if (cancel) cancel();
+        PendingSelection done = std::move(waiting_.front());
+        waiting_.pop_front();
+        deps_.app.NoteSelectionCheck(done.tab, /*begun=*/false);
+        if (done.cancel) done.cancel();
         return;
     }
-    const auto& pending = *pending_selection_;
-    const auto selection = deps_.app.SelectionFor(pending.tab);
-    if (pending.need_agent && selection.agent.empty()) {
-        deps_.app.TabNotice(pending.tab,
-                            "choose an agent for this project (remembered for next time) -- "
-                            "your message is sent once you have");
-        OpenRole("agents");
+    StepFront();
+}
+
+std::vector<PickerController::PendingSelection> PickerController::TakeWaits(
+    const std::function<bool(const std::string&)>& match, bool& view_left) {
+    const bool asked = !waiting_.empty() && !waiting_.front().awaiting.empty();
+    std::vector<PendingSelection> taken;
+    for (auto it = waiting_.begin(); it != waiting_.end();) {
+        if (!match(it->tab)) {
+            ++it;
+            continue;
+        }
+        taken.push_back(std::move(*it));
+        it = waiting_.erase(it);
+    }
+    // The asked one went with them, its view still up: the caller, once it
+    // has settled them, has the next wait's view take its place, so that
+    // one is neither stalled behind a view no one waits on nor given a
+    // choice made in it.
+    view_left = asked && !taken.empty() && !taken.front().awaiting.empty();
+    return taken;
+}
+
+void PickerController::ServeWaiting(bool over_own_view) {
+    if (waiting_.empty() || !waiting_.front().awaiting.empty()) return;
+    if (!over_own_view && deps_.modal_up && deps_.modal_up()) return;
+    while (!waiting_.empty() && waiting_.front().awaiting.empty()) StepFront();
+}
+
+void PickerController::StepFront() {
+    const PendingSelection& pending = waiting_.front();
+    const std::string tab = pending.tab;
+    const auto selection = deps_.app.SelectionFor(tab);
+    std::string role;
+    if (selection.exists && !selection.sessioned) {
+        if (pending.need_agent && selection.agent.empty()) {
+            role = "agents";
+        } else if (pending.need_model && (selection.model.empty() || selection.model_default)) {
+            role = "models";
+        }
+    }
+    if (!role.empty()) {
+        // FIFO across tabs, and the view opens on the tab it asks for: one
+        // screen shows one tab, and the notice, the message's draft and the
+        // view's "(current)" mark are that tab's -- a view over another tab
+        // read as a choice for that one.
+        deps_.app.SetFocusedTab(tab);
+        deps_.app.TabNotice(tab, role == "agents"
+                                     ? "choose an agent for this project (remembered for next "
+                                       "time) -- your message is sent once you have"
+                                     : "choose a model for this project (remembered for next "
+                                       "time) -- your message is sent once you have");
+        // Nothing to choose with (open_role_view said so in a notice): the
+        // message cannot proceed, and is cancelled below.
+        if (deps_.open_role_view(role)) {
+            waiting_.front().awaiting = role;
+            return;
+        }
+    }
+    PendingSelection done = std::move(waiting_.front());
+    waiting_.pop_front();
+    deps_.app.NoteSelectionCheck(done.tab, /*begun=*/false);
+    // A closed tab, or a view that could not open, cancels; a choice in
+    // effect (or a session) sends.
+    if (!selection.exists || !role.empty()) {
+        if (done.cancel) done.cancel();
         return;
     }
-    if (pending.need_model && (selection.model.empty() || selection.model_default)) {
-        deps_.app.TabNotice(pending.tab,
-                            "choose a model for this project (remembered for next time) -- "
-                            "your message is sent once you have");
-        OpenRole("models");
-        return;
-    }
-    auto send = std::move(pending_selection_->send);
-    pending_selection_.reset();
-    send();
+    done.send();
 }
 
 }  // namespace minimal::client
