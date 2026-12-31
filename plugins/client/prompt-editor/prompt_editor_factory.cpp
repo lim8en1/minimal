@@ -77,6 +77,13 @@ std::vector<plugins::DeclaredAction> Factory::Actions() const {
         // Not escape (turn.cancel). readline's ctrl+u widened to the whole
         // buffer, in the ctrl+alt+letter family.
         {"prompt.clear", "ctrl+alt+u", "clear the prompt"},
+        // readline's line keys, over the whole buffer (a multi-line prompt
+        // included). Declared rather than fixed, so a global binding on one
+        // is said at startup and the user can move them.
+        {std::string(kLineStartAction), "ctrl+a", "move to the start of the prompt"},
+        {std::string(kLineEndAction), "ctrl+e", "move to the end of the prompt"},
+        {std::string(kKillToStartAction), "ctrl+u", "delete everything before the caret"},
+        {std::string(kKillToEndAction), "ctrl+k", "delete everything after the caret"},
     };
     // The fixed aliases, so startup can say when a global binding takes one.
     for (auto& action : actions) {

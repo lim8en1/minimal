@@ -2158,7 +2158,8 @@ away is still there to read.
 The prompt editor and the chat view declare their own actions, bound the same
 way -- the bundled editor: `prompt.newline`, `prompt.word_left`,
 `prompt.word_right`, `prompt.delete_word_left`, `prompt.delete_word_right`,
-`prompt.undo`, `prompt.redo`, `prompt.clear`; the bundled chat view: `chat.scroll_up`, `chat.scroll_down`,
+`prompt.undo`, `prompt.redo`, `prompt.clear`, `prompt.line_start`,
+`prompt.line_end`, `prompt.kill_to_start`, `prompt.kill_to_end`; the bundled chat view: `chat.scroll_up`, `chat.scroll_down`,
 `chat.scroll_bottom`, `chat.row_up`, `chat.row_down`, `chat.toggle_collapse`,
 `chat.toggle_collapse_all`, `chat.toggle_thinking_fold`,
 `chat.toggle_tool_fold`, `chat.toggle_timestamps`, `chat.copy` (`alt+y`: the
@@ -2309,6 +2310,13 @@ once Option is configured as Alt/Meta (see Prompt newline above).
 Prompt clear (`prompt.clear`, default `ctrl+alt+u`): empties the whole
 prompt wherever the caret is (`ctrl+u`/`ctrl+k` kill only one side of it).
 One undo step — `prompt.undo` brings the text back. Prompt editor only.
+
+Prompt line editing, readline's keys: `prompt.line_start` / `prompt.line_end`
+(defaults `ctrl+a` / `ctrl+e`) move the caret to the start / end of the
+whole prompt (every line of a multi-line one), `prompt.kill_to_start` /
+`prompt.kill_to_end` (`ctrl+u` / `ctrl+k`) delete everything before / after
+it, one undo step each. A global action bound to one of those keys takes it
+first, and startup says so.
 
 ### ui.json
 
