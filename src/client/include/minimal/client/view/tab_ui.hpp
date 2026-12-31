@@ -208,6 +208,9 @@ struct UnitPromptUi {
     // prompt shown at all ends the engagement (batch_engaged and
     // batch_touched reset): the user's keys go to it.
     ftxui::Component batch_replaced;
+    // A single prompt showed over the list, which still stands: shown again,
+    // it is rebuilt unengaged -- its ticks carried, its arming not.
+    bool batch_disarm = false;
     // Items a batch that is gone answered and that still wait (a failed
     // batch's refused sends), and a question asked on its own (an opened
     // item, a lone one) none could be drawn for or whose prompt faulted:

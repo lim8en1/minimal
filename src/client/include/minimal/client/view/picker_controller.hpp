@@ -53,9 +53,9 @@ public:
     // The picks are staged like any choice, so they are remembered for the
     // project. A view closed without a choice runs `cancel` instead.
     // Everything chosen, a default available, or an already-sessioned tab:
-    // `send` at once -- after an older message still waiting on the same
-    // tab's choice, which goes first, so the two keep their order. Loop
-    // thread only.
+    // `send` without asking -- after an older message for the same tab
+    // still waiting on its choice or its listings, which goes first, so the
+    // two keep their order. Loop thread only.
     void EnsureSelectionThen(const std::string& tab, std::function<void()> send,
                              std::function<void()> cancel);
 

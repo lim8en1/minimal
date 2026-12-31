@@ -1724,6 +1724,34 @@ TEST_CASE("approvals: ticks outlast a prompt shown between two lists; arming doe
     CHECK(h.Shown().find(count) != std::string::npos);
 }
 
+TEST_CASE("approvals: a list back from an opened item keeps its ticks, not its arming",
+          "[consent_prompts][unit][layer][batch]") {
+    LayerHarness h;
+    const auto offer = MakeGrant("bash:/usr/bin/rg", "/usr/bin/rg *");
+    std::vector<client::AppState::UnitPrompt> prompts = {
+        UnitPermission("r1", "s-root", "", /*shown=*/true, {offer}),
+        UnitPermission("c1", "s-c1", "find callers", false, {offer}),
+        UnitPermission("c2", "s-c2", "read docs", false, {offer})};
+    h.layer->MaintainModals(prompts);
+    REQUIRE(h.Send(ftx::Event::ArrowUp));            // arms; on r1
+    REQUIRE(h.Send(ftx::Event::Character(" ")));     // tick its grant
+    REQUIRE(h.Send(ftx::Event::ArrowDown));          // onto c1
+    REQUIRE(h.Send(ftx::Event::Return));             // open it
+    h.layer->MaintainModals(prompts);
+    REQUIRE(h.Shown().find("waiting --") == std::string::npos);
+    // c1 answered in its own prompt: the list is back, nothing new in it.
+    prompts.erase(prompts.begin() + 1);
+    h.layer->MaintainModals(prompts);
+    const std::string shown = h.Shown();
+    INFO(shown);
+    const auto ticked = shown.find("[x] ");
+    REQUIRE(ticked != std::string::npos);
+    CHECK(ticked < shown.find("run c2"));
+    REQUIRE(shown.find("2 of 2 waiting") != std::string::npos);
+    REQUIRE(h.Send(ftx::Event::Character("a")));     // only arms
+    CHECK(h.Shown().find("2 of 2 waiting") != std::string::npos);
+}
+
 TEST_CASE("approvals: a batch no renderer could draw is denied once",
           "[consent_prompts][unit][layer][batch]") {
     // Its items are denied at once. A send the stream refused marked the

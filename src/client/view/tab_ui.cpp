@@ -579,6 +579,7 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         ui.batch_revealed_for.clear();
         ui.batch_touched = nullptr;
         ui.batch_engaged = false;
+        ui.batch_disarm = false;
     };
     // The batch's list over `listed`, answering into ui.batch. False when no
     // renderer drew it: its items are answered no at once.
@@ -706,10 +707,12 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
 
     // A single prompt is up, over a standing list or none: the user's keys
     // go to it now, so a list built after it is not one they were answering
-    // in up to now (`engaged`), whatever they did in the list before.
+    // in up to now (`engaged`), whatever they did in the list before, and a
+    // standing list is rebuilt unarmed when it is back.
     const auto single_shown = [&ui] {
         ui.batch_engaged = false;
         if (ui.batch_touched != nullptr) *ui.batch_touched = false;
+        if (ui.batch != nullptr) ui.batch_disarm = true;
     };
 
     // The opened item first: the user is answering it. One no prompt could
@@ -769,9 +772,13 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         // rebuilt naming it -- under the same key, so still shown. What it
         // answered already is not listed again. Not once the user has
         // worked in it: the same items are asked, and a rebuild lost their
-        // cursor and ticked grants.
-        if (ui.batch_modal != nullptr && RenameBatchItems(*ui.batch, waiting) &&
-            (ui.batch_touched == nullptr || !*ui.batch_touched)) {
+        // cursor and ticked grants. Back after a single prompt, rebuilt
+        // too, unengaged: the ticks carry, the arming does not -- keys meant
+        // for that prompt must not answer the list.
+        const bool renamed = ui.batch_modal != nullptr && RenameBatchItems(*ui.batch, waiting) &&
+                             (ui.batch_touched == nullptr || !*ui.batch_touched);
+        const bool disarm = ui.batch_modal != nullptr && std::exchange(ui.batch_disarm, false);
+        if (renamed || disarm) {
             std::vector<AppState::UnitPrompt> listed;
             for (const auto& permission : waiting) {
                 if (ui.batch->answered.count(permission.key()) == 0) listed.push_back(permission);
