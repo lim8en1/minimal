@@ -265,9 +265,12 @@ public:
     }
 
 private:
-    static constexpr std::uint8_t kStartsItem = 1;
-    static constexpr std::uint8_t kElement = 2;
-    static constexpr std::uint8_t kAscii = 4;
+    // A leaf's flags: bits, not counts.
+    enum Flag : std::uint8_t {
+        kStartsItem = 1U << 0U,   // the first leaf of an item
+        kElement = 1U << 1U,      // an element item's one leaf
+        kAscii = 1U << 2U,        // printable ASCII: a byte a cell
+    };
 
     struct Leaf {
         // A text leaf's first byte in text_; it ends where the next leaf
