@@ -25,6 +25,7 @@ public:
         bool no_response_frame = false; // SSE reply carrying only unrelated frames
         int call_delay_ms = 0;          // tools/call sleeps before answering
         bool gate_initialize = false;   // initialize blocked until ReleaseGate()
+        bool gate_call = false;         // tools/call blocked until ReleaseGate()
         // SSE reply is preceded by a server-initiated REQUEST frame (has
         // "method", no "result"/"error") sharing our own outbound id -- both
         // counters commonly start at 1. Models a real MCP server sending a
@@ -57,7 +58,7 @@ public:
             const std::string method = body.value("method", "");
 
             if (method == "initialize") {
-                AwaitGate();  // no-op unless gated
+                AwaitGate(options_.gate_initialize);  // no-op unless gated
                 session_id_ = "session-" + std::to_string(session_counter_++);
                 res.set_header("mcp-session-id", session_id_);
                 nlohmann::json result = {
@@ -117,6 +118,7 @@ public:
             }
             if (method == "tools/call") {
                 ++calls_;
+                AwaitGate(options_.gate_call);  // no-op unless gated
                 if (options_.call_delay_ms > 0) {
                     std::this_thread::sleep_for(
                         std::chrono::milliseconds(options_.call_delay_ms));
@@ -183,7 +185,8 @@ public:
 
     // Gate support: with gate_initialize, the initialize handler parks until
     // released -- a deterministic way to hold one server's connect while
-    // proving another operation does not wait behind it.
+    // proving another operation does not wait behind it. gate_call parks
+    // tools/call the same way: a call wedged for as long as a test wants.
     void ReleaseGate() {
         {
             std::lock_guard<std::mutex> lock(gate_mu_);
@@ -193,8 +196,8 @@ public:
     }
 
 private:
-    void AwaitGate() {
-        if (!options_.gate_initialize) return;
+    void AwaitGate(bool gated) {
+        if (!gated) return;
         std::unique_lock<std::mutex> lock(gate_mu_);
         gate_cv_.wait(lock, [this] { return gate_open_; });
     }

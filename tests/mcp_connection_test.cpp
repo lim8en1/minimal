@@ -472,6 +472,86 @@ TEST_CASE("McpConnection stdio: teardown kills a wedged call's child process", "
     std::remove(pid_file);
 }
 
+namespace {
+
+// Polls for `path` to exist, bounded.
+bool AwaitFile(const std::string& path) {
+    for (int i = 0; i < 100; ++i) {  // 100 * 50 ms = 5 s bound
+        if (std::ifstream(path).good()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return false;
+}
+
+}  // namespace
+
+TEST_CASE("McpConnection stdio: the plugin's shutdown waits for a wedged teardown's threads",
+          "[mcp_connection][shutdown]") {
+    // A child that ignores SIGTERM keeps its call wedged past the join grace:
+    // the teardown detaches the worker and an escalation that SIGKILLs the
+    // child after kChildTerminateGrace. Both run this plugin's code and log,
+    // so they are counted until they end: still running at a short bound,
+    // ended within the shutdown's.
+    char hang_file[] = "/tmp/minimal_fake_mcp_hang_XXXXXX";
+    const int hang_fd = mkstemp(hang_file);
+    REQUIRE(hang_fd != -1);
+    close(hang_fd);
+    std::remove(hang_file);  // the server creates it once the call is in flight
+
+    McpEndpoint endpoint = StdioEndpoint("stubborn");
+    endpoint.env["MINIMAL_FAKE_HANG_FILE"] = hang_file;
+    McpConnection::Failure error;
+    auto connection = McpConnection::Open(
+        endpoint, {std::chrono::seconds(10), std::chrono::seconds(60)}, "test", "0.0.1", error);
+    REQUIRE(connection != nullptr);
+
+    // The caller lets go at its cancel; the worker stays in the call.
+    auto cancel = std::make_shared<minimal::tools::CancelToken>();
+    const auto run = RunInBackground([&] {
+        return connection->CallTool("hang", nlohmann::json::object(), cancel);
+    });
+    REQUIRE(AwaitFile(hang_file));
+    cancel->Cancel();
+    REQUIRE(run.WaitFor(std::chrono::seconds(5)));
+
+    connection.reset();
+    CHECK_FALSE(McpConnection::WaitForThreads(std::chrono::milliseconds(0)));
+    CHECK(McpConnection::WaitForThreads(minimal::mcp::kTeardownWindDownCeiling));
+    std::remove(hang_file);
+}
+
+TEST_CASE("McpConnection http: teardown aborts a wedged call's transfer",
+          "[mcp_connection][shutdown]") {
+    // The server holds the call until the test ends; the request timeout is
+    // far off. The teardown's abort ends the transfer, so the worker ends
+    // within the shutdown's wait instead of at the request timeout.
+    FakeHttpMcpServer server(FakeHttpMcpServer::Options{.reply_sse = false, .gate_call = true});
+    McpEndpoint endpoint;
+    endpoint.transport = McpTransport::Http;
+    endpoint.url = server.url();
+    McpConnection::Failure error;
+    auto connection = McpConnection::Open(
+        endpoint, {std::chrono::seconds(5), std::chrono::seconds(60)}, "test", "0.0.1", error);
+    REQUIRE(connection != nullptr);
+
+    auto cancel = std::make_shared<minimal::tools::CancelToken>();
+    const auto run = RunInBackground([&] {
+        return connection->CallTool("echo", nlohmann::json::object(), cancel);
+    });
+    bool in_flight = false;
+    for (int i = 0; i < 100 && !in_flight; ++i) {  // 100 * 50 ms = 5 s bound
+        in_flight = server.calls() > 0;
+        if (!in_flight) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    REQUIRE(in_flight);
+    cancel->Cancel();
+    REQUIRE(run.WaitFor(std::chrono::seconds(5)));
+
+    connection.reset();
+    CHECK(McpConnection::WaitForThreads(minimal::mcp::kTeardownWindDownCeiling));
+    server.ReleaseGate();
+}
+
 TEST_CASE("McpConnection stdio: garbage protocol output fails Open within the deadline", "[mcp_connection]") {
     // BackgroundResult needs a copyable T, so Open runs entirely on the
     // background thread and only its verdict crosses back.

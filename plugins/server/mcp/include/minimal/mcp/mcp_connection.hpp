@@ -93,6 +93,14 @@ public:
     // `error` set on failure -- always bounded by limits.connect. `sink`
     // (stdio only) receives server-originated notifications on the reader
     // thread, from the handshake on; it must not block.
+    // Waits for every thread a connection started -- its worker, a stdio
+    // child's escalation -- to finish, the ones a teardown detached included
+    // (a worker wedged past kWorkerJoinGrace). They run plugin code and log,
+    // so the plugin's shutdown waits for them, once every connection is torn
+    // down, before the exit destroys what they touch. False when one is still
+    // running at `bound`.
+    static bool WaitForThreads(std::chrono::milliseconds bound);
+
     static std::unique_ptr<McpConnection> Open(const McpEndpoint& endpoint,
                                                const McpLimits& limits,
                                                const std::string& client_name,
@@ -137,7 +145,8 @@ private:
     // Idempotent: stops the worker (queued jobs complete unrun), aborts the
     // transport, and joins the worker if it leaves within kWorkerJoinGrace. A
     // worker still wedged in a blocking call past that is detached -- it holds
-    // its state by shared_ptr and exits when the call finally returns.
+    // its state by shared_ptr and exits when the abort ends the call; it
+    // stays counted for WaitForThreads.
     void Teardown();
 
     std::shared_ptr<WorkerState> worker_;

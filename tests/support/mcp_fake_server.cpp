@@ -6,7 +6,9 @@
 // Modes (argv[1]):
 //   normal          -- tools: echo{text}, slow{ms}, fail{} (tool error),
 //                      getenv{name}
-//   hang            -- same tools plus hang{} which sleeps 10 minutes
+//   hang            -- same tools plus hang{} which sleeps 10 minutes (and
+//                      first writes MINIMAL_FAKE_HANG_FILE, when set: the
+//                      call is in flight)
 //   stubborn        -- like hang, but ignores SIGTERM: teardown must escalate
 //                      all the way to SIGKILL to reap it
 //   die_after_ms:N  -- normal, but the process _exit()s N ms after start
@@ -104,6 +106,9 @@ json CallTool(const std::string& name, const json& args) {
         return TextResult(value != nullptr ? value : "");
     }
     if (name == "hang") {
+        if (const char* path = std::getenv("MINIMAL_FAKE_HANG_FILE"); path != nullptr && *path != '\0') {
+            if (FILE* file = std::fopen(path, "w")) std::fclose(file);
+        }
         std::this_thread::sleep_for(std::chrono::minutes(10));
         return TextResult("unreachable");
     }
