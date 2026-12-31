@@ -2,7 +2,8 @@
 
 // selection-view -- the choosers for what a session runs with, as the views
 // core opens by role (and the server's view_hints name): "agents" (the
-// project's agent presets), "models" (the server's models, or back to the
+// project's agent presets, or back to the default), "models" (the server's
+// models, or back to the
 // default) and "subagent-models" (the focused session's subagent model, or
 // the parent's). The commands and keys that open them are core's (/agent,
 // /model, /subagent-model, alt+g, alt+m), and so is what a choice does:
@@ -32,10 +33,14 @@ inline constexpr const char* kSubagentModelsViewId = "subagent-models";
 
 // The agent picker's rows: "name  ·  description", in the server's order,
 // those whose name or description contains `filter` (case-insensitively);
-// each in the preset's own color; `current`'s row says "(current)".
+// each in the preset's own color; `current`'s row says "(current)". When the
+// server names a default (`default_name`), a "default (<name>)" row tops the
+// list; with a filter typed, it matches "default" or the name and comes
+// after the presets.
 std::vector<client::MenuRow> BuildAgentRows(const std::vector<v1::AgentPresetSummary>& presets,
                                             const std::string& filter,
-                                            const std::string& current = {});
+                                            const std::string& current = {},
+                                            const std::string& default_name = {});
 
 // The host seams the views use (non-null; host-owned).
 struct Seams {

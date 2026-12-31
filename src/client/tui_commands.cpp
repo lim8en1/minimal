@@ -171,7 +171,18 @@ void TuiApp::RegisterClientCommands() {
             const std::string& value = parsed.positional.front();
             const std::string tab = FocusedOrNewTab();
             if (tab.empty()) return true;
-            if (is_agent) {
+            if (is_agent && value == "default") {
+                // Back to settings.json default_agent_preset, remembered as
+                // such: a sessionless tab is created on the server's default
+                // as it is then; a live session is switched by the server
+                // (the default's name is its to know). Either way an earlier
+                // staged choice is dropped, so the next turn does not
+                // converge back to it.
+                app_->StageAgentPreset(tab, "", /*is_default=*/true);
+                if (!app_->FocusedSessionId().empty()) return false;
+                app_->TabNotice(tab, "the default agent will be used on your next message");
+                return true;
+            } else if (is_agent) {
                 app_->StageAgentPreset(tab, value);
             } else if (value == "default") {
                 // Back to settings.json default_model. A live session is

@@ -295,9 +295,15 @@ bool SessionState::DesiredModelIsDefault() const {
     return desired_model_default_;
 }
 
-void SessionState::SetDesiredAgentPreset(std::string preset_name) {
+void SessionState::SetDesiredAgentPreset(std::string preset_name, bool is_default) {
     std::lock_guard lk(mtx_);
     desired_agent_ = std::move(preset_name);
+    desired_agent_default_ = is_default;
+}
+
+bool SessionState::DesiredAgentIsDefault() const {
+    std::lock_guard lk(mtx_);
+    return desired_agent_default_;
 }
 
 void SessionState::SetDesiredPermissionMode(std::string mode) {
@@ -3009,6 +3015,7 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
     std::string attach_to;
     AttachMode attach_mode = AttachMode::kObserver;
     std::shared_ptr<SessionState> state;
+    bool name_default_agent = false;   // a resume following the default, its name unknown
     {
         std::lock_guard lk(mtx_);
         SessionSlot* slot = FindSlotLocked(slot_id);
@@ -3039,21 +3046,45 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
             const auto desired_model = state->DesiredModel();
             const auto desired_agent = state->DesiredAgentPreset();
             if (state->DesiredModelIsDefault()) {
-                opts.model.clear();  // no override: the session runs default_model
-                opts.remembered_selection = false;
+                // No override: the session runs default_model. A remembered
+                // agent still rides as remembered (dropped, not refused,
+                // when it no longer resolves).
+                opts.model.clear();
             } else if (!desired_model.empty()) {
                 opts.model = desired_model;
                 // A choice made now is a decision, not a preference: refused
                 // when it does not resolve, never silently dropped.
                 opts.remembered_selection = false;
             }
-            if (!desired_agent.empty()) {
+            if (state->DesiredAgentIsDefault()) {
+                // No preset named: the session starts on the server's
+                // default as it is at the create. A remembered model still
+                // rides as remembered. A resume takes the stored preset when
+                // none is named, so there the default is named, when known.
+                if (opts.resume_session_id.empty()) {
+                    opts.agent_preset.clear();
+                } else if (!desired_agent.empty()) {
+                    opts.agent_preset = desired_agent;
+                    opts.remembered_selection = false;
+                } else {
+                    name_default_agent = true;   // asked below, off the lock
+                }
+            } else if (!desired_agent.empty()) {
                 opts.agent_preset = desired_agent;
                 opts.remembered_selection = false;
             }
         }
     }
 
+    if (name_default_agent) {
+        // `/agent default` on a refused resume's tab: the server's default
+        // by name, else the resume keeps the preset it was refused for.
+        const auto listed = client_->ListAgentPresets(opts.project_root);
+        if (listed.status.ok() && !listed.response.default_agent_preset().empty()) {
+            opts.agent_preset = listed.response.default_agent_preset();
+            opts.remembered_selection = false;
+        }
+    }
     auto stream = MakeSlotStream(state);
     // Names the bidi (threads off): attaches the open member, or creates /
     // resumes the session.
@@ -3128,6 +3159,14 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
                 }
                 slot->session_id = *sid;
                 state->SetSessionId(*sid);
+                if (state->DesiredAgentIsDefault() && attach_to.empty() &&
+                    opts.resume_session_id.empty() && opts.agent_preset.empty()) {
+                    // The default the session was born on, which /config may
+                    // have changed since the picker named one: the next
+                    // turn must not converge it to the older name.
+                    state->SetDesiredAgentPreset(stream->created().agent_preset(),
+                                                 /*is_default=*/true);
+                }
                 if (opts.remembered_selection) {
                     // The server started without whatever part of the
                     // remembered pick no longer resolves: say so once, and
@@ -3230,17 +3269,20 @@ bool AppState::StageModel(const std::string& tab_id, const std::string& model_re
     return true;
 }
 
-bool AppState::StageAgentPreset(const std::string& tab_id, const std::string& preset_name) {
+bool AppState::StageAgentPreset(const std::string& tab_id, const std::string& preset_name,
+                                bool is_default) {
     SelectionHooks hooks;
     {
         std::lock_guard lk(mtx_);
         SessionSlot* tab = SlotForLocked(tab_id);
         if (tab == nullptr) return false;
-        tab->state->SetDesiredAgentPreset(preset_name);
+        tab->state->SetDesiredAgentPreset(preset_name, is_default);
         hooks = selection_hooks_;
     }
     BumpUiVersion();
-    if (hooks.picked) hooks.picked(preset_name, std::nullopt);
+    // "The default" is remembered as itself, not as today's default's name:
+    // a new tab then follows default_agent_preset as it is by then.
+    if (hooks.picked) hooks.picked(is_default ? std::string() : preset_name, std::nullopt);
     return true;
 }
 
@@ -3964,8 +4006,9 @@ AppState::TabSelection AppState::SelectionFor(const std::string& tab_id) const {
     out.exists = true;
     out.sessioned = !slot->session_id.empty();
     out.project_root = slot->pending_create.project_root;
+    out.agent_default = slot->state->DesiredAgentIsDefault();
     out.agent = slot->state->DesiredAgentPreset();
-    if (out.agent.empty()) out.agent = slot->pending_create.agent_preset;
+    if (out.agent.empty() && !out.agent_default) out.agent = slot->pending_create.agent_preset;
     out.model_default = slot->state->DesiredModelIsDefault();
     out.model = slot->state->DesiredModel();
     if (out.model.empty() && !out.model_default) out.model = slot->pending_create.model;

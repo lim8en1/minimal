@@ -228,6 +228,7 @@ public:
     void ChooseAgent(const std::string& name) override;
     void ChooseModel(const std::string& ref) override;
     void ChooseDefaultModel(const std::string& default_ref) override;
+    void ChooseDefaultAgent(const std::string& default_name) override;
     void SetSubagentModel(const std::string& ref) override;
     void NewTab() override;
     void OpenSession(const std::string& session_id, bool is_live) override;

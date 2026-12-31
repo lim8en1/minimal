@@ -626,6 +626,158 @@ TEST_CASE("a closing tab settles only its own waits", "[app_state][picker][quit]
     }
 }
 
+TEST_CASE("the default agent: a tab follows default_agent_preset as it is at the create",
+          "[app_state][picker]") {
+    // There was no "default" for an agent: a remembered pick could only be
+    // replaced by another preset's name, so a tab never followed the
+    // default again, nor a default changed from /config.
+    ClientFixture fixture;
+    fixture.Write("agents/other.md",
+                  "---\nname: other\nmodel: main/test-model\ntools: [\"*\"]\n---\nOther.\n");
+    fixture.Write("agents/third.md",
+                  "---\nname: third\nmodel: main/test-model\ntools: [\"*\"]\n---\nThird.\n");
+    fixture.Script("hi");
+    fixture.Start();
+    AppState app(fixture.client);
+    std::vector<std::optional<std::string>> remembered;
+    app.SetSelectionHooks({[&](const std::optional<std::string>& agent,
+                               const std::optional<std::string>&) { remembered.push_back(agent); },
+                           {}});
+    // The project's remembered pick.
+    auto options = fixture.Options("follows");
+    options.agent_preset = "other";
+    options.remembered_selection = true;
+    const auto tab = app.OpenTab(options);
+    REQUIRE_FALSE(tab.empty());
+
+    // The agents view's default row: the default's name as the view saw it.
+    client::PickerController picker({*fixture.client, app, [&] { return tab; },
+                                     [](const std::string&) { return true; }});
+    picker.ChooseDefaultAgent("main");
+    // Remembered as "the default", not as today's default's name.
+    REQUIRE(remembered.size() == 1);
+    CHECK(remembered[0] == std::optional<std::string>(""));
+    const auto selection = app.SelectionFor(tab);
+    CHECK(selection.agent_default);
+    CHECK(selection.agent == "main");
+
+    // The default changes from /config before the first message: the
+    // session starts on the new one.
+    fixture.presets->SetDefaults("third", "main/test-model");
+    app.SubmitChatTurn(tab, "hello");
+    REQUIRE(WaitForSession(app, tab));
+    const auto rows = fixture.db->ListSessions(session::ListSessionsFilter{});
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].agent_preset == "third");
+    // The tab now names the default it was born on: its next turn does not
+    // switch the session to the one the view had listed.
+    CHECK(app.SelectionFor(tab).agent == "third");
+    app.StopRpcQueue();
+}
+
+TEST_CASE("a default picked in the view a first message waits on sends it",
+          "[app_state][picker]") {
+    // A pick of the default row (the server had named one since the
+    // listings ran) reopened the view: only Escape, which cancels the
+    // message, got out of it.
+    ClientFixture fixture;
+    fixture.Write("settings.json", nlohmann::json{{"default_agent_preset", "main"}}.dump());
+    fixture.Script("hi");
+    fixture.Start();
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("no-default-model"));
+    std::vector<std::string> opened;
+    std::vector<std::string> log;
+    client::PickerController picker({*fixture.client, app, [&] { return tab; },
+                                     [&](const std::string& role) {
+                                         opened.push_back(role);
+                                         return true;
+                                     }});
+    picker.EnsureSelectionThen(
+        tab, [&] { log.push_back("send"); }, [&] { log.push_back("cancel"); });
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        picker.Poll();
+        return !opened.empty() || !log.empty();
+    }));
+    REQUIRE(opened == std::vector<std::string>{"models"});
+    picker.ChooseDefaultModel("main/test-model");
+    CHECK(log == std::vector<std::string>{"send"});
+    CHECK(opened.size() == 1);
+    app.StopRpcQueue();
+}
+
+TEST_CASE("/agent default recovers a resume refused for a deleted preset",
+          "[app_state][resume][picker]") {
+    // Typed, the default has no name the client knows, and a resume naming
+    // no preset keeps the stored one it was refused for.
+    ClientFixture fixture;
+    fixture.Script("back again");
+    fixture.Start();
+    const auto row = fixture.db->CreateSession("orphaned", (fixture.dir / "work").string(), "deleted");
+    AppState app(fixture.client);
+    const auto tab = app.ResumeTab(row.session_id);
+    REQUIRE_FALSE(tab.empty());
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        const auto snapshot = app.GetDetails(tab);
+        return snapshot.latest_notice.has_value() && snapshot.latest_notice->is_error;
+    }));
+    app.StageAgentPreset(tab, "", /*is_default=*/true);
+    app.SubmitChatTurn(tab, "hello again");
+    REQUIRE(WaitForSession(app, tab));
+    CHECK(SessionIdOf(app, tab) == row.session_id);
+    const auto stored = fixture.client->GetSession(row.session_id);
+    REQUIRE(stored.status.ok());
+    CHECK(stored.summary.agent_preset() == "main");
+    app.StopRpcQueue();
+}
+
+TEST_CASE("the default model keeps a remembered agent remembered",
+          "[app_state][picker]") {
+    // Back to the default model cleared the create's "remembered" mark, so a
+    // remembered agent deleted since failed the create instead of being
+    // dropped with a notice.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    AppState app(fixture.client);
+    auto options = fixture.Options("remembered");
+    options.agent_preset = "deleted-since";
+    options.remembered_selection = true;
+    const auto tab = app.OpenTab(options);
+    REQUIRE(app.StageModel(tab, "", /*is_default=*/true));
+    app.SubmitChatTurn(tab, "hello");
+    REQUIRE(WaitForSession(app, tab));
+    const auto rows = fixture.db->ListSessions(session::ListSessionsFilter{});
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].agent_preset == "main");
+    app.StopRpcQueue();
+}
+
+TEST_CASE("/agent default on a sessionless tab drops a remembered pick for the default",
+          "[app_state][picker]") {
+    ClientFixture fixture;
+    fixture.Write("agents/other.md",
+                  "---\nname: other\nmodel: main/test-model\ntools: [\"*\"]\n---\nOther.\n");
+    fixture.Script("hi");
+    fixture.Start();
+    AppState app(fixture.client);
+    auto options = fixture.Options("typed");
+    options.agent_preset = "other";
+    options.remembered_selection = true;
+    const auto tab = app.OpenTab(options);
+    REQUIRE(app.StageAgentPreset(tab, "", /*is_default=*/true));
+    // No name known: the selection is "the default", not the remembered one.
+    const auto selection = app.SelectionFor(tab);
+    CHECK(selection.agent_default);
+    CHECK(selection.agent.empty());
+    app.SubmitChatTurn(tab, "hello");
+    REQUIRE(WaitForSession(app, tab));
+    const auto rows = fixture.db->ListSessions(session::ListSessionsFilter{});
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].agent_preset == "main");
+    app.StopRpcQueue();
+}
+
 TEST_CASE("OpenTab opens a sessionless tab; the session appears on the first send",
           "[app_state]") {
     // THE 0-MESSAGE-ROW FIX: OpenTab mints a TAB (a client-side container) and
@@ -3347,6 +3499,30 @@ TEST_CASE("a resume refused for a deleted preset recovers through /agent on the 
     }
     CHECK(count == 2);   // the queued message ran on the resumed session
     CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).size() == 1);
+}
+
+TEST_CASE("the default agent recovers a resume refused for a deleted preset",
+          "[app_state][resume][picker]") {
+    // A resume takes the stored preset when the request names none: the
+    // default row's pick, sent as "no preset", left the tab refused again.
+    ClientFixture fixture;
+    fixture.Script("back again");
+    fixture.Start();
+    const auto row = fixture.db->CreateSession("orphaned", (fixture.dir / "work").string(), "deleted");
+    AppState app(fixture.client);
+    const auto tab = app.ResumeTab(row.session_id);
+    REQUIRE_FALSE(tab.empty());
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return s.latest_notice.has_value() && s.latest_notice->is_error;
+    }));
+
+    app.StageAgentPreset(tab, "main", /*is_default=*/true);
+    app.SubmitChatTurn(tab, "hello again");
+    REQUIRE(WaitForSession(app, tab));
+    CHECK(SessionIdOf(app, tab) == row.session_id);
+    const auto stored = fixture.client->GetSession(row.session_id);
+    REQUIRE(stored.status.ok());
+    CHECK(stored.summary.agent_preset() == "main");
 }
 
 TEST_CASE("ResumeTab on an already-open tab focuses it instead of duplicating",

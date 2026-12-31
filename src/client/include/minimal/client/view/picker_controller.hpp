@@ -90,6 +90,7 @@ public:
     void ChooseAgent(const std::string& name);
     void ChooseModel(const std::string& ref);
     void ChooseDefaultModel(const std::string& default_ref);
+    void ChooseDefaultAgent(const std::string& default_name);
     // `/subagent-model <ref|inherit>` on the focused tab.
     void SetSubagentModel(const std::string& ref);
     // HostActions::OpenSession / SelectMember (see host.hpp). OpenSession

@@ -306,19 +306,35 @@ class AgentCommand : public PickerCommand<HarnessCommand> {
 public:
     std::string_view Name() const override { return "agent"; }
     std::string_view Summary() const override { return "Switch agent preset, or open the picker"; }
-    std::string_view Usage() const override { return "/agent [name]"; }
+    std::string_view Usage() const override { return "/agent [name|default]"; }
     std::string_view PickerView() const override { return "agents"; }
 
     CommandResult Execute(CommandContext& context, const CommandArgs& args) override {
         if (args.positional.empty()) {
             return CommandResult::Ok("agent list requested");
         }
-        if (args.positional.size() > 1) return CommandResult::Error("usage: /agent [name]");
+        if (args.positional.size() > 1) {
+            return CommandResult::Error("usage: /agent [name|default]");
+        }
+        std::string name = args.positional.front();
+        if (name == "default") {
+            // The preset a new session here starts on now, as /model default
+            // takes the default model: "default" names the default, as it
+            // does for /model.
+            const auto resolved =
+                context.presets().DefaultAgentPreset(context.session().project_root());
+            if (!resolved) {
+                return CommandResult::Error("there is no default agent (settings.json "
+                                            "default_agent_preset is unset or does not resolve, "
+                                            "and there is no single preset to fall back on) -- "
+                                            "pick one with /agent");
+            }
+            name = *resolved;
+        }
         // Core's switch, the one a client's picker applies over the wire:
         // switching agents never switches models -- the session's chosen
         // model (or the one it runs) carries over.
-        return minimal::commands::SelectAgentPreset(context.session(), context.presets(),
-                                                    args.positional.front());
+        return minimal::commands::SelectAgentPreset(context.session(), context.presets(), name);
     }
 };
 

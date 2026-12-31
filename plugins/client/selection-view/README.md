@@ -5,8 +5,9 @@ The choosers for what a session runs with.
 ## What it adds
 
 - **View** `agents` (modal): the project's agent presets
-  (`ClientApi::ListAgentPresets`), each in its color. Enter chooses
-  (`HostActions::ChooseAgent`).
+  (`ClientApi::ListAgentPresets`), each in its color, with a
+  `default (<name>)` row when the server names a default. Enter chooses
+  (`HostActions::ChooseAgent` / `ChooseDefaultAgent`).
 - **View** `models` (modal): the server's models through the widget kit's
   model selector (ctrl+r refreshes discovery; a typed `<provider>/<model>`
   the list lacks is offered too), with a `default (<ref>)` row when the

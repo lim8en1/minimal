@@ -377,7 +377,7 @@ public:
     // wire metadata event only arrives once a session exists.
     void SetSessionId(std::string session_id);
     void SetDesiredModel(std::string model_ref, bool is_default = false);
-    void SetDesiredAgentPreset(std::string preset_name);
+    void SetDesiredAgentPreset(std::string preset_name, bool is_default = false);
     void SetDesiredPermissionMode(std::string mode);
     void SetDesiredPaused(std::optional<bool> paused);
 
@@ -391,6 +391,11 @@ public:
     // convergence), or empty.
     bool DesiredModelIsDefault() const;
     std::string DesiredAgentPreset() const;
+    // The desired agent is "the default" (the agents view's default row,
+    // `/agent default`): a session is created on the server's default
+    // preset, whatever it is then. DesiredAgentPreset() is the default's
+    // name when known (for display and convergence), or empty.
+    bool DesiredAgentIsDefault() const;
     std::string DesiredPermissionMode() const;
     std::optional<bool> DesiredPaused() const;
 
@@ -817,6 +822,7 @@ private:
     std::string desired_model_;
     bool desired_model_default_ = false;
     std::string desired_agent_;
+    bool desired_agent_default_ = false;
     std::string permission_mode_;
     std::string desired_permission_mode_;  // shift+tab, sent but not yet confirmed
     std::optional<bool> desired_paused_;   // alt+p, sent but not yet confirmed
@@ -1370,14 +1376,18 @@ public:
     // empty when unknown.
     bool StageModel(const std::string& tab_id, const std::string& model_ref,
                     bool is_default = false);
-    bool StageAgentPreset(const std::string& tab_id, const std::string& preset_name);
+    // `is_default`: follow settings.json default_agent_preset (see
+    // SessionState::DesiredAgentIsDefault); `preset_name` is then its name,
+    // or empty when unknown.
+    bool StageAgentPreset(const std::string& tab_id, const std::string& preset_name,
+                          bool is_default = false);
 
     // Selection persistence, wired by the TUI to its LastSelectionStore (the
     // headless client wires nothing: scripts stay deterministic). Both run on
     // the calling thread, outside the state lock.
     struct SelectionHooks {
         // The user staged an agent and/or model: nullopt = that field
-        // unchanged; model "" = back to the default.
+        // unchanged; "" = back to the default.
         std::function<void(const std::optional<std::string>& agent,
                            const std::optional<std::string>& model)>
             picked;
@@ -1455,8 +1465,9 @@ public:
     CommandScope FocusedCommandScope() const;
 
     // What a tab's session will be (or was) created with: the desired
-    // selection over the tab's pending create options. `model_default` is the
-    // staged "back to the default". `sessioned` = a session already exists.
+    // selection over the tab's pending create options. `model_default` and
+    // `agent_default` are the staged "back to the default". `sessioned` = a
+    // session already exists.
     struct TabSelection {
         bool exists = false;
         bool sessioned = false;
@@ -1464,6 +1475,7 @@ public:
         std::string agent;
         std::string model;
         bool model_default = false;
+        bool agent_default = false;
     };
     TabSelection SelectionFor(const std::string& tab_id) const;
 

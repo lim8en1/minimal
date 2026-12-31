@@ -945,6 +945,9 @@ void TuiApp::ChooseModel(const std::string& ref) { picker_controller_->ChooseMod
 void TuiApp::ChooseDefaultModel(const std::string& default_ref) {
     picker_controller_->ChooseDefaultModel(default_ref);
 }
+void TuiApp::ChooseDefaultAgent(const std::string& default_name) {
+    picker_controller_->ChooseDefaultAgent(default_name);
+}
 void TuiApp::SetSubagentModel(const std::string& ref) { picker_controller_->SetSubagentModel(ref); }
 void TuiApp::OpenSession(const std::string& session_id, bool is_live) {
     picker_controller_->OpenSession(session_id, is_live);
