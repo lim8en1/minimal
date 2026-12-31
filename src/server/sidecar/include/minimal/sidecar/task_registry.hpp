@@ -148,10 +148,10 @@ public:
     // because cancelling the turn that started a task must not kill the task.
     static bool SessionGone(const WatchHandles& h) { return h.session_lifetime.expired(); }
 
-    // Lifecycle event, deliberately UNGUARDED on the normal path: a throwing
-    // handle callback must escape to the containment wrapper, which degrades
-    // it to a failed task (never a dead server). The registry's own failure
-    // paths guard their emissions.
+    // Lifecycle event, deliberately UNGUARDED: a throwing handle callback
+    // escapes to the caller -- from a body, to the containment wrapper, which
+    // degrades it to a failed task (never a dead server). Finish and the
+    // registry's own failure paths guard their emissions.
     static void EmitEvent(const WatchHandles& h, const TaskState& task,
                           tools::BackgroundTaskEvent::State state);
 

@@ -829,6 +829,10 @@ private:
             } catch (...) {
             }
         } catch (...) {
+            try {
+                logger.warn("subagent {} finished; result dropped: staging it threw", child_id);
+            } catch (...) {
+            }
         }
         if (report_end) spawn.TaskEvent(TaskStateOf(outcome, result.is_error));
     }

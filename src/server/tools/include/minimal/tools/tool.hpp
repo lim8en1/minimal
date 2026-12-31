@@ -182,7 +182,8 @@ struct ToolContext {
     // Task lifecycle events (started/completed/failed/timed out/killed).
     // Optional -- a session may wire none -- and safe to call from any thread.
     // A terminal one goes out after the task's result is staged
-    // (schedule_injection, above).
+    // (schedule_injection, above) -- and goes out all the same when the push
+    // was refused or threw, or a killed task stages none.
     std::function<void(const BackgroundTaskEvent&)> emit_task_event;
 
     // The other end of schedule_injection, for a tool that WAITS on background
