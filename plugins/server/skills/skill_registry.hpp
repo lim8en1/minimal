@@ -165,6 +165,12 @@ private:
     mutable std::unique_ptr<Cache> cache_ = std::make_unique<Cache>();
 };
 
+// What keeps a skill out of `project_root`'s listing, one line each: an
+// unreadable skills/ directory, and each skill that did not load, with its
+// reason. What /reload shows, so an edit that broke a skill says why.
+std::vector<std::string> SkillProblems(const SkillRegistry& registry,
+                                       const std::filesystem::path& project_root);
+
 // How many project skills trusting `project_root` would load, for the trust
 // prompt (so it ignores trust, and is not cached): the overlay's walk and
 // name rules (dot entries skipped, the first entry seen takes a name), each

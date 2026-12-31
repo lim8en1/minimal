@@ -85,7 +85,9 @@ how presets and defaults combine: [docs/CONFIGURATION.md](../../../docs/CONFIGUR
 Every scan records the mtimes of the `skills/` directories and `SKILL.md`
 files it read; a lookup re-stats them and rescans on a change. A skill saved
 mid-session is loadable at once, though the tool's listing (frozen in the
-session's cached prefix) shows it only from the next session.
+session's cached prefix) shows it only from the next session, or after
+`/reload` in this one. The reloadable `skills` names, at `/reload`, every
+skill that does not load and why.
 
 ## Disabled
 
