@@ -783,8 +783,13 @@ TEST_CASE("a non-blocking subagent's later result says how to continue the child
     }
     REQUIRE_FALSE(result.empty());
     CHECK(result.find("status=\"ok\"") != std::string::npos);
-    CHECK(result.find("background answer\n\n[to continue this child: spawn_subagent with "
-                      "session_id \"" + *child_id + "\"]\n</task-result>") != std::string::npos);
+    // The line names the child's preset too: a model copying it must not
+    // guess the required agent_preset, and a wrong one switches the child.
+    std::string expected = "background answer\n\n[to continue this child: spawn_subagent with "
+                           "session_id \"";
+    expected += *child_id;
+    expected += "\" and agent_preset \"child\"]\n</task-result>";
+    CHECK(result.find(expected) != std::string::npos);
 }
 
 TEST_CASE("subagents.completed classifies a submitted result as the parent does",

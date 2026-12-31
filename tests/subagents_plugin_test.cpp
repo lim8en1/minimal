@@ -753,7 +753,8 @@ TEST_CASE("spawn_subagent's continue line names the tool as the model calls it",
     const auto result = fx.Run({{"agent_preset", "worker"}, {"task", "do it"}});
     CHECK(result.content_text ==
           "the child's report\n\n"
-          "[to continue this child: delegate with session_id \"child-1\"]");
+          "[to continue this child: delegate with session_id \"child-1\" and agent_preset "
+          "\"worker\"]");
 }
 
 TEST_CASE("spawn_subagent takes an optional sent as null as omitted", "[subagents][tool]") {
@@ -784,7 +785,8 @@ TEST_CASE("spawn_subagent hands core the child it means, and words the answer",
     // continue the child.
     CHECK(result.content_text ==
           "the child's report\n\n"
-          "[to continue this child: spawn_subagent with session_id \"child-1\"]");
+          "[to continue this child: spawn_subagent with session_id \"child-1\" and "
+          "agent_preset \"worker\"]");
     // The spec core gets: the preset, this session as parent, the bound, the
     // prompt prefix, the task as the tab's title, focus for a blocking call.
     CHECK(fx.children.last_preset == "worker");
@@ -911,7 +913,7 @@ TEST_CASE("spawn_subagent continues a child: core's continue, a slot, the child'
         // The acknowledgement ends like a blocking answer: how to continue it.
         CHECK_THAT(ack.content_text,
                    EndsWith(".\n\n[to continue this child: spawn_subagent with session_id "
-                            "\"kid\"]"));
+                            "\"kid\" and agent_preset \"worker\"]"));
         REQUIRE(events.size() == 2);  // started, then its end: the outcome is scripted
         // Not the child's own id: the task that started it ended already.
         CHECK(events[0].task_id == "kid@tu-1");
@@ -1034,7 +1036,8 @@ TEST_CASE("spawn_subagent's task: a JSON object for a node preset, checked; a br
         // line, so a parent reading the first line reads the value.
         CHECK(result.content_text ==
               "{\"ok\":true}\n\n"
-              "[to continue this child: spawn_subagent with session_id \"child-1\"]");
+              "[to continue this child: spawn_subagent with session_id \"child-1\" and "
+              "agent_preset \"review-node\"]");
     }
     SECTION("a node's reported failure is an error with its reason") {
         agent::ChildOutcome failed;
