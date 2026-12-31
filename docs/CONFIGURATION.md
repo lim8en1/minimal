@@ -2596,10 +2596,12 @@ wallpaper (`#333333`). They are not meant for light backdrops.
 
 - **`tool_config: {memory: {scopes: {global: ..., project: ...}}}`** —
   what this preset's sessions do with each memory scope, the `memory`
-  plugin's slice: `off` (the scope's facts and learned skills are not in the
-  session's memory at all -- not shown, read, saved or forgotten, and left
-  out of the skill tool's list), `read` (shown and read, never saved or
-  forgotten) or `read_write` (the default for both). Each memory tool's
+  plugin's slice: `off` (the scope's facts and learned skills are left out
+  of the session's memory: not in the Memory section, not read, saved or
+  forgotten by the memory tools, and not in the skill tool's list or
+  preloads -- the skill tool's gate, by the skills selectors, still loads
+  one named directly), `read` (shown and read, never saved or forgotten) or
+  `read_write` (the default for both). Each memory tool's
   `scope` enum lists only the scopes it may use; a tool left with none is
   withheld (`read` everywhere: no `memory_save` or `memory_forget`; `off`
   everywhere: no memory tools and no Memory section), and a call naming
@@ -2623,10 +2625,11 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   result rides `AgentPreset::tool_definition_overrides`;
   `AgentLoop::BuildSystemAndTools` swaps it in for the tool's static
   definition by name. The definition is constant per session, so the request
-  prefix the provider's prompt cache keys on never shifts. `skill` and
-  `spawn_subagent` use it today — the skill listing that used to render into
-  the system prompt now rides the skill tool's description, and the spawn
-  tool's description/enum are built the same way. The builders' shared per-root inputs (the spawnable-presets
+  prefix the provider's prompt cache keys on never shifts. `skill`,
+  `spawn_subagent` and the memory tools use it today — the skill listing that
+  used to render into the system prompt now rides the skill tool's
+  description, the spawn tool's description/enum are built the same way, and
+  each memory tool's `scope` enum follows the preset's memory scopes. The builders' shared per-root inputs (the spawnable-presets
   scan — which, unlike the picker listing, includes `hidden` and
   `mode: subagent` presets, and the merged skill view) are memoized per
   canonical project root.

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -75,11 +76,13 @@ struct Fixture {
 
     // A call as a session on a preset with this memory slice makes it
     // (ToolContext::tool_config; null: the preset sets none).
+    // `root`: the session's; empty for a session with no project bound.
     minimal::tools::ToolResult Run(minimal::tools::Tool& tool, const json& input,
-                                   const json* slice = nullptr) {
+                                   const json* slice = nullptr,
+                                   std::optional<fs::path> root = std::nullopt) {
         minimal::tools::ToolContext ctx{minimal::common::DefaultLogger()};
         ctx.session_id = "s1";
-        ctx.project_root = session_root;
+        ctx.project_root = root.value_or(session_root);
         ctx.tool_config = slice;
         return tool.execute(input, ctx);
     }
@@ -107,8 +110,20 @@ OfferedMemoryTools OfferedUnder(const ScopeRules& rules) {
     return OfferedFrom(keys);
 }
 
+// Model-visible text names no config: not the slice, its keys or values.
+void CheckNamesNoConfig(const std::string& text) {
+    // ("scopes" alone is plain English in memory_save's description.)
+    for (const char* word : {"tool_config", "\"scopes\"", "read_write", "preset",
+                             "\"off\"", " off ", "\"read\""}) {
+        INFO(word);
+        CHECK(text.find(word) == std::string::npos);
+    }
+}
+
 std::string Section(Fixture& f, const ScopeRules& rules) {
-    return RenderMemorySection(*f.rt, f.session_root, OfferedUnder(rules), 0, rules);
+    std::string text = RenderMemorySection(*f.rt, f.session_root, OfferedUnder(rules), 0, rules);
+    CheckNamesNoConfig(text);
+    return text;
 }
 
 }  // namespace
@@ -192,10 +207,39 @@ TEST_CASE("each memory tool's scope enum lists only what the preset allows it",
     SECTION("global only for saving: its rule against project content stays") {
         const auto rules = Rules("read_write", "read");
         CHECK(ScopeEnum(MemorySaveDefinition(rules)) == json({"global"}));
+        CHECK(ScopeEnum(MemoryForgetDefinition(rules)) == json({"global"}));
+        CHECK(ScopeEnum(MemoryReadDefinition(rules)) == json({"project", "global"}));
+        CHECK_THAT(MemorySaveDefinition(rules).description,
+                   ContainsSubstring("This session saves only global entries"));
+        CHECK_THAT(MemoryForgetDefinition(rules)
+                       .input_schema["properties"]["scope"]["description"]
+                       .get<std::string>(),
+                   ContainsSubstring("only entries the Memory section marks (global)"));
         CHECK_THAT(MemorySaveDefinition(rules)
                        .input_schema["properties"]["scope"]["description"]
                        .get<std::string>(),
                    ContainsSubstring("never anything that names or depends on this project"));
+    }
+    SECTION("global only, the project's off") {
+        const auto rules = Rules("read_write", "off");
+        CHECK(ScopeEnum(MemoryReadDefinition(rules)) == json({"global"}));
+        CHECK(ScopeEnum(MemorySaveDefinition(rules)) == json({"global"}));
+        CHECK(ScopeEnum(MemoryForgetDefinition(rules)) == json({"global"}));
+    }
+    SECTION("the project's read-only and global off: memory_read alone") {
+        const auto rules = Rules("off", "read");
+        CHECK(ScopeEnum(MemoryReadDefinition(rules)) == json({"project"}));
+        CHECK_FALSE(offers(MemorySaveDefinition(rules)));
+        CHECK_FALSE(offers(MemoryForgetDefinition(rules)));
+    }
+    SECTION("no definition names the config") {
+        for (const auto& rules : {ScopeRules{}, Rules("read", "read_write"),
+                                  Rules("read_write", "read"), Rules("off", "read")}) {
+            for (const auto& def : {MemorySaveDefinition(rules), MemoryReadDefinition(rules),
+                                    MemoryForgetDefinition(rules)}) {
+                CheckNamesNoConfig(def.description + def.input_schema.dump());
+            }
+        }
     }
     SECTION("read-only everything: memory_save and memory_forget are not offered") {
         const auto rules = Rules("read", "read");
@@ -251,10 +295,35 @@ TEST_CASE("a call naming a scope the preset does not allow is refused",
     SECTION("read-only everything: nothing is saved or forgotten") {
         const json slice = Slice("read", "read");
         const auto refused = f.Run(*save, Fixture::Entry("x", "fact", "project"), &slice);
-        CHECK(refused.content_text ==
-              "scope \"project\" is not available to this tool in this session");
+        CHECK(refused.content_text == "this tool is not available in this session");
         CHECK(f.Run(*forget, Fixture::Named("proj-fact", "fact", "project"), &slice).is_error);
         CHECK_FALSE(f.Run(*read, Fixture::Named("proj-fact", "fact", "project"), &slice).is_error);
+    }
+    SECTION("read-only project: saves go global, the refusal says so") {
+        const json slice = Slice("read_write", "read");
+        const auto refused = f.Run(*save, Fixture::Entry("x", "fact", "project"), &slice);
+        CHECK(refused.content_text ==
+              "scope \"project\" is not available to this tool in this session; use \"global\"");
+        // A malformed scope names only what this tool may use.
+        CHECK(f.Run(*save, Fixture::Entry("x", "fact", "team"), &slice).content_text ==
+              "scope must be \"global\"");
+        CHECK(f.Run(*forget, Fixture::Named("x", "fact", "team"), &slice).content_text ==
+              "scope must be \"global\"");
+        // A name taken by an entry it may not forget: no advice to forget it.
+        const auto taken = f.Run(*save, Fixture::Entry("proj-fact", "fact", "global"), &slice);
+        CHECK(taken.is_error);
+        CHECK_THAT(taken.content_text, ContainsSubstring("taken by a fact (project)"));
+        CHECK(taken.content_text.find("forget") == std::string::npos);
+        // Where it may, the advice stays.
+        CHECK_THAT(f.Run(*save, Fixture::Entry("proj-fact", "fact", "global")).content_text,
+                   ContainsSubstring("forget that entry first"));
+    }
+    SECTION("no project bound: the error offers global only where it is writable") {
+        const json slice = Slice("read", "read_write");
+        CHECK(f.Run(*save, Fixture::Entry("x", "fact", "project"), &slice, fs::path()).content_text ==
+              "no project is bound to this session, so nothing can be saved");
+        CHECK(f.Run(*save, Fixture::Entry("x", "fact", "project"), nullptr, fs::path())
+                  .content_text == "no project is bound to this session; use scope \"global\"");
     }
     SECTION("untrusted project, global off: the error offers no global way out") {
         f.trust.trusted = false;
@@ -333,6 +402,22 @@ TEST_CASE("the Memory section shows the scopes the preset reads and says what it
               "/trust-directory to change that.\n");
         // A preset with no memory tool hears nothing of it.
         CHECK(RenderMemorySection(*f.rt, f.session_root, OfferedFrom({}), 0, rules).empty());
+    }
+    SECTION("no project bound with global off: no memory, said plainly") {
+        const auto rules = Rules("off", "read_write");
+        const auto section =
+            RenderMemorySection(*f.rt, fs::path(), OfferedUnder(rules), 0, rules);
+        CHECK(section == "No saved memory is available in this session: it has no project to "
+                         "keep entries in.\n");
+        CheckNamesNoConfig(section);
+    }
+    SECTION("untrusted read-only project with global off: no word of saving") {
+        f.trust.trusted = false;
+        const auto section = Section(f, Rules("off", "read"));
+        CHECK(section ==
+              "No saved memory is available in this session: this project is not trusted, so "
+              "its 1 saved fact is not loaded. The user can run /trust-directory to change "
+              "that.\n");
     }
     SECTION("the contributor reads the scopes from the session's preset") {
         auto contributor = MakeMemorySectionContributor(f.rt);

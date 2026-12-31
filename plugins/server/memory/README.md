@@ -118,7 +118,7 @@ tool_config:
 
 | Value | The scope's facts and learned skills |
 |---|---|
-| `off` | not in the session's memory: not shown, not read, saved or forgotten, not counted against the budget, and not in the skill tool's list |
+| `off` | not in the session's memory: not shown, not read, saved or forgotten by the memory tools, not counted against the budget, and not in the skill tool's list or preloads |
 | `read` | shown and read (`memory_read`, the skill tool), never saved or forgotten |
 | `read_write` | the default for both: shown, read, saved and forgotten |
 

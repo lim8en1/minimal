@@ -169,13 +169,14 @@ std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::p
                    "entries in.\n";
         }
         const std::size_t count = CountProjectEntries(where.project_root);
+        // Saving is spoken of only where trust is all that stands in its way.
         return "No saved memory is available in this session: this project is not trusted, so " +
                (count == 0 ? std::string("its memory is not loaded")
                            : "its " + std::to_string(count) +
                                  (count == 1 ? " saved fact is" : " saved facts are") +
                                  " not loaded") +
-               " and nothing can be saved to it. The user can run /trust-directory to change "
-               "that.\n";
+               (rules.Writes(Scope::kProject) ? " and nothing can be saved to it" : "") +
+               ". The user can run /trust-directory to change that.\n";
     }
     std::size_t not_loaded = 0;
     std::vector<Entry> entries = ScanVisible(where, rules, &not_loaded);

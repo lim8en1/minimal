@@ -97,7 +97,18 @@ struct Picked {
     std::string error;  // empty: `index` is the entry
 };
 
-Picked PickNamed(const std::vector<Entry>& visible, const nlohmann::json& input) {
+// The scopes a call may name, as an error lists them.
+std::string ScopeChoices(const std::vector<std::string>& scopes) {
+    std::string out;
+    for (std::size_t i = 0; i < scopes.size(); ++i) {
+        out += (i == 0 ? "\"" : " or \"") + scopes[i] + "\"";
+    }
+    return out;
+}
+
+// `scopes`: the ones this tool may use in the session (ScopesWhere).
+Picked PickNamed(const std::vector<Entry>& visible, const nlohmann::json& input,
+                 const std::vector<std::string>& scopes) {
     const std::string name = StringField(input, "name");
     const std::string scope = StringField(input, "scope");
     const std::string type = StringField(input, "type");
@@ -108,7 +119,10 @@ Picked PickNamed(const std::vector<Entry>& visible, const nlohmann::json& input)
     };
     if (name.empty()) return {0, lead("name") + "the entry's name as the Memory section lists it"};
     if (scope != "project" && scope != "global") {
-        return {0, lead("scope") + "\"project\", or \"global\" for an entry marked (global)"};
+        return {0, lead("scope") +
+                       (scopes.size() > 1
+                            ? std::string("\"project\", or \"global\" for an entry marked (global)")
+                            : ScopeChoices(scopes))};
     }
     if (type != "fact" && type != "skill") return {0, lead("type") + "\"fact\" or \"skill\""};
     for (std::size_t i = 0; i < visible.size(); ++i) {
@@ -195,9 +209,10 @@ std::optional<std::string> ScopeRefused(const std::string& scope, const ScopeRul
     if (scope != "project" && scope != "global") return std::nullopt;
     const Scope asked = scope == "global" ? Scope::kGlobal : Scope::kProject;
     if (write ? rules.Writes(asked) : rules.Reads(asked)) return std::nullopt;
+    // Never empty here: the caller refuses a tool with no scope first.
     const auto allowed = ScopesWhere(rules, write);
-    return "scope \"" + scope + "\" is not available to this tool in this session" +
-           (allowed.empty() ? std::string() : "; use \"" + allowed.front() + "\"");
+    return "scope \"" + scope + "\" is not available to this tool in this session; use " +
+           ScopeChoices(allowed);
 }
 
 // The session's rules, from the preset's slice (ToolContext::tool_config).
@@ -211,6 +226,8 @@ std::optional<ScopeRules> RulesOf(const tools::ToolContext& ctx) {
     }
 }
 constexpr const char* kNoRules = "memory is not available in this session";
+// A tool no scope is left for is not offered; a direct call is refused here.
+constexpr const char* kNoScope = "this tool is not available in this session";
 
 // Why `entry`, a skill, may not be saved under its name: a skill already
 // declared there -- a curated one in any root or scope the skills plugin
@@ -285,9 +302,10 @@ public:
         entry.type = type == "skill" ? EntryType::kSkill : EntryType::kFact;
         const auto rules = RulesOf(ctx);
         if (!rules) return Error(kNoRules);
+        if (!rules->WritesAny()) return Error(kNoScope);
         const std::string scope = StringField(input, "scope");
         if (scope != "project" && scope != "global") {
-            return Error("scope must be \"project\" or \"global\"");
+            return Error("scope must be " + ScopeChoices(ScopesWhere(*rules, /*write=*/true)));
         }
         if (auto refused = ScopeRefused(scope, *rules, /*write=*/true)) return Error(*refused);
         entry.scope = scope == "global" ? Scope::kGlobal : Scope::kProject;
@@ -355,10 +373,14 @@ public:
                 replaced = true;
                 continue;
             }
+            // Forgetting it is a way out only where this session may.
             return Error("the name " + entry.name + " is taken by a " + TypeName(existing.type) +
-                         " (" + ScopeName(existing.scope) +
-                         "): choose another name, or forget that entry first" +
-                         ctx.ResolveToolReferences(" ({tool:memory_forget}, if you have it)"));
+                         " (" + ScopeName(existing.scope) + "): choose another name" +
+                         (rules->Writes(existing.scope)
+                              ? ", or forget that entry first" +
+                                    ctx.ResolveToolReferences(
+                                        " ({tool:memory_forget}, if you have it)")
+                              : std::string()));
         }
         if (entry.type == EntryType::kSkill) {
             if (auto taken = SkillNameTaken(rt, entry, replaced, ctx.project_root)) {
@@ -421,11 +443,12 @@ public:
         const std::string name = StringField(input, "name");
         const auto rules = RulesOf(ctx);
         if (!rules) return Error(kNoRules);
+        if (!rules->ReadsAny()) return Error(kNoScope);
         if (auto refused = ScopeRefused(StringField(input, "scope"), *rules, /*write=*/false)) {
             return Error(*refused);
         }
         const auto visible = ScanVisible(runtime_->LocationsFor(ctx.project_root), *rules);
-        const Picked picked = PickNamed(visible, input);
+        const Picked picked = PickNamed(visible, input, ScopesWhere(*rules, /*write=*/false));
         if (!picked.error.empty()) return Error(picked.error);
         const Entry* entry = &visible[picked.index];
         if (!entry->error.empty()) {
@@ -475,13 +498,14 @@ public:
         const std::string name = StringField(input, "name");
         const auto rules = RulesOf(ctx);
         if (!rules) return Error(kNoRules);
+        if (!rules->WritesAny()) return Error(kNoScope);
         if (auto refused = ScopeRefused(StringField(input, "scope"), *rules, /*write=*/true)) {
             return Error(*refused);
         }
         const Locations where = rt.LocationsFor(ctx.project_root);
         std::lock_guard<std::mutex> lock(rt.write_mu);
         std::vector<Entry> visible = ScanVisible(where, *rules);
-        const Picked picked = PickNamed(visible, input);
+        const Picked picked = PickNamed(visible, input, ScopesWhere(*rules, /*write=*/true));
         if (!picked.error.empty()) return Error(picked.error);
         const auto it = visible.begin() + static_cast<std::ptrdiff_t>(picked.index);
         std::string error;
