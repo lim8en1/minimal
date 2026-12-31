@@ -184,8 +184,8 @@ struct HeadlessFixture {
     // Set BEFORE Start() to register repetition-guard's stream and round
     // guards (the real plugin source) with this config.
     std::optional<repetition_guard::RepetitionConfig> repetition;
-    // The registry's sweep runs every quarter of this; SessionIdleEvent takes
-    // two sweeps. Set BEFORE Start() to make a test that waits on it quick.
+    // The registry's sweep runs every quarter of this; SessionIdleEvent
+    // follows the first one that finds the session settled. Set BEFORE Start() to make a test that waits on it quick.
     std::chrono::milliseconds attach_guard = config::kDefaultInitialAttachGuard;
     // The deployment settings sessions launch with (background_wake, ...).
     config::SettingsConfig service_settings;
