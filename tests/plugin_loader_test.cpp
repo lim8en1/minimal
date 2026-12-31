@@ -2023,12 +2023,27 @@ TEST_CASE("the plugins endpoint applies settings.json's live defaults without a 
                                         {"text", "bypass"}});
     CHECK(answer.at("applied") == "restart");
     CHECK(taken.size() == 1);
+    // ...and does not hold back a live one saved after it: only it stays
+    // pending.
+    answer = CallJson(endpoint, "set", {{"name", "settings.json"},
+                                        {"key", "default_agent_preset"},
+                                        {"text", "plan"}});
+    CHECK(answer.at("applied") == "restart");
+    CHECK(answer.at("live_applied") == nlohmann::json::array({"default_agent_preset"}));
+    REQUIRE(taken.size() == 2);
+    CHECK(taken[1].at("default_agent_preset") == "plan");
+    CHECK(CallJson(endpoint, "describe", {{"name", "settings.json"}}).at("pending") ==
+          nlohmann::json::array({"permissions.default_run_mode"}));
+    // Unset, the default goes back to empty, live.
+    answer = CallJson(endpoint, "unset", {{"name", "settings.json"}, {"key", "default_agent_preset"}});
+    CHECK(answer.at("live_applied") == nlohmann::json::array({"default_agent_preset"}));
+    CHECK_FALSE(taken.back().contains("default_agent_preset"));
 
     // A refusal is a restart, with the reason.
     std::ofstream(config_dir.path() / "settings.json") << R"({"default_model": "a/one"})";
     plugins::CoreConfigFile refusing = SettingsCoreFile(config_dir.path());
     refusing.reconfigure = [](const nlohmann::json&, std::string& error) {
-        error = "the server is still starting";
+        error = "the server is not running sessions";
         return false;
     };
     plugins::PluginConfigEndpoint early(config_dir.path(), {}, {}, {}, nullptr, {refusing});
@@ -2036,7 +2051,7 @@ TEST_CASE("the plugins endpoint applies settings.json's live defaults without a 
                                      {"key", "default_agent_preset"},
                                      {"text", "plan"}});
     CHECK(answer.at("applied") == "restart");
-    CHECK(answer.at("reconfigure_error") == "the server is still starting");
+    CHECK(answer.at("reconfigure_error") == "the server is not running sessions");
 }
 
 TEST_CASE("the plugins endpoint keeps a settings.json advisor no plugin provides choosable",
