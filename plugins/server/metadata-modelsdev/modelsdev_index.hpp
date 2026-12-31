@@ -86,6 +86,11 @@ public:
     // The plugin's stored form (ToStored), read back. Throws
     // std::runtime_error on a document that is not one.
     static ModelsDevIndex FromStored(const nlohmann::json& stored);
+    // The same from the stored text, read back as it is parsed; `header` is
+    // the document with its tables taken out (what ToStored was given).
+    // Throws as FromStored, and nlohmann::json::parse_error on text that is
+    // not JSON.
+    static ModelsDevIndex ParseStored(std::string_view text, nlohmann::json& header);
     // The stored form's text: the object `header`'s members, and the tables.
     std::string ToStored(const nlohmann::json& header) const;
 

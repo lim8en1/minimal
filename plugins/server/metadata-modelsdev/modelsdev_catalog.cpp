@@ -161,8 +161,9 @@ void ModelsDevCatalog::LoadStoredLocked() const {
         if (raw.status == common::ReadFileResult::Status::kNotFound) return;
         if (!raw.ok()) throw std::runtime_error(raw.error);
         if (!llm::JsonDepthWithinLimit(raw.contents)) throw std::runtime_error("nested too deeply");
-        const json stored = json::parse(raw.contents);
-        auto index = std::make_shared<const ModelsDevIndex>(ModelsDevIndex::FromStored(stored));
+        json stored;
+        auto index = std::make_shared<const ModelsDevIndex>(
+            ModelsDevIndex::ParseStored(raw.contents, stored));
         if (index->ModelCount() == 0) throw std::runtime_error("it lists no models");
         const auto at = stored.find("fetched_at");
         // No timestamp reads as ancient: the copy is used and refreshed. So

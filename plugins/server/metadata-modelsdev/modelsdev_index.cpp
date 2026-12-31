@@ -337,6 +337,73 @@ ProviderTable TableFromStored(const std::string& name, const json& table) {
     return out;
 }
 
+// A stored copy parsed table by table, as a json::parse callback: each table
+// is read back once complete and then dropped, the header kept. A damaged
+// table's error waits for the end, where FromStored's order applies: the
+// header first, then the first damaged table by name -- a table that is no
+// object is the one left behind in the header's tables.
+class StoredReader {
+public:
+    bool operator()(int depth, json::parse_event_t event, json& parsed) {
+        switch (event) {
+            case json::parse_event_t::object_start:
+            case json::parse_event_t::array_start:
+                if (depth == 0) root_object_ = event == json::parse_event_t::object_start;
+                if (depth == 1) {
+                    in_tables_ = root_object_ && key_ == "tables" &&
+                                 event == json::parse_event_t::object_start;
+                }
+                return true;
+            case json::parse_event_t::key:
+                if (depth == 1) {
+                    key_ = parsed.get<std::string>();
+                    in_tables_ = false;
+                    // A repeated tables member is the second, as in a DOM.
+                    if (key_ == "tables") {
+                        tables_.clear();
+                        errors_.clear();
+                    }
+                } else if (depth == 2 && in_tables_) {
+                    name_ = parsed.get<std::string>();
+                    tables_.erase(name_);
+                    errors_.erase(name_);
+                }
+                return true;
+            case json::parse_event_t::object_end:
+                if (depth != 2 || !in_tables_) return true;
+                try {
+                    tables_.insert_or_assign(name_, TableFromStored(name_, parsed));
+                } catch (const std::runtime_error& error) {
+                    errors_.insert_or_assign(name_, error.what());
+                }
+                return false;
+            default: return true;
+        }
+    }
+
+    // The tables, or the first damaged one's error. `left`: what the parse
+    // kept of the tables member -- the members that were no object.
+    std::map<std::string, ProviderTable> Take(const json& left) {
+        for (const auto& [name, table] : left.items()) {
+            try {
+                (void)TableFromStored(name, table);
+            } catch (const std::runtime_error& error) {
+                errors_.insert_or_assign(name, error.what());
+            }
+        }
+        if (!errors_.empty()) throw std::runtime_error(errors_.begin()->second);
+        return std::move(tables_);
+    }
+
+private:
+    bool root_object_ = false;
+    bool in_tables_ = false;  // inside the root's tables object
+    std::string key_;         // the root member being parsed
+    std::string name_;        // the table being parsed
+    std::map<std::string, ProviderTable> tables_;
+    std::map<std::string, std::string> errors_;
+};
+
 std::string Dump(const json& value) {
     return value.dump(-1, ' ', false, json::error_handler_t::replace);
 }
@@ -389,6 +456,15 @@ ModelsDevIndex ModelsDevIndex::FromStored(const json& stored) {
     for (const auto& [name, table] : stored.at("tables").items()) {
         index.tables_.emplace(name, TableFromStored(name, table));
     }
+    return index;
+}
+
+ModelsDevIndex ModelsDevIndex::ParseStored(std::string_view text, json& header) {
+    StoredReader reader;
+    header = json::parse(text, std::ref(reader));
+    if (!IsStoredHeader(header)) throw std::runtime_error(kNotStored);
+    ModelsDevIndex index;
+    index.tables_ = reader.Take(header.at("tables"));
     return index;
 }
 

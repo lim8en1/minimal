@@ -261,10 +261,11 @@ TEST_CASE("models.dev: a note names remote ids bounded and without control chara
 
 TEST_CASE("models.dev: the stored copy answers exactly as the download did",
           "[metadata_modelsdev]") {
-    const json stored = json::parse(Fixture().ToStored(json{{"fetched_at", 7}}));
-    const auto restored = ModelsDevIndex::FromStored(stored);
+    json header;
+    const auto restored =
+        ModelsDevIndex::ParseStored(Fixture().ToStored(json{{"fetched_at", 7}}), header);
     CHECK(restored == Fixture());
-    CHECK(stored.at("fetched_at") == 7);
+    CHECK(header.at("fetched_at") == 7);
     CHECK(restored.ModelCount() == Fixture().ModelCount());
     CHECK(restored.TableCount() == Fixture().TableCount());
     for (const auto& [model, base_url] : std::vector<std::pair<std::string, std::string>>{
@@ -341,6 +342,19 @@ void CheckSameDownload(const std::string& text) {
     const auto streamed = OutcomeOf([&](json&) { return ModelsDevIndex::ParseModelsDev(text); });
     CHECK(streamed.error == dom.error);
     CHECK(streamed.index == dom.index);
+}
+
+void CheckSameStored(const std::string& text) {
+    CAPTURE(text);
+    const auto dom = OutcomeOf([&](json& header) {
+        header = json::parse(text);
+        return ModelsDevIndex::FromStored(header);
+    });
+    const auto streamed =
+        OutcomeOf([&](json& header) { return ModelsDevIndex::ParseStored(text, header); });
+    CHECK(streamed.error == dom.error);
+    CHECK(streamed.index == dom.index);
+    if (dom.index) CHECK(streamed.header == dom.header);
 }
 
 // `prefix` and `n`, appended: GCC 13 at -O2 reads a concatenated temporary's
@@ -445,6 +459,43 @@ TEST_CASE("models.dev: the streamed download parse builds the DOM parse's index"
     }
 }
 
+TEST_CASE("models.dev: the streamed stored-copy parse reads what the DOM parse read",
+          "[metadata_modelsdev][invariant]") {
+    CheckSameStored(Fixture().ToStored(json{{"fetched_at", 7}, {"etag", "\"e\""}}));
+    CheckSameStored(
+        ModelsDevIndex::ParseModelsDev(SyntheticCatalog(12, 40)).ToStored(json::object()));
+    for (const char* text : {
+             "[]", "5", "{}", "{", R"({"format": 1, "tables": {})", R"({"format": 1, "tables": {}} x)",
+             // The header: this version, and a tables object, wherever it is.
+             R"({"format": 0, "tables": {}})", R"({"format": "1", "tables": {}})",
+             R"({"tables": {}})", R"({"format": 1})", R"({"format": 1, "tables": []})",
+             R"({"format": 1, "tables": [{"t": {"api": "", "models": {}}}]})",
+             R"({"tables": {"t": {"models": {"m": {"context": 1}}}}, "format": 1, "fetched_at": 3})",
+             R"({"format": 2, "tables": {"t": 5}})",
+             // A damaged table refuses the copy: the first by name.
+             R"({"format": 1, "tables": {"a": {"models": {"m": {"context": 1}}}, "b": 5}})",
+             R"({"format": 1, "tables": {"b": {"api": ""}, "a": [1]}})",
+             R"({"format": 1, "tables": {"b": 5, "a": {"api": ""}}})",
+             R"({"format": 1, "tables": {"b": {"models": 5}, "c": null, "a": {"models": {}}}})",
+             // A name given twice is the second.
+             R"({"format": 1, "tables": {"a": 5, "a": {"models": {"m": {"context": 1}}}}})",
+             R"({"format": 1, "tables": {"a": {"models": {"m": {"context": 1}}}, "a": 5}})",
+             R"({"format": 1, "tables": {"a": {"models": {"m": {"context": 1}}}},
+                 "tables": {"b": {"models": {"n": {"output": 2}}}}})",
+             R"({"format": 1, "tables": {"a": 5}, "tables": {"b": {"models": {}}}})",
+             R"({"format": 1, "tables": {"a": {"models": {"m": {"context": 1}}}}, "tables": 5})",
+             // Records under the download's rules, with members of every shape.
+             R"({"format": 1, "fetched_at": {"x": [1]}, "etag": [{"a": {}}], "tables": {"t": {
+                 "api": {"x": 1}, "extra": {"models": 5}, "models": {
+                 "": {"context": 1}, "e": {}, "f": 3,
+                 "m": {"context": 100, "output": -1, "efforts": ["low", "low", "", 3],
+                       "canonical": "no-slash", "deep": [[[{"context": 1}]]]},
+                 "n": {"output": 2147483648, "efforts": "high", "canonical": "a/b"}}}}})",
+         }) {
+        CheckSameStored(text);
+    }
+}
+
 TEST_CASE("models.dev: the stored text is the header's members and the tables, valid JSON",
           "[metadata_modelsdev]") {
     // A name that is not UTF-8 is replaced, as a dump replaces it, never a
@@ -458,9 +509,10 @@ TEST_CASE("models.dev: the stored text is the header's members and the tables, v
     CHECK(parsed.at("format") == 1);
     CHECK(parsed.at("fetched_at") == 5);
     CHECK(parsed.at("etag") == "e");
-    CHECK(ModelsDevIndex::FromStored(parsed).ModelCount() == 1);
+    json header;
+    CHECK(ModelsDevIndex::ParseStored(text, header).ModelCount() == 1);
     // And with no header at all.
-    CHECK(ModelsDevIndex::FromStored(json::parse(index.ToStored(json()))).ModelCount() == 1);
+    CHECK(ModelsDevIndex::ParseStored(index.ToStored(json()), header).ModelCount() == 1);
 }
 
 // --- settings -------------------------------------------------------------------
