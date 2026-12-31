@@ -214,7 +214,6 @@ public:
             running.clear();
             pending_ids.clear();
             target.reset();
-            bool awaiting_result = false;  // finished; its result may not be staged yet
             bool target_done = false;
 
             for (const auto& task : index_.List(ctx.session_id)) {
@@ -246,17 +245,10 @@ public:
                         target_done = true;
                         continue;
                     }
-                    // THE STAGING RACE: the producer reported the end before it
-                    // staged the result, and the index may have seen the end
-                    // first. Retried until the grace after the end the index
-                    // saw (bounded by the deadline below); past it, a result
-                    // that is not staged was almost surely delivered at a turn
-                    // boundary -- an inference from the grace, so the note
-                    // names the message rather than vouching it is above.
-                    if (now < *task.ended_at + kResultStagingGrace) {
-                        awaiting_result = true;
-                        continue;
-                    }
+                    // A producer stages the result before it reports the end,
+                    // so nothing staged now never will be: a turn boundary
+                    // delivered it, or the queue refused it -- the note names
+                    // the message rather than vouching it is above.
                     target_note = Describe(task) +
                                   " finished earlier; its result is not held here: it comes as "
                                   "the <task-result tool_use_id=\"" +
@@ -283,7 +275,7 @@ public:
                     break;
                 }
             } else {
-                const bool none_left = running.empty() && !awaiting_result;
+                const bool none_left = running.empty();
                 if (none_left && claimed.empty()) {
                     if (now < settle_until && now < deadline) {
                         settling = true;
@@ -306,7 +298,6 @@ public:
             }
 
             auto wake = std::min(deadline, now + kCancelPollInterval);
-            if (awaiting_result) wake = std::min(wake, now + kResultStagingRetry);
             if (settling) wake = std::min(wake, settle_until);
             std::unique_lock<std::mutex> lock(token->Mu());
             token->Cv().wait_until(lock, wake, [&] {
@@ -357,25 +348,15 @@ private:
         switch (outcome) {
             case Outcome::kTimedOut:
                 text += "\nTimed out after " + Seconds(waited_ms) + ".";
-                if (running.empty()) {
-                    // Only a result still being staged held the wait (a
-                    // task that ended inside kResultStagingGrace): nothing
-                    // runs on, so no "keep running" for it.
-                    text += ctx.ResolveToolReferences(
-                        " A task that has finished had no result ready yet; it arrives on its "
-                        "own, or call " +
-                        std::string(request.mode == Mode::kTask ? "{tool:wait_task}"
-                                                                : "{tool:wait_tasks}") +
-                        " again.");
-                } else {
-                    text += " Still running:" + ListRunning(running) +
-                            ctx.ResolveToolReferences(
-                                "\nThey keep running; each result arrives on its own when it "
-                                "finishes, or call " +
-                                std::string(request.mode == Mode::kTask ? "{tool:wait_task}"
-                                                                        : "{tool:wait_tasks}") +
-                                " again.");
-                }
+                // Only a running task outlasts the deadline: one that ended
+                // was answered at once.
+                text += " Still running:" + ListRunning(running) +
+                        ctx.ResolveToolReferences(
+                            "\nThey keep running; each result arrives on its own when it "
+                            "finishes, or call " +
+                            std::string(request.mode == Mode::kTask ? "{tool:wait_task}"
+                                                                    : "{tool:wait_tasks}") +
+                            " again.");
                 break;
             case Outcome::kCancelled:
                 text += "\nWait cancelled.";

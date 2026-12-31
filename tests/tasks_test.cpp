@@ -324,8 +324,7 @@ namespace {
 // and claimed through ToolContext::claim_task_result -- the session's queue
 // and the core seam, without a session around them.
 struct WaitFixture {
-    explicit WaitFixture(TaskIndex::Clock clock = [] { return std::chrono::steady_clock::now(); })
-        : index(std::move(clock)), hub(index, 10ms, 1ms), observer(index, hub, waiters) {}
+    WaitFixture() : hub(index, 10ms, 1ms), observer(index, hub, waiters) {}
 
     tools::ToolContext Context() {
         tools::ToolContext ctx(common::DefaultLogger());
@@ -343,11 +342,11 @@ struct WaitFixture {
     void Start(const std::string& id, const std::string& command = "make") {
         observer.OnBackgroundTask(Info("s1"), Event(id, State::kStarted, "bash", command));
     }
-    // The producer's order (sidecar::TaskRegistry::Finish): the terminal
-    // event, then the staged result.
+    // The producer's order (sidecar::TaskRegistry::Finish): the staged
+    // result, then the terminal event.
     void Finish(const std::string& id, const std::string& output, State state = State::kCompleted) {
-        observer.OnBackgroundTask(Info("s1"), Event(id, state));
         Stage(id, output);
+        observer.OnBackgroundTask(Info("s1"), Event(id, state));
     }
     void Stage(const std::string& id, const std::string& output) {
         REQUIRE(queue->Push(llm::MakeTaskResultMessage("call-" + id, false, output)));
@@ -474,10 +473,9 @@ TEST_CASE("wait_tasks returns an already finished task's staged result at once",
 }
 
 TEST_CASE("wait_tasks reports a result a turn boundary already delivered", "[tasks][wait]") {
-    // The index saw the end long ago (a hand-cranked clock at its epoch), and
-    // nothing is staged: the flush took it -- no retry, no wait.
-    ManualClock clock;
-    WaitFixture fixture(clock.fn());
+    // The index saw the end and nothing is staged: a producer stages before
+    // it reports the end, so the flush took it -- no retry, no wait.
+    WaitFixture fixture;
     fixture.Start("bg-1");
     fixture.observer.OnBackgroundTask(Info("s1"), Event("bg-1", State::kCompleted));
     const auto started = std::chrono::steady_clock::now();
@@ -491,21 +489,22 @@ TEST_CASE("wait_tasks reports a result a turn boundary already delivered", "[tas
     CHECK(fixture.Wait({{"until", "all"}}).content_text.starts_with("Nothing pending"));
 }
 
-TEST_CASE("wait_tasks claims a result staged just after the task was seen ending",
+TEST_CASE("wait_tasks claims a result staged before its task's end is seen",
           "[tasks][wait]") {
-    // The staging race: the producer reports the end first, stages after.
+    // The producer stages, then reports the end: the wait sees the task
+    // running until then, and claims the result the moment it ends.
     WaitFixture fixture;
     fixture.Start("bg-1");
     tools::ToolResult result;
     {
         Later finish(30ms, [&] {
-            fixture.observer.OnBackgroundTask(Info("s1"), Event("bg-1", State::kCompleted));
+            fixture.Stage("bg-1", "staged first");
             std::this_thread::sleep_for(80ms);
-            fixture.Stage("bg-1", "late staging");
+            fixture.observer.OnBackgroundTask(Info("s1"), Event("bg-1", State::kCompleted));
         });
         result = fixture.Wait({{"until", "all"}});
     }
-    CHECK(result.content_text.find("late staging") != std::string::npos);
+    CHECK(result.content_text.find("staged first") != std::string::npos);
     CHECK(fixture.Staged().empty());
 }
 
@@ -567,19 +566,17 @@ TEST_CASE("wait_tasks times out with what finished and what still runs", "[tasks
 
 TEST_CASE("wait_tasks with no time left names no running task when none runs",
           "[tasks][wait]") {
-    // A task seen ending a moment ago, its result not staged yet: wait_s 0
-    // ran out on the staging grace, and the reply said "Still running:" over
-    // an empty list and that the tasks keep running.
+    // A task seen ending with nothing staged (its result was delivered, or
+    // refused): wait_s 0 ran out on a staging grace, and the reply said
+    // "Still running:" over an empty list. Nothing is owed now: no wait.
     WaitFixture fixture;
     fixture.Start("bg-1");
     fixture.observer.OnBackgroundTask(Info("s1"), Event("bg-1", State::kCompleted));
     const auto result = fixture.Wait({{"until", "all"}, {"wait_s", 0}});
     INFO(result.content_text);
     CHECK_FALSE(result.is_error);
-    CHECK(result.content_text.starts_with("Timed out after 0s."));
+    CHECK(result.content_text.starts_with("Nothing pending"));
     CHECK(result.content_text.find("Still running") == std::string::npos);
-    CHECK(result.content_text.find("keep running") == std::string::npos);
-    CHECK(result.content_text.find("had no result ready yet") != std::string::npos);
 }
 
 TEST_CASE("wait_tasks ends promptly on turn cancel", "[tasks][wait]") {
