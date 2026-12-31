@@ -39,17 +39,19 @@ nlohmann::json PresetPermissionSlices(
     const std::map<std::string, std::vector<std::string>>& keys_by_plugin = {});
 
 // Loads providers.json/agents/*.md into fully resolved
-// AgentPresets, plus the settings.json handed to it. Config is read once at
-// startup -- there is no hot-reload (see ARCHITECTURE.md's Config section).
+// AgentPresets, plus the settings.json handed to it. providers.json and
+// settings.json are harness config, read once at startup; agents/*.md and
+// prompts/*.md are prompt content, read from disk at every resolve, so an
+// edit reaches the next session (see ARCHITECTURE.md's Config section).
 class AgentPresetRegistry final : public PresetCatalog {
 public:
     // Loads providers.json from config_dir immediately (throws if it is
     // missing/malformed); settings.json arrives pre-parsed
     // via the constructor. agents/*.md files are
-    // NOT scanned eagerly: each is loaded lazily on first Resolve() for that
-    // name and cached, matching "computed once at load/switch time, never
-    // re-resolved per tool call". prompts/compression.md is read once here
-    // but treated as OPTIONAL at this phase (empty string if absent).
+    // NOT scanned eagerly: each is read by every Resolve() for that name --
+    // per session start and switch, never per tool call.
+    // prompts/compression.md is read with it, and is OPTIONAL (empty string
+    // if absent).
     //
     // `settings` is passed in rather than parsed here, so the server validates
     // and runs on the same parse (config::LoadConfigBundle in production).
@@ -81,24 +83,21 @@ public:
     // settings.json default_provider). The returned preset always has an
     // unprefixed system_prompt -- a child's prefix is a session-level fact its
     // starter layers on (ChildSessionService::Start).
-    // BY VALUE, and the cache below is why. Returning a reference into a
-    // container that a concurrent Resolve() may rehash hands the caller a
-    // pointer that can die under it -- and every production caller copied the
-    // result anyway, because a preset is per-session state a session then
-    // mutates (--model, /agent).
+    // BY VALUE: a preset is per-session state a session then mutates
+    // (--model, /agent). Read from disk on every call: a broken edit throws
+    // naming the preset and the reason, and the caller refuses the start.
     //
     // project_root anchors project-local discovery: <dir>/agents/<name>.md is
     // searched along the ProjectDirs walk (nearest git worktree root included)
     // BEFORE config_dir/agents/<name>.md, so a project can override a global
-    // preset by name (the shadowing is logged once per resolve, and the cache
-    // makes that once per (name, root)). An empty project_root -- the default,
-    // and what every global-only caller passes -- means no project scope. Extensions (builders,
-    // prompt appendices) see the same root.
+    // preset by name (the shadowing is logged once per resolve). An empty
+    // project_root -- the default, and what every global-only caller passes
+    // -- means no project scope. Extensions (builders, prompt appendices) see
+    // the same root.
     //
     // `for_child` marks a resolve for a child session, where the preset's own
     // `model:` applies. Nothing of the parent enters it: a child's role is its
-    // own preset's. Uncached: a child is rare enough to pay a resolve every
-    // time.
+    // own preset's.
     //
     // model_override, when given, is what the CALLER already decided the
     // session's model is (--model, /model, a fork's pinned choice, or a
@@ -110,8 +109,6 @@ public:
     // session cannot start because of a settings.json value nobody asked
     // about": without this, an unresolvable default_model throws here before
     // the caller's own ResolveModel-style override application ever runs.
-    // Uncached for the same reason `for_child` is: the override varies per
-    // caller and session creation is not a hot path.
     AgentPreset Resolve(
         const std::string& preset_name, const std::filesystem::path& project_root = {},
         bool for_child = false,
@@ -163,13 +160,21 @@ public:
     // decides whether that is a command error or something louder.
     std::string ResolveCompressionPrompt(const std::string& name) const override;
 
+    // The text of prompts/<name>.md, verbatim (plain Markdown, no
+    // frontmatter): what a child's system prompt starts with
+    // (ChildSpec::system_prefix_prompt). Read from disk on every call, so an
+    // edit reaches the next child, resume or /reload. An absent file is no
+    // prefix (""); an invalid name or an unreadable file throws, naming the
+    // prompt and never its path (the path goes to the log).
+    std::string LoadPrefixPrompt(const std::string& name) const;
+
     // Project-local agents are only discovered for roots `trust` allows; for the
     // others a session resolves exactly as if it had no project root (global and
     // bundled presets only). Null (the default) applies no gate. Startup only:
     // call before the registry is shared; `trust` must outlive it. No cache
     // invalidation is needed on a trust change -- the root is reduced to "no
-    // project" BEFORE every cache lookup, so a revoked root never reads an entry
-    // built while it was trusted.
+    // project" BEFORE every resolve and listing lookup, so a revoked root never
+    // reads a listing built while it was trusted.
     void SetProjectTrust(config::ProjectTrust* trust) { trust_ = trust; }
     // The same object, for the /trust-directory commands (which grant and
     // revoke). Null when no gate is configured.
@@ -230,12 +235,9 @@ private:
                         const config::ProvidersConfig* borrowed,
                         ToolPermissionKeys tool_permission_keys);
 
-    // `used_model`, when given, receives the model snapshot the preset was
-    // built from -- what the cache keys its freshness on (cache_).
     AgentPreset ResolveUncached(
         const std::string& preset_name, const std::filesystem::path& project_root,
-        bool for_child, const std::optional<config::ModelRef>& model_override,
-        std::shared_ptr<const config::ResolvedModel>* used_model = nullptr) const;
+        bool for_child, const std::optional<config::ModelRef>& model_override) const;
 
     // Project-local-shadows-global path search shared by ResolveUncached and
     // PresetDeclaresModel. Throws "unknown agent preset" if neither exists.
@@ -288,7 +290,6 @@ private:
     const tools::PermissionModelRegistry* permission_models_ = nullptr;
     nlohmann::json operator_slices_ = nlohmann::json::object();
     const PresetExtensionRegistry* extensions_ = nullptr;
-    std::string default_compression_prompt_;
     // ListPresets' results by (canonical root, picker visibility), each with
     // the ListingFingerprint it was scanned at: a listing is reused only
     // while nothing it read changed, so a preset added or edited mid-run is
@@ -299,27 +300,6 @@ private:
         std::vector<AgentPresetSummary> listed;
     };
     mutable std::map<std::pair<std::filesystem::path, bool>, CachedListing> listing_cache_;
-    // GUARDED, because Resolve() populates it lazily and its callers are on
-    // different threads with nothing between them: SessionRegistry::Create runs
-    // on a gRPC handler thread (before it takes its own lock), and
-    // ChildSessions::Start runs on a session worker during a tool call. Two
-    // concurrent CreateSessions, or a CreateSession racing a child's start, is
-    // a concurrent emplace into one map. The class comment's "config is read
-    // once at startup, there is no hot-reload" is true of the FILES; the cache
-    // is built at runtime, on demand, from whichever thread asks first.
-    //
-    // Keyed by (preset name, canonical project root): project-local discovery
-    // makes a preset a function of the session's root, and two sessions with
-    // different roots resolve the same name independently. std::map over
-    // unordered_map because the pair key needs a hash otherwise, and preset
-    // counts are small.
-    //
-    // Each entry keeps the model snapshot it was built from, and serves only
-    // while the default selection still picks that model and ResolveCached
-    // still answers that same snapshot: a refresh (a new listing's window, a
-    // metadata catalog's, a listing that changes the only model) publishes a
-    // new one, and the next session gets a preset built from it. A model taken on trust is
-    // never cached -- every ResolveCached of it is a new snapshot anyway.
     // `project_root`, or empty when its project-local content may not load.
     std::filesystem::path EffectiveRoot(const std::filesystem::path& project_root) const {
         return trust_ == nullptr || trust_->Allows(project_root) ? project_root
@@ -327,14 +307,11 @@ private:
     }
     config::ProjectTrust* trust_ = nullptr;
 
+    // Guards listing_cache_ and the root LRU below: listings are asked for
+    // from gRPC handlers and session workers alike.
     mutable std::mutex cache_mu_;
-    struct CachedPreset {
-        AgentPreset preset;
-        std::shared_ptr<const config::ResolvedModel> model;
-    };
-    mutable std::map<std::pair<std::string, std::filesystem::path>, CachedPreset> cache_;
-    // Each canonical root either cache holds, by when it was last used: past
-    // kMaxCachedPresetRoots the least recent one's entries go from both.
+    // Each canonical root the listing cache holds, by when it was last used:
+    // past kMaxCachedPresetRoots the least recent one's entries go.
     // GUARDED by cache_mu_.
     mutable std::map<std::filesystem::path, std::uint64_t> root_use_;
     mutable std::uint64_t root_clock_ = 0;
