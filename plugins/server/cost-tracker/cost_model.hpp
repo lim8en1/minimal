@@ -66,6 +66,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/agent/session_observer.hpp"
+#include "minimal/net/body_pipe.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 
 namespace minimal::cost_tracker {
@@ -301,6 +302,10 @@ std::map<std::string, Rate> IngestPrices(RateFormat format, const nlohmann::json
 // The same from the document's text, ingested as it is parsed: a catalog's
 // DOM, several times its text, is never built whole. Throws as json::parse.
 std::map<std::string, Rate> ParsePrices(RateFormat format, std::string_view text);
+// The same from a download read as it arrives (BodyPipe): the text is not
+// held whole either.
+std::map<std::string, Rate> ParsePrices(RateFormat format, net::BodyPipe::Iterator first,
+                                        net::BodyPipe::Iterator last);
 
 struct FetchedRates {
     // ISO-8601 UTC, diagnostic only.

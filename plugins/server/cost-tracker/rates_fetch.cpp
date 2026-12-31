@@ -6,12 +6,14 @@
 #include <map>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <utility>
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/net/body_pipe.hpp"
 #include "minimal/net/http_client.hpp"
 #include "minimal/common/http_status.hpp"
 
@@ -46,22 +48,28 @@ std::map<std::string, Rate> FetchSource(const RateSourceSettings& source, int ti
             return {};
         }
     }
-    net::HttpResponse response;
+    // A catalog runs to megabytes, and its DOM to several times that:
+    // ingested as it arrives, never held whole as text or DOM. A parse that
+    // fails ends the download with its own error.
+    std::map<std::string, Rate> rates;
+    net::BodyPipe pipe([&rates, format = source.format](net::BodyPipe::Iterator first,
+                                                         net::BodyPipe::Iterator last) {
+        rates = ParsePrices(format, first, last);
+    });
     try {
-        response = net::HttpClient{}.Get(request);
+        const net::HttpResponse response =
+            net::HttpClient{}.StreamGet(request, [&pipe](std::string_view chunk) {
+                pipe.Feed(chunk);
+                return true;
+            });
+        if (!common::IsSuccessStatus(response.status)) {
+            error = label + " fetch failed: HTTP " + std::to_string(response.status);
+            return {};
+        }
+        pipe.Finish();
     } catch (const net::HttpError& err) {
         error = label + " fetch failed: " + err.what();
         return {};
-    }
-    if (!common::IsSuccessStatus(response.status)) {
-        error = label + " fetch failed: HTTP " + std::to_string(response.status);
-        return {};
-    }
-    // A catalog runs to megabytes, and its DOM to several times that:
-    // ingested as it is parsed, and the body freed right after.
-    std::map<std::string, Rate> rates;
-    try {
-        rates = ParsePrices(source.format, response.body);
     } catch (const nlohmann::json::exception& err) {
         error = label + " snapshot is not valid JSON: " + err.what();
         return {};
@@ -69,7 +77,6 @@ std::map<std::string, Rate> FetchSource(const RateSourceSettings& source, int ti
         error = label + " snapshot could not be read: " + err.what();
         return {};
     }
-    std::string().swap(response.body);
     if (rates.empty()) {
         error = "the " + label + " snapshot contained no per-token-priced models (is it " +
                 RateFormatName(source.format) + "-shaped?)";
