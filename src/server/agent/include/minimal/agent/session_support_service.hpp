@@ -21,6 +21,8 @@
 //      (generated or the user's) exists yet; and a group's members, for a
 //      plugin that sums what the group as a whole does (a spend total, a
 //      budget).
+//   5. reopening a stored session the reaper closed, through the resume
+//      path, for a plugin that has work for it later (the scheduler's fire).
 //
 // INTERFACE ONLY, header-only, pure virtual: the concrete implementation lives
 // in the server binary (agent/session_support.cpp), and virtual dispatch needs
@@ -96,6 +98,21 @@ struct SessionListQuery {
     // out of it. A run or member in another project than its launcher or
     // group stays listed there.
     bool roots_only = false;
+};
+
+// What ReopenSession did.
+enum class SessionReopenOutcome {
+    kOpen,         // live: it already was, or it is now
+    kGone,         // nothing to reopen: unknown, deleted, or pruned to its run record
+    kFailed,       // it cannot be reopened now: its preset or model no longer
+                   // resolves, a store error (SessionReopen::detail says which)
+    kUnavailable,  // the host does not reopen sessions: a test harness, or a
+                   // server that is not wired yet -- worth asking again later
+};
+
+struct SessionReopen {
+    SessionReopenOutcome outcome = SessionReopenOutcome::kUnavailable;
+    std::string detail;  // why, for the log; "" for kOpen
 };
 
 // None of these calls throws for a store error: the host logs it and answers
@@ -176,6 +193,19 @@ public:
     virtual std::vector<SessionListing> ListSessions(const SessionListQuery& query) {
         (void)query;
         return {};
+    }
+
+    // Opens the stored session `session_id` again, with nobody attached --
+    // the resume a client's `--resume` makes, so its stored preset, model,
+    // group and place come back as they would there, and its run mode is its
+    // preset's own (a run mode is a client's choice, never stored). It is
+    // then the attach guard's, like any session no client opened: it holds
+    // the server while it works and is collected once it settles past the
+    // guard, unless a client attaches. One already open is left as it is.
+    // Blocks while the session is built. Any thread but a session worker's.
+    virtual SessionReopen ReopenSession(const std::string& session_id) {
+        (void)session_id;
+        return {SessionReopenOutcome::kUnavailable, "this host does not reopen sessions"};
     }
 };
 

@@ -1161,7 +1161,13 @@ static int RunServer(int argc, char** argv) {
     // Stage-4 wiring for the core support service Provided above (see the
     // comment there): the dependencies only exist now. Serving has not
     // started, so this is still ahead of any Find().
-    session_support.Wire(sessions, *session_db, *presets);
+    // A plugin's reopen (the scheduler's fire) launches through the resume
+    // path, with what every resume takes.
+    session_support.Wire(sessions, *session_db, *presets,
+                         {.settings = &settings,
+                          .advisors = registries.permission_advisors,
+                          .signal_router = &signal_router,
+                          .round_gates = registries.round_gates});
 
     // core.child_sessions, wired the same way. The advisor is resolved ONCE
     // from the config against the loaded plugins; an unset advisor or a name

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "minimal/agent/session_launch.hpp"
 #include "minimal/common/utf8.hpp"
 
 namespace minimal::agent {
@@ -10,10 +11,11 @@ namespace minimal::agent {
 SessionSupport::SessionSupport(common::Logger& logger) : logger_(logger) {}
 
 void SessionSupport::Wire(SessionRegistry& sessions, session::SessionDatabase& db,
-                          const AgentPresetRegistry& presets) {
+                          const AgentPresetRegistry& presets, SessionSupportLaunch launch) {
     sessions_ = &sessions;
     db_ = &db;
     presets_ = &presets;
+    launch_ = launch;
     // Built once here: HistoryFor's gone-from-the-registry fallback hands this
     // out, and it must outlive every caller's use of it -- which the service
     // (process lifetime, like its targets) guarantees.
@@ -206,6 +208,50 @@ bool SessionSupport::SetGroupTitle(const std::string& group_id, const std::strin
         return false;
     }
     return true;
+}
+
+SessionReopen SessionSupport::ReopenSession(const std::string& session_id) {
+    if (sessions_ == nullptr || db_ == nullptr || launch_.settings == nullptr) {
+        return {SessionReopenOutcome::kUnavailable, "sessions cannot be reopened here yet"};
+    }
+    if (const auto live = sessions_->Find(session_id); live != nullptr && !live->terminated()) {
+        return {SessionReopenOutcome::kOpen, ""};
+    }
+    // Gone is read from the row, not from a launch error's code: a refusal
+    // for a pruned transcript shares its code with a preset that no longer
+    // resolves, and only the first means "never again".
+    try {
+        const auto row = db_->GetSession(session_id);
+        if (!row) return {SessionReopenOutcome::kGone, "no such session"};
+        if (row->pruned_at_unix_ms) {
+            return {SessionReopenOutcome::kGone, "its transcript was pruned"};
+        }
+    } catch (const std::exception& error) {
+        return {SessionReopenOutcome::kFailed, error.what()};
+    }
+    const LaunchContext context{*sessions_,      *db_, *launch_.settings, logger_,
+                                launch_.advisors, launch_.signal_router, launch_.round_gates};
+    LaunchRequest request;
+    request.session_id = session_id;
+    try {
+        (void)Launch(context, request);
+    } catch (const LaunchError& error) {
+        switch (error.code()) {
+            case LaunchError::Code::kNotFound:
+                return {SessionReopenOutcome::kGone, error.what()};
+            case LaunchError::Code::kAlreadyExists:
+                // Opened meanwhile (attached, or busy): what the caller wanted.
+                return {SessionReopenOutcome::kOpen, ""};
+            case LaunchError::Code::kInvalidArgument:
+            case LaunchError::Code::kFailedPrecondition:
+            case LaunchError::Code::kInternal:
+                break;
+        }
+        return {SessionReopenOutcome::kFailed, error.what()};
+    } catch (const std::exception& error) {
+        return {SessionReopenOutcome::kFailed, error.what()};
+    }
+    return {SessionReopenOutcome::kOpen, ""};
 }
 
 std::vector<SessionListing> SessionSupport::ListSessions(const SessionListQuery& query) {

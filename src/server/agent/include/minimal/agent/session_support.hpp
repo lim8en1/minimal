@@ -21,10 +21,29 @@
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/agent/session_support_service.hpp"
+#include "minimal/config/settings_config.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/session/session_database.hpp"
 
+namespace minimal::tools {
+class PermissionAdvisorRegistry;
+}
+
 namespace minimal::agent {
+
+class RoundGateRegistry;
+class SignalRouter;
+
+// What SessionSupport::ReopenSession launches with, beside the registry and
+// the store: what every resume takes (session_launch.hpp's LaunchContext).
+// Borrowed, process lifetime. `settings` unset: ReopenSession answers
+// kUnavailable.
+struct SessionSupportLaunch {
+    const config::SettingsConfig* settings = nullptr;
+    const tools::PermissionAdvisorRegistry* advisors = nullptr;
+    SignalRouter* signal_router = nullptr;
+    const RoundGateRegistry* round_gates = nullptr;
+};
 
 class SessionSupport final : public SessionSupportService {
 public:
@@ -34,7 +53,7 @@ public:
     // lock needed, and none is taken afterwards either -- the targets are
     // process-wide objects that outlive every session.
     void Wire(SessionRegistry& sessions, session::SessionDatabase& db,
-              const AgentPresetRegistry& presets);
+              const AgentPresetRegistry& presets, SessionSupportLaunch launch = {});
 
     // Before Wire: what ModelRefProblem resolves with -- the startup report
     // runs the plugins' config checks before any session registry exists.
@@ -51,6 +70,7 @@ public:
     SessionGroupLookup GroupOfSession(const std::string& session_id) override;
     std::optional<std::vector<std::string>> GroupMembers(const std::string& group_id) override;
     bool SetGroupTitle(const std::string& group_id, const std::string& title) override;
+    SessionReopen ReopenSession(const std::string& session_id) override;
 
 private:
     // ListSessions' body; the public call turns a store error into an empty list.
@@ -61,6 +81,7 @@ private:
     const ProviderResolver* early_resolver_ = nullptr;
     session::SessionDatabase* db_ = nullptr;
     const AgentPresetRegistry* presets_ = nullptr;
+    SessionSupportLaunch launch_;
     // The DB-backed reader HistoryFor serves when the session is no longer in
     // the registry (see the fallback comments in the .cpp).
     std::shared_ptr<const session::SessionReader> db_reader_;
