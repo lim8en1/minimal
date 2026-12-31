@@ -1225,7 +1225,7 @@ TEST_CASE("the md4c engine stacks a long table label on its own line",
     struct Sample {
         std::string markdown;
         std::string first_row;              // a short label in its tight column
-        std::string long_label_start;       // how the long label's line begins
+        std::string long_label;             // drawn whole, on lines of its own
         std::vector<std::string> long_values;  // each on its own line, indented
         std::vector<std::string> values;    // every other value
     };
@@ -1236,7 +1236,7 @@ TEST_CASE("the md4c engine stacks a long table label on its own line",
          "| anthropic/claude-sonnet-5-5 | 14 | 182,340 | 12,904 | 1,204,118 | $1.42 |\n"
          "| openai/gpt-5.2-mini | 3 | 40,112 | 3,870 | 0 | $0.09 |\n",
          "Model          anthropic/claude-sonnet-5-5",
-         "Cached input tokens (read from",
+         "Cached input tokens (read from the provider's prompt cache)",
          {"1,204,118", "0"},
          {"14", "182,340", "12,904", "$1.42", "openai/gpt-5.2-mini", "40,112", "3,870",
           "$0.09"}},
@@ -1246,7 +1246,8 @@ TEST_CASE("the md4c engine stacks a long table label on its own line",
          "| bash | `git diff *` | allow | the helper preset's entry |\n"
          "| fs_write | `src/**` | ask | the tools-fs default, since no preset entry names it |\n",
          "Tool      bash",
-         "Where the rule comes from (preset",
+         "Where the rule comes from (preset entry, plugin default or a grant made in this "
+         "session)",
          {"the helper preset's entry", "the tools-fs default, since no preset entry names it"},
          {"git diff *", "allow", "fs_write", "src/**", "ask"}},
     };
@@ -1261,19 +1262,21 @@ TEST_CASE("the md4c engine stacks a long table label on its own line",
                 CHECK(drawn.find(value) != std::string::npos);
             }
             // Each long value sits on its own indented line, right after the
-            // label's last line; the label's first line holds no value.
+            // label's lines, which hold the whole label and nothing else.
+            const std::string label_start = sample.long_label.substr(0, 20);
             for (const std::string& value : sample.long_values) {
                 std::string indented = "  ";
                 indented += value;
                 const auto at = std::find(rows.begin(), rows.end(), indented);
                 REQUIRE(at != rows.end());
                 auto label = at;
-                while (label != rows.begin() && label->rfind(sample.long_label_start, 0) != 0) {
-                    --label;
+                while (label != rows.begin() && label->rfind(label_start, 0) != 0) --label;
+                std::string label_text;
+                for (auto line = label; line != at; ++line) {
+                    if (!label_text.empty()) label_text += ' ';
+                    label_text += *line;
                 }
-                CHECK(label->rfind(sample.long_label_start, 0) == 0);
-                CHECK(label->find(value) == std::string::npos);
-                CHECK(at - label <= 2);  // the label wraps to two lines at most
+                CHECK(label_text == sample.long_label);
             }
         }
     }
