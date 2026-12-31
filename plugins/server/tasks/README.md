@@ -71,17 +71,15 @@ Nothing is persisted. A background task cannot survive its session or the
 server, so there is nothing for a restart or resume to show.
 
 The wait tools read the same index: it waits on the turn's cancel token, which
-the observer also notifies after every change. Two timing gaps are covered
-(policy.hpp): the index is fed asynchronously, so an answer of "nothing
-pending" or "no such task" first waits `kIndexSettle` (250 ms) for it to catch
-up; and a producer reports a task's end before it stages the result, so a
-finished task whose result is not staged yet is retried for
-`kResultStagingGrace` (500 ms) after the index saw it end. Past that, a
-result that is not staged is taken to have been delivered at a turn boundary
--- an inference: it may instead have been dropped (the injection queue
-refused it, or the task was killed with its session, whose result is never
-staged), so `wait_task`'s note names the `<task-result>` message
-without vouching that it is above. A
+the observer also notifies after every change. The index is fed
+asynchronously, so an answer of "nothing pending" or "no such task" first
+waits `kIndexSettle` (250 ms, policy.hpp) for it to catch up. Every producer
+stages a task's result before it reports the end
+(`ToolContext::schedule_injection`), so a task the index has seen end either
+has its result in the queue, claimed at once, or had it delivered at a turn
+boundary already -- or dropped (the injection queue refused it, or the task
+was killed with its session, whose result is never staged), so `wait_task`'s
+note names the `<task-result>` message without vouching that it is above. A
 notification the observer dispatch dropped under load leaves a task out of
 the index; its result then simply arrives as a `<task-result>` message.
 
