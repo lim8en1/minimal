@@ -152,6 +152,13 @@ public:
     std::vector<AgentPresetSummary> ListAvailable(
         const std::filesystem::path& project_root = {}) const;
 
+    // How many project roots the listings hold now (at most
+    // kMaxCachedPresetRoots). Tests only.
+    std::size_t CachedRootCountForTesting() const {
+        std::lock_guard<std::mutex> lock(cache_mu_);
+        return root_use_.size();
+    }
+
     // Resolves a compression prompt BY NAME -- the per-invocation override
     // /compact <name> uses. Same rules a preset frontmatter `compression_prompt:`
     // value follows: a bare file name (no '/' or '\\', never "." or "..") naming
