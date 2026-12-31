@@ -168,7 +168,7 @@ tools::BackgroundTaskEvent::State TaskStateOf(const agent::ChildOutcome& result,
 
 // The continue line up to the child's id, rendered for the calling session:
 // the tool under the name its model calls it by. Only the template is
-// rendered: the id is data.
+// rendered: the id and the preset are data.
 std::string ContinuePrefix(const tools::ToolContext& ctx) {
     return ctx.ResolveToolReferences(
         "[to continue this child: {tool:spawn_subagent} with session_id \"");
@@ -176,13 +176,17 @@ std::string ContinuePrefix(const tools::ToolContext& ctx) {
 
 // What a spawn's answer, acknowledgement or later <task-result> ends with:
 // its own last line, set off by a blank one so a JSON answer above it stays
-// whole, saying how to continue the child.
-std::string ContinueLine(const std::string& prefix, const std::string& child_id) {
-    return "\n\n" + prefix + child_id + "\"]";
+// whole, saying how to continue the child. It names the child's preset too:
+// agent_preset is required, and a different one switches the child, so a
+// model copying the line must not have to guess it.
+std::string ContinueLine(const std::string& prefix, const std::string& child_id,
+                         const std::string& preset_key) {
+    return "\n\n" + prefix + child_id + "\" and agent_preset \"" + preset_key + "\"]";
 }
 
-std::string ContinueLine(const tools::ToolContext& ctx, const std::string& child_id) {
-    return ContinueLine(ContinuePrefix(ctx), child_id);
+std::string ContinueLine(const tools::ToolContext& ctx, const std::string& child_id,
+                         const std::string& preset_key) {
+    return ContinueLine(ContinuePrefix(ctx), child_id, preset_key);
 }
 
 // A tool result in full (the brace form leaves fields to a warning).
@@ -477,6 +481,11 @@ public:
             return Answer(true, StartRefusal(start, request));  // the guard releases
         }
         ticket_guard.kept = true;  // OnFinished gives it back
+        std::string preset_key;  // resolved by prepare, which a start runs first
+        {
+            std::lock_guard<std::mutex> lock(spawn->mu);
+            preset_key = spawn->preset_key;
+        }
         ctx.logger.info("session {}: {} {} subagent {}", ctx.session_id,
                         spawn->continued ? "continued" : "spawned",
                         request.blocking ? "blocking" : "non-blocking", start.child_id);
@@ -495,7 +504,7 @@ public:
                                      task_id +
                                      ctx.ResolveToolReferences(
                                          " with {tool:wait_task}, if you have it.") +
-                                     ContinueLine(ctx, start.child_id));
+                                     ContinueLine(ctx, start.child_id, preset_key));
         }
 
         // Blocking: wait here -- a tool call, which may block -- polling the
@@ -518,14 +527,14 @@ public:
             ctx.logger.warn("session {}: blocking subagent {} ended without a result: {}",
                             ctx.session_id, start.child_id, e.what());
             return Answer(true, "the subagent ended but its result was lost" +
-                                    ContinueLine(ctx, start.child_id));
+                                    ContinueLine(ctx, start.child_id, preset_key));
         }
         const ChildResult result = ResultOf(outcome);
         ctx.logger.info("session {}: blocking subagent {} done ({})", ctx.session_id,
                         start.child_id, result.is_error ? "error" : "ok");
         // The way to continue the child rides the answer, last, whatever the
         // answer says.
-        return Answer(result.is_error, result.text + ContinueLine(ctx, start.child_id));
+        return Answer(result.is_error, result.text + ContinueLine(ctx, start.child_id, preset_key));
     }
 
     // The call's row in the chat and an export's brief tool lines: the target
@@ -764,9 +773,11 @@ private:
         // is told it succeeded.
         const ChildResult result = ResultOf(outcome);
         std::string child_id;
+        std::string preset_key;
         {
             std::lock_guard<std::mutex> lock(spawn.mu);
             child_id = spawn.child_id;
+            preset_key = spawn.preset_key;
         }
         // Fired from the child's completion, which lands on EVERY exit path
         // -- success, failure, cancellation, teardown: a hook sees the same
@@ -790,7 +801,7 @@ private:
         // may be far back, or compacted away, by the time the result lands.
         const std::string text =
             child_id.empty() ? result.text
-                             : result.text + ContinueLine(spawn.continue_prefix, child_id);
+                             : result.text + ContinueLine(spawn.continue_prefix, child_id, preset_key);
         // The result goes nowhere unless staged; say why. No handle is
         // refused at the call, so that branch is a guard.
         if (!spawn.schedule_injection) {

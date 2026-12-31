@@ -52,8 +52,10 @@ parent reads.
     the child's answer inside that call's later `<task-result>` each end
     with their own line, after a blank one, that says how to continue the
     child: `[to continue this child: spawn_subagent with session_id
-    "<id>"]` (the tool named as the caller's model calls it, an alias
-    included), so a node child's JSON answer stays alone above it.
+    "<id>" and agent_preset "<preset>"]` (the tool named as the caller's
+    model calls it, an alias included; the preset the child ran under, so a
+    copied call does not switch it), so a node child's JSON answer stays
+    alone above it.
   - `blocking: false`: the call returns at once with the child's id; the
     answer arrives later as a `<task-result>` message at a turn boundary
     (or inside the turn through `wait_task`, when the parent's preset has
