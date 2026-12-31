@@ -18,7 +18,8 @@ commands) on the user's behalf, gated by per-plugin permission rules
 `permission.hpp` defaults). In scope: permission or confinement bypasses,
 sandbox/path-escape bugs, credential leakage (config, logs, session storage),
 and memory-safety issues in the server, client, or bundled plugins. Out of scope: behavior that requires the user to
-disable permissions (`--dangerously-bypass`) or to install an untrusted plugin.
+disable permissions (`--dangerously-bypass`) or to install an untrusted plugin,
+and the helpers a repository configures git to run (below).
 
 ## Repository content
 
@@ -39,5 +40,4 @@ runs the helpers a repository configures for itself, with no option at all:
 by `.gitattributes`), and hooks. They run as the user. This is git's design,
 and the bash permission rules are not a sandbox (`docs/CONFIGURATION.md`,
 "Defaults, per plugin"): review an untrusted repository in an isolated
-environment (a container or VM, or a throwaway user). Such a helper running
-is out of scope.
+environment (a container or VM, or a throwaway user).
