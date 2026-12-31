@@ -203,7 +203,7 @@ public:
     void EndOlderFetch() { older_fetch_pending_ = false; }
 
     // --- reads ---
-    std::int64_t NewestSeq() const { return page_.empty() ? -1 : page_.front().seq(); }
+    std::int64_t NewestSeq() const { return page_->empty() ? -1 : page_->front().seq(); }
     // The after_seq a newest refresh asks from: NewestSeq, or -1 (a plain
     // newest page) while a resync's replace is pending.
     std::int64_t DeltaCursor() const { return replace_pending_ ? -1 : NewestSeq(); }
@@ -215,9 +215,8 @@ public:
     std::int64_t last_loaded_seq() const { return last_loaded_seq_; }
     bool trimmed() const { return trimmed_; }
     bool gap() const { return gap_; }
-    const std::shared_ptr<const std::vector<v1::StoredMessage>>& page_view() const {
-        return page_shared_;
-    }
+    // The rows, shared: what a snapshot holds never changes under it.
+    std::shared_ptr<const std::vector<v1::StoredMessage>> page_view() const { return page_; }
     const std::shared_ptr<const std::vector<v1::CompactionEvent>>& compactions_view() const {
         return compactions_shared_;
     }
@@ -227,18 +226,24 @@ private:
     void MergeCompactions(const Range& incoming);
     void RetireEchoes(const v1::GetMessagesResponse& resp);
     void ReconcileEchoes(const v1::ResyncSnapshot& snapshot);
-    void Publish() {
-        page_shared_ = std::make_shared<const std::vector<v1::StoredMessage>>(page_);
-    }
+    // The rows, to change: copied first while a snapshot still holds them,
+    // else changed in place (see page_).
+    std::vector<v1::StoredMessage>& MutableRows();
+    // The rows, emptied to be refilled: never a copy.
+    std::vector<v1::StoredMessage>& ClearedRows();
 
     // BOUNDED: loading older pages beyond max_messages_ evicts from the
     // newest end and sets trimmed_ -- an unbounded append let a long PageUp
     // materialize a 1M-token transcript in client memory.
-    std::vector<v1::StoredMessage> page_;
-    // The shared, immutable view handed to snapshots; rebuilt (one copy) only
-    // when rows change, so every snapshot between applies shares it.
-    std::shared_ptr<const std::vector<v1::StoredMessage>> page_shared_ =
-        std::make_shared<const std::vector<v1::StoredMessage>>();
+    // The window's ONE copy of its rows, shared copy-on-write with the
+    // snapshots that hold it (page_view): every change goes through
+    // MutableRows/ClearedRows, which copy only while a holder reads the
+    // current rows -- so a holder's rows never change, and its pointer is a
+    // sound cache key (the chat view's) -- and otherwise change them in
+    // place. Before, the window kept a private copy beside the shared one
+    // and copied it whole on every apply.
+    std::shared_ptr<std::vector<v1::StoredMessage>> page_ =
+        std::make_shared<std::vector<v1::StoredMessage>>();
     // Deduplicated on (at_seq, created_at): a live event and the page that
     // later carries the same record are one row. Ascending by at_seq.
     std::vector<v1::CompactionEvent> compactions_;
