@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <optional>
 #include <sstream>
@@ -27,8 +28,11 @@
 #include <string>
 #include <vector>
 
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -689,6 +693,155 @@ bool WaitForFirstTurnDone(HeadlessFixture& fixture, std::filesystem::path err_pa
         return session != nullptr && session->idle();
     }, 20ms);
 }
+
+// A byte relay between `minimal run` and the fixture's socket that holds back
+// what the server sends from the moment the client's bytes carry `marker`
+// (its chat turn's text) until Release(): the client then has read none of
+// the turn's events, however the threads are scheduled. The client's own
+// bytes always go through. Every connection is relayed; the hold applies to
+// all of them.
+class HoldingRelay {
+public:
+    HoldingRelay(const std::filesystem::path& upstream, const std::filesystem::path& path,
+                 std::string marker)
+        : upstream_(upstream), path_(path), marker_(std::move(marker)) {
+        listen_fd_ = socket(AF_UNIX, SOCK_STREAM, 0);
+        const sockaddr_un address = Address(path_);
+        if (listen_fd_ < 0 ||
+            bind(listen_fd_, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0 ||
+            listen(listen_fd_, 8) != 0) {
+            if (listen_fd_ >= 0) close(listen_fd_);
+            throw std::runtime_error("relay: cannot listen");
+        }
+        acceptor_ = std::thread([this] { AcceptLoop(); });
+    }
+    ~HoldingRelay() {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            stopping_ = true;
+            held_ = false;
+        }
+        changed_.notify_all();
+        // Each thread polls `stopping_`: none blocks past a poll slice. The
+        // acceptor first: it is what adds pumps.
+        acceptor_.join();
+        for (auto& pump : pumps_) pump.join();
+        for (const int fd : fds_) close(fd);
+        close(listen_fd_);
+    }
+
+    const std::filesystem::path& path() const { return path_; }
+    bool held() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return held_;
+    }
+    // Bytes the client sent since the hold began.
+    std::size_t client_bytes_since_hold() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return held_bytes_;
+    }
+    void Release() {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            held_ = false;
+        }
+        changed_.notify_all();
+    }
+
+private:
+    static sockaddr_un Address(const std::filesystem::path& path) {
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        const std::string text = path.string();
+        if (text.size() >= sizeof address.sun_path) throw std::runtime_error("relay: path too long");
+        std::copy(text.begin(), text.end(), address.sun_path);
+        return address;
+    }
+    // A peer gone mid-write is an error here, not a SIGPIPE ending the tests.
+#ifdef MSG_NOSIGNAL
+    static constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+    static constexpr int kSendFlags = 0;
+#endif
+    static void NoSigpipe([[maybe_unused]] int fd) {
+#ifdef SO_NOSIGPIPE
+        const int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    }
+    bool Stopping() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return stopping_;
+    }
+    // Readable within one poll slice; false on a slice that timed out.
+    static bool Readable(int fd) {
+        pollfd entry{fd, POLLIN, 0};
+        return poll(&entry, 1, 50) > 0;
+    }
+    void AcceptLoop() {
+        while (!Stopping()) {
+            if (!Readable(listen_fd_)) continue;
+            const int client = accept(listen_fd_, nullptr, nullptr);
+            if (client < 0) continue;
+            const int server = socket(AF_UNIX, SOCK_STREAM, 0);
+            const sockaddr_un address = Address(upstream_);
+            if (server < 0 ||
+                connect(server, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0) {
+                close(client);
+                if (server >= 0) close(server);
+                continue;
+            }
+            NoSigpipe(client);
+            NoSigpipe(server);
+            std::lock_guard<std::mutex> lock(mu_);
+            fds_.push_back(client);
+            fds_.push_back(server);
+            pumps_.emplace_back([this, client, server] { Pump(client, server, true); });
+            pumps_.emplace_back([this, client, server] { Pump(server, client, false); });
+        }
+    }
+    void Pump(int from, int to, bool from_client) {
+        std::string window;   // the client's latest bytes: a marker split across reads
+        char buffer[16384];
+        while (!Stopping()) {
+            if (!Readable(from)) continue;
+            const ssize_t n = read(from, buffer, sizeof buffer);
+            if (n <= 0) break;
+            std::unique_lock<std::mutex> lock(mu_);
+            if (from_client) {
+                if (held_) held_bytes_ += static_cast<std::size_t>(n);
+                if (!hold_begun_) {
+                    window.append(buffer, static_cast<std::size_t>(n));
+                    // Held BEFORE these bytes reach the server: none of the
+                    // turn's events can have been sent on yet.
+                    if (window.find(marker_) != std::string::npos) hold_begun_ = held_ = true;
+                    if (window.size() > marker_.size()) window.erase(0, window.size() - marker_.size());
+                }
+            } else {
+                changed_.wait(lock, [this] { return !held_ || stopping_; });
+            }
+            lock.unlock();
+            for (ssize_t sent = 0; sent < n;) {
+                const ssize_t wrote =
+                    send(to, buffer + sent, static_cast<std::size_t>(n - sent), kSendFlags);
+                if (wrote <= 0) return;
+                sent += wrote;
+            }
+        }
+        shutdown(to, SHUT_WR);
+    }
+
+    std::filesystem::path upstream_, path_;
+    std::string marker_;
+    int listen_fd_ = -1;
+    mutable std::mutex mu_;
+    std::condition_variable changed_;
+    bool stopping_ = false, held_ = false, hold_begun_ = false;
+    std::size_t held_bytes_ = 0;
+    std::vector<int> fds_;
+    std::thread acceptor_;
+    std::vector<std::thread> pumps_;   // the acceptor's; joined after it
+};
 
 // The real bash tool, allowed: what a detached-work script calls.
 void UseBash(HeadlessFixture& fixture) {
@@ -2320,6 +2473,51 @@ TEST_CASE("an interrupted minimal run --output-format result still prints its re
                                    REQUIRE(WaitForFirstTurnDone(fixture));
                                    kill(pid, SIGINT);
                                });
+    CHECK(run.exit_code == 4);
+    CHECK(nlohmann::json::parse(run.out, nullptr, false) == nlohmann::json{{"ok", true}});
+}
+
+TEST_CASE("a minimal run interrupted before it read its turn's start still prints its result",
+          "[headless][background][interrupt]") {
+    // A Ctrl-C waited for the turn to report its end only once the client
+    // had read its TurnStartedEvent. One ahead of that read ended the
+    // session at once, and the TurnCompletedEvent carrying the result --
+    // produced server-side already -- went unread: exit 4, empty stdout.
+    // The relay holds the server's bytes back from the chat turn on, so the
+    // signal lands with nothing of the turn read, whatever the scheduling.
+    HeadlessFixture fixture;
+    fixture.tools.Register(tools_bash::MakeBashTool(tools_bash::BashSettings{},
+                                                    fixture.bash_store, fixture.background_tasks));
+    auto submit = std::make_unique<testing::FakeTool>("submit_result", "submitted");
+    submit->set_turn_result({{"ok", true}});
+    fixture.tools.Register(std::move(submit));
+    fixture.permission_models.RegisterSpec(tools::PermissionSpec{
+        .tools = {{"bash", tools::PermissionMode::AlwaysAllow, tools::PatternSubjectKind::kCommand},
+                  {"submit_result", tools::PermissionMode::AlwaysAllow}}});
+    llm::ChatResponse round = testing::ToolUseResponse(
+        "call-1", "bash", {{"command", "sleep 60"}, {"detach", true}});
+    round.content.push_back(llm::ToolUseBlock{"call-2", "submit_result", {{"ok", true}}});
+    fixture.Script(round, {llm::StreamEvent{llm::MessageStartEvent{"m-1", "test-model"}},
+                           llm::StreamEvent{llm::MessageDeltaEvent{llm::StopReason::ToolUse}}});
+    fixture.attach_guard = 1s;
+    fixture.Start();
+    HoldingRelay relay(fixture.socket, fixture.dir / "relay.sock", "hold-this-turn");
+    fixture.socket = relay.path();   // what RunClient passes as --server
+
+    const auto run = RunClient(
+        fixture, {"run", "hold-this-turn", "--output-format", "result"}, 60s,
+        [&fixture, &relay](pid_t pid, const std::filesystem::path&) {
+            // The result exists server-side; the client has read none of it.
+            REQUIRE(WaitForFirstTurnDone(fixture));
+            REQUIRE(relay.held());
+            const std::size_t before = relay.client_bytes_since_hold();
+            kill(pid, SIGINT);
+            // The client acted on the signal (its cancel is on the wire)
+            // before any of the turn's events could reach it.
+            REQUIRE(testing::WaitForDeadline(
+                30s, [&] { return relay.client_bytes_since_hold() > before; }, 5ms));
+            relay.Release();
+        });
     CHECK(run.exit_code == 4);
     CHECK(nlohmann::json::parse(run.out, nullptr, false) == nlohmann::json{{"ok", true}});
 }

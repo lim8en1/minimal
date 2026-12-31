@@ -749,9 +749,14 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // Ctrl-C ended the run: the session's end that follows is ours, and the
     // outcome is a cancel, whatever the last turn reported.
     std::atomic<bool> interrupted{false};
-    // A turn is running (TurnStartedEvent seen, its TurnCompletedEvent not
-    // yet): a Ctrl-C lets it report its end before terminating the session.
-    std::atomic<bool> turn_running{false};
+    // A turn of the run's has not reported its end yet: the one it submits,
+    // from the submit on -- whether or not its TurnStartedEvent has been
+    // read -- and each wake turn from its start. A Ctrl-C lets it report
+    // that end before terminating the session: a turn may have finished
+    // server-side, its result with it, while its events are still on the
+    // way, and terminating at once lost them. A command that submits no
+    // turn clears it with its result.
+    std::atomic<bool> turn_owed{true};
     // The run is over: nothing more will arrive for a cancel to wait on.
     std::atomic<bool> run_over{false};
 
@@ -789,9 +794,9 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         }
         PrintTurnEvent(event, options.jsonl, options.result_only, text_output);
         outcome.Observe(event);
-        if (event.has_turn_started()) turn_running.store(true, std::memory_order_release);
+        if (event.has_turn_started()) turn_owed.store(true, std::memory_order_release);
         if (event.has_turn_completed() || event.has_session_ended()) {
-            turn_running.store(false, std::memory_order_release);
+            turn_owed.store(false, std::memory_order_release);
         }
 
         if (event.has_background_task() ||
@@ -951,7 +956,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     if (cancel_wired) {
         InstallCancelHandlers();
         cancel_watcher = std::thread([&turn_handle, &turn_handle_ready, &interrupted,
-                                      &turn_running, &run_over, live] {
+                                      &turn_owed, &run_over, live] {
             char byte = 0;
             ssize_t n;
             do {
@@ -985,14 +990,16 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             turn_handle->Cancel();
             // Terminate half-closes the stream, and events past that are not
             // delivered: terminating at once cost the cancelled turn its
-            // TurnCompletedEvent, the jsonl stream's record of how it ended.
+            // TurnCompletedEvent, the jsonl stream's record of how it ended
+            // and result mode's result. Owed from the submit, not from a
+            // TurnStartedEvent read: the signal may land before that read.
             //
             // On a session another client has open the run withdraws or
             // cancels its own turn (RunLiveTurn), queued or running, and ends
             // with it: waited for whole, then a detach -- the session is not
             // the run's to end.
             for (std::chrono::milliseconds waited{0};
-                 (live || turn_running.load(std::memory_order_acquire)) &&
+                 (live || turn_owed.load(std::memory_order_acquire)) &&
                  !run_over.load(std::memory_order_acquire) && waited < kHeadlessCancelSettleWait;
                  waited += kHeadlessCancelPoll) {
                 std::this_thread::sleep_for(kHeadlessCancelPoll);
@@ -1051,6 +1058,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                 if (!event.has_command_result()) return on_turn_event(event);
                 const auto& result = event.command_result();
                 submitted_turn = result.submitted_turn();
+                if (!submitted_turn) turn_owed.store(false, std::memory_order_release);
                 // Not OK is never 0: the run did not do what was asked. A
                 // decline is cancelled, as an interrupt is.
                 if (result.status() == minimal::v1::COMMAND_STATUS_CANCELLED) {
