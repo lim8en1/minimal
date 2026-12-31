@@ -1604,12 +1604,13 @@ public:
     // rpc_queue.hpp), so without this a message typed into a sessionless tab
     // moments before quit was silently dropped with no confirmation shown;
     // the confirmation's "detach" sends it (SendBacklogsBeforeDetach). A
-    // first message still waiting on its tab's selection check
+    // first message still waiting on its tab's selection check or a choice
     // (NoteSelectionCheck) counts too, on an open tab.
     bool HasQueuedWork() const;
 
-    // A first message on `tab_id` waits on the picker's selection check (its
-    // agent/model listings are out), `begun`; or no longer does. Queued work
+    // A first message on `tab_id` waits on the picker -- its selection check
+    // (the agent/model listings are out), then a choice, asked or queued
+    // behind another tab's -- `begun`; or no longer does. Queued work
     // the tab's close and quit ask about, like a backlog: TabSnapshot's
     // unit_busy and HasQueuedWork count it while the tab is open. The
     // message itself stays the picker's (SettleChecksAtClose). Loop thread.

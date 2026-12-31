@@ -531,7 +531,8 @@ void TuiApp::BuildModals() {
         // /agent //model choice made before any tab exists lands on the tab
         // the first message will use.
         [this] { return FocusedOrNewTab(); },
-        [this](const std::string& role) { return OpenRoleView(role); }});
+        [this](const std::string& role) { return OpenRoleView(role); },
+        [this] { return show_plugin_modal_; }});
 
     // --- plugin views (panel region + modal layer) -----------------------------
     // Panels: rendered in the frame beside the tools panel; one shared
