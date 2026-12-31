@@ -120,3 +120,5 @@ operator's answer wherever it applies.
 The startup check warns about a rule naming a toolset no client has served
 on this server yet (a typo, or a client not run yet). The check runs at
 startup: once a client has served the toolset, later startups no longer warn.
+If the plugin's store cannot be read, nothing is checked (and `status`'s
+`remembered` lists only what was served since the start).

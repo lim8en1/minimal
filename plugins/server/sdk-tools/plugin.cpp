@@ -80,7 +80,8 @@ void minimal_plugin_register_tool_sources(minimal::tools::ToolSourceRegistry& re
 
 void minimal_plugin_register_permission_models(minimal::tools::PermissionModelRegistry& registry,
                                                const PluginRegistrationContext&) {
-    // Weak: the model outlives the hub's shutdown, and lints nothing after it.
+    // Weak: the model never keeps the hub alive; with the hub gone, it lints
+    // nothing.
     std::weak_ptr<minimal::sdk_tools::Hub> hub = state().hub;
     registry.Register(minimal::sdk_tools::MakePermissionModel(
         [hub]() -> std::optional<std::vector<std::string>> {
