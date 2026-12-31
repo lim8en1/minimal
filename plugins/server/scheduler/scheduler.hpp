@@ -9,7 +9,8 @@
 // idle exit waits for the schedule as it waits for a client. The hold goes
 // when the last schedule does: after its prompt is delivered (by then the
 // session holds the server itself -- a staged prompt keeps it from settling
-// -- until its turn is done), or when it is cancelled, given up or dropped
+// -- until its turn is done; a paused session does not, and loses the prompt
+// if the server exits first), or when it is cancelled, given up or dropped
 // with its session; and at Stop(). Never before Start(): a scheduler whose
 // timer never runs must not keep the server up for prompts it cannot fire.
 //
@@ -20,8 +21,8 @@
 // and the schedule continues from now). A schedule whose session is gone is
 // dropped; one the server could not take yet is retried, a bounded number
 // of times. Once the server is shutting down nothing fires: what comes due
-// then fires late at the next start. A schedule is fired by one pass at a
-// time.
+// then fires late at the next start, and so does one whose fire was under
+// way as the stop began. A schedule is fired by one pass at a time.
 //
 // Thread-safe. The timer thread is Start()ed by the plugin; tests start one
 // without its thread and drive RunDue() themselves on a clock of their own.

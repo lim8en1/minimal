@@ -105,7 +105,9 @@ enum class SessionReopenOutcome {
     kOpen,         // live: it already was, or it is now
     kGone,         // nothing to reopen: unknown, deleted, or pruned to its run record
     kFailed,       // it cannot be reopened now: its preset or model no longer
-                   // resolves, a store error (SessionReopen::detail says which)
+                   // resolves, a store error, or its id is held by a delete,
+                   // a prune or another reopen under way (SessionReopen::detail
+                   // says which; the host logged it)
     kUnavailable,  // the host does not reopen sessions: a test harness, or a
                    // server that is not wired yet -- worth asking again later
 };
@@ -117,7 +119,8 @@ struct SessionReopen {
 
 // None of these calls throws for a store error: the host logs it and answers
 // as for an unknown session (nullopt, null, false, an empty list) -- except
-// GroupOfSession, whose "none" is an answer, so it says it failed instead.
+// GroupOfSession and ReopenSession, whose "none" is an answer, so they say
+// they failed instead.
 class SessionSupportService {
 public:
     virtual ~SessionSupportService() = default;

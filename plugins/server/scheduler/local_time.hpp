@@ -12,7 +12,8 @@
 
 namespace minimal::scheduler {
 
-// "2026-12-31 14:05" for a Unix-epoch millisecond timestamp.
+// "2026-12-31 14:05" for a Unix-epoch millisecond timestamp; "(an unknown
+// time)" for one the C library cannot place.
 std::string FormatLocalMinute(std::int64_t unix_ms);
 
 // The Unix-epoch milliseconds of a local "YYYY-MM-DD HH:MM" (a 'T' between

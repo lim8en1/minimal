@@ -36,8 +36,9 @@ inline constexpr int kCronSearchDays = 8 * 366;
 // clock that moved on (a laptop opened again) and fires what came due.
 inline constexpr std::chrono::seconds kWakeSlice{30};
 
-// A fire the server could not take yet -- it is still starting, or the
-// session's queue refused the prompt -- is tried again after this long ...
+// A fire the server could not take yet -- it is still starting, the
+// session's queue refused the prompt, or reopening the session failed -- is
+// tried again after this long ...
 inline constexpr std::chrono::seconds kRetryDelay{2};
 // ... this many times (about two minutes), then given up with a log line: a
 // server that cannot deliver by then will not, and a schedule that retries

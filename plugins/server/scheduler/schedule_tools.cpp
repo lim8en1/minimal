@@ -1,6 +1,5 @@
 #include "schedule_tools.hpp"
 
-#include <cctype>
 #include <chrono>
 #include <optional>
 #include <sstream>
@@ -25,7 +24,7 @@ const std::int64_t kMaxDelayMinutes = kMaxHorizon.count();
 
 // What every scheduling tool says about the prompt it sets.
 constexpr char kArrives[] =
-    " It arrives as <signal source=\"scheduler\" schedule=\"<id>\"> around your prompt and "
+    " It arrives as <signal source=\"scheduler\" ... schedule=\"<id>\"> around your prompt and "
     "wakes this session, even with nobody attached. The result names the schedule's id, for "
     "{tool:cancel_schedule}.";
 
@@ -44,11 +43,10 @@ nlohmann::json Schema(const char* when_field, nlohmann::json when_schema) {
     return schema;
 }
 
-// One line, control characters out, capped: the operator's permission prompt.
-std::string OneLine(std::string text) {
-    for (char& c : text) {
-        if (std::iscntrl(static_cast<unsigned char>(c)) != 0) c = ' ';
-    }
+// One line, control characters (C1 included) and bad UTF-8 out, capped: the
+// operator's permission prompt.
+std::string OneLine(const std::string& raw) {
+    std::string text = common::FoldControls(raw);
     if (common::CountCodePoints(text) > agent::kPermissionPreviewChars) {
         text = common::TruncateCodePoints(text, agent::kPermissionPreviewChars) + "...";
     }

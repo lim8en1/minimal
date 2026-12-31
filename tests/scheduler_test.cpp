@@ -492,9 +492,11 @@ TEST_CASE("a shutdown that starts mid-pass leaves the rest of the pass unfired",
     MustAdd(h.scheduler->AddOnce("s2", due, "b"));
     h.target.during = [&] { h.pending.CancelAll(); };
     h.clock.Set(due);
-    h.scheduler->RunDue();
+    CHECK_FALSE(h.scheduler->RunDue().has_value());
     CHECK(h.target.fired().size() == 1);
-    CHECK(h.scheduler->List().size() == 1);
+    // Both kept: the one under way as the stop began landed in a session
+    // being ended, so it fires again (late) at the next start, as the other.
+    CHECK(h.scheduler->List().size() == 2);
 }
 
 TEST_CASE("a run missed while the server was down fires once, late, saying when it was due",

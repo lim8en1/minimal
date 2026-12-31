@@ -24,7 +24,6 @@ std::int64_t Millis(std::chrono::milliseconds duration) { return duration.count(
 
 std::int64_t ToSeconds(std::int64_t ms) { return common::MillisToSeconds(ms); }
 
-// The next run of `cron` strictly after `after_ms`, in milliseconds.
 // The number in "sch-<n>"; 0 for anything else.
 std::uint64_t IdNumber(const std::string& id) {
     const std::string_view prefix = kIdPrefix;
@@ -36,6 +35,7 @@ std::uint64_t IdNumber(const std::string& id) {
     return ec == std::errc() && ptr == end ? value : 0;
 }
 
+// The next run of `cron` strictly after `after_ms`, in milliseconds.
 std::optional<std::int64_t> NextRun(const std::string& cron, std::int64_t after_ms) {
     std::string error;
     const auto parsed = CronSchedule::Parse(cron, error);
@@ -229,16 +229,21 @@ std::optional<std::int64_t> Scheduler::RunDue() {
             }
         }
     }
-    for (const auto& schedule : due) {
+    for (std::size_t i = 0; i < due.size(); ++i) {
+        const Schedule& schedule = due[i];
         {
             // Checked before each fire, not once a pass: a shutdown that
             // starts mid-pass leaves the rest to fire late at the next start.
             std::lock_guard<std::mutex> lock(mu_);
             if (StoppingLocked()) {
-                for (const auto& left : due) firing_.erase(left.id);
+                for (std::size_t left = i; left < due.size(); ++left) {
+                    firing_.erase(due[left].id);
+                }
                 return std::nullopt;
             }
         }
+        // Everything that can throw is inside: the schedule must reach Apply,
+        // which takes it out of firing_.
         FireResult result;
         try {
             result = target_.Fire(schedule.session_id, Compose(schedule, now),
@@ -253,6 +258,7 @@ std::optional<std::int64_t> Scheduler::RunDue() {
     }
 
     std::lock_guard<std::mutex> lock(mu_);
+    if (StoppingLocked()) return std::nullopt;
     std::optional<std::int64_t> next;
     for (const auto& [id, pending] : schedules_) {
         const std::int64_t at = std::max(pending.schedule.due_ms, pending.retry_at);
@@ -296,6 +302,16 @@ void Scheduler::Apply(const Schedule& fired, const FireResult& result, std::int6
     const auto it = schedules_.find(fired.id);
     // Cancelled, or its session deleted, while it fired: nothing to move on.
     if (it == schedules_.end()) return;
+    // The server began stopping while it fired: the session it landed in is
+    // being ended, and may never read it. Kept as it was, it fires (late) at
+    // the next start -- twice, if the session did read it first, which beats
+    // never.
+    if (StoppingLocked() && result.outcome != FireOutcome::kGone) {
+        logger_.info("scheduler: the server is stopping; schedule {} fires again at the next "
+                     "start",
+                     fired.id);
+        return;
+    }
     switch (result.outcome) {
         case FireOutcome::kDelivered:
             logger_.info("scheduler: fired schedule {} into session {} (due {}{})", fired.id,
