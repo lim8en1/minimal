@@ -1518,6 +1518,34 @@ TEST_CASE("context contributors are told the tool-source groups a bound model go
     CHECK(std::count(contributor->keys.begin(), contributor->keys.end(), "x") == 0);
 }
 
+TEST_CASE("context contributors are given the preset's tool_config",
+          "[session_registry][context]") {
+    // A contributor describing a plugin's tools reads the slice those tools
+    // read at each call (memory's scopes): the request carries the map.
+    struct Contributor final : agent::ContextContributor {
+        std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
+            if (request.tool_config != nullptr) seen = *request.tool_config;
+            return std::nullopt;
+        }
+        nlohmann::json seen;
+    };
+    agent::ContextContributorRegistry contributors(common::DefaultLogger());
+    RegistryFixture fixture;
+    fixture.config.WriteDefaults();
+    fixture.config.Write("agents/scoped.md",
+                         "---\nname: scoped\ntool_config: {memory: {scopes: {global: read}}}\n"
+                         "---\nBody.\n");
+    auto contributor = std::make_shared<Contributor>();
+    contributors.Register(contributor);
+    fixture.context_contributors = &contributors;
+    fixture.Build();
+
+    auto session = fixture.registry->Create(Params("s1", "scoped"));
+    REQUIRE(session != nullptr);
+    CHECK(contributor->seen ==
+          nlohmann::json({{"memory", {{"scopes", {{"global", "read"}}}}}}));
+}
+
 TEST_CASE("a preset's context_contributors narrows the sections its session gets",
           "[session_registry][context]") {
     // A node preset's contract must not depend on which plugins happen to
