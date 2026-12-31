@@ -136,7 +136,8 @@ private:
 };
 
 // The transcript window: keyset pages of persisted rows (descending by seq,
-// front = newest), bounded at max_messages, plus what rides with them -- the
+// front = newest), bounded at max_messages and kScrollbackWindowMaxBytes
+// (whichever binds first), plus what rides with them -- the
 // context compactions, the optimistic user-turn echoes the persisted rows
 // retire, the "load older" latch, and the refresh bookkeeping the frame's
 // refresh state machine reads (refresh_seq / refresh_succeeded / the failure
@@ -232,9 +233,10 @@ private:
     // The rows, emptied to be refilled: never a copy.
     std::vector<v1::StoredMessage>& ClearedRows();
 
-    // BOUNDED: loading older pages beyond max_messages_ evicts from the
-    // newest end and sets trimmed_ -- an unbounded append let a long PageUp
-    // materialize a 1M-token transcript in client memory.
+    // BOUNDED by max_messages_ and kScrollbackWindowMaxBytes: loading older
+    // pages beyond either evicts from the newest end and sets trimmed_ -- an
+    // unbounded append let a long PageUp materialize a 1M-token transcript in
+    // client memory.
     // The window's ONE copy of its rows, shared copy-on-write with the
     // snapshots that hold it (page_view): every change goes through
     // MutableRows/ClearedRows, which copy only while a holder reads the
@@ -257,7 +259,7 @@ private:
     // the ack after the push, and the worker may pop in between): applied
     // when the ack names the echo. Only the newest such id matters.
     std::uint64_t started_before_ack_ = 0;
-    std::int64_t last_loaded_seq_ = -1;        // oldest seq loaded so far
+    std::int64_t last_loaded_seq_ = -1;        // oldest seq held: the next load-older's cursor
     bool has_earlier_ = false;
     bool trimmed_ = false;
     bool gap_ = false;
