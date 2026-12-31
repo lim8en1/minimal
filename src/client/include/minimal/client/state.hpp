@@ -1160,7 +1160,9 @@ public:
     // only by fallback; these are the paths that state their intent on the
     // wire. Tabs themselves are untouched -- callers erase them (and their
     // UI caches) via CloseTab afterward; a stream Detach already latched is
-    // a no-op there. Sessionless tabs in the list contribute nothing.
+    // a no-op there. A slot not connected yet has no stream to end:
+    // TERMINATE drops what is queued on it (and a root's connect already out
+    // ends the session it makes); DETACH leaves it to be sent.
     //
     // Per unit: TERMINATE ends a session unit's ROOT (the server cascades it
     // over the runs it owns) and detaches the rest; a group's members, and a
