@@ -129,9 +129,13 @@ void minimal_plugin_register_preset_extensions(
     minimal::agent::PresetExtensionRegistry& extensions,
     const minimal::plugins::PluginRegistrationContext& context) {
     const SkillRegistry& registry = EnsureRegistry(context);
-    extensions.AddDefinitionBuilder(minimal::skills::kSkillToolName,
-                                    minimal::skills::MakeSkillDefinitionBuilder(registry));
-    extensions.AddPromptAppendix(minimal::skills::MakePreloadAppendix(registry));
+    // The services, for the learned-skill writer's say on what a preset
+    // sees (learned_visibility.hpp), Found per resolve.
+    extensions.AddDefinitionBuilder(
+        minimal::skills::kSkillToolName,
+        minimal::skills::MakeSkillDefinitionBuilder(registry, context.services));
+    extensions.AddPromptAppendix(
+        minimal::skills::MakePreloadAppendix(registry, context.services));
 }
 
 // The index re-stats its files on every lookup, so a new session lists an
