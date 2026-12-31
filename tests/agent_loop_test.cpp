@@ -5443,7 +5443,8 @@ TEST_CASE("a strategy's request tools ride main requests; a stray call gets its 
     // What main.cpp copies from CompactionStrategyRegistry: the structured
     // plugin's record_summary and its stray-call reply.
     const auto structured =
-        compaction_structured::MakeStructuredCompactionStrategy("instruction");
+        compaction_structured::MakeStructuredCompactionStrategy(
+            std::make_shared<common::LiveValue<std::string>>("instruction"));
     config.strategy_tools = structured.request_tools;
     config.strategy_tool_replies = {{"record_summary", structured.stray_call_reply}};
     h.provider.PushResponse(ToolUseResponse("rs1", "record_summary"));

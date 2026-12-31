@@ -7,6 +7,7 @@
 #include <nlohmann/json.hpp>
 
 #include <fstream>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -41,6 +42,10 @@ llm::ChatResponse SummaryResponse(nlohmann::json input) {
 
 // The strategy's own instruction (prompts/compression-structured.md's body).
 const std::string kInstruction = "STRUCTURED PROMPT";
+
+std::shared_ptr<const common::LiveValue<std::string>> Live(std::string text) {
+    return std::make_shared<common::LiveValue<std::string>>(std::move(text));
+}
 
 agent::CompactionRequest Params(std::int64_t last_reported = 0) {
     agent::CompactionRequest params;
@@ -490,7 +495,7 @@ TEST_CASE("both branches of context_tokens_before measure the same span under th
 TEST_CASE("MakeStructuredCompactionStrategy: same cut selection as summarize, structured "
           "summarizer",
           "[structured]") {
-    const auto structured = MakeStructuredCompactionStrategy(kInstruction);
+    const auto structured = MakeStructuredCompactionStrategy(Live(kInstruction));
     const auto summarize = MakeSummarizeCompactionStrategy();
 
     REQUIRE(structured.cut_selector != nullptr);
@@ -508,7 +513,7 @@ TEST_CASE("MakeStructuredCompactionStrategy: same cut selection as summarize, st
     // Regression: with its instruction file missing or blank the strategy
     // runs as free text, yet record_summary was still offered on every
     // request.
-    const auto free_text = MakeStructuredCompactionStrategy(" \n");
+    const auto free_text = MakeStructuredCompactionStrategy(Live(" \n"));
     CHECK(free_text.request_tools.empty());
     CHECK(free_text.stray_call_reply.empty());
     REQUIRE(free_text.summarize != nullptr);
@@ -516,7 +521,7 @@ TEST_CASE("MakeStructuredCompactionStrategy: same cut selection as summarize, st
 
 TEST_CASE("the structured strategy end-to-end through its registry entry", "[structured]") {
     CompactionStrategyRegistry registry;
-    CHECK(registry.Register("structured", MakeStructuredCompactionStrategy(kInstruction)));
+    CHECK(registry.Register("structured", MakeStructuredCompactionStrategy(Live(kInstruction))));
     const auto* strategy = registry.Find("structured");
     REQUIRE(strategy != nullptr);
 
@@ -544,4 +549,38 @@ TEST_CASE("structured: an unparseable instruction file degrades to free text, ne
     CHECK(LoadStructuredInstruction(path).find("Call record_summary.") != std::string::npos);
 
     CHECK(LoadStructuredInstruction(dir.path() / "missing.md").empty());
+}
+
+TEST_CASE("structured: a reload takes an edited instruction, and waits out one that comes or goes",
+          "[structured_compaction][hot_reload]") {
+    // The reloadable cache's refresh (core runs it at each session start
+    // and on /reload): the next compaction reads the edit. Whether the
+    // strategy is structured at all is fixed at registration -- its tool
+    // rides every request -- so that change waits for a restart.
+    TempDir dir;
+    const auto path = dir.path() / "compression-structured.md";
+    std::ofstream(path) << "Call record_summary.\n";
+    common::LiveValue<std::string> instruction(LoadStructuredInstruction(path));
+
+    auto report = ReloadStructuredInstruction(instruction, path);
+    CHECK(report.changed.empty());
+    CHECK(report.problems.empty());
+
+    std::ofstream(path) << "Call record_summary, briefly.\n";
+    report = ReloadStructuredInstruction(instruction, path);
+    CHECK(report.changed.size() == 1);
+    CHECK(*instruction.Get() == "Call record_summary, briefly.\n");
+
+    std::filesystem::remove(path);
+    report = ReloadStructuredInstruction(instruction, path);
+    CHECK(report.changed.empty());
+    REQUIRE(report.problems.size() == 1);
+    CHECK(*instruction.Get() == "Call record_summary, briefly.\n");
+
+    common::LiveValue<std::string> none(std::string{});
+    std::ofstream(path) << "Call record_summary.\n";
+    report = ReloadStructuredInstruction(none, path);
+    CHECK(report.changed.empty());
+    CHECK(report.problems.size() == 1);
+    CHECK(none.Get()->empty());
 }

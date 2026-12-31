@@ -416,19 +416,23 @@ std::optional<CompactionResult> compact_messages_structured(
     return result;
 }
 
-CompactionStrategy MakeStructuredCompactionStrategy(std::string instruction) {
+CompactionStrategy MakeStructuredCompactionStrategy(
+    std::shared_ptr<const common::LiveValue<std::string>> instruction) {
     CompactionStrategy strategy;
     // Without its instruction the strategy runs as free text, and never asks
     // for record_summary: advertising it on every request would only invite
     // stray calls.
-    const bool structured = !IsBlank(instruction);
+    const bool structured = !IsBlank(*instruction->Get());
     // Identical to "summarize"'s cut selection: where to cut is orthogonal to
     // how to summarize, and duplicating the walk here would let the two drift.
     strategy.cut_selector = ProposeSummarizeCut;
     strategy.summarize = [instruction = std::move(instruction)](
                              std::span<const llm::Message> messages, llm::LlmProvider& provider,
                              const CompactionRequest& request) {
-        return compact_messages_structured(messages, provider, request, instruction);
+        // One snapshot for the whole summarization: a reload mid-way swaps
+        // the next one's.
+        const auto text = instruction->Get();
+        return compact_messages_structured(messages, provider, request, *text);
     };
     if (!structured) return strategy;
     strategy.request_tools = {MakeRecordSummaryToolDefinition()};
@@ -436,6 +440,38 @@ CompactionStrategy MakeStructuredCompactionStrategy(std::string instruction) {
         "record_summary is only used when the harness asks for a context summary; nothing was "
         "recorded. Continue the task.";
     return strategy;
+}
+
+agent::ReloadReport ReloadStructuredInstruction(common::LiveValue<std::string>& instruction,
+                                                const std::filesystem::path& path) {
+    agent::ReloadReport report;
+    const auto current = instruction.Get();
+    std::string next;
+    try {
+        next = config::parse_frontmatter_markdown(common::ReadFileOrEmpty(path)).body;
+    } catch (const std::exception& e) {
+        if (!IsBlank(*current)) {
+            report.problems.push_back(std::string("the structured compaction prompt could not be "
+                                                  "read (") +
+                                      e.what() + "); the previous one stays");
+        }
+        return report;
+    }
+    if (next == *current || (IsBlank(next) && IsBlank(*current))) return report;
+    if (IsBlank(*current)) {
+        report.problems.emplace_back(
+            "the structured compaction prompt was added; it is used after a restart");
+        return report;
+    }
+    if (IsBlank(next)) {
+        report.problems.emplace_back(
+            "the structured compaction prompt is missing or empty; the previous one stays until "
+            "a restart");
+        return report;
+    }
+    instruction.Set(std::move(next));
+    report.changed.emplace_back("structured compaction prompt re-read");
+    return report;
 }
 
 std::string LoadStructuredInstruction(const std::filesystem::path& path) {
