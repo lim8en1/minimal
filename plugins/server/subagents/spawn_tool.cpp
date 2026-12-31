@@ -178,10 +178,12 @@ std::string ContinuePrefix(const tools::ToolContext& ctx) {
 // its own last line, set off by a blank one so a JSON answer above it stays
 // whole, saying how to continue the child. It names the child's preset too:
 // agent_preset is required, and a different one switches the child, so a
-// model copying the line must not have to guess it.
+// model copying the line must not have to guess it. The key is a file
+// stem: quoted as a JSON string, so a quote or a newline in one cannot break
+// the line.
 std::string ContinueLine(const std::string& prefix, const std::string& child_id,
                          const std::string& preset_key) {
-    return "\n\n" + prefix + child_id + "\" and agent_preset \"" + preset_key + "\"]";
+    return "\n\n" + prefix + child_id + "\" and agent_preset " + DumpValue(preset_key) + "]";
 }
 
 std::string ContinueLine(const tools::ToolContext& ctx, const std::string& child_id,

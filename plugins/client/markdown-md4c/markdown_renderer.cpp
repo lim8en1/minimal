@@ -728,8 +728,9 @@ private:
             if (r > 1) stacked.push_back(ftxui::separatorLight() | Mute());
             for (std::size_t c = 0; c < rows[r].size(); ++c) {
                 if (c < header.size() && long_label(header[c])) {
-                    // Wrapped, so a label wider than the terminal still shows
-                    // whole, and its value gets nearly the full width.
+                    // Wrapped at its spaces, so a label wider than the
+                    // terminal still shows (a single word wider than it is
+                    // clipped), and its value gets nearly the full width.
                     stacked.push_back(ftxui::paragraph(header[c].text) | ftxui::bold);
                     stacked.push_back(ftxui::hbox(
                         {ftxui::text("  "),

@@ -9,8 +9,8 @@ launched, or any other live session.
 - **Tool `message_session(target_session, content)`**: sends a message to a
   live session, by id or `"parent"` (the session that launched the caller:
   its model, for a subagent, or its process, for a `minimal run`). It
-  arrives wrapped as `<signal source="sessions" from="<id>">` (each `<` in the
-  body escaped as `&lt;`), between the recipient's model rounds, or wakes it if
+  arrives wrapped as `<signal source="sessions" from="<id>">` (each `<` and
+  `&` in the body escaped as `&lt;` and `&amp;`), between the recipient's model rounds, or wakes it if
   idle and not paused; the recipient replies the same way, to the `from` id, if
   it chooses to. The result says whether it was delivered and, if not, why.
   A subagent whose task has finished is an ordinary session: it wakes for a
