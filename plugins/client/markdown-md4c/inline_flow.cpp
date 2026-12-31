@@ -19,12 +19,15 @@
 
 namespace minimal::client::markdown_md4c {
 
+void CellStyle::AddColor(ftxui::Color color) {
+    if (color_count_ < kMaxColors) colors_[color_count_++] = color;
+}
+
 bool CellStyle::operator==(const CellStyle& other) const {
-    if (color_count != other.color_count || bold != other.bold || italic != other.italic ||
-        strikethrough != other.strikethrough || underlined != other.underlined) {
-        return false;
-    }
-    return std::equal(colors.begin(), colors.begin() + color_count, other.colors.begin());
+    return bold == other.bold && italic == other.italic && strikethrough == other.strikethrough &&
+           underlined == other.underlined &&
+           std::equal(Colors().begin(), Colors().end(), other.Colors().begin(),
+                      other.Colors().end());
 }
 
 namespace {
@@ -125,7 +128,9 @@ public:
         Leaf leaf;
         leaf.begin = static_cast<std::uint32_t>(text_.size());
         leaf.style = StyleIndex(style);
-        leaf.flags = glued && !leaves_.empty() ? 0 : kStartsItem;
+        const bool continues =
+            glued && !leaves_.empty() && (leaves_.back().flags & kElement) == 0;
+        leaf.flags = continues ? 0 : kStartsItem;
         if (PlainAscii(text)) {
             leaf.flags |= kAscii;
             leaf.value = static_cast<std::uint32_t>(text.size());
@@ -514,8 +519,9 @@ private:
                 for (int x = box.x_min; x <= box.x_max; ++x) apply(screen.CellAt(x, y));
             }
         };
-        for (std::size_t c = 0; c < style.color_count; ++c) {
-            const ftxui::Color color = style.colors[c];
+        // Every cell of the box, through CellAt -- which, as for ftxui's
+        // own decorators, writes nothing outside the screen's stencil.
+        for (const ftxui::Color color : style.Colors()) {
             each_cell([&](ftxui::Cell& cell) {
                 cell.foreground_color = color.IsOpaque()
                                             ? color
@@ -548,6 +554,7 @@ private:
                 return true;
             });
         }
+        // After the text, as ftxui::underlined draws what it wraps first.
         if (style.underlined) each_cell([](ftxui::Cell& cell) { cell.underlined = true; });
     }
 

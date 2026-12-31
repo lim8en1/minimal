@@ -274,8 +274,11 @@ TEST_CASE("markdown renders cell for cell what the golden file holds", "[markdow
     const std::filesystem::path path = GoldenPath();
     if (std::getenv("MINIMAL_UPDATE_GOLDEN") != nullptr) {
         std::filesystem::create_directories(path.parent_path());
-        std::ofstream(path, std::ios::binary) << Serialize(cases);
-        SUCCEED("regenerated " << path.string());
+        std::ofstream out(path, std::ios::binary);
+        out << Serialize(cases);
+        out.close();
+        REQUIRE(out.good());
+        WARN("rewrote " << path.string() << " -- review the diff before committing it");
         return;
     }
     std::ifstream in(path, std::ios::binary);

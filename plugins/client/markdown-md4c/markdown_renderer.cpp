@@ -156,8 +156,9 @@ std::string DecodeEntity(std::string_view entity) {
 // The decorators `style` stands for, around one word: each colour wraps
 // the ones after it, so the last is innermost and shows (CellStyle).
 Element Decorate(Element element, const CellStyle& style) {
-    for (std::size_t i = style.color_count; i-- > 0;) {
-        element = element | ftxui::color(style.colors[i]);
+    const auto colors = style.Colors();
+    for (auto color = colors.rbegin(); color != colors.rend(); ++color) {
+        element = element | ftxui::color(*color);
     }
     if (style.bold) element = element | ftxui::bold;
     if (style.italic) element = element | ftxui::italic;
@@ -579,7 +580,7 @@ private:
     CellStyle StyleOf(const InlinePiece& piece) const {
         CellStyle style;
         const auto add = [&](ftxui::Color color) {
-            if (color != ftxui::Color::Default) style.colors[style.color_count++] = color;
+            if (color != ftxui::Color::Default) style.AddColor(color);
         };
         if (piece.annotation) add(muted_color_);
         if (piece.style.muted) add(muted_color_);
