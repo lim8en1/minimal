@@ -834,6 +834,19 @@ void TuiApp::Shutdown() {
         if (pending_trust_decide_ && !pending_trust_decide_->claimed->exchange(true)) {
             pending_trust_decide_->run();
         }
+        // So were the connects of tabs whose first messages were still
+        // queued: sent now, before the detach below, so the server runs them
+        // as quit's "detach" promises -- not after "close anyway", which
+        // destroys what is in flight. The terminal is back by now, so the
+        // wait and any failure are said on it.
+        if (!drop_backlog_at_quit_) {
+            if (app_->HasQueuedWork()) {
+                std::fprintf(stderr, "minimal: sending what was typed before quit...\n");
+            }
+            for (const auto& failure : app_->SendBacklogsBeforeDetach()) {
+                std::fprintf(stderr, "minimal: %s\n", failure.c_str());
+            }
+        }
 
         // S5.4: quitting the TUI DETACHES every remaining tab rather than
         // terminating it -- a session outlives the client that opened it, so
@@ -1324,6 +1337,10 @@ ftxui::Component TuiApp::MakeQuitConfirm() {
         app_->EndTabSessions(pending_close_.tab_ids,
                              terminate ? EndSessionMode::kTerminate : EndSessionMode::kDetach);
         for (const auto& id : pending_close_.tab_ids) CloseTab(id);
+        // What is typed and still queued outlives its closed tab (the slot
+        // stays while it has a backlog); Shutdown sends it for a detach and
+        // drops it for "close anyway", which destroys everything in flight.
+        if (pending_close_.quit && terminate) drop_backlog_at_quit_ = true;
         if (pending_close_.quit) quit_();
         show_quit_confirm_ = false;
         pending_close_ = PendingClose{};

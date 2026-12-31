@@ -709,6 +709,60 @@ TEST_CASE("a queued action that throws does not leave its slot draining", "[app_
     CHECK(WaitFor(app, tab, [](const AppState::TabSnapshot& t) { return t.turns_ended >= 1; }));
 }
 
+TEST_CASE("quit's detach sends a sessionless tab's queued message before detaching",
+          "[app_state][quit]") {
+    // Quit's StopRpcQueue discarded the queued connect, and the message the
+    // user typed went with it, though "detach" promises the work runs.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("typed-before-quit"));
+    REQUIRE_FALSE(tab.empty());
+    // The queue a quit leaves: stopped, so the submit's connect is refused
+    // and the message stays queued on the slot.
+    app.StopRpcQueue();
+    app.SubmitChatTurn(tab, "hello");
+    REQUIRE(app.HasQueuedWork());
+    // The detach answer closes the tab; its slot stays while it has a backlog.
+    app.EndTabSessions({tab}, minimal::client::EndSessionMode::kDetach);
+    app.CloseTab(tab);
+    REQUIRE(app.HasQueuedWork());
+
+    CHECK(app.SendBacklogsBeforeDetach().empty());
+    CHECK_FALSE(app.HasQueuedWork());
+    app.DetachAllTabs();
+
+    // The server runs it with no client attached: the message and its reply.
+    const auto rows = fixture.db->ListSessions(session::ListSessionsFilter{});
+    REQUIRE(rows.size() == 1);
+    const std::string sid = rows[0].session_id;
+    CHECK(testing::WaitForDeadline(30s,
+                                   [&] { return fixture.db->LoadMessages(sid).size() == 2; }));
+}
+
+TEST_CASE("quit's detach says when a queued message cannot be sent", "[app_state][quit]") {
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+
+    AppState app(fixture.client);
+    auto options = fixture.Options("refused-at-quit");
+    options.agent_preset = "no-such-preset";
+    const auto tab = app.OpenTab(options);
+    REQUIRE_FALSE(tab.empty());
+    app.StopRpcQueue();
+    app.SubmitChatTurn(tab, "hello");
+
+    const auto failures = app.SendBacklogsBeforeDetach();
+    REQUIRE(failures.size() == 1);
+    CHECK(failures[0].find("before quit was not sent: could not start a session") !=
+          std::string::npos);
+    CHECK_FALSE(app.HasQueuedWork());
+    app.DetachAllTabs();
+}
+
 TEST_CASE("RpcQueueBusy reports the bulk lane too", "[app_state]") {
     // Shutdown's "waiting for a pending request" notice keys on this; a bulk
     // ListModels refresh blocks StopRpcQueue's join just like an interactive
