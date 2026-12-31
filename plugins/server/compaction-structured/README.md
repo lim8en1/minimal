@@ -23,7 +23,11 @@ instruction file (logged) all degrade to core's free-text summary.
   `settings.json` sets; the built-in default is `summarize`) or a preset's
   `compaction_strategy: structured`.
 - `prompts/compression-structured.md` — the instruction and field guidance,
-  read once at load.
+  read at load and again at every session start and `/reload` (the
+  reloadable `compaction`), so an edit reaches the next compaction without
+  a restart. Whether the strategy is on is fixed at load: a file that was
+  blank (no strategy) or is blanked now takes a restart, and `/reload`
+  says so; the text in use stays until then.
 
 ## Disabled
 

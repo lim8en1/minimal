@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -8,6 +9,8 @@
 
 #include "minimal/agent/compaction_strategy.hpp"
 #include "minimal/agent/context_compactor.hpp"
+#include "minimal/agent/reload_registry.hpp"
+#include "minimal/common/live_value.hpp"
 
 namespace minimal::compaction_structured {
 
@@ -95,7 +98,20 @@ std::optional<CompactionResult> compact_messages_structured(
 // The "structured" strategy: core's cut selection (where to cut is orthogonal
 // to how to summarize), this summarizer, and record_summary as its request
 // tool. Registered by this plugin (plugin.cpp), beside core's "summarize".
-CompactionStrategy MakeStructuredCompactionStrategy(std::string instruction);
+// The instruction is read at each compaction from `instruction`, which
+// ReloadStructuredInstruction replaces; whether the strategy is structured at
+// all -- record_summary rides every session's requests -- is decided here.
+CompactionStrategy MakeStructuredCompactionStrategy(
+    std::shared_ptr<const common::LiveValue<std::string>> instruction);
+
+// The reloadable cache's refresh (agent::ReloadRegistry): re-reads `path`
+// into `instruction` when its text changed. Only an edit of a structured
+// instruction is taken: one that appears where there was none, or goes
+// blank or unparseable, would add or drop the record_summary tool every
+// session's requests carry -- that waits for a restart, reported as a
+// problem, and the instruction in use stays.
+agent::ReloadReport ReloadStructuredInstruction(common::LiveValue<std::string>& instruction,
+                                                const std::filesystem::path& path);
 
 // prompts/compression-structured.md's body, read once at load. Missing,
 // blank or unparseable (an unterminated frontmatter block, invalid YAML)
