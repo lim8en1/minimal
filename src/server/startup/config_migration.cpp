@@ -27,6 +27,7 @@
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
+#include "minimal/agent/preset_policy.hpp"
 #include "minimal/common/atomic_write.hpp"
 #include "minimal/common/clock.hpp"
 #include "minimal/common/config_paths.hpp"
@@ -3901,6 +3902,78 @@ void MigrateToolShapePresets(const std::filesystem::path& config_dir,
     }
 }
 
+// --- Presets: "//" keys in the frontmatter ------------------------------------
+
+// A note per "//" key in a preset's frontmatter, at any depth: a comment in a
+// JSON file, but this is YAML, and the preset parser refuses one, so the
+// preset does not load. Reported, never rewritten: dropping it loses what it
+// says, and only the author can turn it into a # comment where it stood.
+// Each key is said once per file (an alias repeats it); the walk stays within
+// the parser's own bounds on what one file lowers to (a project's file is
+// untrusted). `suffix` follows each note, as in NoteUnknownCommandKeys.
+void NotePresetCommentKeys(const std::string& text, const std::string& file,
+                           const std::string& suffix, std::vector<std::string>& notes) {
+    const auto parsed = config::parse_frontmatter_markdown(text);
+    std::set<std::string> said;
+    std::size_t budget = agent::kMaxPresetLoweredValues;
+    const std::function<void(const YAML::Node&, const std::string&, int)> walk =
+        [&](const YAML::Node& node, const std::string& at, int depth) {
+            if (budget == 0 || depth > agent::kMaxPresetValueDepth) return;
+            --budget;
+            if (node.IsSequence()) {
+                std::size_t index = 0;
+                for (const auto& item : node) {
+                    walk(item, at + "[" + std::to_string(index++) + "]", depth + 1);
+                }
+                return;
+            }
+            if (!node.IsMap()) return;
+            for (const auto& entry : node) {
+                if (!entry.first.IsScalar()) continue;
+                const std::string& key = entry.first.Scalar();
+                if (key.starts_with("//")) {
+                    if (!said.insert(key).second) continue;
+                    notes.push_back(file + ": frontmatter key '" + key + "'" +
+                                    (at.empty() ? "" : " (under " + at + ")") +
+                                    " starts with //, which marks a comment in a JSON file, not "
+                                    "in YAML, and the preset does not load; write it as a # "
+                                    "comment" + suffix);
+                    continue;
+                }
+                walk(entry.second, at.empty() ? key : at + "." + key, depth + 1);
+            }
+        };
+    if (parsed.frontmatter && parsed.frontmatter.IsMap()) walk(parsed.frontmatter, "", 0);
+}
+
+// NotePresetCommentKeys over the operator's presets, as the passes above left
+// them (under dry_run only in the report), and the project's own.
+void NoteCommentKeyPresets(const std::filesystem::path& config_dir,
+                           const std::filesystem::path& project_root, MigrationReport& report) {
+    const auto note = [&](const std::filesystem::path& path, const std::string& file,
+                          const std::string& suffix) {
+        try {
+            const auto pending =
+                std::find_if(report.files.begin(), report.files.end(),
+                             [&](const auto& written) { return written.first == path; });
+            NotePresetCommentKeys(pending != report.files.end() ? pending->second : ReadText(path),
+                                  file, suffix, report.notes);
+        } catch (const std::exception&) {
+            // Unreadable here is the preset registry's to report at load.
+        }
+    };
+    for (const auto& path : MarkdownFiles(config_dir / "agents")) {
+        note(path, "agents/" + path.filename().string(), "");
+    }
+    if (project_root.empty()) return;
+    const config::ProjectDirs project(project_root);
+    for (const auto& dir : project.dirs()) {
+        for (const auto& path : MarkdownFiles(common::ProjectLocalDir(dir) / "agents")) {
+            note(path, path.string(), " (project files are not rewritten)");
+        }
+    }
+}
+
 // --- Bundled plugins a release renamed ----------------------------------------
 
 // A bundled plugin's name keys its plugins.json entry (by module file) and its
@@ -4469,6 +4542,10 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     // --- 1.2's tool shapes: presets naming a split tool --------------------
     // Last: any half above may have rewritten a preset.
     MigrateToolShapePresets(config_dir, project_root, dry_run, report);
+
+    // --- presets: "//" keys, reported --------------------------------------
+    // After every rewrite: the notes describe the files as they are left.
+    NoteCommentKeyPresets(config_dir, project_root, report);
     return report;
 }
 
