@@ -1499,6 +1499,15 @@ public:
     // unattended, and the session is resumable/re-attachable afterward.
     void DetachAllTabs();
 
+    // Quit's "detach" for what the user typed that is not on the wire yet:
+    // a slot's backlog whose connect StopRpcQueue discarded (or never ran)
+    // connects now and goes out, so the DetachAllTabs after it leaves the
+    // server running it, as detach promises. Call between StopRpcQueue and
+    // DetachAllTabs, off any UI loop. The connects run concurrently, each
+    // bounded by its own deadline (kCreateDeadline). Returns one line per
+    // slot whose backlog could not be sent, saying why.
+    std::vector<std::string> SendBacklogsBeforeDetach();
+
     // --- E5 extension seams (host-owned; both optional) ----------------------
 
     // The shared plugin-attention block (docs/EXTENSIBILITY.md 4.2): a plugin
@@ -1582,7 +1591,8 @@ public:
     // tab's connect still queued among them. Quit's
     // StopRpcQueue() DISCARDS the RPC queue rather than draining it (see
     // rpc_queue.hpp), so without this a message typed into a sessionless tab
-    // moments before quit was silently dropped with no confirmation shown.
+    // moments before quit was silently dropped with no confirmation shown;
+    // the confirmation's "detach" sends it (SendBacklogsBeforeDetach).
     bool HasQueuedWork() const;
 
     // Escape hatch: runs an arbitrary job on the same async RPC worker,
@@ -1841,7 +1851,10 @@ private:
     // with none left (a failed connect ahead of it dropped them, its notice
     // saying so), it makes no session and returns "" with nothing more to
     // say.
-    std::string ConnectSlot(const std::string& slot_id, bool for_queued = false);
+    // `failure`, when set, receives the refusal's notice text on a failed
+    // create or resume (the line the slot shows).
+    std::string ConnectSlot(const std::string& slot_id, bool for_queued = false,
+                            std::string* failure = nullptr);
 
     // Kicks ConnectSlot onto the RPC worker for the actions just queued on
     // the slot (callers hold no lock).

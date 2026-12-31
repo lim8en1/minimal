@@ -2958,7 +2958,8 @@ void AppState::OnTabEnsureSession(const std::string& tab_id,
 // / Attach round trip must never run there. Single-flight per slot --
 // `ensuring` turns a second caller away, and the one in flight drains what
 // it queued.
-std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
+std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued,
+                                  std::string* failure) {
     SessionClient::CreateOptions opts;
     std::string attach_to;
     AttachMode attach_mode = AttachMode::kObserver;
@@ -3059,6 +3060,7 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
                     notice = "could not start a session: " + stream->status().error_message();
                 }
                 state->OnError(notice);
+                if (failure != nullptr) *failure = notice;
                 connect_failed = true;
                 // Dropped, as the header promises: left queued, the next
                 // connect re-sent what the user was just told had failed, and
@@ -4009,6 +4011,48 @@ void AppState::CloseAllTabs() {
     for (auto& watch : watches) {
         if (watch.thread.joinable()) watch.thread.join();
     }
+}
+
+std::vector<std::string> AppState::SendBacklogsBeforeDetach() {
+    // The slots with something typed and no stream to send it on. A slot
+    // that has a stream drained its backlog on the worker StopRpcQueue
+    // joined; one still `ensuring` belongs to a blocking opener that drains
+    // it itself.
+    std::vector<std::pair<std::string, std::string>> waiting;   // (slot id, tab name)
+    {
+        std::lock_guard lk(mtx_);
+        for (const auto& slot : slots_) {
+            if (slot.stream == nullptr && !slot.ensuring && !slot.pending.empty()) {
+                waiting.emplace_back(slot.slot_id, slot.state ? slot.state->DisplayName() : "");
+            }
+        }
+    }
+    std::vector<std::string> failures(waiting.size());
+    // Concurrently, like DetachConcurrently: quit waits for the slowest
+    // connect, not their sum.
+    const auto connect = [this, &waiting, &failures](std::size_t i) {
+        std::string reason;
+        if (!ConnectSlot(waiting[i].first, /*for_queued=*/true, &reason).empty()) return;
+        // An empty reason: nothing was left to send, or the slot went.
+        if (reason.empty()) return;
+        const std::string& name = waiting[i].second;
+        std::string& line = failures[i];
+        line = "what you typed";
+        if (!name.empty()) line.append(" in '").append(name).append("'");
+        line.append(" before quit was not sent: ").append(reason);
+    };
+    std::vector<std::thread> workers;
+    workers.reserve(waiting.size());
+    for (std::size_t i = 0; i < waiting.size(); ++i) {
+        try {
+            workers.emplace_back(connect, i);
+        } catch (const std::system_error&) {
+            connect(i);
+        }
+    }
+    for (auto& worker : workers) worker.join();
+    std::erase(failures, std::string());
+    return failures;
 }
 
 void AppState::DetachAllTabs() {
