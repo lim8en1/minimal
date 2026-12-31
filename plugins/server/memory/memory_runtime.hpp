@@ -72,9 +72,11 @@ std::filesystem::path WorktreeRoot(const std::filesystem::path& session_root);
 // What saving `candidate` would leave: nullopt when it fits, else the
 // over-budget message listing the entries by cost. `visible` is what the
 // session sees now; an entry with the candidate's name, type and scope is the
-// one being replaced and does not count.
+// one being replaced and does not count. `forget_tool` is memory_forget as
+// the session's model calls it: the caller renders the reference, since the
+// listing holds file-derived names that are content, not text to rewrite.
 std::optional<std::string> OverBudget(const std::vector<Entry>& visible, const Entry& candidate,
-                                      int budget_tokens);
+                                      int budget_tokens, const std::string& forget_tool);
 
 inline constexpr const char* kMemorySaveToolName = "memory_save";
 inline constexpr const char* kMemoryReadToolName = "memory_read";

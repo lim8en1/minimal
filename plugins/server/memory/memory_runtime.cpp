@@ -55,7 +55,7 @@ std::optional<std::filesystem::path> MemoryRuntime::RootOf(const std::string& se
 }
 
 std::optional<std::string> OverBudget(const std::vector<Entry>& visible, const Entry& candidate,
-                                      int budget_tokens) {
+                                      int budget_tokens, const std::string& forget_tool) {
     std::vector<const Entry*> others;
     for (const auto& entry : visible) {
         const bool replaced = entry.name == candidate.name && entry.type == candidate.type &&
@@ -93,9 +93,9 @@ std::optional<std::string> OverBudget(const std::vector<Entry>& visible, const E
                " tokens\n";
         ++listed;
     }
-    out += "Make room first -- memory_forget an entry that is outdated or no longer needed, "
-           "save a shorter version under an existing name, or unpin a fact -- or tell the user "
-           "the memory is full.";
+    out += "Make room first -- forget an outdated or unneeded entry (" + forget_tool +
+           ", if you have it), save a shorter version under an existing name, or unpin a fact "
+           "-- or tell the user the memory is full.";
     return out;
 }
 

@@ -5,6 +5,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <fstream>
@@ -32,6 +33,7 @@
 #include "minimal/config/providers_types.hpp"
 #include "minimal/plugins/plugin_endpoint.hpp"
 #include "minimal/tools/tool.hpp"
+#include "minimal/tools/tool_references.hpp"
 
 namespace fs = std::filesystem;
 using namespace minimal::memory;
@@ -55,6 +57,8 @@ struct Fixture {
     fs::path session_root = project / "sub";
     FakeTrust trust;
     std::shared_ptr<MemoryRuntime> rt = std::make_shared<MemoryRuntime>();
+    // The session's tool-reference renderer; unset renders plain names.
+    std::function<std::string(std::string_view)> resolve_tool_references;
 
     explicit Fixture(MemorySettings settings = {}) {
         fs::create_directories(project / ".git");
@@ -68,6 +72,7 @@ struct Fixture {
         minimal::tools::ToolContext ctx{minimal::common::DefaultLogger()};
         ctx.session_id = "s1";
         ctx.project_root = session_root;
+        ctx.resolve_tool_references = resolve_tool_references;
         return tool.execute(input, ctx);
     }
 
@@ -437,6 +442,39 @@ TEST_CASE("the budget refuses a save that does not fit and lists entries by cost
     CHECK_THAT(f.Run(*save, huge).content_text, ContainsSubstring("more than the whole"));
 }
 
+TEST_CASE("memory_save's errors name memory_forget as the session calls it", "[memory]") {
+    // A preset may not offer memory_forget and an alias may rename it: the
+    // remedy is a tool reference, worded for a session without the tool.
+    MemorySettings settings;
+    settings.budget_tokens = kMinBudgetTokens;
+    Fixture f(settings);
+    f.resolve_tool_references = [](std::string_view text) {
+        return minimal::tools::RewriteToolReferences(
+            text, [](std::string_view, std::string_view name) {
+                return name == "memory_forget" ? std::string("drop_memory") : std::string(name);
+            });
+    };
+    auto save = MakeMemorySaveTool(f.rt);
+    nlohmann::json pinned = Fact("first", "a rule", std::string(250, 'a'));
+    pinned["pinned"] = true;
+    REQUIRE_FALSE(f.Run(*save, pinned).is_error);
+
+    nlohmann::json skill = Fact("first", "a workflow");
+    skill["type"] = "skill";
+    const auto taken = f.Run(*save, skill);
+    REQUIRE(taken.is_error);
+    CHECK_THAT(taken.content_text,
+               EndsWith("choose another name, or forget that entry first (drop_memory, if you "
+                        "have it)"));
+
+    const auto full = f.Run(*save, Fact("second", std::string(190, 'b')));
+    REQUIRE(full.is_error);
+    CHECK_THAT(full.content_text,
+               ContainsSubstring("forget an outdated or unneeded entry (drop_memory, if you "
+                                 "have it)"));
+    CHECK_THAT(full.content_text, !ContainsSubstring("{tool:"));
+}
+
 TEST_CASE("one budget covers global and project entries, facts and skills", "[memory]") {
     Fixture f;
     auto save = MakeMemorySaveTool(f.rt);
@@ -531,6 +569,8 @@ TEST_CASE("the Memory section shows pinned bodies, fact lines and saved skills",
 
     const std::string section = RenderMemorySection(*f.rt, f.session_root);
     CHECK_THAT(section, ContainsSubstring("Pinned facts are standing rules"));
+    // A pin is the user's earlier wish: what they say now overrides it.
+    CHECK_THAT(section, ContainsSubstring("follow them unless the user says otherwise."));
     CHECK_THAT(section, ContainsSubstring(
                             "### no-force-push\nRebase locally; ask before rewriting shared history.\n"));
     CHECK_THAT(section, ContainsSubstring("- ci: CI runs on buildkite, not GitHub Actions\n"));
