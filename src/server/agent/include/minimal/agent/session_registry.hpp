@@ -445,20 +445,15 @@ private:
     // reaper-local half of the idle-TTL rule; the session itself carries no
     // timestamps for it). Erased whenever a session is active or attached.
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> quiescent_since_;
-    // Attached sessions seen settled (SettledLocked) by the sweep: kSeen after
-    // one sweep, kReported once SessionIdleEvent went out. Two sweeps, because
-    // a finished task drops its live count a moment before its result is
-    // staged; a session caught in that gap is not idle. Erased as soon as a
-    // sweep finds the session busy again, which re-arms the event -- and
-    // re-armed as well when the session's busy_generation() moved since the
-    // mark was taken: a turn shorter than a sweep interval is never seen
-    // busy, and without the generation its settle went unannounced.
-    enum class IdleState { kSeen, kReported };
-    struct IdleMark {
-        IdleState state;
-        std::uint64_t busy_generation;
-    };
-    std::unordered_map<std::string, IdleMark> idle_marks_;
+    // Attached sessions whose settle (SettledLocked) a sweep announced with
+    // SessionIdleEvent, by the busy_generation() it announced. One sweep is
+    // enough: a finished task stages its result before its live count drops
+    // (ToolContext::schedule_injection), so no settled read falls between
+    // the two. Erased as soon as a sweep finds the session busy again, which
+    // re-arms the event -- and re-armed as well when the generation moved
+    // since: a turn shorter than a sweep interval is never seen busy, and
+    // without the generation its settle went unannounced.
+    std::unordered_map<std::string, std::uint64_t> idle_marks_;
     // Settled, with no live background task or subagent child: what
     // SessionIdleEvent announces.
     bool SettledLocked(const std::string& session_id, const Session& session,

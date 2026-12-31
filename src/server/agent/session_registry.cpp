@@ -1241,19 +1241,18 @@ void SessionRegistry::ReapOnce() {
             // SessionIdleEvent, for whoever is attached. Only attached
             // sessions: the mark resets on detach, so a client attaching
             // later hears the next settle rather than none.
+            // The generation read on both sides of settled: a busy span
+            // between the reads leaves its settle to the next sweep, instead
+            // of this one announcing it under a generation it never saw.
+            const auto generation = session->busy_generation();
             if (session->has_subscribers() &&
                 SettledLocked(it->first, *session, live_child_counts)) {
-                // Read AFTER settled: a span starting between the two reads
-                // is then counted, so the mark waits for that span's own
-                // settle instead of announcing the one it interrupted.
-                const auto generation = session->busy_generation();
-                const auto [mark, first] =
-                    idle_marks_.try_emplace(it->first, IdleMark{IdleState::kSeen, generation});
-                if (!first && mark->second.busy_generation != generation) {
-                    mark->second = IdleMark{IdleState::kSeen, generation};
-                } else if (!first && mark->second.state == IdleState::kSeen) {
-                    mark->second.state = IdleState::kReported;
-                    settled.push_back(session);
+                if (session->busy_generation() == generation) {
+                    const auto [mark, first] = idle_marks_.try_emplace(it->first, generation);
+                    if (first || mark->second != generation) {
+                        mark->second = generation;
+                        settled.push_back(session);
+                    }
                 }
             } else {
                 idle_marks_.erase(it->first);
