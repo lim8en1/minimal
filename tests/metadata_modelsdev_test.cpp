@@ -331,7 +331,6 @@ Outcome OutcomeOf(Parse parse) {
     } catch (const std::exception& error) {
         outcome.error = error.what();
     }
-    if (outcome.header.is_object()) outcome.header.erase("tables");
     return outcome;
 }
 
@@ -346,7 +345,7 @@ void CheckSameDownload(const std::string& text) {
 
 void CheckSameStored(const std::string& text) {
     CAPTURE(text);
-    const auto dom = OutcomeOf([&](json& header) {
+    auto dom = OutcomeOf([&](json& header) {
         header = json::parse(text);
         return ModelsDevIndex::FromStored(header);
     });
@@ -354,7 +353,11 @@ void CheckSameStored(const std::string& text) {
         OutcomeOf([&](json& header) { return ModelsDevIndex::ParseStored(text, header); });
     CHECK(streamed.error == dom.error);
     CHECK(streamed.index == dom.index);
-    if (dom.index) CHECK(streamed.header == dom.header);
+    // Read back, the header is the document without its tables.
+    if (dom.index) {
+        dom.header.erase("tables");
+        CHECK(streamed.header == dom.header);
+    }
 }
 
 // `prefix` and `n`, appended: GCC 13 at -O2 reads a concatenated temporary's
@@ -433,7 +436,7 @@ TEST_CASE("models.dev: the streamed download parse builds the DOM parse's index"
                         {"type": "effort", "values": ["low", {"x": "y"}, ["z"], "", "low", "max"]},
                         {"type": ["effort"], "values": ["mid"]},
                         {"values": ["none"], "type": "effort"},
-                        {"type": "effort", "values": ["low"], "type": "toggle"}]}}}})",
+                        {"type": "effort", "values": ["repeated"], "type": "toggle"}]}}}})",
              // A name given twice is the second, whatever either is.
              R"({"t": {"models": {"a": {"limit": {"context": 1}}}},
                  "t": {"models": {"b": {"limit": {"context": 2}}}}})",
@@ -457,6 +460,13 @@ TEST_CASE("models.dev: the streamed download parse builds the DOM parse's index"
          }) {
         CheckSameDownload(text);
     }
+}
+
+TEST_CASE("models.dev: text that is not JSON fails to parse as json::parse fails",
+          "[metadata_modelsdev]") {
+    json header;
+    CHECK_THROWS_AS(ModelsDevIndex::ParseModelsDev("{\"t\": "), json::parse_error);
+    CHECK_THROWS_AS(ModelsDevIndex::ParseStored("{\"format\": 1,", header), json::parse_error);
 }
 
 TEST_CASE("models.dev: the streamed stored-copy parse reads what the DOM parse read",
@@ -506,6 +516,8 @@ TEST_CASE("models.dev: the stored text is the header's members and the tables, v
     const std::string text =
         index.ToStored(json{{"fetched_at", 5}, {"etag", "e"}, {"tables", "ignored"}});
     const json parsed = json::parse(text);
+    // The header's own tables member is not written: one tables member.
+    CHECK(text.find("\"tables\"") == text.rfind("\"tables\""));
     CHECK(parsed.at("format") == 1);
     CHECK(parsed.at("fetched_at") == 5);
     CHECK(parsed.at("etag") == "e");

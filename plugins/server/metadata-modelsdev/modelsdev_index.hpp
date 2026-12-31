@@ -78,18 +78,19 @@ public:
     // wrong shape is skipped, a non-positive or fractional limit is absent,
     // and a record that says nothing usable is left out.
     static ModelsDevIndex FromModelsDev(const nlohmann::json& document);
-    // The same from the document's text, translated as it is parsed: its
-    // DOM, several times the text, is never built whole. Throws
-    // nlohmann::json::parse_error on text that is not JSON, as json::parse.
+    // The same from the document's text, translated as it is parsed: a
+    // document of api.json's shape is never held whole as a DOM, several
+    // times its text. Throws nlohmann::json::parse_error on text that is not
+    // JSON, as json::parse.
     static ModelsDevIndex ParseModelsDev(std::string_view text);
 
     // The plugin's stored form (ToStored), read back. Throws
     // std::runtime_error on a document that is not one.
     static ModelsDevIndex FromStored(const nlohmann::json& stored);
     // The same from the stored text, read back as it is parsed; `header` is
-    // the document with its tables taken out (what ToStored was given).
-    // Throws as FromStored, and nlohmann::json::parse_error on text that is
-    // not JSON.
+    // the document without its tables member (its format, and what ToStored
+    // was given). Throws as FromStored, and nlohmann::json::parse_error on
+    // text that is not JSON.
     static ModelsDevIndex ParseStored(std::string_view text, nlohmann::json& header);
     // The stored form's text: the object `header`'s members, and the tables.
     std::string ToStored(const nlohmann::json& header) const;

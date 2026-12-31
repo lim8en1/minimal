@@ -151,8 +151,9 @@ void Apply(StoredAnswer& answer, const TemplateFacts& facts) {
 
 // The stored answers parsed entry by entry, as a json::parse callback: each
 // entry under the answers object is read back once complete and then
-// dropped, the rest of the document kept. An entry or answers member named
-// twice is the second, as in a DOM.
+// dropped, the rest of the document kept (an entry that is no object is no
+// answer, and stays). An entry or answers member named twice is the second,
+// as in a DOM.
 class StoredAnswersReader {
 public:
     explicit StoredAnswersReader(std::int64_t now) : now_(now) {}
