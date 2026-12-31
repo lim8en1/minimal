@@ -1094,6 +1094,10 @@ CommandCatalogCache::Snapshot TuiApp::CurrentCatalog() {
 // editor here; the per-session caches (tab_ui) with the slots the tab alone
 // needed, in the next maintenance pass's prune.
 void TuiApp::CloseTab(const std::string& id) {
+    // A close no "stop all" answered detaches (/detach-session, an idle
+    // close): a first message still waiting on its selection check goes,
+    // as the tab's backlog does. The answered close settled it already.
+    if (picker_controller_) picker_controller_->SettleChecksAtClose({id}, /*send=*/true);
     app_->CloseTab(id);
     // The tab's editor dies WITH the tab (state AND component together -- the
     // component's closures captured the state's address; neither may outlive
@@ -1344,6 +1348,11 @@ ftxui::Component TuiApp::MakeQuitConfirm() {
         // unit's root is ever terminated, see EndTabSessions). Then close the
         // tabs; each Close() lands on an already-ended stream and degrades to
         // a no-op.
+        // A first message still waiting on its selection check goes first:
+        // "detach" queues it on its slot with the server's defaults, which
+        // the close keeps (and quit sends, SendBacklogsBeforeDetach); a
+        // terminate drops it, as it drops the slot's backlog.
+        picker_controller_->SettleChecksAtClose(pending_close_.tab_ids, !terminate);
         app_->EndTabSessions(pending_close_.tab_ids,
                              terminate ? EndSessionMode::kTerminate : EndSessionMode::kDetach);
         for (const auto& id : pending_close_.tab_ids) CloseTab(id);

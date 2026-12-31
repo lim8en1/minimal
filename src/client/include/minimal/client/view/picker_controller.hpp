@@ -14,6 +14,7 @@
 // come back to the loop thread through QueueApply, drained by Poll() from
 // TabMaintenance::Run().
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -56,8 +57,19 @@ public:
     // `send` without asking -- after an older message for the same tab
     // still waiting on its choice or its listings, which goes first, so the
     // two keep their order. Loop thread only.
+    // While the check's listings are out the message is queued work: the
+    // tab's close and quit ask first (AppState::NoteSelectionCheck), and
+    // their answer settles it (SettleChecksAtClose).
     void EnsureSelectionThen(const std::string& tab, std::function<void()> send,
                              std::function<void()> cancel);
+
+    // `tabs` close (quit's included): each first message there still
+    // waiting -- on its selection check, or on a choice -- goes now, oldest
+    // first, when `send` (a detach), with the choice in effect: none, so the
+    // server's default or the project's remembered pick. Not `send` ("close
+    // anyway", "stop all"): dropped, as a backlog not yet sent is. The
+    // check's own answer, landing later, finds nothing to do. Loop thread.
+    void SettleChecksAtClose(const std::vector<std::string>& tabs, bool send);
 
     // The bare /agent and /model (and their keys): the "agents" / "models"
     // role views.
@@ -129,10 +141,19 @@ private:
 
     Dependencies deps_;
     std::optional<PendingSelection> pending_selection_;
-    // Per tab, the first messages whose listings are still out (the bulk
-    // lane's FIFO, then QueueApply's): a newer message for the tab waits
-    // behind them. Loop thread only.
-    std::map<std::string, int> asking_;
+    // The first messages whose listings are still out, by check id: the bulk
+    // lane's FIFO, then QueueApply's, so oldest first. A newer message for a
+    // tab waits behind its checks (Asking). Held here, not in the queued job:
+    // the job is discarded at quit, and the close's answer settles the
+    // message (SettleChecksAtClose). Loop thread only.
+    struct Check {
+        std::string tab{};
+        std::function<void()> send{};
+        std::function<void()> cancel{};
+    };
+    std::map<std::uint64_t, Check> checks_;
+    std::uint64_t next_check_ = 0;
+    bool Asking(const std::string& tab) const;
     std::mutex async_mtx_;
     std::vector<std::function<void()>> pending_apply_;
 };

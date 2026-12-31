@@ -1601,8 +1601,17 @@ public:
     // StopRpcQueue() DISCARDS the RPC queue rather than draining it (see
     // rpc_queue.hpp), so without this a message typed into a sessionless tab
     // moments before quit was silently dropped with no confirmation shown;
-    // the confirmation's "detach" sends it (SendBacklogsBeforeDetach).
+    // the confirmation's "detach" sends it (SendBacklogsBeforeDetach). A
+    // first message still waiting on its tab's selection check
+    // (NoteSelectionCheck) counts too, on an open tab.
     bool HasQueuedWork() const;
+
+    // A first message on `tab_id` waits on the picker's selection check (its
+    // agent/model listings are out), `begun`; or no longer does. Queued work
+    // the tab's close and quit ask about, like a backlog: TabSnapshot's
+    // unit_busy and HasQueuedWork count it while the tab is open. The
+    // message itself stays the picker's (SettleChecksAtClose). Loop thread.
+    void NoteSelectionCheck(const std::string& tab_id, bool begun);
 
     // Escape hatch: runs an arbitrary job on the same async RPC worker,
     // off the loop thread. For a call site that needs a blocking AppState
@@ -1687,6 +1696,7 @@ private:
         std::string title;        // a group's name (a session unit's is its root's)
         std::string root_slot;    // a session unit's root: kept attached
         std::string shown_slot;   // the member its chat shows
+        int selection_checks = 0;   // first messages waiting on one (NoteSelectionCheck)
     };
 
     // One unit's WatchSessions call, on a thread of its own.

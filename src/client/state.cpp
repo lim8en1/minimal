@@ -2209,7 +2209,24 @@ bool AppState::HasTab(const std::string& tab_id) const {
 bool AppState::HasQueuedWork() const {
     std::lock_guard lk(mtx_);
     return std::any_of(slots_.begin(), slots_.end(),
-                       [](const SessionSlot& slot) { return SlotHasBacklog(slot); });
+                       [](const SessionSlot& slot) { return SlotHasBacklog(slot); }) ||
+           std::any_of(tabs_.begin(), tabs_.end(),
+                       [](const Tab& tab) { return tab.selection_checks > 0; });
+}
+
+void AppState::NoteSelectionCheck(const std::string& tab_id, bool begun) {
+    {
+        std::lock_guard lk(mtx_);
+        Tab* tab = FindTabLocked(tab_id);
+        // Closed meanwhile: its count went with it.
+        if (tab == nullptr) return;
+        if (begun) {
+            ++tab->selection_checks;
+        } else if (tab->selection_checks > 0) {
+            --tab->selection_checks;
+        }
+    }
+    BumpUiVersion();
 }
 
 std::string AppState::TabOfSession(const std::string& session_id) const {
@@ -3837,7 +3854,8 @@ std::vector<AppState::TabSnapshot> AppState::GetAllTabs(bool include_tool_output
         // the state reads Idle until its first message is on the wire.
         snap.unit_busy = ss.turn_in_flight || ss.state == SessionStateKind::Thinking ||
                          ss.state == SessionStateKind::Working ||
-                         ss.state == SessionStateKind::Waiting || SlotHasBacklog(*shown);
+                         ss.state == SessionStateKind::Waiting || SlotHasBacklog(*shown) ||
+                         tab.selection_checks > 0;
         if (const SessionSlot* root = FindSlotLocked(tab.root_slot); root != nullptr) {
             snap.unit_busy = snap.unit_busy || SlotHasBacklog(*root);
         }

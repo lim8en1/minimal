@@ -458,6 +458,27 @@ TEST_CASE("a tab closed under a waiting first message cancels it with the newer 
     CHECK(w.log.size() == 2);
 }
 
+TEST_CASE("a tab's close settles a first message waiting on a choice there",
+          "[app_state][picker][quit]") {
+    // Its listings answered (no default: the "agents" view is open for it)
+    // before the close was: a detach sends it with the choice in effect, a
+    // terminate drops it -- neither leaves it armed for the view.
+    for (const bool send : {true, false}) {
+        PickerFixture f;
+        const auto tab = f.Tab();
+        WaitingPicker w(f);
+        w.focused = tab;
+        w.Ensure(tab, "older");
+        REQUIRE(w.PollUntil([&] { return !w.opened.empty(); }));
+        w.picker.SettleChecksAtClose({tab}, send);
+        CHECK(w.log == (send ? std::vector<std::string>{"send older"}
+                             : std::vector<std::string>{}));
+        w.picker.ChooseAgent("other");
+        w.picker.WatchPendingView("");
+        CHECK(w.log.size() == (send ? 1U : 0U));
+    }
+}
+
 TEST_CASE("OpenTab opens a sessionless tab; the session appears on the first send",
           "[app_state]") {
     // THE 0-MESSAGE-ROW FIX: OpenTab mints a TAB (a client-side container) and
@@ -808,6 +829,108 @@ TEST_CASE("stop all drops a sessionless tab's queued message instead of sending 
 
     CHECK(app.SendBacklogsBeforeDetach().empty());
     app.DetachAllTabs();
+    CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).empty());
+}
+
+namespace {
+
+// A sessionless tab with no agent chosen: its first message waits on the
+// picker's selection check. Nothing here polls the picker, so the check's
+// answer never lands -- the message waits as it would on a slow server.
+struct CheckingTab {
+    explicit CheckingTab(ClientFixture& fixture)
+        : app(fixture.client),
+          picker({*fixture.client, app, [] { return std::string(); },
+                  [](const std::string&) { return true; }}) {
+        auto options = fixture.Options("checking");
+        options.agent_preset.clear();
+        tab = app.OpenTab(options);
+        REQUIRE_FALSE(tab.empty());
+        picker.EnsureSelectionThen(
+            tab, [this] { app.SubmitChatTurn(tab, "hello"); }, [this] { cancelled = true; });
+    }
+    // The check's job holds the picker: joined before the picker goes.
+    ~CheckingTab() { app.StopRpcQueue(); }
+    bool Busy() {
+        for (const auto& snapshot : app.GetAllTabs()) {
+            if (snapshot.tab_id == tab) return snapshot.unit_busy;
+        }
+        return false;
+    }
+    AppState app;
+    client::PickerController picker;
+    std::string tab;
+    bool cancelled = false;
+};
+
+}  // namespace
+
+TEST_CASE("a first message waiting on its selection check is work quit and close ask about",
+          "[app_state][quit][picker]") {
+    // It was not: quitting (or closing its tab) while the check's listings
+    // were out asked nothing, and the message was dropped.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    CheckingTab checking(fixture);
+    CHECK(checking.app.HasQueuedWork());
+    CHECK(checking.Busy());
+    CHECK(client::CloseAskFor(checking.app.GetAllTabs().front()) ==
+          client::CloseAsk::kStopOrDetach);
+    // Its answer settles it: the message is sent (the default serves it),
+    // and nothing is counted for the check any more.
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        checking.picker.Poll();
+        return !checking.app.HasQueuedWork() &&
+               !fixture.db->ListSessions(session::ListSessionsFilter{}).empty();
+    }));
+    CHECK_FALSE(checking.cancelled);
+}
+
+TEST_CASE("quit's detach sends a first message still waiting on its selection check",
+          "[app_state][quit][picker]") {
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    CheckingTab checking(fixture);
+    // The listings answered, unpolled: the answer waits on the loop thread.
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return !checking.app.RpcQueueBusy(); }));
+    // The detach answer: the message goes on its slot with no agent chosen
+    // (the server's default), the tab closes, and quit sends the backlog.
+    checking.picker.SettleChecksAtClose({checking.tab}, /*send=*/true);
+    checking.app.EndTabSessions({checking.tab}, minimal::client::EndSessionMode::kDetach);
+    checking.app.CloseTab(checking.tab);
+    checking.app.StopRpcQueue();
+    CHECK(checking.app.SendBacklogsBeforeDetach().empty());
+    CHECK_FALSE(checking.app.HasQueuedWork());
+    checking.app.DetachAllTabs();
+    // The check's answer, landing late, sends nothing more and cancels nothing.
+    checking.picker.Poll();
+    CHECK_FALSE(checking.cancelled);
+
+    const auto rows = fixture.db->ListSessions(session::ListSessionsFilter{});
+    REQUIRE(rows.size() == 1);
+    const std::string sid = rows[0].session_id;
+    CHECK(testing::WaitForDeadline(30s,
+                                   [&] { return fixture.db->LoadMessages(sid).size() == 2; }));
+}
+
+TEST_CASE("close anyway drops a first message still waiting on its selection check",
+          "[app_state][quit][picker]") {
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    CheckingTab checking(fixture);
+    REQUIRE(testing::WaitForDeadline(30s, [&] { return !checking.app.RpcQueueBusy(); }));
+    checking.picker.SettleChecksAtClose({checking.tab}, /*send=*/false);
+    checking.app.EndTabSessions({checking.tab}, minimal::client::EndSessionMode::kTerminate);
+    checking.app.CloseTab(checking.tab);
+    CHECK_FALSE(checking.app.HasQueuedWork());
+    checking.app.StopRpcQueue();
+    CHECK(checking.app.SendBacklogsBeforeDetach().empty());
+    checking.picker.Poll();
+    CHECK_FALSE(checking.cancelled);
+    checking.app.DetachAllTabs();
     CHECK(fixture.db->ListSessions(session::ListSessionsFilter{}).empty());
 }
 
