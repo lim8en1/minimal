@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string_view>
 
 #include <ftxui/dom/elements.hpp>
@@ -13,19 +14,26 @@ namespace minimal::client::markdown_md4c {
 
 // What the decorators around one word set on every cell of its box.
 struct CellStyle {
-    // Foreground colours, the outermost decorator's first: each paints the
-    // box before what it wraps draws, so the innermost one shows.
     // A fact, not a choice: the colour decorators a word can carry are an
     // annotation's mute, math's mute and code's colour.
     static constexpr std::size_t kMaxColors = 3;   // NOLINT(readability-magic-numbers)
-    std::array<ftxui::Color, kMaxColors> colors{};
-    std::uint8_t color_count = 0;
+
+    // Adds the next colour inward; past kMaxColors it is dropped.
+    void AddColor(ftxui::Color color);
+    // The foreground colours, the outermost decorator's first: each paints
+    // the box before what it wraps draws, so the innermost one shows.
+    std::span<const ftxui::Color> Colors() const { return {colors_.data(), color_count_}; }
+
     bool bold = false;
     bool italic = false;
     bool strikethrough = false;
     bool underlined = false;
 
     bool operator==(const CellStyle& other) const;
+
+private:
+    std::array<ftxui::Color, kMaxColors> colors_{};
+    std::size_t color_count_ = 0;
 };
 
 class InlineFlowNode;
@@ -41,10 +49,14 @@ class InlineFlowNode;
 class InlineFlow {
 public:
     InlineFlow();
+    // One builder per node: a copy would add to the node another holds.
+    InlineFlow(const InlineFlow&) = delete;
+    InlineFlow& operator=(const InlineFlow&) = delete;
 
     // Text drawn as ftxui::text(text) inside `style`'s decorators. `glued`:
-    // it continues the previous item, as hbox({previous, it}); else it
-    // starts an item. `text` holds no newline (an element item carries one).
+    // it continues the previous item, as hbox({previous, it}); else, or
+    // after an element item (which is whole), it starts an item. `text`
+    // holds no newline (an element item carries one).
     void AddText(std::string_view text, const CellStyle& style, bool glued);
 
     // An item that is an Element of its own: a word that may break

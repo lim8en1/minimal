@@ -10,6 +10,7 @@
 #include <iterator>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <ftxui/dom/elements.hpp>
@@ -28,8 +29,9 @@ using minimal::client::markdown_md4c::InlineFlow;
 namespace {
 
 ftxui::Element Decorated(ftxui::Element element, const CellStyle& style) {
-    for (std::size_t i = style.color_count; i-- > 0;) {
-        element = element | ftxui::color(style.colors[i]);
+    const auto colors = style.Colors();
+    for (auto color = colors.rbegin(); color != colors.rend(); ++color) {
+        element = element | ftxui::color(*color);
     }
     if (style.bold) element = element | ftxui::bold;
     if (style.italic) element = element | ftxui::italic;
@@ -94,21 +96,18 @@ std::vector<Item> RandomLine(std::mt19937& rng) {
     };
     CellStyle plain;
     CellStyle code;
-    code.colors[0] = ftxui::Color::RGB(0, 170, 0);
-    code.color_count = 1;
+    code.AddColor(ftxui::Color::RGB(0, 170, 0));
     CellStyle link;
     link.underlined = true;
     CellStyle muted_bold;
-    muted_bold.colors[0] = ftxui::Color::RGB(128, 128, 128);
-    muted_bold.colors[1] = ftxui::Color::RGB(0, 170, 0);
-    muted_bold.color_count = 2;
+    muted_bold.AddColor(ftxui::Color::RGB(128, 128, 128));
+    muted_bold.AddColor(ftxui::Color::RGB(0, 170, 0));
     muted_bold.bold = true;
     muted_bold.italic = true;
     CellStyle struck;
     struck.strikethrough = true;
-    struck.colors[0] = ftxui::Color::RGB(200, 0, 0);
-    struck.colors[1] = ftxui::Color::RGBA(10, 20, 30, 128);   // blends over the first
-    struck.color_count = 2;
+    struck.AddColor(ftxui::Color::RGB(200, 0, 0));
+    struck.AddColor(ftxui::Color::RGBA(10, 20, 30, 128));   // blends over the first
     const CellStyle styles[] = {plain, code, link, muted_bold, struck};
     const auto pick = [&](std::size_t n) {
         return static_cast<std::size_t>(std::uniform_int_distribution<std::size_t>(0, n - 1)(rng));
@@ -149,9 +148,17 @@ std::string Cells(const ftxui::Screen& screen) {
     return out;
 }
 
-std::string Draw(const ftxui::Element& element, int width, bool marker, int selection) {
-    const ftxui::Element root =
-        marker ? ftxui::hbox({ftxui::text("- "), element}) : element;
+// Where the line is drawn: as it is, beside a list marker, or scrolled half
+// out of a short frame (boxes above the screen, cut by the stencil).
+enum class Context { kBare, kMarker, kScrolled };
+
+std::string Draw(const ftxui::Element& element, int width, Context context, int selection) {
+    ftxui::Element root = element;
+    if (context == Context::kMarker) root = ftxui::hbox({ftxui::text("- "), element});
+    if (context == Context::kScrolled) {
+        root = ftxui::vbox({element | ftxui::focusPositionRelative(0.0F, 0.5F)}) | ftxui::yframe |
+               ftxui::size(ftxui::HEIGHT, ftxui::EQUAL, 3);
+    }
     ftxui::Screen screen(width, 24);
     if (selection == 0) {
         ftxui::Render(screen, root);
@@ -171,15 +178,39 @@ TEST_CASE("InlineFlow draws what a flexbox of its words drew", "[markdown_md4c][
     std::mt19937 rng(170);   // fixed: a failure reproduces
     for (int line = 0; line < 300; ++line) {
         const std::vector<Item> items = RandomLine(rng);
-        for (const int width : {1, 2, 5, 9, 13, 20, 33, 47, 80}) {
-            for (const bool marker : {false, true}) {
+        // Each laid out again and again at other widths, as a cached row is
+        // on every resize: what the last layout left must not leak into the
+        // next.
+        const ftxui::Element flow = Flow(items);
+        const ftxui::Element reference = Reference(items);
+        for (const int width : {80, 1, 2, 5, 9, 13, 20, 33, 47, 9}) {
+            for (const Context context : {Context::kBare, Context::kMarker, Context::kScrolled}) {
                 for (const int selection : {0, 1, -1}) {
-                    INFO("line " << line << " width " << width << " marker " << marker
-                                 << " selection " << selection);
-                    CHECK(Draw(Flow(items), width, marker, selection) ==
-                          Draw(Reference(items), width, marker, selection));
+                    INFO("line " << line << " width " << width << " context "
+                                 << static_cast<int>(context) << " selection " << selection);
+                    CHECK(Draw(flow, width, context, selection) ==
+                          Draw(reference, width, context, selection));
                 }
             }
         }
+    }
+}
+
+TEST_CASE("InlineFlow: text after an element item starts an item of its own",
+          "[markdown_md4c][inline_flow]") {
+    // An element item is whole: `glued` cannot reach into it, so the text
+    // after one is drawn as the next word, never dropped.
+    const auto built = [] {
+        InlineFlow flow;
+        flow.AddText("one ", CellStyle{}, false);
+        flow.AddElement(ftxui::text("two "));
+        flow.AddText("three", CellStyle{}, /*glued=*/true);
+        return std::move(flow).Build();
+    };
+    const ftxui::Element reference =
+        ftxui::flexbox({ftxui::text("one "), ftxui::text("two "), ftxui::text("three")});
+    for (const int width : {5, 9, 20}) {
+        INFO("width " << width);
+        CHECK(Draw(built(), width, Context::kBare, 0) == Draw(reference, width, Context::kBare, 0));
     }
 }
