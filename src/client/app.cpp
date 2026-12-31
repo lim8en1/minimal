@@ -20,6 +20,7 @@
 #include "client_entry.hpp"
 #include "minimal/client/cli_args.hpp"
 #include "minimal/client/plugin_command.hpp"
+#include "minimal/client/startup_warnings.hpp"
 #include "minimal/client/status_bar_command.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/config_paths.hpp"
@@ -172,6 +173,9 @@ int main(int argc, char** argv) {
         logging.stderr_fallback = !tui;
         const auto logging_error = minimal::common::ConfigureLogging(logging);
         logging_configured = true;
+        // What startup logs at warn+ reaches the terminal too, before the
+        // screen is taken (TuiApp::Run releases it).
+        if (tui) minimal::client::HoldStartupWarnings();
         if (!logging_error.empty() && tui) {
             std::fprintf(stderr, "minimal: logging: %s\n", logging_error.c_str());
         } else if (!logging_error.empty()) {

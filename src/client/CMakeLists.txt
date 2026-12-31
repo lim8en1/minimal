@@ -28,6 +28,7 @@ add_library(minimal_client_core SHARED
     config_file_io.cpp
     last_selection.cpp
     startup_trust.cpp
+    startup_warnings.cpp
     chat_model.cpp
     scrollback_refresh.cpp
     tui_bootstrap.cpp

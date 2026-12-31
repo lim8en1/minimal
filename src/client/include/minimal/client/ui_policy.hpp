@@ -23,6 +23,13 @@ inline constexpr std::size_t kAttachmentCollapseThresholdChars = 2000;
 // so the two id spaces never meet.
 inline constexpr int kCompactionSlotBase = 1 << 20;
 
+// --- startup -------------------------------------------------------------------------
+
+// Startup's logged warnings printed before the TUI takes the terminal
+// (startup_warnings.hpp): a screenful, so a misconfiguration that warns per
+// file or per entry cannot scroll the first ones away; the rest are counted.
+inline constexpr std::size_t kStartupWarningsHeld = 40;
+
 // --- loops --------------------------------------------------------------------------
 
 // The UI's background tick (running-tool redraws, notice expiry): smooth
