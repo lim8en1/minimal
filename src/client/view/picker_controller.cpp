@@ -1,6 +1,8 @@
 #include "minimal/client/view/picker_controller.hpp"
 
+#include <algorithm>
 #include <optional>
+#include <set>
 #include <utility>
 
 #include "minimal/common/logger.hpp"
@@ -247,7 +249,7 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
     const bool has_model = !selection.model.empty() && !selection.model_default;
     // Behind an older message for the tab whose listings are still out, the
     // newer one takes the same FIFO path, so the older goes first.
-    const bool behind = asking_.count(tab) != 0;
+    const bool behind = Asking(tab);
     if (!selection.exists || (!behind && (selection.sessioned || (has_agent && has_model)))) {
         SettlePendingFor(tab, selection.exists);
         send();
@@ -256,10 +258,11 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
     // Whether the server has a default is its answer (settings, or the only
     // option), asked fresh: discovery may have filled the model list since.
     const std::string root = selection.project_root;
-    ++asking_[tab];
+    const std::uint64_t id = ++next_check_;
+    checks_.emplace(id, Check{tab, std::move(send), std::move(cancel)});
+    deps_.app.NoteSelectionCheck(tab, /*begun=*/true);
     deps_.app.RunOnRpcQueue(
-        [this, tab, root, has_agent, has_model, send = std::move(send),
-         cancel = std::move(cancel)]() mutable {
+        [this, id, root, has_agent, has_model] {
             std::optional<v1::ListAgentPresetsResponse> agents;
             std::optional<v1::ListModelsResponse> models;
             if (!has_agent) {
@@ -270,11 +273,14 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
                 auto result = deps_.client.ListModels({});
                 if (result.status.ok()) models = std::move(result.response);
             }
-            QueueApply([this, tab, agents = std::move(agents), models = std::move(models),
-                        send = std::move(send), cancel = std::move(cancel)]() mutable {
-                if (const auto at = asking_.find(tab); at != asking_.end() && --at->second == 0) {
-                    asking_.erase(at);
-                }
+            QueueApply([this, id, agents = std::move(agents), models = std::move(models)] {
+                // Settled already: its tab's close, or quit, was answered.
+                auto node = checks_.extract(id);
+                if (node.empty()) return;
+                const std::string tab = node.mapped().tab;
+                auto send = std::move(node.mapped().send);
+                auto cancel = std::move(node.mapped().cancel);
+                deps_.app.NoteSelectionCheck(tab, /*begun=*/false);
                 // The tab as it is now, not as it was asked about: closed
                 // meanwhile, nothing is sent; given a session or a choice
                 // meanwhile, nothing is asked -- a picker opened for it then
@@ -312,6 +318,41 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
             });
         },
         /*must_run=*/true, AppState::RpcLane::kBulk);
+}
+
+bool PickerController::Asking(const std::string& tab) const {
+    return std::any_of(checks_.begin(), checks_.end(),
+                       [&tab](const auto& entry) { return entry.second.tab == tab; });
+}
+
+void PickerController::SettleChecksAtClose(const std::vector<std::string>& tabs, bool send) {
+    const std::set<std::string> closing(tabs.begin(), tabs.end());
+    // A message there whose listings answered and that waits on a choice
+    // is older than any check still out for its tab: it goes (or is
+    // dropped) first. Dropped without its cancel: its text has no tab to
+    // go back to.
+    if (pending_selection_ && closing.count(pending_selection_->tab) != 0) {
+        if (send) {
+            SettlePendingFor(pending_selection_->tab, /*tab_exists=*/true);
+        } else {
+            pending_selection_.reset();
+        }
+    }
+    // Taken out first: a send runs the caller's code, which must find the
+    // checks it settles gone.
+    std::vector<Check> settled;
+    for (auto it = checks_.begin(); it != checks_.end();) {
+        if (closing.count(it->second.tab) == 0) {
+            ++it;
+            continue;
+        }
+        settled.push_back(std::move(it->second));
+        it = checks_.erase(it);
+    }
+    for (auto& check : settled) {
+        deps_.app.NoteSelectionCheck(check.tab, /*begun=*/false);
+        if (send) check.send();
+    }
 }
 
 // A newer message for the tab an older one still waits on goes ahead with
