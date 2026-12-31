@@ -4,6 +4,7 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <functional>
 #include <string>
 #include <utility>
 
@@ -356,59 +357,167 @@ PricedProvider PricedProviderOf(const agent::RequestProvider& provider) {
     return priced;
 }
 
+namespace {
+
+constexpr const char* kListKey = "data";  // OpenRouter's and the proxy's rows
+
+// One LiteLLM catalog entry's price. Its metadata keys ("sample_spec", etc.)
+// carry no per-token costs and fall out of the has-both-costs filter.
+std::optional<Rate> LiteLlmCatalogRate(const nlohmann::json& entry) {
+    if (!entry.is_object()) return std::nullopt;
+    auto rate = LiteLlmEntryRate(entry, /*require_output=*/true);
+    if (!rate) return std::nullopt;
+    if (const auto platform = entry.find(kLiteLlmPlatform);
+        platform != entry.end() && platform->is_string()) {
+        rate->platform = platform->get<std::string>();
+    }
+    return rate;
+}
+
+using PricedRow = std::optional<std::pair<std::string, Rate>>;
+
+// One row of a proxy's /model/info: its model_name and price.
+PricedRow LiteLlmProxyRow(const nlohmann::json& entry) {
+    if (!entry.is_object()) return std::nullopt;
+    const auto name = entry.find("model_name");
+    if (name == entry.end() || !name->is_string() || name->get<std::string>().empty()) {
+        return std::nullopt;
+    }
+    const auto info = entry.find("model_info");
+    if (info == entry.end() || !info->is_object()) return std::nullopt;
+    const auto rate = LiteLlmEntryRate(*info, /*require_output=*/false);
+    if (!rate) return std::nullopt;
+    return std::make_pair(name->get<std::string>(), *rate);
+}
+
+// One row of OpenRouter's /api/v1/models: its id and price.
+PricedRow OpenRouterRow(const nlohmann::json& entry) {
+    if (!entry.is_object()) return std::nullopt;
+    const auto id = entry.find("id");
+    if (id == entry.end() || !id->is_string() || id->get<std::string>().empty()) {
+        return std::nullopt;
+    }
+    const auto pricing = entry.find("pricing");
+    if (pricing == entry.end()) return std::nullopt;
+    auto rate = OpenRouterRowRate(*pricing);
+    if (!rate) return std::nullopt;
+    return std::make_pair(id->get<std::string>(), std::move(*rate));
+}
+
+// The rows of a document's list, in order; the first row naming a model
+// prices it.
+std::map<std::string, Rate> IngestRows(const nlohmann::json& document,
+                                       PricedRow (*row_of)(const nlohmann::json&)) {
+    std::map<std::string, Rate> rates;
+    if (!document.is_object()) return rates;
+    const auto rows = document.find(kListKey);
+    if (rows == document.end() || !rows->is_array()) return rates;
+    for (const auto& entry : *rows) {
+        if (auto row = row_of(entry)) rates.emplace(std::move(row->first), std::move(row->second));
+    }
+    return rates;
+}
+
+// A rates document parsed entry by entry, as a json::parse callback: each
+// entry -- a member of the root object, or (with `list`) an element of the
+// root's `list` array -- is handed to `take` once complete and then dropped,
+// so the document's DOM, several times its text, is never held whole. A root
+// member named twice is the second, as in a DOM: `forget` runs on each root
+// key, to drop what an earlier one of that name gave.
+class EntryReader {
+public:
+    using Take = std::function<void(const std::string& key, const nlohmann::json& entry)>;
+    using Forget = std::function<void(const std::string& key)>;
+
+    EntryReader(const char* list, Take take, Forget forget)
+        : list_(list), take_(std::move(take)), forget_(std::move(forget)) {}
+
+    bool operator()(int depth, nlohmann::json::parse_event_t event, nlohmann::json& parsed) {
+        using Event = nlohmann::json::parse_event_t;
+        switch (event) {
+            case Event::object_start:
+            case Event::array_start:
+                if (depth == 0) root_object_ = event == Event::object_start;
+                if (depth == 1) {
+                    in_list_ = list_ != nullptr && root_object_ && key_ == list_ &&
+                               event == Event::array_start;
+                }
+                return true;
+            case Event::key:
+                if (depth == 1) {
+                    key_ = parsed.get<std::string>();
+                    in_list_ = false;
+                    forget_(key_);
+                }
+                return true;
+            case Event::object_end:
+                if (depth != (list_ == nullptr ? 1 : 2)) return true;
+                if (list_ == nullptr ? root_object_ : in_list_) take_(key_, parsed);
+                return false;
+            default: return true;
+        }
+    }
+
+private:
+    const char* const list_;
+    const Take take_;
+    const Forget forget_;
+    bool root_object_ = false;
+    bool in_list_ = false;  // inside the root's list array
+    std::string key_;       // the root member being parsed
+};
+
+// The rows of a document's list, as IngestRows reads them, parsed row by row.
+std::map<std::string, Rate> ParseRows(std::string_view text,
+                                      PricedRow (*row_of)(const nlohmann::json&)) {
+    std::map<std::string, Rate> rates;
+    EntryReader reader(
+        kListKey,
+        [&](const std::string&, const nlohmann::json& entry) {
+            if (auto row = row_of(entry)) {
+                rates.emplace(std::move(row->first), std::move(row->second));
+            }
+        },
+        [&](const std::string& key) {
+            if (key == kListKey) rates.clear();
+        });
+    // What is left once the entries are taken out: nothing ingestion reads.
+    [[maybe_unused]] const nlohmann::json rest =
+        nlohmann::json::parse(text, std::ref(reader));
+    return rates;
+}
+
+std::map<std::string, Rate> ParseLiteLlmPrices(std::string_view text) {
+    std::map<std::string, Rate> rates;
+    EntryReader reader(
+        nullptr,
+        [&](const std::string& key, const nlohmann::json& entry) {
+            if (auto rate = LiteLlmCatalogRate(entry)) rates.emplace(key, std::move(*rate));
+        },
+        [&](const std::string& key) { rates.erase(key); });
+    // What is left once the entries are taken out: nothing ingestion reads.
+    [[maybe_unused]] const nlohmann::json rest =
+        nlohmann::json::parse(text, std::ref(reader));
+    return rates;
+}
+
+}  // namespace
+
 std::map<std::string, Rate> IngestLiteLlmPrices(const nlohmann::json& document) {
     std::map<std::string, Rate> rates;
     if (!document.is_object()) return rates;
     for (auto it = document.begin(); it != document.end(); ++it) {
-        // Skip LiteLLM's own metadata keys ("sample_spec", etc.) -- they carry
-        // no per-token costs and fall out of the has-both-costs filter anyway.
-        if (!it.value().is_object()) continue;
-        if (auto rate = LiteLlmEntryRate(it.value(), /*require_output=*/true)) {
-            if (const auto platform = it.value().find(kLiteLlmPlatform);
-                platform != it.value().end() && platform->is_string()) {
-                rate->platform = platform->get<std::string>();
-            }
-            rates.emplace(it.key(), std::move(*rate));
-        }
+        if (auto rate = LiteLlmCatalogRate(it.value())) rates.emplace(it.key(), std::move(*rate));
     }
     return rates;
 }
 
 std::map<std::string, Rate> IngestLiteLlmProxyPrices(const nlohmann::json& document) {
-    std::map<std::string, Rate> rates;
-    if (!document.is_object()) return rates;
-    const auto data = document.find("data");
-    if (data == document.end() || !data->is_array()) return rates;
-    for (const auto& entry : *data) {
-        if (!entry.is_object()) continue;
-        const auto name = entry.find("model_name");
-        if (name == entry.end() || !name->is_string() || name->get<std::string>().empty()) {
-            continue;
-        }
-        const auto info = entry.find("model_info");
-        if (info == entry.end() || !info->is_object()) continue;
-        if (const auto rate = LiteLlmEntryRate(*info, /*require_output=*/false)) {
-            rates.emplace(name->get<std::string>(), *rate);
-        }
-    }
-    return rates;
+    return IngestRows(document, LiteLlmProxyRow);
 }
 
 std::map<std::string, Rate> IngestOpenRouterPrices(const nlohmann::json& document) {
-    std::map<std::string, Rate> rates;
-    const auto data = document.find("data");
-    if (data == document.end() || !data->is_array()) return rates;
-    for (const auto& entry : *data) {
-        if (!entry.is_object()) continue;
-        const auto id = entry.find("id");
-        if (id == entry.end() || !id->is_string() || id->get<std::string>().empty()) continue;
-        const auto pricing = entry.find("pricing");
-        if (pricing == entry.end()) continue;
-        if (auto rate = OpenRouterRowRate(*pricing)) {
-            rates.emplace(id->get<std::string>(), std::move(*rate));
-        }
-    }
-    return rates;
+    return IngestRows(document, OpenRouterRow);
 }
 
 const char* RateFormatName(RateFormat format) {
@@ -425,6 +534,15 @@ std::map<std::string, Rate> IngestPrices(RateFormat format, const nlohmann::json
         case RateFormat::kLiteLlm: return IngestLiteLlmPrices(document);
         case RateFormat::kOpenRouter: return IngestOpenRouterPrices(document);
         case RateFormat::kLiteLlmProxy: return IngestLiteLlmProxyPrices(document);
+    }
+    return {};
+}
+
+std::map<std::string, Rate> ParsePrices(RateFormat format, std::string_view text) {
+    switch (format) {
+        case RateFormat::kLiteLlm: return ParseLiteLlmPrices(text);
+        case RateFormat::kOpenRouter: return ParseRows(text, OpenRouterRow);
+        case RateFormat::kLiteLlmProxy: return ParseRows(text, LiteLlmProxyRow);
     }
     return {};
 }

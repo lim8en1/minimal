@@ -11,7 +11,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <functional>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -343,6 +345,134 @@ TEST_CASE("LiteLLM proxy ingestion reads model_info under model_name, input alon
     CHECK(IngestPrices(RateFormat::kLiteLlmProxy, document).size() == 2);
     CHECK(IngestPrices(RateFormat::kOpenRouter, document).empty());
     CHECK(IngestPrices(RateFormat::kLiteLlm, document).empty());
+}
+
+namespace {
+
+// What a rates parse came to: each model's rate as its JSON, or the
+// exception's message.
+std::string RatesOutcome(const std::function<std::map<std::string, Rate>()>& parse) {
+    try {
+        nlohmann::json out = nlohmann::json::object();
+        for (const auto& [model, rate] : parse()) out[model] = RateToJson(rate);
+        return out.dump();
+    } catch (const std::exception& error) {
+        return std::string("threw: ") + error.what();
+    }
+}
+
+// A LiteLLM-shaped catalog of `entries` entries, each with the members
+// ingestion skips as well as the ones it reads, and an OpenRouter-shaped and
+// a proxy-shaped list of as many rows.
+std::vector<std::string> SyntheticRateDocuments(int entries) {
+    nlohmann::json litellm = {{"sample_spec", {{"max_tokens", 1}, {"mode", "chat"}}}};
+    nlohmann::json openrouter = {{"data", nlohmann::json::array()}, {"total_count", entries}};
+    nlohmann::json proxy = {{"data", nlohmann::json::array()}};
+    for (int i = 0; i < entries; ++i) {
+        std::string id = "vendor/model-";
+        id += std::to_string(i);
+        const double price = 1e-7 * (i + 1);
+        nlohmann::json entry = {{"max_tokens", 8192}, {"max_input_tokens", 200000},
+                                {"input_cost_per_token", price},
+                                {"output_cost_per_token", 4 * price},
+                                {"litellm_provider", i % 3 == 0 ? "openai" : "anthropic"},
+                                {"mode", "chat"}, {"supports_vision", true},
+                                {"supported_regions", {"global", "us"}}};
+        if (i % 4 == 0) entry["cache_read_input_token_cost"] = price / 10;
+        if (i % 9 == 0) entry.erase("output_cost_per_token");
+        litellm[id] = entry;
+        openrouter["data"].push_back(
+            {{"id", id}, {"name", "A model"}, {"architecture", {{"modality", "text->text"}}},
+             {"pricing", {{"prompt", std::to_string(price)}, {"completion", "0.000002"},
+                          {"input_cache_read", i % 2 == 0 ? "0.0000001" : "x"}}}});
+        proxy["data"].push_back({{"model_name", id}, {"model_info", entry}});
+    }
+    return {litellm.dump(), openrouter.dump(), proxy.dump()};
+}
+
+}  // namespace
+
+TEST_CASE("rates: the streamed parse ingests what the DOM parse ingested",
+          "[cost_tracker][invariant]") {
+    std::vector<std::string> texts = SyntheticRateDocuments(60);
+    for (const char* text : {
+             // The ingestion tests' documents.
+             R"({"sample_spec": {"max_tokens": 8192},
+                 "some-model": {"input_cost_per_token": 0.0000025, "output_cost_per_token": 0.00001,
+                                "cache_read_input_token_cost": 0.00000125,
+                                "cache_creation_input_token_cost": 0.000003125},
+                 "embedding-only": {"input_cost_per_token": 0.0000001},
+                 "image-only": {"input_cost_per_image": 3.0}})",
+             R"({"data": [
+                 {"id": "z-ai/glm-5.3-flash", "pricing": {"prompt": "0.00000015",
+                  "completion": "0.0000005", "input_cache_read": "0.00000003"}},
+                 {"id": "free-model", "pricing": {"prompt": "0", "completion": "0"}},
+                 {"id": "numeric-values", "pricing": {"prompt": 0.0000025, "completion": 0.00001}},
+                 {"id": "missing-completion", "pricing": {"prompt": "0.1"}},
+                 {"id": "junk-price", "pricing": {"prompt": "ask", "completion": "0.1"}},
+                 {"id": "negative", "pricing": {"prompt": "-1", "completion": "0.2"}},
+                 {"id": "no-pricing"},
+                 {"id": "", "pricing": {"prompt": "0.1", "completion": "0.2"}}],
+                 "total_count": 9})",
+             R"({"data": [
+                 {"model_name": "full", "model_info": {"input_cost_per_token": 0.000002,
+                  "output_cost_per_token": 0.000008, "cache_read_input_token_cost": 0.0000005}},
+                 {"model_name": "free-internal", "model_info": {"input_cost_per_token": 0}},
+                 {"model_name": "no-input", "model_info": {"output_cost_per_token": 0.000001}},
+                 {"model_name": "", "model_info": {"input_cost_per_token": 0.000001}},
+                 {"model_name": "no-info"}, 7]})",
+             // Not a rates document, and not JSON.
+             "[]", "5", "null", "{}", R"({"error": "x"})", "", "{", R"({"a": 1,})",
+             R"({"data": []} x)", "{\"a\": \"\xff\"}",
+             R"([{"m": {"input_cost_per_token": 1, "output_cost_per_token": 1}}])",
+             R"([{"data": [{"id": "m", "model_name": "m", "pricing": {"prompt": "1", "completion": "1"},
+                  "model_info": {"input_cost_per_token": 1}}]}])",
+             // A name given twice is the second, whatever either is.
+             R"({"m": {"input_cost_per_token": 1, "output_cost_per_token": 1}, "m": 5})",
+             R"({"m": 5, "m": {"input_cost_per_token": 1, "output_cost_per_token": 2}})",
+             R"({"m": {"input_cost_per_token": 1, "output_cost_per_token": 1},
+                 "m": {"input_cost_per_token": 3, "output_cost_per_token": 4, "litellm_provider": 7}})",
+             R"({"data": [{"id": "a", "pricing": {"prompt": "1", "completion": "1"}}],
+                 "data": [{"id": "b", "pricing": {"prompt": "2", "completion": "2"}}]})",
+             R"({"data": [{"model_name": "a", "model_info": {"input_cost_per_token": 1}}],
+                 "data": {"x": {"model_name": "b", "model_info": {"input_cost_per_token": 1}}}})",
+             R"({"data": [{"id": "a", "pricing": {"prompt": "1", "completion": "1"}}], "data": 5})",
+             // A row named twice: the first prices it.
+             R"({"data": [{"id": "a", "pricing": {"prompt": "1", "completion": "1"}},
+                          {"pricing": {"prompt": "2", "completion": "2"}, "id": "a"}]})",
+             // Prices of every type, and out of range.
+             R"({"a": {"input_cost_per_token": "1", "output_cost_per_token": 1},
+                 "b": {"input_cost_per_token": 1e400, "output_cost_per_token": 1},
+                 "c": {"input_cost_per_token": -0.0, "output_cost_per_token": 18446744073709551615},
+                 "d": {"input_cost_per_token": true, "output_cost_per_token": null},
+                 "e": {"input_cost_per_token": [1], "output_cost_per_token": {"x": 1}}})",
+             // Rows where the list is not, nested deep, or nested in rows.
+             R"({"x": {"data": [{"id": "a", "pricing": {"prompt": "1", "completion": "1"}}]},
+                 "data": [[{"id": "b", "pricing": {"prompt": "1", "completion": "1"}}],
+                          {"id": "c", "pricing": {"prompt": "1", "completion": "1"},
+                           "deep": [[[[{"id": "d", "pricing": {"prompt": "1", "completion": "1"}}]]]]},
+                          {"model_name": "e", "model_info": {"input_cost_per_token": 1,
+                           "deep": {"a": [{"b": {"c": [1, 2, {"d": 3}]}}]}}}]})",
+             R"({"m": {"input_cost_per_token": 1, "output_cost_per_token": 1,
+                       "deep": [[[[{"input_cost_per_token": 5}]]]], "nested": {"m": {"x": {}}}}})",
+         }) {
+        texts.emplace_back(text);
+    }
+    for (const auto& text : texts) {
+        CAPTURE(text);
+        for (const auto format :
+             {RateFormat::kLiteLlm, RateFormat::kOpenRouter, RateFormat::kLiteLlmProxy}) {
+            CAPTURE(RateFormatName(format));
+            const auto dom = RatesOutcome(
+                [&] { return IngestPrices(format, nlohmann::json::parse(text)); });
+            const auto streamed = RatesOutcome([&] { return ParsePrices(format, text); });
+            CHECK(streamed == dom);
+        }
+    }
+    // The synthetic documents price what they list, each in its own format.
+    CHECK(ParsePrices(RateFormat::kLiteLlm, texts[0]).size() == 53);
+    CHECK(ParsePrices(RateFormat::kOpenRouter, texts[1]).size() == 60);
+    CHECK(ParsePrices(RateFormat::kLiteLlmProxy, texts[2]).size() == 60);
 }
 
 TEST_CASE("fetched-rates blob round-trips and rejects corruption", "[cost_tracker]") {
