@@ -52,7 +52,9 @@ public:
     // The picks are staged like any choice, so they are remembered for the
     // project. A view closed without a choice runs `cancel` instead.
     // Everything chosen, a default available, or an already-sessioned tab:
-    // `send` at once. Loop thread only.
+    // `send` at once -- after an older message still waiting on the same
+    // tab's choice, which goes first, so the two keep their order. Loop
+    // thread only.
     void EnsureSelectionThen(const std::string& tab, std::function<void()> send,
                              std::function<void()> cancel);
 
@@ -117,6 +119,9 @@ private:
     // After a choice (`chosen`) or a view closed without one: opens the next
     // view still needed, or sends / cancels the message.
     void ContinuePendingSelection(bool chosen);
+    // Before a newer message for `tab` goes ahead without a choice: sends
+    // (or, the tab gone, cancels) an older one still waiting there.
+    void SettlePendingFor(const std::string& tab, bool tab_exists);
     // The tab a choice is staged on (see ChooseAgent).
     std::string ChoiceTab();
     void OpenRole(const std::string& role);

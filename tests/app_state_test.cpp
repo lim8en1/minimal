@@ -355,6 +355,91 @@ TEST_CASE("a first message whose tab closed while the listings ran asks nothing"
     CHECK_FALSE(sent);
 }
 
+namespace {
+
+// A first message waiting on the "agents" view of `tab`, each send and
+// cancel logged as "<what> <name>".
+struct WaitingPicker {
+    explicit WaitingPicker(PickerFixture& f)
+        : picker({*f.fixture.client, *f.app, [this] { return focused; },
+                  [this](const std::string& role) {
+                      opened.push_back(role);
+                      return true;
+                  }}) {}
+    void Ensure(const std::string& tab, const std::string& name) {
+        picker.EnsureSelectionThen(
+            tab, [this, name] { log.push_back("send " + name); },
+            [this, name] { log.push_back("cancel " + name); });
+    }
+    bool PollUntil(const std::function<bool()>& done) {
+        return testing::WaitForDeadline(30s, [&] {
+            picker.Poll();
+            return done();
+        });
+    }
+    std::string focused;
+    std::vector<std::string> opened;
+    std::vector<std::string> log;
+    client::PickerController picker;
+};
+
+}  // namespace
+
+TEST_CASE("a newer message needing no choice sends the one waiting on its tab first",
+          "[app_state][picker]") {
+    PickerFixture f;
+    const auto tab = f.Tab();
+    WaitingPicker w(f);
+    w.focused = tab;
+    w.Ensure(tab, "older");
+    REQUIRE(w.PollUntil([&] { return !w.opened.empty(); }));
+    REQUIRE(w.log.empty());
+    // The choice is in effect now (as /agent stages it): the newer message
+    // asks nothing, and the older one goes out first.
+    f.app->StageAgentPreset(tab, "other");
+    w.Ensure(tab, "newer");
+    REQUIRE(w.PollUntil([&] { return !w.log.empty(); }));
+    CHECK(w.log == std::vector<std::string>{"send older", "send newer"});
+    // Nothing of the older one is left armed: neither a choice nor the
+    // view closing sends or cancels it again.
+    w.picker.ChooseAgent("other");
+    w.picker.WatchPendingView("");
+    CHECK(w.log == std::vector<std::string>{"send older", "send newer"});
+}
+
+TEST_CASE("a newer message on another tab leaves a waiting first message waiting",
+          "[app_state][picker]") {
+    PickerFixture f;
+    const auto waiting = f.Tab();
+    const auto other = f.Tab();
+    WaitingPicker w(f);
+    w.focused = other;
+    w.Ensure(waiting, "older");
+    REQUIRE(w.PollUntil([&] { return !w.opened.empty(); }));
+    f.app->StageAgentPreset(other, "other");
+    w.Ensure(other, "newer");
+    REQUIRE(w.PollUntil([&] { return !w.log.empty(); }));
+    CHECK(w.log == std::vector<std::string>{"send newer"});
+    // Still waiting on its own view: its choice sends it.
+    w.picker.ChooseAgent("other");
+    CHECK(w.log == std::vector<std::string>{"send newer", "send older"});
+}
+
+TEST_CASE("a tab closed under a waiting first message cancels it with the newer one",
+          "[app_state][picker]") {
+    PickerFixture f;
+    const auto tab = f.Tab();
+    WaitingPicker w(f);
+    w.Ensure(tab, "older");
+    REQUIRE(w.PollUntil([&] { return !w.opened.empty(); }));
+    w.Ensure(tab, "newer");   // asks the server again
+    f.app->CloseTab(tab);
+    REQUIRE(w.PollUntil([&] { return w.log.size() >= 2; }));
+    CHECK(w.log == std::vector<std::string>{"cancel older", "cancel newer"});
+    w.picker.WatchPendingView("");
+    CHECK(w.log.size() == 2);
+}
+
 TEST_CASE("OpenTab opens a sessionless tab; the session appears on the first send",
           "[app_state]") {
     // THE 0-MESSAGE-ROW FIX: OpenTab mints a TAB (a client-side container) and

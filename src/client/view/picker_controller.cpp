@@ -246,6 +246,7 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
     const bool has_agent = !selection.agent.empty();
     const bool has_model = !selection.model.empty() && !selection.model_default;
     if (!selection.exists || selection.sessioned || (has_agent && has_model)) {
+        SettlePendingFor(tab, selection.exists);
         send();
         return;
     }
@@ -273,12 +274,14 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
                 // reopened for a tab that no longer needed one.
                 const auto now = deps_.app.SelectionFor(tab);
                 if (!now.exists) {
+                    SettlePendingFor(tab, /*tab_exists=*/false);
                     if (cancel) cancel();
                     return;
                 }
                 const bool chose_agent = !now.agent.empty();
                 const bool chose_model = !now.model.empty() && !now.model_default;
                 if (now.sessioned || (chose_agent && chose_model)) {
+                    SettlePendingFor(tab, /*tab_exists=*/true);
                     send();
                     return;
                 }
@@ -292,6 +295,7 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
                 pending.need_model = !chose_model && models && models->default_model().empty() &&
                                      models->models_size() > 0;
                 if (!pending.need_agent && !pending.need_model) {
+                    SettlePendingFor(tab, /*tab_exists=*/true);
                     pending.send();
                     return;
                 }
@@ -301,6 +305,24 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
             });
         },
         /*must_run=*/true, AppState::RpcLane::kBulk);
+}
+
+// A newer message for the tab an older one still waits on goes ahead with
+// no choice asked: the choice in effect now (a session, a pick, a server
+// default) serves the older one too, so it is sent first and the two keep
+// their order. Left armed, it went out whenever its view next closed --
+// after the newer one -- or was cancelled with its text put back over the
+// newer one's draft. A tab that is gone cancels it. Another tab's wait is
+// its own.
+void PickerController::SettlePendingFor(const std::string& tab, bool tab_exists) {
+    if (!pending_selection_ || pending_selection_->tab != tab) return;
+    if (!tab_exists) {
+        ContinuePendingSelection(/*chosen=*/false);
+        return;
+    }
+    auto send = std::move(pending_selection_->send);
+    pending_selection_.reset();
+    send();
 }
 
 void PickerController::ContinuePendingSelection(bool chosen) {
