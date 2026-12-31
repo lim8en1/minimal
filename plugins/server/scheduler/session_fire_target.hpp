@@ -15,6 +15,12 @@
 // subscribes the session to the channel right before it delivers, which is
 // a no-op once it is: the router delivers only what a session subscribed to,
 // and a child or a reopened session holds nothing it was not given.
+//
+// The person's /unschedule is told the same way, as signal "cancelled" --
+// into a live session only. Like any signal it wakes an idle one: the
+// signal path has no delivery that waits for the next turn, and a session
+// told nothing goes on believing the schedule pending (its model, asked,
+// says so). A session the reaper closed is not reopened for it.
 
 #include <map>
 #include <string>
@@ -30,6 +36,8 @@ namespace minimal::scheduler {
 inline constexpr const char* kChannel = "scheduler";
 inline constexpr const char* kSignal = "prompt";
 inline constexpr const char* kSelector = "scheduler/prompt";
+inline constexpr const char* kCancelSignal = "cancelled";
+inline constexpr const char* kCancelSelector = "scheduler/cancelled";
 
 class SessionFireTarget final : public FireTarget {
 public:
@@ -41,6 +49,8 @@ public:
 
     FireResult Fire(const std::string& session_id, const std::string& content,
                     const std::map<std::string, std::string>& meta) override;
+    FireResult NotifyCancelled(const std::string& session_id, const std::string& content,
+                               const std::map<std::string, std::string>& meta) override;
 
 private:
     const plugins::ServiceRegistry* services_;

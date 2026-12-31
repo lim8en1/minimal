@@ -108,10 +108,20 @@ public:
 
     FireResult Fire(const std::string& session_id, const std::string& content,
                     const std::map<std::string, std::string>& meta) override {
-        std::lock_guard<std::mutex> lock(mu_);
-        fired_.push_back({session_id, content, meta});
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            fired_.push_back({session_id, content, meta});
+        }
+        // Outside the lock: it may cancel, which sends a notice here.
         if (during) during();
         return outcome;
+    }
+
+    FireResult NotifyCancelled(const std::string& session_id, const std::string& content,
+                               const std::map<std::string, std::string>& meta) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        notices_.push_back({session_id, content, meta});
+        return notice_outcome;
     }
 
     std::vector<Fired> fired() const {
@@ -119,12 +129,19 @@ public:
         return fired_;
     }
 
+    std::vector<Fired> notices() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return notices_;
+    }
+
     FireResult outcome{FireOutcome::kDelivered, ""};
+    FireResult notice_outcome{FireOutcome::kDelivered, ""};
     std::function<void()> during;
 
 private:
     mutable std::mutex mu_;
     std::vector<Fired> fired_;
+    std::vector<Fired> notices_;
 };
 
 // A scheduler over real plugin storage, a test clock and a recording target.
@@ -706,6 +723,41 @@ TEST_CASE("a session cancels only its own schedules; the person any", "[schedule
     CHECK(h.scheduler->Cancel(mine.id, nullptr) == Scheduler::Cancelled::kUnknown);
 }
 
+TEST_CASE("the person's cancel tells the session that set it; a model's own cancel does not",
+          "[scheduler]") {
+    Harness h;
+    const auto first = MustAdd(h.scheduler->AddRecurring("s1", "@daily", "check the build\nthen"));
+    const auto second = MustAdd(h.scheduler->AddRecurring("s1", "@hourly", "b"));
+    const std::string me = "s1";
+
+    // The model cancels its own: it knows, and nothing is sent.
+    CHECK(h.scheduler->Cancel(second.id, &me) == Scheduler::Cancelled::kCancelled);
+    CHECK(h.target.notices().empty());
+
+    // The person's cancel: one notice, to the session that set it.
+    CHECK(h.scheduler->Cancel(first.id, nullptr) == Scheduler::Cancelled::kCancelled);
+    auto notices = h.target.notices();
+    REQUIRE(notices.size() == 1);
+    CHECK(notices[0].session_id == "s1");
+    CHECK(notices[0].content ==
+          "The user cancelled scheduled prompt sch-1 (\"check the build ...\"): it will not run "
+          "again.");
+    CHECK(notices[0].meta == std::map<std::string, std::string>{{"schedule", "sch-1"}});
+
+    // Nothing cancelled, nothing told.
+    CHECK(h.scheduler->Cancel(first.id, nullptr) == Scheduler::Cancelled::kUnknown);
+    CHECK(h.target.notices().size() == 1);
+
+    // A notice that cannot be delivered (the session is not live) leaves the
+    // cancel done.
+    const auto third = MustAdd(h.scheduler->AddOnce("s2", h.clock.NowMillis() + 60'000, "c"));
+    h.target.notice_outcome = {FireOutcome::kLost, "not live"};
+    CHECK(h.scheduler->Cancel(third.id, nullptr) == Scheduler::Cancelled::kCancelled);
+    CHECK(h.target.notices().size() == 2);
+    CHECK(h.scheduler->List().empty());
+    CHECK(h.target.fired().empty());
+}
+
 TEST_CASE("a deleted session's schedules are dropped", "[scheduler]") {
     Harness h;
     MustAdd(h.scheduler->AddRecurring("s1", "@daily", "a"));
@@ -880,10 +932,15 @@ TEST_CASE("/schedules lists every session's schedules; /unschedule cancels any",
     CHECK_THAT(result.message,
                ContainsSubstring("sch-2  next 2027-01-02 00:00, cron \"@daily\"  session s9  theirs"));
 
-    // The person's command reaches any session's schedule.
+    // The person's command reaches any session's schedule, and tells the
+    // session that set it.
     result = fixture.Run("unschedule", {"sch-2"});
     CHECK(result.status == commands::CommandResult::Status::kOk);
     CHECK(result.message == "cancelled sch-2");
+    const auto notices = h.target.notices();
+    REQUIRE(notices.size() == 1);
+    CHECK(notices[0].session_id == "s9");
+    CHECK_THAT(notices[0].content, ContainsSubstring("cancelled scheduled prompt sch-2"));
     result = fixture.Run("unschedule", {"sch-2"});
     CHECK(result.status == commands::CommandResult::Status::kError);
     CHECK_THAT(result.message, ContainsSubstring("no schedule sch-2"));
@@ -983,7 +1040,7 @@ struct DeliveryFixture {
         std::string error;
         agent::ExternalChannel channel;
         channel.name = kChannel;
-        channel.signals = {kSignal};
+        channel.signals = {kSignal, kCancelSignal};
         REQUIRE(router.RegisterExternalChannel(channel, nullptr, error));
         target = std::make_unique<SessionFireTarget>(&services, true);
     }
@@ -1107,6 +1164,61 @@ TEST_CASE("a fire for a deleted session is gone, and the scheduler drops it",
     CHECK(scheduler.List().empty());
 }
 
+TEST_CASE("the person's cancel reaches the live session that set it as a scheduler signal",
+          "[scheduler][delivery]") {
+    DeliveryFixture f;
+    const std::string id = f.Launch();
+    const std::string other = f.Launch();
+    ManualClock clock(LocalMillis(2027, 1, 1, 10, 0));
+    ScheduleStore store(nullptr);
+    Scheduler scheduler(Scheduler::Deps{store, *f.target, clock, nullptr, common::DefaultLogger()});
+    const auto added = MustAdd(scheduler.AddRecurring(id, "@daily", "check the build"));
+    REQUIRE(added.id == "sch-1");
+
+    // The model's own cancel sends nothing (sch-2 is in no message below).
+    const auto own = MustAdd(scheduler.AddRecurring(id, "@hourly", "b"));
+    REQUIRE(own.id == "sch-2");
+    CHECK(scheduler.Cancel(own.id, &id) == Scheduler::Cancelled::kCancelled);
+
+    CHECK(scheduler.Cancel(added.id, nullptr) == Scheduler::Cancelled::kCancelled);
+    CHECK(f.TranscriptHas(id,
+                          "<signal source=\"scheduler\" signal=\"cancelled\" schedule=\"sch-1\">\n"
+                          "The user cancelled scheduled prompt sch-1 (\"check the build\"): it "
+                          "will not run again.\n</signal>"));
+    // Every signal wakes an idle session: its model has heard it.
+    CHECK(f.TranscriptHas(id, "done"));
+    CHECK_FALSE(f.TranscriptHas(id, "sch-2", 0ms));
+    // Addressed: the other session heard nothing.
+    CHECK(f.db->LoadMessages(other).empty());
+}
+
+TEST_CASE("the person's cancel does not reopen a reaped session, nor reach a deleted one",
+          "[scheduler][delivery]") {
+    DeliveryFixture f;
+    const std::string reaped = f.Launch();
+    const std::string deleted = f.Launch();
+    f.registry->Terminate(reaped);  // what the reaper does to a detached, idle session
+    f.registry->Terminate(deleted);
+    REQUIRE(f.db->DeleteSession(deleted));
+
+    CHECK(f.target->NotifyCancelled(reaped, "cancelled", {{"schedule", "sch-1"}}).outcome ==
+          FireOutcome::kLost);
+    CHECK(f.registry->Find(reaped) == nullptr);  // not reopened for a notice
+    CHECK(f.db->LoadMessages(reaped).empty());
+    CHECK(f.target->NotifyCancelled(deleted, "cancelled", {}).outcome == FireOutcome::kLost);
+    CHECK(f.registry->Find(deleted) == nullptr);
+
+    // Through the scheduler: the cancel is done all the same.
+    ManualClock clock(LocalMillis(2027, 1, 1, 10, 0));
+    ScheduleStore store(nullptr);
+    Scheduler scheduler(Scheduler::Deps{store, *f.target, clock, nullptr, common::DefaultLogger()});
+    const auto added = MustAdd(scheduler.AddRecurring(reaped, "@daily", "a"));
+    CHECK(scheduler.Cancel(added.id, nullptr) == Scheduler::Cancelled::kCancelled);
+    CHECK(scheduler.List().empty());
+    CHECK(f.registry->Find(reaped) == nullptr);
+    CHECK(f.db->LoadMessages(reaped).empty());
+}
+
 TEST_CASE("a host that cannot reopen yet is asked again later", "[scheduler][delivery]") {
     // Before the server is wired (a catch-up fire at startup), the support
     // service answers unavailable: a retry, never a loss.
@@ -1120,6 +1232,7 @@ TEST_CASE("a host that cannot reopen yet is asked again later", "[scheduler][del
     // Without the channel nothing can be delivered at all.
     SessionFireTarget unregistered(&services, false);
     CHECK(unregistered.Fire("s1", "x", {}).outcome == FireOutcome::kLost);
+    CHECK(unregistered.NotifyCancelled("s1", "x", {}).outcome == FireOutcome::kLost);
 }
 
 TEST_CASE("a fire into a busy session waits for its next boundary", "[scheduler][delivery]") {

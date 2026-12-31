@@ -58,4 +58,32 @@ FireResult SessionFireTarget::Fire(const std::string& session_id, const std::str
     return {FireOutcome::kRetry, "the reopened session is not live: " + not_live};
 }
 
+FireResult SessionFireTarget::NotifyCancelled(const std::string& session_id,
+                                              const std::string& content,
+                                              const std::map<std::string, std::string>& meta) {
+    if (!channel_registered_ || services_ == nullptr) {
+        return {FireOutcome::kLost, "the scheduler channel is not registered"};
+    }
+    auto* signals =
+        static_cast<agent::SignalService*>(services_->Find(agent::kSignalServiceName));
+    if (signals == nullptr) return {FireOutcome::kLost, "this host delivers no signals"};
+    // Not live (the reaper closed it, or it was deleted): nothing to tell.
+    std::string not_live;
+    if (!signals->Subscribe(session_id, kCancelSelector, not_live)) {
+        return {FireOutcome::kLost, not_live};
+    }
+    switch (signals->DeliverExternalTo(session_id, kChannel, kCancelSignal, content, meta)) {
+        case agent::SignalDelivery::kDelivered:
+            return {FireOutcome::kDelivered, ""};
+        case agent::SignalDelivery::kNoSubscriber:
+            return {FireOutcome::kLost, "it ended as the notice arrived"};
+        case agent::SignalDelivery::kDropped:
+            return {FireOutcome::kLost,
+                    "the session refused it: it is ending, or its queue is full"};
+        case agent::SignalDelivery::kInvalid:
+            break;
+    }
+    return {FireOutcome::kLost, "the signal was refused"};
+}
+
 }  // namespace minimal::scheduler

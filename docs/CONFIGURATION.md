@@ -2902,7 +2902,11 @@ tools default to `allow`).
 
 **Commands.** `/schedules` lists every schedule on the server -- id, next
 run, how often, the session that set it, the prompt's first line -- and
-`/unschedule <id>` cancels one, whichever session set it.
+`/unschedule <id>` cancels one, whichever session set it. The session that
+set it is told, as `<signal source="scheduler" signal="cancelled"
+schedule="sch-3">` naming the schedule and its prompt's first line, so its
+model stops counting on it; like any signal this wakes an idle session for a
+short turn. A session the reaper closed is not reopened for it.
 
 **Firing.** A due prompt arrives in its session as `<signal
 source="scheduler" signal="prompt" due="..." schedule="sch-3">`: an idle
