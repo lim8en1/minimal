@@ -129,7 +129,9 @@ public:
     // `session_id` set: only that session's schedule (a model cancels its
     // own); null: any (the person's command), and the session that set it
     // is told (FireTarget::NotifyCancelled) -- else its model goes on
-    // believing the schedule pending.
+    // believing the schedule pending. One a pass is firing is told once
+    // that fire is over: its prompt may still land, and the notice that
+    // says "no more" must come after it, into the session the fire reopened.
     Cancelled Cancel(const std::string& id, const std::string* session_id);
 
     // The session was deleted: its schedules go, with a log line. The count.
@@ -156,8 +158,13 @@ private:
     void NotifyCancelled(const Schedule& schedule);
     // The prompt as it is delivered: a late one opens with a note.
     std::string Compose(const Schedule& schedule, std::int64_t now_ms) const;
-    // After one fire: delivered, gone, retry or lost.
+    // After one fire: delivered, gone, retry or lost; then the person's
+    // cancel of it, if one came while it fired.
     void Apply(const Schedule& fired, const FireResult& result, std::int64_t now_ms);
+    void ApplyLocked(const Schedule& fired, const FireResult& result, std::int64_t now_ms);
+    // The fire of `id` is over (or will not happen): the person's cancel that
+    // waited for it, if any.
+    std::optional<Schedule> TakeCancelNoticeLocked(const std::string& id);
     // A run is over (delivered, or given up): once -> removed, recurring ->
     // its next run after now.
     void AdvanceLocked(const std::string& id, std::int64_t now_ms);
@@ -178,6 +185,9 @@ private:
     std::condition_variable wake_;
     std::map<std::string, Pending> schedules_;  // by id
     std::set<std::string> firing_;  // ids a pass is firing now
+    // Cancelled by the person while a pass fired them: told when the fire
+    // is over (Cancel).
+    std::map<std::string, Schedule> cancelled_while_firing_;
     std::uint64_t next_id_ = 1;
     // The stored schedules could not be read: a new one could overwrite one
     // of them under its id, so none is taken.

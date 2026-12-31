@@ -121,6 +121,7 @@ public:
                                const std::map<std::string, std::string>& meta) override {
         std::lock_guard<std::mutex> lock(mu_);
         notices_.push_back({session_id, content, meta});
+        if (notice_throws) throw std::runtime_error("the target broke");
         return notice_outcome;
     }
 
@@ -136,6 +137,7 @@ public:
 
     FireResult outcome{FireOutcome::kDelivered, ""};
     FireResult notice_outcome{FireOutcome::kDelivered, ""};
+    bool notice_throws = false;
     std::function<void()> during;
 
 private:
@@ -756,6 +758,41 @@ TEST_CASE("the person's cancel tells the session that set it; a model's own canc
     CHECK(h.target.notices().size() == 2);
     CHECK(h.scheduler->List().empty());
     CHECK(h.target.fired().empty());
+
+    // ... and so does one that throws.
+    const auto fourth = MustAdd(h.scheduler->AddOnce("s2", h.clock.NowMillis() + 60'000, "d"));
+    h.target.notice_throws = true;
+    CHECK(h.scheduler->Cancel(fourth.id, nullptr) == Scheduler::Cancelled::kCancelled);
+    CHECK(h.target.notices().size() == 3);
+    CHECK(h.scheduler->List().empty());
+}
+
+TEST_CASE("the person's cancel of a schedule being fired is told after that fire",
+          "[scheduler]") {
+    // The fire is under way: its prompt may still land, so the notice that
+    // says "no more" comes after it -- into the session the fire may have
+    // reopened -- and the schedule does not run again.
+    Harness h;
+    const auto every = MustAdd(h.scheduler->AddRecurring("s1", "@hourly", "check"));
+    std::size_t notices_during_fire = 99;
+    h.target.during = [&] {
+        CHECK(h.scheduler->Cancel(every.id, nullptr) == Scheduler::Cancelled::kCancelled);
+        notices_during_fire = h.target.notices().size();
+    };
+    h.clock.Set(LocalMillis(2027, 1, 1, 11, 0));
+    h.scheduler->RunDue();
+    CHECK(notices_during_fire == 0);
+    REQUIRE(h.target.fired().size() == 1);
+    const auto notices = h.target.notices();
+    REQUIRE(notices.size() == 1);
+    CHECK(notices[0].session_id == "s1");
+    CHECK(notices[0].meta == std::map<std::string, std::string>{{"schedule", every.id}});
+    CHECK(h.scheduler->List().empty());
+    h.target.during = nullptr;
+    h.clock.Set(LocalMillis(2027, 1, 1, 12, 0));
+    h.scheduler->RunDue();
+    CHECK(h.target.fired().size() == 1);
+    CHECK(h.target.notices().size() == 1);
 }
 
 TEST_CASE("a deleted session's schedules are dropped", "[scheduler]") {
