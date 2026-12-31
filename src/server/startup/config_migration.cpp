@@ -3908,42 +3908,78 @@ void MigrateToolShapePresets(const std::filesystem::path& config_dir,
 // JSON file, but this is YAML, and the preset parser refuses one, so the
 // preset does not load. Reported, never rewritten: dropping it loses what it
 // says, and only the author can turn it into a # comment where it stood.
-// Each key is said once per file (an alias repeats it); the walk stays within
-// the parser's own bounds on what one file lowers to (a project's file is
-// untrusted). `suffix` follows each note, as in NoteUnknownCommandKeys.
+// Each key written is said once (an alias repeats it under another path: it
+// is one key, at one place in the file). The walk stays within the parser's
+// own bounds on what one file lowers to (a project's file is untrusted): its
+// node count, and its byte count for the notes, whose paths an alias can
+// repeat a long key in. A node costs the same whatever its keys' length: the
+// path is joined only for a note. `suffix` follows each note, as in
+// NoteUnknownCommandKeys.
 void NotePresetCommentKeys(const std::string& text, const std::string& file,
                            const std::string& suffix, std::vector<std::string>& notes) {
     const auto parsed = config::parse_frontmatter_markdown(text);
-    std::set<std::string> said;
+    // A step of the path: a map key (views into the parsed document, which
+    // outlives the walk) or a list index.
+    struct Step {
+        std::string_view key;
+        std::size_t index = 0;
+    };
+    std::vector<Step> path;
+    const auto joined = [&path] {
+        std::string out;
+        for (const auto& step : path) {
+            if (step.key.empty()) {
+                out += "[" + std::to_string(step.index) + "]";
+            } else {
+                out += (out.empty() ? "" : ".") + std::string(step.key);
+            }
+        }
+        return out;
+    };
+    std::set<std::size_t> said;   // the key's offset in the frontmatter
     std::size_t budget = agent::kMaxPresetLoweredValues;
-    const std::function<void(const YAML::Node&, const std::string&, int)> walk =
-        [&](const YAML::Node& node, const std::string& at, int depth) {
-            if (budget == 0 || depth > agent::kMaxPresetValueDepth) return;
-            --budget;
-            if (node.IsSequence()) {
-                std::size_t index = 0;
-                for (const auto& item : node) {
-                    walk(item, at + "[" + std::to_string(index++) + "]", depth + 1);
-                }
-                return;
+    std::size_t bytes_left = agent::kMaxPresetLoweredBytes;
+    const std::function<void(const YAML::Node&, int)> walk = [&](const YAML::Node& node,
+                                                                 int depth) {
+        if (budget == 0 || depth > agent::kMaxPresetValueDepth) return;
+        --budget;
+        if (node.IsSequence()) {
+            std::size_t index = 0;
+            for (const auto& item : node) {
+                path.push_back({{}, index++});
+                walk(item, depth + 1);
+                path.pop_back();
             }
-            if (!node.IsMap()) return;
-            for (const auto& entry : node) {
-                if (!entry.first.IsScalar()) continue;
-                const std::string& key = entry.first.Scalar();
-                if (key.starts_with("//")) {
-                    if (!said.insert(key).second) continue;
-                    notes.push_back(file + ": frontmatter key '" + key + "'" +
-                                    (at.empty() ? "" : " (under " + at + ")") +
-                                    " starts with //, which marks a comment in a JSON file, not "
-                                    "in YAML, and the preset does not load; write it as a # "
-                                    "comment" + suffix);
-                    continue;
+            return;
+        }
+        if (!node.IsMap()) return;
+        for (const auto& entry : node) {
+            if (!entry.first.IsScalar()) continue;
+            const std::string& key = entry.first.Scalar();
+            if (key.starts_with("//")) {
+                if (!said.insert(static_cast<std::size_t>(entry.first.Mark().pos)).second) continue;
+                std::size_t cost = key.size();
+                for (const auto& step : path) cost += step.key.size() + 1;
+                if (cost > bytes_left) {
+                    budget = 0;   // the rest of the file goes unwalked
+                    return;
                 }
-                walk(entry.second, at.empty() ? key : at + "." + key, depth + 1);
+                bytes_left -= cost;
+                const std::string at = joined();
+                notes.push_back(file + ": frontmatter key '" + key + "'" +
+                                (at.empty() ? "" : " (under " + at + ")") +
+                                " starts with //, which marks a comment in a JSON file, not "
+                                "in YAML, and the preset does not load; write it as a # "
+                                "comment" + suffix);
+                continue;
             }
-        };
-    if (parsed.frontmatter && parsed.frontmatter.IsMap()) walk(parsed.frontmatter, "", 0);
+            // An empty key would read as a list index: it gets a placeholder.
+            path.push_back({key.empty() ? std::string_view("''") : std::string_view(key), 0});
+            walk(entry.second, depth + 1);
+            path.pop_back();
+        }
+    };
+    if (parsed.frontmatter && parsed.frontmatter.IsMap()) walk(parsed.frontmatter, 0);
 }
 
 // NotePresetCommentKeys over the operator's presets, as the passes above left

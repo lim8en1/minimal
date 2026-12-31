@@ -81,6 +81,10 @@
 // and memory_forget kept as their "permissions"; and a client plugin's
 // client-plugins.d/<module stem>.json is renamed for the plugin's name
 // (MigrationHost::bundled_client_plugin_dir), never over an existing file.
+//
+// And, last, a preset frontmatter key starting with "//" (a comment in a JSON
+// file, an error in the YAML): each one, in the config dir's presets and the
+// project's, is reported, never rewritten.
 
 #include <filesystem>
 #include <string>

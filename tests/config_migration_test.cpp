@@ -2053,6 +2053,10 @@ TEST_CASE("preset frontmatter keys starting with // are reported, at any depth, 
     WriteFile(config.path() / "agents" / "clean.md",
               "---\nname: clean\n# a comment\ndescription: \"// not a key\"\n"
               "plugins: [{tools-bash: {default: deny, allow: [\"rm -* //*\"]}}]\n---\nGo.\n");
+    // One key written twice is said twice; an alias repeating it, once.
+    WriteFile(config.path() / "agents" / "twice.md",
+              "---\nname: twice\nparameters:\n  a: &x {\"// same\": 1}\n  b: *x\n"
+              "tool_config:\n  python: {\"// same\": 2}\n---\nGo.\n");
     const auto local = project.path() / ".minimal" / "agents" / "local.md";
     const std::string local_text = "---\nname: local\n\"//\": x\n---\nGo.\n";
     WriteFile(local, local_text);
@@ -2072,6 +2076,10 @@ TEST_CASE("preset frontmatter keys starting with // are reported, at any depth, 
         CHECK(AnyContains(report.notes, "local.md: frontmatter key '//' starts with //"));
         CHECK(AnyContains(report.notes, "(project files are not rewritten)"));
         CHECK_FALSE(AnyContains(report.notes, "clean.md"));
+        CHECK(AnyContains(report.notes, "twice.md: frontmatter key '// same' (under parameters.a)"));
+        CHECK(AnyContains(report.notes,
+                          "twice.md: frontmatter key '// same' (under tool_config.python)"));
+        CHECK_FALSE(AnyContains(report.notes, "(under parameters.b)"));
     }
     CHECK(common::ReadFile(top).contents == top_text);
     CHECK(common::ReadFile(local).contents == local_text);
