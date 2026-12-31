@@ -313,9 +313,10 @@ struct FetchedRates {
     std::map<std::string, Rate> models;
 };
 
-nlohmann::json FetchedToJson(const FetchedRates& rates);
+// The cached snapshot's text, written model by model.
+std::string FetchedToText(const FetchedRates& rates);
 // nullopt when the blob is absent, malformed, or lacks the models object --
-// a corrupt cache is re-fetchable state, not a crash.
+// a corrupt cache is re-fetchable state, not a crash. Read model by model.
 std::optional<FetchedRates> FetchedFromJson(std::string_view json);
 
 // One fetched tier: the snapshot's storage name, and what it describes -- its
