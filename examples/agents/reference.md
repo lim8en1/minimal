@@ -75,6 +75,11 @@ tool_config:
     # preset keys = file stems). ["*"] = any, started without asking; absent
     # = any, but each start asks first; [] withholds the tool.
     allowed: [explore, general]
+  memory:
+    # What this preset's sessions do with each memory scope: off | read |
+    # read_write (the default). A memory tool left with no scope is not
+    # offered; `off` also keeps that scope's learned skills out of the list.
+    scopes: {global: read, project: read_write}
 
 # --- provider request parameters -------------------------------------------
 # Sent verbatim, overriding the model's providers.json parameters. Any other

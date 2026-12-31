@@ -12,6 +12,7 @@
 #include <system_error>
 
 #include "memory_runtime.hpp"
+#include "memory_scopes.hpp"
 #include "minimal/ext/skills/skill_names.hpp"
 #include "minimal/common/utf8.hpp"
 #include "minimal/tools/tool.hpp"
@@ -129,17 +130,53 @@ Picked PickNamed(const std::vector<Entry>& visible, const nlohmann::json& input)
     return {0, "no saved entry named \"" + name + "\"; " + NamesOf(visible)};
 }
 
-// memory_read / memory_forget's input: the three fields that name one entry.
-nlohmann::json NamedEntrySchema() {
+// The scopes one tool may use under a preset's rules, in enum order.
+std::vector<std::string> ScopesWhere(const ScopeRules& rules, bool write) {
+    std::vector<std::string> out;
+    for (const Scope scope : {Scope::kProject, Scope::kGlobal}) {
+        if (write ? rules.Writes(scope) : rules.Reads(scope)) out.emplace_back(ScopeName(scope));
+    }
+    return out;
+}
+
+// memory_save's `scope` description for the scopes it may write.
+std::string SaveScopeDoc(const std::vector<std::string>& scopes) {
+    // Without a rule and a default, "everywhere" read as the safe choice and
+    // project facts leaked into every other project.
+    if (scopes.size() > 1) {
+        return "project: anything about or depending on the current project -- its content, "
+               "conventions, commands, decisions, people. global: only what holds wherever "
+               "the user works -- their own preferences, facts about them, know-how not tied "
+               "to any one project. If it names or depends on this project, it is project. "
+               "When unsure, project.";
+    }
+    // One scope left: the rule still holds for what goes in it, so an entry
+    // about this project never lands in every other one.
+    if (scopes.front() == "global") {
+        return "global: the only scope this session saves to; every project's sessions see "
+               "it. Save only what holds wherever the user works -- their own preferences, "
+               "facts about them, know-how not tied to any one project -- never anything that "
+               "names or depends on this project.";
+    }
+    return "project: the only scope this session saves to; this project's sessions see it.";
+}
+
+// memory_read / memory_forget's input: the three fields that name one entry,
+// `scope` limited to `scopes`. With one scope left the description says
+// which entries that leaves, in the section's own terms.
+nlohmann::json NamedEntrySchema(const std::vector<std::string>& scopes) {
+    const std::string scope_doc =
+        scopes.size() > 1 ? "global for an entry the Memory section marks (global), project "
+                            "otherwise"
+        : scopes.front() == "global"
+            ? "global: only entries the Memory section marks (global) are available to this tool"
+            : "project: only entries the Memory section does not mark (global) are available to "
+              "this tool";
     return {{"type", "object"},
             {"properties",
              {{"name",
                {{"type", "string"}, {"description", "The entry's name as the Memory section lists it"}}},
-              {"scope",
-               {{"type", "string"},
-                {"enum", {"project", "global"}},
-                {"description", "global for an entry the Memory section marks (global), "
-                                "project otherwise"}}},
+              {"scope", {{"type", "string"}, {"enum", scopes}, {"description", scope_doc}}},
               {"type",
                {{"type", "string"},
                 {"enum", {"fact", "skill"}},
@@ -148,6 +185,32 @@ nlohmann::json NamedEntrySchema() {
             {"required", {"name", "scope", "type"}},
             {"additionalProperties", false}};
 }
+
+// The refusal for a call naming a scope the session's preset does not let
+// this tool use: the schema already leaves it out, so this is a cached
+// schema or a direct call. nullopt when the scope is allowed, or is not a
+// scope at all (the field's own check answers that).
+std::optional<std::string> ScopeRefused(const std::string& scope, const ScopeRules& rules,
+                                        bool write) {
+    if (scope != "project" && scope != "global") return std::nullopt;
+    const Scope asked = scope == "global" ? Scope::kGlobal : Scope::kProject;
+    if (write ? rules.Writes(asked) : rules.Reads(asked)) return std::nullopt;
+    const auto allowed = ScopesWhere(rules, write);
+    return "scope \"" + scope + "\" is not available to this tool in this session" +
+           (allowed.empty() ? std::string() : "; use \"" + allowed.front() + "\"");
+}
+
+// The session's rules, from the preset's slice (ToolContext::tool_config).
+// A malformed slice fails the preset's resolve, so this never throws for a
+// session; if it did, the call is refused rather than run unrestricted.
+std::optional<ScopeRules> RulesOf(const tools::ToolContext& ctx) {
+    try {
+        return ParseScopeRules(ctx.tool_config);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+}
+constexpr const char* kNoRules = "memory is not available in this session";
 
 // Why `entry`, a skill, may not be saved under its name: a skill already
 // declared there -- a curated one in any root or scope the skills plugin
@@ -184,75 +247,13 @@ class MemorySaveTool final : public tools::Tool {
 public:
     explicit MemorySaveTool(std::shared_ptr<MemoryRuntime> runtime) : runtime_(std::move(runtime)) {
         spec_.name = kMemorySaveToolName;
-        spec_.definition.name = spec_.name;
-        spec_.definition.description =
-            "Save a fact or a workflow for future sessions. Saved entries share one token "
-            "budget and are shown in future sessions -- global entries in every project, "
-            "project entries in this project's sessions; a pinned fact as its body, any other "
-            "entry as its one-line description -- so save only what a future session would "
-            "otherwise get wrong or have to work out again: a decision and its reason, a "
-            "preference the user stated, a non-obvious fact about the environment, a workflow "
-            "that took several attempts to get right. Do not save task progress, a summary of "
-            "this session, or anything the project's files, docs or git history already "
-            "record. Among the entries this session can see, a name identifies one entry "
-            "across types and scopes: saving under an existing entry's name replaces it when "
-            "type and scope match, and is refused otherwise. Returns the saved entry's name, "
-            "type, scope and token cost, and the budget used. If the entry does not fit the "
-            "budget, nothing is saved and the error says what to shorten or lists the costliest "
-            "saved entries: make room or tell the user.";
-        spec_.definition.input_schema = {
-            {"type", "object"},
-            {"properties",
-             {{"type",
-               {{"type", "string"},
-                {"enum", {"fact", "skill"}},
-                {"description",
-                 "fact: something to know. skill: a workflow -- step-by-step instructions for a "
-                 "task, loaded on demand with the {tool:skill} tool."}}},
-              {"scope",
-               {{"type", "string"},
-                {"enum", {"project", "global"}},
-                // Without a rule and a default, "everywhere" read as the safe
-                // choice and project facts leaked into every other project.
-                {"description",
-                 "project: anything about or depending on the current project -- its content, "
-                 "conventions, commands, decisions, people. global: only what holds wherever "
-                 "the user works -- their own preferences, facts about them, know-how not "
-                 "tied to any one project. If it names or depends on this project, it is "
-                 "project. When unsure, project."}}},
-              {"name",
-               {{"type", "string"},
-                {"description",
-                 "Lowercase letters and digits in words joined by single hyphens, e.g. "
-                 "deploy-staging; at most " + std::to_string(kMaxNameChars) +
-                     " characters. The entry's id for {tool:memory_read}, {tool:memory_forget} "
-                     "and the {tool:skill} tool."}}},
-              {"description",
-               {{"type", "string"},
-                {"description",
-                 "One line of at most " + std::to_string(kMaxDescriptionChars) +
-                     " characters, the part future sessions see of an unpinned fact or a "
-                     "skill. For a fact: the fact itself, so the line alone is usually enough "
-                     "(\"staging deploys run `make deploy-stg`, never kubectl apply\"). For a "
-                     "skill: what it does and when to load it. Required for a pinned fact too, "
-                     "though sessions see its body instead."}}},
-              {"body",
-               {{"type", "string"},
-                {"description",
-                 "A fact's details and reasons -- at least the reason or source when its "
-                 "description says it all -- or a skill's steps."}}},
-              {"pinned",
-               {{"type", "boolean"},
-                {"description",
-                 "true: the full body is shown in every session in place of the description "
-                 "line, so the body must state the rule on its own -- for standing rules and "
-                 "preferences that apply to most work; the whole body then counts against the "
-                 "budget. false for every other fact, and for every skill."}}}}},
-            {"required", {"type", "scope", "name", "description", "body", "pinned"}}};
-        spec_.definition.input_schema["additionalProperties"] = false;
+        // The default rules: every scope. A preset that narrows them gets
+        // its own definition (MakeScopedDefinitionBuilder).
+        spec_.definition = MemorySaveDefinition(ScopeRules{});
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
+    std::string_view config_namespace() const override { return kConfigNamespace; }
 
     // The prompt shows what would be remembered, not a JSON blob.
     tools::PermissionDisclosure Disclose(const nlohmann::json& input,
@@ -282,11 +283,17 @@ public:
         const std::string type = StringField(input, "type");
         if (type != "fact" && type != "skill") return Error("type must be \"fact\" or \"skill\"");
         entry.type = type == "skill" ? EntryType::kSkill : EntryType::kFact;
+        const auto rules = RulesOf(ctx);
+        if (!rules) return Error(kNoRules);
         const std::string scope = StringField(input, "scope");
         if (scope != "project" && scope != "global") {
             return Error("scope must be \"project\" or \"global\"");
         }
+        if (auto refused = ScopeRefused(scope, *rules, /*write=*/true)) return Error(*refused);
         entry.scope = scope == "global" ? Scope::kGlobal : Scope::kProject;
+        // Where a project save cannot go, global is the way out only where
+        // this session may save there.
+        const bool global_ok = rules->Writes(Scope::kGlobal);
 
         entry.name = StringField(input, "name");
         if (!ValidName(entry.name)) {
@@ -316,12 +323,17 @@ public:
         const Locations where = rt.LocationsFor(ctx.project_root);
         if (entry.scope == Scope::kProject) {
             if (where.project_root.empty()) {
-                return Error("no project is bound to this session; use scope \"global\"");
+                return Error(global_ok
+                                 ? "no project is bound to this session; use scope \"global\""
+                                 : "no project is bound to this session, so nothing can be saved");
             }
             if (!where.project_trusted) {
-                return Error("this project is not trusted, so its memory is not loaded and "
-                             "nothing can be saved to it. Ask the user to run /trust-directory, "
-                             "or save it with scope \"global\" if it holds beyond this project");
+                return Error(std::string("this project is not trusted, so its memory is not "
+                                         "loaded and nothing can be saved to it. Ask the user "
+                                         "to run /trust-directory") +
+                             (global_ok ? ", or save it with scope \"global\" if it holds "
+                                          "beyond this project"
+                                        : ""));
             }
         }
         entry.path = entry.type == EntryType::kFact
@@ -329,12 +341,13 @@ public:
                          : SkillsDir(entry.scope, where) / entry.name / "SKILL.md";
         if (entry.scope == Scope::kProject &&
             !InsideProject(entry.path.parent_path(), where.project_root)) {
-            return Error("not saved: this project's memory directory is a link to a place "
-                         "outside the project. Tell the user, or save it with scope \"global\"");
+            return Error(std::string("not saved: this project's memory directory is a link to "
+                                     "a place outside the project. Tell the user") +
+                         (global_ok ? ", or save it with scope \"global\"" : ""));
         }
 
         std::lock_guard<std::mutex> lock(rt.write_mu);
-        const std::vector<Entry> visible = ScanVisible(where);
+        const std::vector<Entry> visible = ScanVisible(where, *rules);
         bool replaced = false;
         for (const auto& existing : visible) {
             if (existing.name != entry.name) continue;
@@ -398,18 +411,20 @@ class MemoryReadTool final : public tools::Tool {
 public:
     explicit MemoryReadTool(std::shared_ptr<MemoryRuntime> runtime) : runtime_(std::move(runtime)) {
         spec_.name = kMemoryReadToolName;
-        spec_.definition.name = spec_.name;
-        spec_.definition.description =
-            "The full text of a saved entry, named as the Memory section lists it. Returns JSON: "
-            "name, type, scope, description, body, and pinned for a pinned fact.";
-        spec_.definition.input_schema = NamedEntrySchema();
+        spec_.definition = MemoryReadDefinition(ScopeRules{});
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
+    std::string_view config_namespace() const override { return kConfigNamespace; }
 
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         const std::string name = StringField(input, "name");
-        const auto visible = ScanVisible(runtime_->LocationsFor(ctx.project_root));
+        const auto rules = RulesOf(ctx);
+        if (!rules) return Error(kNoRules);
+        if (auto refused = ScopeRefused(StringField(input, "scope"), *rules, /*write=*/false)) {
+            return Error(*refused);
+        }
+        const auto visible = ScanVisible(runtime_->LocationsFor(ctx.project_root), *rules);
         const Picked picked = PickNamed(visible, input);
         if (!picked.error.empty()) return Error(picked.error);
         const Entry* entry = &visible[picked.index];
@@ -436,16 +451,12 @@ class MemoryForgetTool final : public tools::Tool {
 public:
     explicit MemoryForgetTool(std::shared_ptr<MemoryRuntime> runtime)
         : runtime_(std::move(runtime)) {
-        spec_.name = "memory_forget";
-        spec_.definition.name = spec_.name;
-        spec_.definition.description =
-            "Delete a saved entry -- fact or skill -- named as the Memory section lists it: when "
-            "it is wrong or outdated, or to make room in the budget. No future session will see "
-            "it. Returns the forgotten entry's name, type and scope, and the budget used.";
-        spec_.definition.input_schema = NamedEntrySchema();
+        spec_.name = kMemoryForgetToolName;
+        spec_.definition = MemoryForgetDefinition(ScopeRules{});
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
+    std::string_view config_namespace() const override { return kConfigNamespace; }
 
     tools::PermissionDisclosure Disclose(const nlohmann::json& input,
                                          const tools::ToolContext& ctx) const override {
@@ -462,9 +473,14 @@ public:
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         auto& rt = *runtime_;
         const std::string name = StringField(input, "name");
+        const auto rules = RulesOf(ctx);
+        if (!rules) return Error(kNoRules);
+        if (auto refused = ScopeRefused(StringField(input, "scope"), *rules, /*write=*/true)) {
+            return Error(*refused);
+        }
         const Locations where = rt.LocationsFor(ctx.project_root);
         std::lock_guard<std::mutex> lock(rt.write_mu);
-        std::vector<Entry> visible = ScanVisible(where);
+        std::vector<Entry> visible = ScanVisible(where, *rules);
         const Picked picked = PickNamed(visible, input);
         if (!picked.error.empty()) return Error(picked.error);
         const auto it = visible.begin() + static_cast<std::ptrdiff_t>(picked.index);
@@ -485,6 +501,107 @@ private:
 };
 
 }  // namespace
+
+llm::ToolDefinition MemorySaveDefinition(const ScopeRules& rules) {
+    llm::ToolDefinition def;
+    const auto scopes = ScopesWhere(rules, /*write=*/true);
+    if (scopes.empty()) return def;  // nothing may be saved: not offered
+    def.name = kMemorySaveToolName;
+    def.description =
+        "Save a fact or a workflow for future sessions. Saved entries share one token "
+        "budget and are shown in future sessions -- global entries in every project, "
+        "project entries in this project's sessions; a pinned fact as its body, any other "
+        "entry as its one-line description -- so save only what a future session would "
+        "otherwise get wrong or have to work out again: a decision and its reason, a "
+        "preference the user stated, a non-obvious fact about the environment, a workflow "
+        "that took several attempts to get right. Do not save task progress, a summary of "
+        "this session, or anything the project's files, docs or git history already "
+        "record. Among the entries this session can see, a name identifies one entry "
+        "across types and scopes: saving under an existing entry's name replaces it when "
+        "type and scope match, and is refused otherwise. Returns the saved entry's name, "
+        "type, scope and token cost, and the budget used. If the entry does not fit the "
+        "budget, nothing is saved and the error says what to shorten or lists the costliest "
+        "saved entries: make room or tell the user.";
+    // One scope left: said where the model decides, before it fills in a
+    // call. The schema alone did not stop a request for "every project"
+    // from being tried as global.
+    if (scopes.size() == 1) {
+        def.description +=
+            scopes.front() == "project"
+                ? " This session saves only this project's entries: asked to remember something "
+                  "for every project, save it for this project and say so, or tell the user it "
+                  "cannot be saved for every project here."
+                : " This session saves only global entries, which every project sees: nothing "
+                  "about this project can be saved here.";
+    }
+    def.input_schema = {
+        {"type", "object"},
+        {"properties",
+         {{"type",
+           {{"type", "string"},
+            {"enum", {"fact", "skill"}},
+            {"description",
+             "fact: something to know. skill: a workflow -- step-by-step instructions for a "
+             "task, loaded on demand with the {tool:skill} tool."}}},
+          {"scope",
+           {{"type", "string"}, {"enum", scopes}, {"description", SaveScopeDoc(scopes)}}},
+          {"name",
+           {{"type", "string"},
+            {"description",
+             "Lowercase letters and digits in words joined by single hyphens, e.g. "
+             "deploy-staging; at most " + std::to_string(kMaxNameChars) +
+                 " characters. The entry's id for {tool:memory_read}, {tool:memory_forget} "
+                 "and the {tool:skill} tool."}}},
+          {"description",
+           {{"type", "string"},
+            {"description",
+             "One line of at most " + std::to_string(kMaxDescriptionChars) +
+                 " characters, the part future sessions see of an unpinned fact or a "
+                 "skill. For a fact: the fact itself, so the line alone is usually enough "
+                 "(\"staging deploys run `make deploy-stg`, never kubectl apply\"). For a "
+                 "skill: what it does and when to load it. Required for a pinned fact too, "
+                 "though sessions see its body instead."}}},
+          {"body",
+           {{"type", "string"},
+            {"description",
+             "A fact's details and reasons -- at least the reason or source when its "
+             "description says it all -- or a skill's steps."}}},
+          {"pinned",
+           {{"type", "boolean"},
+            {"description",
+             "true: the full body is shown in every session in place of the description "
+             "line, so the body must state the rule on its own -- for standing rules and "
+             "preferences that apply to most work; the whole body then counts against the "
+             "budget. false for every other fact, and for every skill."}}}}},
+        {"required", {"type", "scope", "name", "description", "body", "pinned"}}};
+    def.input_schema["additionalProperties"] = false;
+    return def;
+}
+
+llm::ToolDefinition MemoryReadDefinition(const ScopeRules& rules) {
+    llm::ToolDefinition def;
+    const auto scopes = ScopesWhere(rules, /*write=*/false);
+    if (scopes.empty()) return def;
+    def.name = kMemoryReadToolName;
+    def.description =
+        "The full text of a saved entry, named as the Memory section lists it. Returns JSON: "
+        "name, type, scope, description, body, and pinned for a pinned fact.";
+    def.input_schema = NamedEntrySchema(scopes);
+    return def;
+}
+
+llm::ToolDefinition MemoryForgetDefinition(const ScopeRules& rules) {
+    llm::ToolDefinition def;
+    const auto scopes = ScopesWhere(rules, /*write=*/true);
+    if (scopes.empty()) return def;
+    def.name = kMemoryForgetToolName;
+    def.description =
+        "Delete a saved entry -- fact or skill -- named as the Memory section lists it: when "
+        "it is wrong or outdated, or to make room in the budget. No future session will see "
+        "it. Returns the forgotten entry's name, type and scope, and the budget used.";
+    def.input_schema = NamedEntrySchema(scopes);
+    return def;
+}
 
 std::unique_ptr<tools::Tool> MakeMemorySaveTool(std::shared_ptr<MemoryRuntime> runtime) {
     return std::make_unique<MemorySaveTool>(std::move(runtime));

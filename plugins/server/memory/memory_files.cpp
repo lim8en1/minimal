@@ -281,8 +281,16 @@ std::vector<Entry> ScanScope(Scope scope, const Locations& where, std::size_t* n
 }
 
 std::vector<Entry> ScanVisible(const Locations& where, std::size_t* not_loaded) {
-    std::vector<Entry> out = ScanScope(Scope::kGlobal, where, not_loaded);
-    if (where.project_trusted) {
+    return ScanVisible(where, ScopeRules{}, not_loaded);
+}
+
+std::vector<Entry> ScanVisible(const Locations& where, const ScopeRules& rules,
+                               std::size_t* not_loaded) {
+    // A scope the preset does not read is not scanned at all: its entries
+    // are neither shown, counted against the budget, nor counted unread.
+    std::vector<Entry> out;
+    if (rules.Reads(Scope::kGlobal)) out = ScanScope(Scope::kGlobal, where, not_loaded);
+    if (where.project_trusted && rules.Reads(Scope::kProject)) {
         auto project = ScanScope(Scope::kProject, where, not_loaded);
         out.insert(out.end(), std::make_move_iterator(project.begin()),
                    std::make_move_iterator(project.end()));

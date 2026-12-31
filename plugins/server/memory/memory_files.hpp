@@ -52,6 +52,22 @@ struct Locations {
     std::filesystem::path config_dir;
 };
 
+// What one session's preset may do with a scope (memory_scopes.hpp parses
+// it from the preset): kOff hides its entries, kRead shows them without
+// saves or deletes. The default is every scope read_write; the operator's
+// /memory view is not a session and always sees both.
+enum class ScopeAccess { kOff, kRead, kReadWrite };
+struct ScopeRules {
+    ScopeAccess global = ScopeAccess::kReadWrite;
+    ScopeAccess project = ScopeAccess::kReadWrite;
+
+    ScopeAccess Of(Scope scope) const { return scope == Scope::kGlobal ? global : project; }
+    bool Reads(Scope scope) const { return Of(scope) != ScopeAccess::kOff; }
+    bool Writes(Scope scope) const { return Of(scope) == ScopeAccess::kReadWrite; }
+    bool ReadsAny() const { return Reads(Scope::kGlobal) || Reads(Scope::kProject); }
+    bool WritesAny() const { return Writes(Scope::kGlobal) || Writes(Scope::kProject); }
+};
+
 std::filesystem::path FactsDir(Scope scope, const Locations& where);
 std::filesystem::path SkillsDir(Scope scope, const Locations& where);
 
@@ -74,8 +90,11 @@ std::vector<std::filesystem::path> ReadRoots(const Locations& where);
 // the ones past it are added to `not_loaded` when given.
 std::vector<Entry> ScanScope(Scope scope, const Locations& where,
                              std::size_t* not_loaded = nullptr);
-// What a session sees: global entries, plus the project's when it is trusted.
+// What a session sees: global entries, plus the project's when it is trusted
+// -- of the scopes `rules` reads (the default: both).
 std::vector<Entry> ScanVisible(const Locations& where, std::size_t* not_loaded = nullptr);
+std::vector<Entry> ScanVisible(const Locations& where, const ScopeRules& rules,
+                               std::size_t* not_loaded = nullptr);
 // The project's saved facts whatever its trust, counted by file name and
 // never read (an untrusted project's files are not parsed): the trust
 // prompt's inventory and the "not loaded" notice. Learned skills are the

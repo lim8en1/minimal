@@ -80,6 +80,7 @@ std::optional<std::string> OverBudget(const std::vector<Entry>& visible, const E
 
 inline constexpr const char* kMemorySaveToolName = "memory_save";
 inline constexpr const char* kMemoryReadToolName = "memory_read";
+inline constexpr const char* kMemoryForgetToolName = "memory_forget";
 // The skills plugin's tool, which loads a saved skill. Named here rather than
 // included: plugins share only the SDK.
 inline constexpr const char* kSkillToolName = "skill";
@@ -110,9 +111,10 @@ OfferedMemoryTools OfferedFrom(const std::vector<std::string>& tool_keys);
 // The same rendering, callable directly (tests). Empty when there is nothing
 // to say. Over `max_bytes` (0 or less: no cap), whole entries that fit in it
 // and a count of the rest, never a cut entry.
+// Only the scopes `rules` reads are shown (the default: both).
 std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::path& session_root,
                                 const OfferedMemoryTools& offered = {},
-                                std::int64_t max_bytes = 0);
+                                std::int64_t max_bytes = 0, const ScopeRules& rules = {});
 
 // The memory view's endpoint (memory_endpoint.cpp).
 std::unique_ptr<plugins::PluginEndpoint> MakeMemoryEndpoint(std::shared_ptr<MemoryRuntime> runtime);

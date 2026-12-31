@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "memory_runtime.hpp"
+#include "memory_scopes.hpp"
 
 namespace minimal::memory {
 namespace {
@@ -29,10 +30,15 @@ public:
 
     std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
         const OfferedMemoryTools offered = OfferedFrom(request.tool_keys);
+        // The preset's scopes, as its tools read them at each call. A
+        // malformed slice fails the preset's resolve before any session
+        // starts on it.
+        const ScopeRules rules =
+            request.tool_config != nullptr ? ScopeRulesOf(*request.tool_config) : ScopeRules{};
         // Budgeted to the cap core applies, so the section ends on a whole
         // entry instead of core's mid-entry cut.
         std::string body = RenderMemorySection(*runtime_, request.project_root, offered,
-                                               request.section_max_bytes);
+                                               request.section_max_bytes, rules);
         if (body.empty()) return std::nullopt;
         return agent::ContextSection{"Memory", std::move(body), ""};
     }
@@ -118,6 +124,29 @@ std::string Lists(const std::vector<Piece>& shown) {
     return out;
 }
 
+// For each scope this session does not write, when it saves to the other:
+// that nothing new goes there, and that the scope's listed entries are
+// read-only. Asked to remember something "for every project", the model
+// otherwise reaches for the scope it does not have.
+std::string ReadOnlyNote(const std::vector<Entry>& shown, const ScopeRules& rules) {
+    std::string out;
+    for (const Scope scope : {Scope::kGlobal, Scope::kProject}) {
+        if (rules.Writes(scope)) continue;
+        const bool global = scope == Scope::kGlobal;
+        const bool listed = std::any_of(shown.begin(), shown.end(),
+                                        [scope](const Entry& e) { return e.scope == scope; });
+        const char* where = global ? "for every project" : "for this project";
+        if (!listed) {
+            out += std::string("Nothing can be saved ") + where + " in this session.\n";
+            continue;
+        }
+        out += std::string(global ? "Entries marked (global)"
+                                  : "This project's entries (those not marked (global))") +
+               " are read-only in this session, and nothing new can be saved " + where + ".\n";
+    }
+    return out;
+}
+
 std::string NotShown(std::size_t count, bool any_shown) {
     return std::to_string(count) + (any_shown ? " more" : "") +
            (count == 1 ? " entry not shown.\n" : " entries not shown.\n");
@@ -126,10 +155,30 @@ std::string NotShown(std::size_t count, bool any_shown) {
 }  // namespace
 
 std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::path& session_root,
-                                const OfferedMemoryTools& offered, std::int64_t max_bytes) {
+                                const OfferedMemoryTools& offered, std::int64_t max_bytes,
+                                const ScopeRules& rules) {
     const Locations where = runtime.LocationsFor(session_root);
+    // Global hidden and the project's memory out of reach: nothing is shown
+    // and nothing can be saved, yet the tools are offered for the project
+    // scope. Said plainly, so the model tells the user instead of trying.
+    if (!rules.Reads(Scope::kGlobal) && rules.Reads(Scope::kProject) &&
+        (where.project_root.empty() || !where.project_trusted)) {
+        if (!offered.read && !offered.save) return {};
+        if (where.project_root.empty()) {
+            return "No saved memory is available in this session: it has no project to keep "
+                   "entries in.\n";
+        }
+        const std::size_t count = CountProjectEntries(where.project_root);
+        return "No saved memory is available in this session: this project is not trusted, so " +
+               (count == 0 ? std::string("its memory is not loaded")
+                           : "its " + std::to_string(count) +
+                                 (count == 1 ? " saved fact is" : " saved facts are") +
+                                 " not loaded") +
+               " and nothing can be saved to it. The user can run /trust-directory to change "
+               "that.\n";
+    }
     std::size_t not_loaded = 0;
-    std::vector<Entry> entries = ScanVisible(where, &not_loaded);
+    std::vector<Entry> entries = ScanVisible(where, rules, &not_loaded);
     entries.erase(std::remove_if(entries.begin(), entries.end(),
                                  [](const Entry& e) { return !e.error.empty(); }),
                   entries.end());
@@ -143,7 +192,7 @@ std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::p
     }
 
     std::string untrusted;
-    if (!where.project_root.empty() && !where.project_trusted) {
+    if (!where.project_root.empty() && !where.project_trusted && rules.Reads(Scope::kProject)) {
         if (const std::size_t count = CountProjectEntries(where.project_root)) {
             untrusted = "This project has " + std::to_string(count) +
                         (count == 1 ? " saved fact that is" : " saved facts that are") +
@@ -192,6 +241,9 @@ std::string RenderMemorySection(MemoryRuntime& runtime, const std::filesystem::p
         status += used > budget ? " -- over budget: a save fails until entries are forgotten, "
                                   "shortened or unpinned.\n"
                                 : ".\n";
+        // A scope not written: saving "there" is not an option the model
+        // has, and the entries it shows are not the model's to change.
+        status += ReadOnlyNote(entries, rules);
     }
     status += untrusted;
 
