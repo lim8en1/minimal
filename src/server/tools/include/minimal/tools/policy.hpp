@@ -4,6 +4,7 @@
 // derivation, and states why it is what it is. See ARCHITECTURE.md
 // "Policy constants".
 
+#include <chrono>
 #include <cstddef>
 
 #include "minimal/common/units.hpp"
@@ -23,6 +24,15 @@ inline constexpr std::size_t kHardLineCapBytes = common::kMiB;
 // but an advisor that wedges on every call would add one per Ask; past this
 // the advisor is skipped and the human is asked directly.
 inline constexpr int kMaxAbandonedAdvisors = 8;
+
+// How long the exit waits for advise threads still running (an abandoned
+// one: PermissionAdvisorRegistry::WaitForAdvisorThreads) before the plugins
+// stop. Every session has ended by then, so each thread's cancel probe reads
+// cancelled: an advisor keeping the cancellation contract notices it within
+// the host's poll slice, or within an HTTP transfer's abort check (libcurl's
+// progress callback, about once a second while a transfer is idle). One
+// past it ignores the contract; the exit goes on without it.
+inline constexpr std::chrono::milliseconds kAdvisorWindDownCeiling = std::chrono::seconds(2);
 
 // Spilled tool outputs kept per session (tool_output_spill.hpp). A model
 // rarely reaches back past the last few cut outputs; the bound keeps a long

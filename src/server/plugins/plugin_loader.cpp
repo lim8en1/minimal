@@ -40,6 +40,7 @@
 #include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/permission_advisor.hpp"
 #include "minimal/tools/permission_model.hpp"
+#include "minimal/tools/policy.hpp"
 #include "minimal/tools/tool_registry.hpp"
 #include "minimal/tools/tool_source.hpp"
 
@@ -442,6 +443,12 @@ PluginLoader::~PluginLoader() = default;
 void PluginLoader::ShutdownAll() {
     if (shut_down_) return;
     shut_down_ = true;
+    if (registries_.observers != nullptr) registries_.observers->Shutdown();
+    if (registries_.permission_advisors != nullptr &&
+        !registries_.permission_advisors->WaitForAdvisorThreads(tools::kAdvisorWindDownCeiling)) {
+        common::DefaultLogger().warn(
+            "a permission advisor was still running at shutdown; the plugins stop without it");
+    }
     using ShutdownFn = void (*)();
     for (auto it = loaded_.rbegin(); it != loaded_.rend(); ++it) {
         auto fn = Lookup<ShutdownFn>(it->second, "minimal_plugin_shutdown");

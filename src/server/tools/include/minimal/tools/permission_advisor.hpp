@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "minimal/common/in_flight.hpp"
 #include "minimal/tools/permission_checker.hpp"
 #include "minimal/config/advisor_policy.hpp"
 
@@ -124,10 +125,15 @@ public:
                              std::function<bool()> is_cancelled,
                              std::chrono::milliseconds timeout = config::kDefaultAdvisorTimeout);
     // Shares the holder with the Session, whose Cancel/Terminate move it.
+    // `advisor_threads` is the host's count of advise threads (the registry's,
+    // PermissionAdvisorRegistry::advisor_threads): each one is in it from its
+    // launch to its last act, so the exit can wait for an abandoned one before
+    // the plugins stop. Null: counted only here (tests).
     AdvisedPermissionChecker(std::shared_ptr<PermissionAdvisor> advisor,
                              std::unique_ptr<PermissionChecker> inner,
                              std::shared_ptr<AdvisorCancelSource> cancel_source,
-                             std::chrono::milliseconds timeout = config::kDefaultAdvisorTimeout);
+                             std::chrono::milliseconds timeout = config::kDefaultAdvisorTimeout,
+                             std::shared_ptr<common::InFlight> advisor_threads = nullptr);
 
     // try advisor; abstain (nullopt) or throw both fall through to the inner
     // checker -- one plugin's failure is not a lost turn -- unless the turn
@@ -143,7 +149,8 @@ public:
     // prompted -- never the session worker, and through it Terminate, the
     // reaper and process shutdown. An abandoned advisor thread is detached and
     // self-contained (owned copies, no `this`); its discarded answer is
-    // harmless. Cancellation abandons the wait immediately, before the budget
+    // harmless, and the host's count of it (`advisor_threads`) lets the exit
+    // wait for it before the plugins stop. Cancellation abandons the wait immediately, before the budget
     // is spent, and denies: a cancelled turn's call never reaches the human.
     PermissionResponse check(const PermissionRequest& request) override;
     // check(), releasable: once `release` says the unit's grants cover the
@@ -184,6 +191,7 @@ private:
     // permission_advisor.cpp.
     std::shared_ptr<std::atomic<int>> abandoned_count_ =
         std::make_shared<std::atomic<int>>(0);
+    std::shared_ptr<common::InFlight> advisor_threads_;
 };
 
 // Keyed by plugin name; permissions.json's "advisor" field selects one by that
@@ -217,7 +225,21 @@ public:
     // Rollback for a plugin whose registration hook threw (startup only).
     void RemoveByAttribution(std::string plugin_name);
 
+    // The advise threads of every checker composed with an advisor found here,
+    // each counted from its launch to its last act (AdvisedPermissionChecker).
+    // One a check abandoned runs plugin code on: the advisor's own state, the
+    // loggers it writes through. The host waits for them (WaitForAdvisorThreads)
+    // before any plugin's minimal_plugin_shutdown, once every session has
+    // ended -- which cancels each one's probe, so an advisor keeping the
+    // cancellation contract returns within kAdvisorWindDownCeiling.
+    const std::shared_ptr<common::InFlight>& advisor_threads() const { return advisor_threads_; }
+    // False when an advise thread is still running at `bound`.
+    bool WaitForAdvisorThreads(std::chrono::milliseconds bound) {
+        return advisor_threads_->WaitIdle(bound);
+    }
+
 private:
+    std::shared_ptr<common::InFlight> advisor_threads_ = std::make_shared<common::InFlight>();
     std::unordered_map<std::string, std::shared_ptr<PermissionAdvisor>> advisors_;
     std::string attribution_;
     std::vector<Attribution> attributions_;

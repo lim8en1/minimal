@@ -2,7 +2,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -569,4 +571,56 @@ TEST_CASE("a grant that covers the ask outranks the advisor's answer",
         CHECK(checker.check_releasable(tools::PermissionRequest{}, waiting).decision ==
               PermissionDecision::Deny);
     }
+}
+
+TEST_CASE("the registry's count holds an abandoned advise thread until its last act",
+          "[permission_advisor][shutdown]") {
+    using namespace std::chrono_literals;
+
+    // An abandoned advise thread runs plugin code to the end of its Advise:
+    // the exit waits for it (WaitForAdvisorThreads) before the plugins stop,
+    // and it reports one still running at the bound. The count goes only
+    // after the thread released the advisor -- the release can run plugin
+    // code too (its destructor).
+    struct Gate {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool open = false;
+    };
+    struct Held : tools::PermissionAdvisor {
+        explicit Held(std::shared_ptr<Gate> gate) : gate(std::move(gate)) {}
+        std::optional<PermissionResponse> Advise(const tools::PermissionRequest&,
+                                                 const tools::AdvisorContext&) override {
+            std::unique_lock<std::mutex> lock(gate->mu);
+            gate->cv.wait(lock, [this] { return gate->open; });  // ignores the cancel
+            return std::nullopt;
+        }
+        std::shared_ptr<Gate> gate;
+    };
+    const auto gate = std::make_shared<Gate>();
+    const auto open = [&] {
+        {
+            std::lock_guard<std::mutex> lock(gate->mu);
+            gate->open = true;
+        }
+        gate->cv.notify_all();
+    };
+
+    tools::PermissionAdvisorRegistry registry;
+    auto advisor = std::make_shared<Held>(gate);
+    const std::weak_ptr<Held> watched = advisor;
+    {
+        tools::AdvisedPermissionChecker checker(
+            advisor, std::make_unique<AlwaysAllowPermissionChecker>(),
+            std::make_shared<tools::AdvisorCancelSource>(), 40ms, registry.advisor_threads());
+        advisor.reset();
+        (void)checker.check(tools::PermissionRequest{});  // burns the budget, abandons
+    }
+    CHECK(registry.advisor_threads()->count() == 1);
+    CHECK_FALSE(registry.WaitForAdvisorThreads(0ms));  // reported past its bound
+
+    open();
+    REQUIRE(registry.WaitForAdvisorThreads(testing::kDefaultDeadline));
+    // The checker is gone, so the thread held the last reference.
+    CHECK(watched.expired());
 }

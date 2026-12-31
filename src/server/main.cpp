@@ -652,7 +652,6 @@ static int RunServer(int argc, char** argv) {
     // earlier and in its own order; every call is idempotent.
     struct PluginTeardown {
         minimal::plugins::PluginLoader& loader;
-        minimal::agent::SessionObserverRegistry& observers;
         minimal::lifetime::PendingTasks& tasks;
         // What must end before the plugins do, set while it exists (the
         // catalog watch, whose passes ask the plugins' metadata catalogs).
@@ -669,12 +668,11 @@ static int RunServer(int argc, char** argv) {
                 sessions->StopReaper();
                 sessions->TerminateAll();
             }
-            loader.ShutdownAll();
-            observers.Shutdown();
+            loader.ShutdownAll();  // the observers drain and go first (ShutdownAll)
             return code;
         }
         ~PluginTeardown() { (void)Exit(0); }
-    } plugin_teardown{loader, observers, pending_tasks, {}};
+    } plugin_teardown{loader, pending_tasks, {}};
     const auto records = loader.LoadAll(candidates);
     // providers.json is read after this: an entry whose backend no loaded
     // plugin registers is left out of it, not a parse error.
@@ -1586,13 +1584,13 @@ static int RunServer(int argc, char** argv) {
     // objects (the MCP plugin's server processes and reaper) stop them now:
     // every session is gone, and the registries they reference die with
     // main's frame, before any plugin static destructor would run.
+    // ShutdownAll drains and releases the observers first -- NOW, not in
+    // ~SessionObserverRegistry: `observers` is declared before `services`,
+    // `session_support`, `session_db` and `sessions`, so its destructor runs
+    // after all of them, and the backlog it drains (TerminateAll's
+    // OnSessionEnded among it) plus any observer-owned worker (auto-naming's
+    // rename) reach exactly those. It waits for the advise threads too.
     loader.ShutdownAll();
-    // Drain and release the observers NOW, not in ~SessionObserverRegistry:
-    // `observers` is declared before `services`, `session_support`,
-    // `session_db` and `sessions`, so its destructor runs after all of them --
-    // and the backlog it drains (TerminateAll's OnSessionEnded among it) plus
-    // any observer-owned worker (auto-naming's rename) reach exactly those.
-    observers.Shutdown();
     return 0;
 }
 

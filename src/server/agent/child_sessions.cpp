@@ -454,6 +454,9 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     if (options_.advisor_inherit) {
         params.selected_advisor = options_.advisor;
         params.advisor_timeout = options_.advisor_timeout;
+        if (options_.advisors != nullptr) {
+            params.advisor_threads = options_.advisors->advisor_threads();
+        }
     }
     // Fires on EVERY exit path of the child's task turn (Session: a completed
     // turn, a failure, a cancel, a terminate before the turn ran). Set even

@@ -13,6 +13,7 @@
 #include "temp_dir.hpp"
 
 #include "fakes.hpp"
+#include "minimal/agent/session_observer_registry.hpp"
 #include "minimal/commands/command_dispatcher.hpp"
 #include "minimal/commands/policy.hpp"
 #include "minimal/commands/project_command_source.hpp"
@@ -523,11 +524,45 @@ TEST_CASE("a plugin's reported warnings land on its record; shutdown runs once",
     const auto* shutdowns =
         static_cast<const int*>(h.service_registry.Find("fixture-lifecycle.shutdowns"));
     REQUIRE(shutdowns != nullptr);
-    CHECK(*shutdowns == 0);
+    // Relative: the .so, and its count, are shared by every loader that opens it.
+    const int before = *shutdowns;
     h.loader.ShutdownAll();
-    CHECK(*shutdowns == 1);
+    CHECK(*shutdowns == before + 1);
     h.loader.ShutdownAll();  // idempotent
-    CHECK(*shutdowns == 1);
+    CHECK(*shutdowns == before + 1);
+}
+
+TEST_CASE("plugin shutdown comes after every observer notification, none after it",
+          "[plugin_loader][lifecycle]") {
+    // The exit's OnSessionEnded is queued when the plugins stop: ShutdownAll
+    // delivers the observers' backlog and releases them before any plugin's
+    // minimal_plugin_shutdown (plugin_abi.h). The fixture's OnSessionCreated
+    // waits for its shutdown a while before it records, so a shutdown run
+    // first is recorded first.
+    agent::SessionObserverRegistry observers{common::DefaultLogger()};
+    tools::ToolRegistry tool_registry;
+    plugins::ServiceRegistry service_registry;
+    plugins::PluginLoader loader{plugins::HostRegistries{
+        .tools = &tool_registry,
+        .observers = &observers,
+        .services = &service_registry,
+    }};
+    REQUIRE(loader.LoadAll({Enabled("fixture-lifecycle")}).front().status == LoadStatus::Loaded);
+    auto* order = static_cast<std::vector<std::string>*>(
+        service_registry.Find("fixture-lifecycle.order"));
+    REQUIRE(order != nullptr);
+    order->clear();  // no thread records into it now: nothing is dispatched
+
+    agent::SessionInfo info;
+    info.session_id = "s1";
+    observers.NotifySessionCreated(info);
+    observers.NotifySessionEnded(info);
+    loader.ShutdownAll();
+
+    CHECK(*order == std::vector<std::string>{"created s1", "ended s1", "shutdown"});
+    CHECK(observers.observer_count() == 0);  // released before the plugins stopped
+    observers.NotifySessionEnded(info);      // after the shutdown: no observer left
+    CHECK(order->size() == 3);
 }
 
 TEST_CASE("a plugin's hook points register before its tools, and land on the record",

@@ -407,7 +407,13 @@ registry it fills, and `plugin_context.hpp` comes with it):
   `ToolRegistry::ReserveNamespace` + `ReplaceGroupTools` in `register_tools`
   (`minimal/tools/tool_source.hpp`)
 - `minimal_plugin_shutdown` — stop threads/processes after every session
-  ended (plugins are never unloaded)
+  ended (plugins are never unloaded). By then the host calls nothing more:
+  every session-observer notification has been delivered and the observers
+  released, and a permission advisor's abandoned call has been waited for
+  (bounded). A `ToolSource::Activate` a session stopped waiting for can
+  still be running: the shutdown waits for it. A thread the plugin started
+  is its own to stop here (`minimal/common/in_flight.hpp` counts detached
+  ones for a bounded wait)
 - `minimal_plugin_register_model_catalogs` — lazy model discovery
 - `minimal_plugin_register_metadata_catalogs` — windows, caps and effort
   ladders for models the config addresses, after config and listing
