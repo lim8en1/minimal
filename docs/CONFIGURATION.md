@@ -2904,9 +2904,12 @@ tools default to `allow`).
 run, how often, the session that set it, the prompt's first line -- and
 `/unschedule <id>` cancels one, whichever session set it. The session that
 set it is told, as `<signal source="scheduler" signal="cancelled"
-schedule="sch-3">` naming the schedule and its prompt's first line, so its
-model stops counting on it; like any signal this wakes an idle session for a
-short turn. A session the reaper closed is not reopened for it.
+schedule="sch-3">The user cancelled scheduled prompt sch-3 ("..."): it will
+not run again.</signal>` (the prompt's first line), so its model stops
+counting on it; like any signal this wakes an idle session for a short turn.
+Only a live session is told: one the reaper closed is not reopened for it,
+and a deleted one has nothing to hear. The model's own `cancel_schedule`
+sends nothing.
 
 **Firing.** A due prompt arrives in its session as `<signal
 source="scheduler" signal="prompt" due="..." schedule="sch-3">`: an idle

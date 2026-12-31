@@ -71,7 +71,9 @@ The user cancelled scheduled prompt sch-3 ("check whether the nightly build pass
 </signal>
 ```
 
-The model's own `cancel_schedule` sends nothing: it knows. The notice takes
+The model's own `cancel_schedule` sends nothing: it knows. A schedule being
+fired as you cancel it is told once that fire is over: its prompt may still
+arrive, and the notice comes after it. The notice takes
 the signal path too, so it wakes an idle session for a short turn of its own
 (the path has no delivery that waits for the session's next turn); a busy
 one reads it between its model rounds, a paused one when it is resumed. Only

@@ -197,11 +197,23 @@ Scheduler::Cancelled Scheduler::Cancel(const std::string& id, const std::string*
         }
         cancelled = it->second.schedule;
         RemoveLocked(id);
+        // A model that cancels its own knows it did. The person's cancel of
+        // a schedule being fired waits for the fire (Apply).
+        if (session_id != nullptr) return Cancelled::kCancelled;
+        if (firing_.count(id) != 0) {
+            cancelled_while_firing_[id] = std::move(cancelled);
+            return Cancelled::kCancelled;
+        }
     }
-    // A model that cancels its own knows it did; the person's cancel is told
-    // outside the lock, like a fire.
-    if (session_id == nullptr) NotifyCancelled(cancelled);
+    // Outside the lock, like a fire.
+    NotifyCancelled(cancelled);
     return Cancelled::kCancelled;
+}
+
+std::optional<Schedule> Scheduler::TakeCancelNoticeLocked(const std::string& id) {
+    auto node = cancelled_while_firing_.extract(id);
+    if (node.empty()) return std::nullopt;
+    return std::move(node.mapped());
 }
 
 void Scheduler::NotifyCancelled(const Schedule& schedule) {
@@ -257,12 +269,22 @@ std::optional<std::int64_t> Scheduler::RunDue() {
         const Schedule& schedule = due[i];
         {
             // Checked before each fire, not once a pass: a shutdown that
-            // starts mid-pass leaves the rest to fire late at the next start.
-            std::lock_guard<std::mutex> lock(mu_);
-            if (StoppingLocked()) {
-                for (std::size_t left = i; left < due.size(); ++left) {
+            // starts mid-pass leaves the rest to fire late at the next start
+            // (and a person's cancel of one of them is told now).
+            std::vector<Schedule> notices;
+            bool stopping = false;
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                stopping = StoppingLocked();
+                for (std::size_t left = i; stopping && left < due.size(); ++left) {
                     firing_.erase(due[left].id);
+                    if (auto notice = TakeCancelNoticeLocked(due[left].id)) {
+                        notices.push_back(std::move(*notice));
+                    }
                 }
+            }
+            if (stopping) {
+                for (const auto& notice : notices) NotifyCancelled(notice);
                 return std::nullopt;
             }
         }
@@ -321,8 +343,20 @@ std::string Scheduler::Compose(const Schedule& schedule, std::int64_t now_ms) co
 }
 
 void Scheduler::Apply(const Schedule& fired, const FireResult& result, std::int64_t now_ms) {
-    std::lock_guard<std::mutex> lock(mu_);
-    firing_.erase(fired.id);
+    std::optional<Schedule> cancelled;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        firing_.erase(fired.id);
+        cancelled = TakeCancelNoticeLocked(fired.id);
+        ApplyLocked(fired, result, now_ms);
+    }
+    // After the prompt it may have delivered, into the session the fire may
+    // have reopened.
+    if (cancelled) NotifyCancelled(*cancelled);
+}
+
+void Scheduler::ApplyLocked(const Schedule& fired, const FireResult& result,
+                            std::int64_t now_ms) {
     const auto it = schedules_.find(fired.id);
     // Cancelled, or its session deleted, while it fired: nothing to move on.
     if (it == schedules_.end()) return;
