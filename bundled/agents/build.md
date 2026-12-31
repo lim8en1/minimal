@@ -56,6 +56,7 @@ plugins:
              "mkfs*", "dd *of=/dev/*", "chmod -R 777 /*", "shutdown*", "reboot*"]
   - memory
   - signals-message
+  - scheduler
   - skills: [prompt-writing-and-qa, minimal-headless, minimal-headless-node]
 tool_sources: {}
 ---
