@@ -657,9 +657,18 @@ static int RunServer(int argc, char** argv) {
         // What must end before the plugins do, set while it exists (the
         // catalog watch, whose passes ask the plugins' metadata catalogs).
         std::function<void()> before_plugins_stop;
+        // Set while the session registry exists: its sessions end before the
+        // plugins stop, as on the normal exit -- a plugin's shutdown is
+        // promised that every session has ended (tools-bash waits there for
+        // its watchers, which stop only once their sessions are gone).
+        minimal::agent::SessionRegistry* sessions = nullptr;
         int Exit(int code) {
             tasks.CancelAll();  // work a registration hook began stops first
             if (before_plugins_stop) before_plugins_stop();
+            if (sessions != nullptr) {
+                sessions->StopReaper();
+                sessions->TerminateAll();
+            }
             loader.ShutdownAll();
             observers.Shutdown();
             return code;
@@ -1149,6 +1158,13 @@ static int RunServer(int argc, char** argv) {
                                              registries, *session_db, loop_config,
                                              minimal::common::DefaultLogger(),
                                              std::move(session_options));
+    // Declared before stop_before_sessions, so unset only after that guard
+    // has used it, and before `sessions` goes.
+    struct SessionsBeforePlugins {
+        PluginTeardown& teardown;
+        ~SessionsBeforePlugins() { teardown.sessions = nullptr; }
+    } sessions_before_plugins{plugin_teardown};
+    plugin_teardown.sessions = &sessions;
     StopPluginsOnUnwind stop_before_sessions{plugin_teardown};
     permission_gate.SetRegistry(&sessions);
     // Declared after `sessions`, so destroyed first: the gate stops answering
@@ -1338,14 +1354,13 @@ static int RunServer(int argc, char** argv) {
         }
     } catalog_watch_unhook{model_catalog, pending_tasks, catalog_watch, plugin_teardown};
     // An early exit (a failed bind, a throw) stops the plugins through
-    // plugin_teardown, before this frame reaches the struct above. The
-    // sessions end before that too, as on the normal exit: a plugin's
-    // shutdown is promised every session has ended (tools-bash waits there
-    // for its watchers, which stop only once their sessions are gone).
-    plugin_teardown.before_plugins_stop = [&catalog_watch_unhook, &sessions] {
+    // plugin_teardown, before this frame reaches the struct above. A
+    // discovery refresh asks the plugins' catalogs, so it is joined first,
+    // as on the normal exit (its fetches were cancelled with the pending
+    // tasks).
+    plugin_teardown.before_plugins_stop = [&catalog_watch_unhook, &discovery_refresher] {
         catalog_watch_unhook.Run();
-        sessions.StopReaper();
-        sessions.TerminateAll();
+        discovery_refresher.Finish();
     };
 
     // settings.json's live fields, from /config: the default agent and model
