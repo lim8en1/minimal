@@ -200,19 +200,34 @@ public:
         };
         list(policy.operator_toolsets, "");
         list(policy.operator_tools, "");
-        // An untrusted preset's rule that would widen the operator's answer
-        // is one the gate ignores: said so, not listed as if it held.
-        const auto list_preset = [&out, &policy](const ModeMap& rules, const auto& operator_mode) {
-            for (const auto& [name, mode] : rules) {
-                out += " " + std::string(policy.preset_trusted ? "preset:" : "project-preset:") +
-                       name + "=" + std::string(tools::mode_name(mode));
-                if (Fold(policy, operator_mode(policy, name), &mode) != mode) {
-                    out += " (ignored: widens)";
+        // An untrusted preset's rule the gate ignores everywhere it is
+        // consulted -- it would widen the operator's answer each time -- is
+        // said so, not listed as if it held.
+        const auto widens = [&policy](PermissionMode own, PermissionMode mode) {
+            return Fold(policy, own, &mode) != mode;
+        };
+        // A toolset rule is consulted for every tool of the toolset the
+        // preset names no tool rule for: the operator answers those with
+        // the toolset's answer, or with its own tool rule.
+        const auto toolset_ignored = [&](const std::string& toolset, PermissionMode mode) {
+            if (!widens(OperatorToolsetMode(policy, toolset), mode)) return false;
+            for (const auto& [key, own] : policy.operator_tools) {
+                if (ToolsetOf(key) == toolset && Find(policy.preset_tools, key) == nullptr &&
+                    !widens(own, mode)) {
+                    return false;
                 }
             }
+            return true;
         };
-        list_preset(policy.preset_toolsets, OperatorToolsetMode);
-        list_preset(policy.preset_tools, OperatorToolMode);
+        const std::string preset_prefix = policy.preset_trusted ? "preset:" : "project-preset:";
+        for (const auto& [name, mode] : policy.preset_toolsets) {
+            out += " " + preset_prefix + name + "=" + std::string(tools::mode_name(mode));
+            if (toolset_ignored(name, mode)) out += " (ignored: widens)";
+        }
+        for (const auto& [name, mode] : policy.preset_tools) {
+            out += " " + preset_prefix + name + "=" + std::string(tools::mode_name(mode));
+            if (widens(OperatorToolMode(policy, name), mode)) out += " (ignored: widens)";
+        }
         return out;
     }
 

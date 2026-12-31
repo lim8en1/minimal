@@ -682,10 +682,22 @@ TEST_CASE("sdk-tools: a throwing sink does not take the watcher down", "[sdk-too
     tools::ToolRegistry registry;
     auto hub = std::make_shared<sdk_tools::Hub>(registry, settings, common::DefaultLogger());
     hub->Start();
+    // Polled, not slept on: each wait ends as soon as the watcher acts.
+    const auto dropped_by_watcher = [&hub] {
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (hub->IsServed("calc") && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(1ms);
+        }
+        return !hub->IsServed("calc");
+    };
     hub->Serve(CalcToolsets(), std::make_shared<ThrowingSink>());
-    std::this_thread::sleep_for(100ms);  // ~20 passes
-    // Still watching; the sink whose Closed() throws is treated as closed.
-    CHECK_FALSE(hub->IsServed("calc"));
+    // The sink whose Closed() throws is treated as closed ...
+    CHECK(dropped_by_watcher());
+    // ... and the watcher is still running: it drops the next gone client.
+    auto next = std::make_shared<FakeSink>();
+    hub->Serve(CalcToolsets(), next);
+    next->Close();
+    CHECK(dropped_by_watcher());
     hub->Shutdown();
     hub->Shutdown();  // idempotent
 }
@@ -787,11 +799,14 @@ public:
     bool refuse_calls = false;  // Push answers false for a "call" frame
     bool throw_on_closed = false;
     bool throw_on_end = false;
+    bool throw_on_cancel = false;
     int ends = 0;
 
     bool Push(std::string payload) override {
         if (throw_on_push) throw std::runtime_error("push exploded");
-        return !(refuse_calls && json::parse(payload).value("type", "") == "call");
+        const std::string type = json::parse(payload).value("type", "");
+        if (throw_on_cancel && type == "cancel") throw std::runtime_error("cancel exploded");
+        return !(refuse_calls && type == "call");
     }
     bool Closed() const override {
         if (throw_on_closed) throw std::runtime_error("closed exploded");
@@ -809,6 +824,8 @@ std::size_t Connections(const sdk_tools::Hub& hub) { return hub.Status()["connec
 
 TEST_CASE("sdk-tools: a serve after shutdown is refused", "[sdk-tools]") {
     // M1: a Serve racing Shutdown registered after its snapshot, left live.
+    // The race itself is not reproducible here; its fixed outcome is: once
+    // Shutdown has begun, a Serve registers nothing.
     Fixture f;
     f.hub->Shutdown();
     auto sink = std::make_shared<FakeSink>();
@@ -890,6 +907,19 @@ TEST_CASE("sdk-tools: a sink whose End throws does not stop a drop", "[sdk-tools
         CHECK(sink->ends == 1);
         CHECK(Connections(*f.hub) == 0);
     }
+}
+
+TEST_CASE("sdk-tools: a cancel push that throws still answers the call", "[sdk-tools]") {
+    // Review of the fixes: the cancel push was the last unguarded sink call.
+    sdk_tools::Settings settings;
+    settings.call_timeout = 50ms;
+    Fixture f(settings);
+    auto sink = std::make_shared<FaultySink>();
+    sink->throw_on_cancel = true;
+    f.hub->Serve(CalcToolsets(), sink);
+    const auto answer = f.Call("s1", json::object()).get();
+    CHECK(answer.is_error);
+    CHECK_THAT(answer.content_text, Catch::Matchers::ContainsSubstring("did not answer"));
 }
 
 TEST_CASE("sdk-tools: a sub-second timeout is reported in milliseconds", "[sdk-tools]") {
@@ -1023,4 +1053,27 @@ TEST_CASE("sdk-tools: /permissions show marks a widening untrusted rule", "[sdk-
     CHECK_THAT(untrusted, !Catch::Matchers::ContainsSubstring("other=deny (ignored"));
     CHECK_THAT(untrusted, !Catch::Matchers::ContainsSubstring("sub=deny (ignored"));
     CHECK(describe(true).find("ignored") == std::string::npos);
+
+    // A toolset rule is ignored only if it widens every answer it is
+    // consulted for, the operator's tool rules under the toolset included.
+    const auto untrusted_line = [&](const json& op, const json& pr) {
+        return model->Describe(model->BuildLayer(op, pr, false).get());
+    };
+    const json calc_ask = {{"toolsets", {{"calc", "ask"}}}};
+    const json deny_calc_allow_add = {{"toolsets", {{"calc", "deny"}}},
+                                      {"tools", {{"sdk__calc__add", "allow"}}}};
+    const json deny_calc_deny_add = {{"toolsets", {{"calc", "deny"}}},
+                                     {"tools", {{"sdk__calc__add", "deny"}}}};
+    const std::string ignored_calc = "project-preset:calc=ask (ignored: widens)";
+    // Widens the toolset's deny, narrows the add tool's allow: it holds there.
+    CHECK(untrusted_line(deny_calc_allow_add, calc_ask).find("ignored") == std::string::npos);
+    // Widens both the toolset's answer and the add tool's deny: ignored.
+    CHECK_THAT(untrusted_line(deny_calc_deny_add, calc_ask),
+               Catch::Matchers::ContainsSubstring(ignored_calc));
+    // The preset's own tool rule answers add, so the toolset rule is not
+    // consulted there.
+    const json preset_both = {{"toolsets", {{"calc", "ask"}}},
+                              {"tools", {{"sdk__calc__add", "deny"}}}};
+    CHECK_THAT(untrusted_line(deny_calc_allow_add, preset_both),
+               Catch::Matchers::ContainsSubstring(ignored_calc));
 }
