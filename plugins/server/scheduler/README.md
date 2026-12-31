@@ -1,0 +1,140 @@
+# scheduler
+
+The model schedules a prompt to come back to its own session later: once,
+after a delay or at a time, or on a cron schedule. A pending schedule keeps
+the server up until it fires, with or without a client attached.
+
+## What it adds
+
+- **Tools**, one way of saying "when" each, every field required:
+  - `schedule_prompt_after {"delay_minutes": N, "prompt": "..."}` — once, N
+    whole minutes from now (1 to a year).
+  - `schedule_prompt_at {"time": "YYYY-MM-DD HH:MM", "prompt": "..."}` —
+    once, at a local date and time (a `T` between date and time is taken
+    too), in the future and at most a year away.
+  - `schedule_recurring_prompt {"cron": "...", "prompt": "..."}` — on a
+    5-field cron schedule in local time, until cancelled.
+  - `list_schedules {}` — this session's schedules: id, next run, the
+    prompt's first line, and the local time now.
+  - `cancel_schedule {"schedule_id": "sch-3"}` — cancels one of this
+    session's schedules.
+
+  Each scheduling tool answers with the schedule's id (`sch-<n>`, never
+  reused) and its next run. A schedule belongs to the session that set it:
+  only that session's model lists or cancels it, and it fires there.
+- **Commands**, for the person: `/schedules` lists every schedule on the
+  server, whichever session set it (the current session's marked), with the
+  local time now; `/unschedule <id>` cancels any of them. Both run beside a
+  turn and in a tab with no session.
+
+## When it fires
+
+A due schedule's prompt arrives in its session as a signal on this plugin's
+`scheduler` channel:
+
+```
+<signal source="scheduler" signal="prompt" due="2027-01-15 09:30" schedule="sch-3">
+check whether the nightly build passed
+</signal>
+```
+
+It takes the path every signal takes: an idle session wakes for a turn of
+its own; a busy one reads it between its model rounds; a paused one holds it
+until it is resumed. (A paused session does not hold the server up, so a
+prompt waiting in one is lost if the server exits first.) The turn runs under the session's own permission mode,
+and a permission prompt nobody answers waits as it would for any unattended
+turn (`sessions.unattended_prompt_timeout_seconds`).
+
+- **A session the reaper closed** is reopened from the store first, the way
+  `minimal run --resume` reopens one: its preset, model and group come back,
+  and its run mode is its preset's own (a run mode is a client's choice and
+  is not stored). Nobody is attached, so once its work is done it is
+  collected again after `sessions.initial_attach_guard_seconds`.
+- **A deleted session's** schedules are dropped, with a log line, when it is
+  deleted (or at its next fire, if the deletion was missed).
+- **A fire the server cannot take yet** (it is still starting, or the
+  session's queue is full) is retried every 2 seconds for about two minutes,
+  then that run is skipped with a log line. One that cannot be delivered at
+  all (its session's preset no longer resolves) is skipped at once. A
+  one-time schedule is done either way; a recurring one goes on.
+
+## Keeping the server up
+
+While any schedule is pending the server does not exit when idle: the
+scheduler holds one pending task (`scheduler: pending schedules`) for as long
+as a schedule exists -- the same hold a starting server's wait for its first
+client is. A schedule an hour or a week away keeps the server waiting that
+long. When the last one fires, the session it woke holds the server while
+it works; after that the server exits by the normal idle rules
+(`server.idle_grace_ms`). `minimal run` can schedule and exit: the server it
+leaves behind fires the prompt with no client attached.
+
+## Catch-up after a restart
+
+Schedules are kept in plugin storage and survive a restart. If the server was
+not running (or the machine was asleep) when a schedule came due, it fires
+once when the server is back, best effort:
+
+- the prompt opens with a note saying it is late and when it was due;
+- a recurring schedule's runs missed after that one are not replayed: the note
+  counts them, and the schedule goes on from now (its next run after the
+  moment it fired late).
+
+Nothing starts a server for a schedule: the catch-up happens when something
+next starts it (a client, `minimal run`).
+
+## Cron expressions
+
+Five fields, local time: `minute hour day-of-month month day-of-week`. Each
+is a comma list of `*`, `N` or `N-M`, each with an optional `/STEP` (`N/STEP`
+runs from N to the field's end). Months and weekdays take names (`jan`,
+`mon`, any case); weekday `7` is Sunday like `0`. When both day fields are
+restricted (neither starts with `*`) a day matching either runs. The macros
+`@yearly` (`@annually`), `@monthly`, `@weekly`, `@daily` (`@midnight`) and
+`@hourly` stand for what they say. An expression that never fires (`0 0 30 2
+*`) is refused. On a daylight-saving night a time the clock skips runs once,
+at the moment it lands on, and a time it repeats runs once.
+
+## Bounds
+
+[policy.hpp](policy.hpp): at most 20 schedules per session and 200 on the
+server, a prompt of at most 16 KiB, and a one-time schedule at most a year
+ahead. Past a bound the tool refuses and says which.
+
+## Permissions
+
+| Key | Default |
+|---|---|
+| `default` | -- (each tool's own) |
+| `schedule_prompt_after` | `allow` |
+| `schedule_prompt_at` | `allow` |
+| `schedule_recurring_prompt` | `allow` |
+| `list_schedules` | `allow` |
+| `cancel_schedule` | `allow` |
+
+Scheduling grants nothing: the prompt comes back to the same session, under
+its own preset, and every tool call of the turn it starts is gated then as it
+would be now. What it adds is a turn later -- as a non-blocking
+`spawn_subagent` adds one beside, which is allowed from a preset that lists
+its target. Here the preset listing this plugin is that word, and the bounds
+cap how much one session can set up. Listing and cancelling a session's own
+schedules change nothing else. An operator who wants each schedule confirmed
+sets the scheduling tools to `ask` (`plugins: - scheduler:
+{schedule_recurring_prompt: ask}`, or `tools:`). Defaults:
+[permission.hpp](permission.hpp), which `plugins.d/scheduler.json`
+`"permissions"` can redefine; the slice shape:
+[docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
+
+A preset gets the tools by listing `"scheduler"` in its `plugins`. Of the
+bundled presets, helper and build do: the interactive presets that do work.
+plan and review only investigate, and the child presets (explore, general,
+research, review-node) run one task for a parent, not a timetable of their
+own. A preset seeded into your config dir before that keeps its own list
+until you add it.
+
+## Configuration
+
+None. Ships ENABLED -- it does nothing until a model schedules something.
+Disabling the plugin is the off switch: nothing fires and no schedule holds
+the server; stored schedules wait for it to be enabled again, and fire late
+then.
