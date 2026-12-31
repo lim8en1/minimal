@@ -316,6 +316,70 @@ TEST_CASE("a rewind that cuts the evicted rows clears the trimmed marker",
     }
 }
 
+namespace {
+
+std::vector<std::int64_t> Seqs(const std::vector<v1::StoredMessage>& rows) {
+    std::vector<std::int64_t> seqs;
+    for (const auto& row : rows) seqs.push_back(row.seq());
+    return seqs;
+}
+
+using SeqList = std::vector<std::int64_t>;
+
+}  // namespace
+
+TEST_CASE("the window's rows a snapshot holds never change under it, whatever applies",
+          "[session_state][invariants]") {
+    SessionState state("s");
+    state.SetBounds(4, minimal::client::kDefaultToolOutputBufferBytes);
+    state.ApplyScrollbackPage(Page({{6}, {5}, {4}}, /*has_more=*/true));
+    const auto rows_now = [&state] { return Seqs(*state.TakeSnapshot().scrollback_page); };
+
+    const auto before_delta = state.TakeSnapshot().scrollback_page;   // a frame still drawing
+    state.ApplyScrollbackPage(Page({{7}}), /*delta=*/true);
+    CHECK(Seqs(*before_delta) == SeqList{6, 5, 4});
+    CHECK(rows_now() == SeqList{7, 6, 5, 4});
+
+    const auto before_older = state.TakeSnapshot().scrollback_page;
+    state.ApplyScrollbackPage(Page({{3}, {2}}, /*has_more=*/true));   // the cap evicts 7, 6
+    CHECK(Seqs(*before_older) == SeqList{7, 6, 5, 4});
+    CHECK(rows_now() == SeqList{5, 4, 3, 2});
+
+    const auto before_rewind = state.TakeSnapshot().scrollback_page;
+    state.OnSessionRewound(/*truncated_to_seq=*/4, /*active_last_seq=*/3);
+    CHECK(Seqs(*before_rewind) == SeqList{5, 4, 3, 2});
+    CHECK(rows_now() == SeqList{3, 2});
+
+    const auto before_newest = state.TakeSnapshot().scrollback_page;
+    state.ApplyScrollbackPage(Page({{9}, {8}}, /*has_more=*/true));
+    CHECK(Seqs(*before_newest) == SeqList{3, 2});
+    CHECK(rows_now() == SeqList{9, 8});
+    CHECK(before_delta != before_older);
+    CHECK(before_newest != state.TakeSnapshot().scrollback_page);
+
+    // A page that adds nothing (a duplicate load-older) changes nothing: the
+    // held rows stay the current ones, uncopied.
+    const auto before_duplicate = state.TakeSnapshot().scrollback_page;
+    state.ApplyScrollbackPage(Page({{9}, {8}}, /*has_more=*/true));
+    CHECK(state.TakeSnapshot().scrollback_page == before_duplicate);
+}
+
+TEST_CASE("the window's rows no snapshot holds change in place, never copied",
+          "[session_state][invariants]") {
+    // An unfocused tab's window: nothing draws it, so its applies have no
+    // reader to keep the old rows for. Before, every apply copied the window
+    // whole, and the window kept a second copy of its own.
+    SessionState state("s");
+    state.ApplyScrollbackPage(Page({{3}, {2}, {1}}, /*has_more=*/true));
+    const auto* rows = state.TakeSnapshot().scrollback_page.get();   // the snapshot is gone
+    state.ApplyScrollbackPage(Page({{4}}), /*delta=*/true);
+    state.ApplyScrollbackPage(Page({{0}}));   // an older page
+    state.OnSessionRewound(/*truncated_to_seq=*/4, /*active_last_seq=*/3);
+    const auto now = state.TakeSnapshot().scrollback_page;
+    CHECK(now.get() == rows);
+    CHECK(Seqs(*now) == SeqList{3, 2, 1, 0});
+}
+
 TEST_CASE("a resync bumps both counters and keeps the pending prompt",
           "[session_state][invariants]") {
     SessionState state("s");

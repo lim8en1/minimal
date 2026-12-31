@@ -263,9 +263,9 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
     // text and converting every tool call's input to JSON -- Render()'s
     // rebuild gate fires on a COLLAPSE-EPOCH bump alone too (a toggle), which
     // changes no page content at all, and this used to re-walk the whole page
-    // for that. scrollback_page is shared + copy-on-apply (state.hpp): its
-    // POINTER IDENTITY changes only when ApplyScrollbackPage actually
-    // rebuilt it, so it is exactly the right cache key -- the per-row
+    // for that. scrollback_page is shared + copy-on-write (state.hpp): the
+    // rows behind a pointer held here never change, so its POINTER IDENTITY
+    // is exactly the right cache key -- the per-row
     // Elements cache below already handles "which RENDERS to skip"; this is
     // "skip re-deriving the ChatRows to render in the first place".
     auto senders = SenderNamesOf(snapshot);

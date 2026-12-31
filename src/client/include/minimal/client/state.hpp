@@ -59,12 +59,14 @@ public:
         SessionStateKind state = SessionStateKind::Idle;
 
         // Scrollback window (keyset-paged). Most recent N messages, descending.
-        // SHARED, copy-on-apply: the page only changes when a fetch applies,
-        // so snapshots taken between applies (one per wire event, on the
-        // maintenance pass) share one buffer instead of deep-copying up to
-        // scrollback_max_messages_ messages per event -- per-delta copies
-        // during a busy turn were the render freeze. Never null: a default
-        // snapshot (an unknown tab's, a light one) shares one empty page.
+        // SHARED with the window, copy-on-write: snapshots taken between
+        // applies (one per wire event, on the maintenance pass) share its one
+        // buffer instead of deep-copying up to scrollback_max_messages_
+        // messages per event -- per-delta copies during a busy turn were the
+        // render freeze -- and a page a snapshot holds never changes under
+        // it (the window copies its rows before a change while one does).
+        // Never null: a default snapshot (an unknown tab's) shares one empty
+        // page.
         std::shared_ptr<const std::vector<v1::StoredMessage>> scrollback_page = EmptyPage();
         // Context compactions known for this session (from scrollback pages
         // and live CompactionEvents), ascending by at_seq. Shared,

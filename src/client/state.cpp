@@ -180,7 +180,7 @@ SessionState::Snapshot SessionState::TakeSnapshot() {
     std::lock_guard lk(mtx_);
     Snapshot s;
     FillCommonLocked(s);
-    s.scrollback_page = window_.page_view();   // shared, copy-on-apply
+    s.scrollback_page = window_.page_view();   // shared, copy-on-write
     s.compactions = window_.compactions_view();
     s.pending_user_messages = window_.echoes();
     s.pending_user_text =

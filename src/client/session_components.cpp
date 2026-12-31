@@ -366,6 +366,29 @@ std::vector<ToolExecutionState> ToolRunTracker::Copy(bool include_output) const 
 
 // --- ScrollbackWindow --------------------------------------------------------------
 
+// use_count() is a relaxed read, and 1 is exact here: a holder gets the rows
+// only from page_view(), under the owner's lock, or from another holder -- so
+// with none, none can appear meanwhile. The acquire fence orders the writes
+// that follow after the last holder's reads (its drop is a release).
+std::vector<v1::StoredMessage>& ScrollbackWindow::MutableRows() {
+    if (page_.use_count() == 1) {
+        std::atomic_thread_fence(std::memory_order_acquire);
+    } else {
+        page_ = std::make_shared<std::vector<v1::StoredMessage>>(*page_);
+    }
+    return *page_;
+}
+
+std::vector<v1::StoredMessage>& ScrollbackWindow::ClearedRows() {
+    if (page_.use_count() == 1) {
+        std::atomic_thread_fence(std::memory_order_acquire);
+        page_->clear();
+    } else {
+        page_ = std::make_shared<std::vector<v1::StoredMessage>>();
+    }
+    return *page_;
+}
+
 template <typename Range>
 void ScrollbackWindow::MergeCompactions(const Range& incoming) {
     bool changed = false;
@@ -417,12 +440,11 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
         if (replace) {
             // Nothing persisted any more (a rewind to the start, a clear):
             // the window empties, and that is a change to render.
-            page_.clear();
+            if (!page_->empty()) ClearedRows();
             trimmed_ = false;
             gap_ = false;
             last_loaded_seq_ = -1;
             has_earlier_ = resp.has_more();
-            Publish();
             if (newest) ++refresh_seq_;
             coverage.applied = true;
             return coverage;
@@ -466,7 +488,8 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
             }
             // Ascending -> the descending window's front, in ONE insert: a
             // row-at-a-time insert(begin()) shifted the whole window per row.
-            page_.insert(page_.begin(), fresh.rbegin(), fresh.rend());
+            auto& rows = MutableRows();
+            rows.insert(rows.begin(), fresh.rbegin(), fresh.rend());
             // Caught up to the server's newest: anything an older-page load
             // evicted from the window's NEWEST end is visible again. (A gap
             // INSIDE the window is a different flag and stays.)
@@ -476,23 +499,24 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
             // (true costs at most one empty load-older round trip). Without
             // it, a window that grew up from the transcript's first rows kept
             // has_earlier_ false forever and "load older" was wedged.
-            if (static_cast<int>(page_.size()) > max_messages_) {
-                page_.resize(static_cast<std::size_t>(max_messages_));
+            if (static_cast<int>(rows.size()) > max_messages_) {
+                rows.resize(static_cast<std::size_t>(max_messages_));
                 has_earlier_ = true;
             }
         }
-    } else if (replace || page_.empty() || resp.messages(0).seq() > page_.front().seq()) {
+    } else if (replace || page_->empty() || resp.messages(0).seq() > page_->front().seq()) {
         // Newer than what we hold (or a resync's replace) -- keep only the
         // contiguous newest slice.
-        page_.assign(resp.messages().begin(), resp.messages().end());
+        auto& rows = ClearedRows();
+        rows.assign(resp.messages().begin(), resp.messages().end());
         trimmed_ = false;
         gap_ = false;   // same reset as the newest-slice refresh's other boundary flag
         // RequestScrollback always asks for up to 100 rows, independent of
         // max_messages_ -- without this, a newest apply could exceed the cap
         // outright, and the next older-page load's eviction would evict rows
         // just shown instead of only the ones it fetched.
-        if (static_cast<int>(page_.size()) > max_messages_) {
-            page_.resize(static_cast<std::size_t>(max_messages_));
+        if (static_cast<int>(rows.size()) > max_messages_) {
+            rows.resize(static_cast<std::size_t>(max_messages_));
             assign_capped = true;
         }
     } else {
@@ -502,28 +526,36 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
         // duplicate in-flight "load older" fetch returns the same before_seq
         // page, and its apply taking the assign branch REPLACED the window
         // with the older page: the newest rows vanished from the view.
-        const std::int64_t oldest_held = page_.back().seq();
+        const std::int64_t oldest_held = page_->back().seq();
         // Contiguity stitch: walking the page's DESC-order rows, each must be
         // exactly one below the previous seq we hold/accepted. A row BELOW
         // that expectation means seqs are missing between window and page --
         // a server-side hole the eviction marker cannot describe; gap_
         // records it, and the newest-slice refresh clears both.
         std::int64_t expected_prev = oldest_held - 1;
+        std::vector<const v1::StoredMessage*> older;
         for (const auto& stored : resp.messages()) {
             if (stored.seq() >= oldest_held) continue;   // already held (or a raced duplicate)
             if (stored.seq() > expected_prev) continue;  // duplicate within this page
             if (stored.seq() < expected_prev) gap_ = true;
             expected_prev = stored.seq() - 1;
-            page_.push_back(stored);
+            older.push_back(&stored);
         }
-        // Sliding window (track R2): an older-page load evicts from the
-        // NEWEST end to hold the cap -- flagged (trimmed_) and rendered as a
-        // boundary marker, never a silent gap. A delta fetch that catches
-        // back up to the server's newest clears it (the branch above).
-        if (static_cast<int>(page_.size()) > max_messages_) {
-            const auto excess = page_.size() - static_cast<std::size_t>(max_messages_);
-            page_.erase(page_.begin(), page_.begin() + static_cast<std::ptrdiff_t>(excess));
-            trimmed_ = true;
+        // A page that adds nothing (a duplicate fetch) leaves the rows as
+        // they are: no copy for a holder, no new identity for the chat view.
+        if (!older.empty()) {
+            auto& rows = MutableRows();
+            for (const auto* stored : older) rows.push_back(*stored);
+            // Sliding window (track R2): an older-page load evicts from the
+            // NEWEST end to hold the cap -- flagged (trimmed_) and rendered
+            // as a boundary marker, never a silent gap. A delta fetch that
+            // catches back up to the server's newest clears it (the branch
+            // above).
+            if (static_cast<int>(rows.size()) > max_messages_) {
+                const auto excess = rows.size() - static_cast<std::size_t>(max_messages_);
+                rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(excess));
+                trimmed_ = true;
+            }
         }
     }
 
@@ -542,15 +574,12 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
         }
     }
 
-    last_loaded_seq_ = page_.empty() ? -1 : page_.back().seq();
+    last_loaded_seq_ = page_->empty() ? -1 : page_->back().seq();
     // The server's own has_more() may say false while assign_capped means we
     // kept less than the full fetch -- "load older" must not read as
     // exhausted then. A delta apply leaves the flag alone: has_more on an
     // after_seq response speaks about NEWER rows.
     if (!delta) has_earlier_ = resp.has_more() || assign_capped;
-    // The one copy the shared page ever pays: rows changed, so the old
-    // snapshot's view must stay stable for whatever frame is still reading it.
-    Publish();
     RetireEchoes(resp);
     if (newest) ++refresh_seq_;
     coverage.applied = true;
@@ -609,27 +638,31 @@ void ScrollbackWindow::Rewind(std::int64_t truncated_to_seq, std::int64_t active
     if (truncated_to_seq < 0) {
         // REDO: the restored rows are unknown client-side -- clear the whole
         // window so the refresh refetches them from the top.
-        page_.clear();
+        if (!page_->empty()) ClearedRows();
         has_earlier_ = true;
         trimmed_ = false;   // nothing held, so nothing newer evicted from it
     } else {
         // Descending window: the cut rows sit at the FRONT.
-        const auto first_kept =
-            std::find_if(page_.begin(), page_.end(), [active_last_seq](const v1::StoredMessage& m) {
-                return m.seq() <= active_last_seq;
-            });
-        page_.erase(page_.begin(), first_kept);
+        const auto cut = std::find_if(page_->begin(), page_->end(),
+                                      [active_last_seq](const v1::StoredMessage& m) {
+                                          return m.seq() <= active_last_seq;
+                                      }) -
+                         page_->begin();
+        if (cut > 0) {
+            auto& rows = MutableRows();
+            rows.erase(rows.begin(), rows.begin() + cut);
+        }
         // Conservative: rows survived -> older pages may exist; setting true
         // when they don't just costs one empty "load older" round trip.
-        has_earlier_ = !page_.empty() ? true : has_earlier_;
+        has_earlier_ = !page_->empty() ? true : has_earlier_;
         // The rows an older-page load evicted from the newest end are newer
         // than the window's front: gone with the cut unless the front is
         // still below the transcript's new end. Left set, the marker outlived
         // them -- the newest refresh that clears it only fires for a page
         // newer than the front, and nothing newer exists.
-        if (page_.empty() || page_.front().seq() >= active_last_seq) trimmed_ = false;
+        if (page_->empty() || page_->front().seq() >= active_last_seq) trimmed_ = false;
     }
-    last_loaded_seq_ = page_.empty() ? -1 : page_.back().seq();
+    last_loaded_seq_ = page_->empty() ? -1 : page_->back().seq();
     // The window was rebuilt wholesale: any previously-detected stitching gap
     // describes rows that no longer exist in it.
     gap_ = false;
@@ -640,7 +673,6 @@ void ScrollbackWindow::Rewind(std::int64_t truncated_to_seq, std::int64_t active
     // The window was trimmed to the active transcript, so its newest seq is
     // the server's again: a resync's last_seq is older than this rewind.
     resync_last_seq_.reset();
-    Publish();
     // No refresh_seq bump: a rewind resolves no fetch. The one in flight
     // across it resolves itself (its job always runs and sees the epoch
     // moved: DiscardStale), and resolving the frame's latch here instead let
