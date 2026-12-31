@@ -13,9 +13,13 @@
 // or unparseable, the strategy runs as core's free-text summarizer. Disabled, settings or a
 // preset naming "structured" warns at startup and falls back to "summarize".
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <system_error>
+#include <vector>
 
 #include "minimal/agent/compaction_strategy.hpp"
 #include "minimal/agent/reload_registry.hpp"
@@ -38,6 +42,38 @@ std::shared_ptr<minimal::common::LiveValue<std::string>>& Instruction() {
     return instruction;
 }
 
+// The reloadable's state. Refreshes run on whatever thread builds a
+// session, so they are serialized (the reload is a check-then-set), and the
+// file is parsed only when its stamp moved -- an unchanged file repeats the
+// problems it had, which stand until it is fixed.
+struct Refresher {
+    std::mutex mu;
+    bool stamped = false;
+    bool exists = false;
+    std::filesystem::file_time_type mtime{};
+    std::uintmax_t size = 0;
+    std::vector<std::string> problems;
+
+    minimal::agent::ReloadReport Refresh(minimal::common::LiveValue<std::string>& instruction,
+                                         const std::filesystem::path& path) {
+        std::lock_guard<std::mutex> lock(mu);
+        std::error_code ec;
+        const auto now_mtime = std::filesystem::last_write_time(path, ec);
+        const bool now_exists = !ec;
+        const std::uintmax_t now_size = now_exists ? std::filesystem::file_size(path, ec) : 0;
+        if (stamped && now_exists == exists && now_mtime == mtime && now_size == size) {
+            return minimal::agent::ReloadReport{{}, problems};
+        }
+        stamped = true;
+        exists = now_exists;
+        mtime = now_mtime;
+        size = now_size;
+        auto report = minimal::compaction_structured::ReloadStructuredInstruction(instruction, path);
+        problems = report.problems;
+        return report;
+    }
+};
+
 }  // namespace
 
 extern "C" {
@@ -56,9 +92,10 @@ void minimal_plugin_register_compaction_strategies(
 void minimal_plugin_register_reloadables(minimal::agent::ReloadRegistry& registry,
                                          const minimal::plugins::PluginRegistrationContext&) {
     registry.Register("compaction", [](const minimal::agent::ReloadScope&) {
+        // Process lifetime, like the instruction it refreshes.
+        static Refresher refresher;
         if (!Instruction()) return minimal::agent::ReloadReport{};
-        return minimal::compaction_structured::ReloadStructuredInstruction(*Instruction(),
-                                                                           InstructionPath());
+        return refresher.Refresh(*Instruction(), InstructionPath());
     });
 }
 
