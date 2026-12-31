@@ -492,18 +492,14 @@ private:
     std::map<std::string, Rate> rates_;
 };
 
-// `text`'s entries, priced as it is parsed; `rest`, what is left of it.
-std::map<std::string, Rate> ParseEntries(std::string_view text, Entries where, const char* list,
-                                         EntryRate rate_of, nlohmann::json& rest) {
+// `text`'s entries -- json::parse's arguments: a string, or a BodyPipe's
+// iterators -- priced as it is parsed; `rest`, what is left of it.
+template <typename... Text>
+std::map<std::string, Rate> ParseEntries(Entries where, const char* list, EntryRate rate_of,
+                                         nlohmann::json& rest, Text... text) {
     RatesReader reader(where, list, rate_of);
-    rest = nlohmann::json::parse(text, std::ref(reader));
+    rest = nlohmann::json::parse(text..., std::ref(reader));
     return reader.Take();
-}
-
-std::map<std::string, Rate> ParseEntries(std::string_view text, Entries where, const char* list,
-                                         EntryRate rate_of) {
-    nlohmann::json rest;  // nothing ingestion reads
-    return ParseEntries(text, where, list, rate_of, rest);
 }
 
 PricedRow LiteLlmCatalogEntry(const std::string& key, const nlohmann::json& entry) {
@@ -567,16 +563,31 @@ std::map<std::string, Rate> IngestPrices(RateFormat format, const nlohmann::json
     return {};
 }
 
-std::map<std::string, Rate> ParsePrices(RateFormat format, std::string_view text) {
+namespace {
+
+template <typename... Text>
+std::map<std::string, Rate> PricesOf(RateFormat format, Text... text) {
+    nlohmann::json rest;  // nothing ingestion reads
     switch (format) {
         case RateFormat::kLiteLlm:
-            return ParseEntries(text, Entries::kRootMembers, nullptr, LiteLlmCatalogEntry);
+            return ParseEntries(Entries::kRootMembers, nullptr, LiteLlmCatalogEntry, rest, text...);
         case RateFormat::kOpenRouter:
-            return ParseEntries(text, Entries::kListRows, kListKey, OpenRouterEntry);
+            return ParseEntries(Entries::kListRows, kListKey, OpenRouterEntry, rest, text...);
         case RateFormat::kLiteLlmProxy:
-            return ParseEntries(text, Entries::kListRows, kListKey, LiteLlmProxyEntry);
+            return ParseEntries(Entries::kListRows, kListKey, LiteLlmProxyEntry, rest, text...);
     }
     return {};
+}
+
+}  // namespace
+
+std::map<std::string, Rate> ParsePrices(RateFormat format, std::string_view text) {
+    return PricesOf(format, text);
+}
+
+std::map<std::string, Rate> ParsePrices(RateFormat format, net::BodyPipe::Iterator first,
+                                        net::BodyPipe::Iterator last) {
+    return PricesOf(format, first, last);
 }
 
 std::string FetchedToText(const FetchedRates& rates) {
@@ -606,7 +617,7 @@ std::optional<FetchedRates> FetchedFromJson(std::string_view json) {
     nlohmann::json document;
     std::map<std::string, Rate> models;
     try {
-        models = ParseEntries(json, Entries::kListMembers, "models", SnapshotEntry, document);
+        models = ParseEntries(Entries::kListMembers, "models", SnapshotEntry, document, json);
     } catch (const std::exception&) {
         return std::nullopt;
     }

@@ -18,6 +18,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -40,6 +41,8 @@
 #include "minimal/plugins/plugin_refusal.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 #include "minimal/lifetime/pending_tasks.hpp"
+#include "loopback_http_server.hpp"
+#include "minimal/net/body_pipe.hpp"
 #include "temp_dir.hpp"
 
 // tests/ sits beside the include dirs of EVERY bundled plugin, and checklist
@@ -361,6 +364,20 @@ std::string RatesOutcome(const std::function<std::map<std::string, Rate>()>& par
     }
 }
 
+// ParsePrices over `text` read as a download arrives: through a pipe, in
+// `piece`-byte chunks.
+std::map<std::string, Rate> PricesThroughPipe(RateFormat format, std::string_view text,
+                                              std::size_t piece) {
+    std::map<std::string, Rate> rates;
+    minimal::net::BodyPipe pipe([&](minimal::net::BodyPipe::Iterator first,
+                                    minimal::net::BodyPipe::Iterator last) {
+        rates = ParsePrices(format, first, last);
+    });
+    for (std::size_t at = 0; at < text.size(); at += piece) pipe.Feed(text.substr(at, piece));
+    pipe.Finish();
+    return rates;
+}
+
 // A LiteLLM-shaped catalog of `entries` entries, each with the members
 // ingestion skips as well as the ones it reads, and an OpenRouter-shaped and
 // a proxy-shaped list of as many rows.
@@ -467,6 +484,11 @@ TEST_CASE("rates: the streamed parse ingests what the DOM parse ingested",
                 [&] { return IngestPrices(format, nlohmann::json::parse(text)); });
             const auto streamed = RatesOutcome([&] { return ParsePrices(format, text); });
             CHECK(streamed == dom);
+            // Read as a download arrives: chunks that end inside tokens.
+            for (const std::size_t piece : {std::size_t{7}, std::size_t{4096}}) {
+                CAPTURE(piece);
+                CHECK(RatesOutcome([&] { return PricesThroughPipe(format, text, piece); }) == dom);
+            }
         }
     }
     // The synthetic documents price what they list, each in its own format.
@@ -1886,6 +1908,41 @@ TEST_CASE("one snapshot fetching successfully still refreshes the table when the
     const auto totals = Aggregate("s1", "", harness.store.Load("s1").turns,
                                   rates.Resolver());
     CHECK(totals.total_cost == 1.0);  // 1e6 tokens * $1/mtok input
+}
+
+TEST_CASE("a rate source read as it arrives: its prices, or why there are none",
+          "[cost_tracker][rates]") {
+    // Each source's answer is ingested as it arrives; what fails says where.
+    const auto texts = SyntheticRateDocuments(60);
+    minimal::test::LoopbackHttpServer litellm(
+        {minimal::test::HttpResponseOf(200, "OK", "application/json", texts[0])});
+    minimal::test::LoopbackHttpServer broken({minimal::test::HttpResponseOf(
+        200, "OK", "application/json", R"({"data": [{"id": "m", "pricing": tru}]})")});
+    minimal::test::LoopbackHttpServer down(
+        {minimal::test::HttpResponseOf(500, "Internal Server Error", "text/plain", "{}")});
+    Harness harness;
+    CostSettings settings;
+    settings.rate_sources = {Source("litellm", RateFormat::kLiteLlm, litellm.url("/x.json")),
+                             Source("broken", RateFormat::kOpenRouter, broken.url("/x.json")),
+                             Source("down", RateFormat::kOpenRouter, down.url("/x.json"))};
+    settings.rates_fetch_timeout_ms = 5000;
+    RateSources sources;
+    sources.fetched_sources = settings.FetchedTiers();
+    RateTable rates(sources, &harness.storage);
+
+    const auto outcome = FetchAndUpdateRates(settings, harness.store, rates);
+    REQUIRE(outcome.sources.size() == 3);
+    CHECK(outcome.sources[0].updated == 53);
+    CHECK(outcome.sources[0].error.empty());
+    const auto cached = harness.store.GetFetchedRates("litellm");
+    REQUIRE(cached);
+    CHECK(RatesOutcome([&] { return cached->models; }) ==
+          RatesOutcome([&] { return ParsePrices(RateFormat::kLiteLlm, texts[0]); }));
+    CHECK(outcome.sources[1].updated == 0);
+    CHECK_THAT(outcome.sources[1].error,
+               Catch::Matchers::StartsWith("broken snapshot is not valid JSON: ") &&
+                   Catch::Matchers::ContainsSubstring("parse error"));
+    CHECK(outcome.sources[2].error == "down fetch failed: HTTP 500");
 }
 
 TEST_CASE("a rates refresh with no plugin storage refuses instead of reporting prices kept",
