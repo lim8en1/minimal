@@ -523,6 +523,7 @@ TEST_CASE("ParseAgentPresetFrontmatter: a key starting with // is refused, at an
     refused("tool_config:\n  \"// python\": {}\n", "tool_config: key '// python'");
     refused("tool_config:\n  python:\n    \"// pin\": later\n", "tool_config.python: key '// pin'");
     refused("tool_sources:\n  \"// mcp\": [a]\n", "tool_sources: key '// mcp'");
+    refused("context_contributors:\n  \"// why\": x\n", "context_contributors: key '// why'");
 
     // A VALUE starting with // is no key, and a # comment is a comment.
     const auto ok = Parse("---\nname: a\n# a comment\ndescription: \"// not a key\"\n"

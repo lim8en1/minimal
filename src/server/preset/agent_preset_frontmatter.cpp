@@ -300,6 +300,7 @@ config::ContextContributorSelection DecodeContextContributors(const YAML::Node& 
     };
     for (const auto& entry : block) {
         const std::string key = entry.first.as<std::string>();
+        if (IsJsonCommentKey(key)) RefuseJsonCommentKey("context_contributors", key);
         if (key == "enable") {
             result.enable = names(entry.second, key);
         } else if (key == "disable") {
