@@ -67,10 +67,10 @@ arrow or Tab before it takes its keys again.
 
 A new request joining the list rebuilds it without undoing the user's work:
 the cursor stays on its item, a list they armed stays armed, and the items
-they ticked stay ticked. The new item arrives unticked. After a prompt of
-its own showed in between (an item they opened, or one left alone), the
-items still listed keep their ticks, but the list starts unarmed at the top:
-the keys typed since were meant for that prompt.
+they ticked stay ticked. The new item arrives unticked. After another prompt
+showed in between (an item they opened, one left alone, or another kind of
+question), the items still listed keep their ticks, but the list starts
+unarmed at the top: the keys typed since were meant for that prompt.
 
 Another member's items carry the same marking as its prompt, and where the
 run sits (`in auth-refactor › explore-api`), since two children may share a

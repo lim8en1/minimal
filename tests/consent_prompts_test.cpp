@@ -1694,6 +1694,14 @@ TEST_CASE("approvals: ticks outlast a prompt shown between two lists; arming doe
         REQUIRE(h.Shown().find("waiting --") == std::string::npos);
         prompts.erase(prompts.begin() + 1);
     }
+    SECTION("an opened item answered as a request joins") {
+        REQUIRE(h.Send(ftx::Event::Return));         // open c1
+        h.layer->MaintainModals(prompts);
+        REQUIRE(h.Shown().find("waiting --") == std::string::npos);
+        // Both before the next pass: the list stood all along, worked in.
+        prompts.erase(prompts.begin() + 1);
+        prompts.push_back(UnitPermission("c3", "s-c3", "write docs", false, {offer}));
+    }
     SECTION("one item left alone") {
         // c1 and c2 answered elsewhere: r1 is asked on its own.
         prompts.resize(1);
