@@ -39,6 +39,9 @@ enum ExitCode {
                       // -- a hook, or a turn gate such as a node input contract
     kUnavailable = 69,  // no server, or it refused the session
     kInternalError = 70,  // EX_SOFTWARE: an exception escaped somewhere it shouldn't have
+    kOutputLost = 74,     // EX_IOERR: stdout refused a write (closed, full, a reader gone),
+                          // so the caller did not get the output; outranks every code
+                          // above, which describe output it never saw
 };
 
 // The common case for OpenTab: a brand-new session rooted at the cwd, no

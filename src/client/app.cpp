@@ -8,8 +8,10 @@
 // The `minimal` executable's entry point: argument parsing, logging setup, and
 // dispatch to the headless paths (headless.cpp) or the TUI (tui_app.cpp).
 
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <string>
@@ -25,6 +27,30 @@
 #include "minimal/common/logging_setup.hpp"
 
 using namespace minimal::client::app;   // the ExitCode values
+
+namespace {
+
+// A command-line mode's exit code, once it has written all it will: 74 when
+// stdout refused any of it. Every write to stdout goes through stdio, whose
+// error indicator latches the first failure, and the flush here sends the
+// buffered tail. Exit 0 with the answer lost read as success to a script
+// (`minimal run ... > full-disk`, a `minimal plugin call` piped into a
+// reader that died). SIGPIPE is ignored (main), so a gone reader is a
+// failed write here, not a killed process.
+int OutputChecked(const int code) {
+    errno = 0;
+    const bool flush_failed = std::fflush(stdout) != 0;
+    if (!flush_failed && std::ferror(stdout) == 0) return code;
+    if (flush_failed && errno != 0) {
+        std::fprintf(stderr, "minimal: the output was lost: writing to stdout failed: %s\n",
+                     std::strerror(errno));
+    } else {
+        std::fprintf(stderr, "minimal: the output was lost: writing to stdout failed\n");
+    }
+    return kOutputLost;
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
     // Matches the server's process-wide disposition: the client writes to
@@ -63,12 +89,13 @@ int main(int argc, char** argv) {
                 minimal::common::DefaultLogger().warn("logging: {}", logging_error);
             }
             const std::vector<std::string>& args = subcommand->args;
-            if (sessions_command) return RunSessionsCommand(args);
-            if (group_command) return RunGroupCommand(args);
-            if (watch_command) return RunWatch(args);
-            if (!plugin_command) return minimal::client::RunStatusBarCommand(args);
-            return IsPluginRpcCommand(args) ? RunPluginRpcCommand(args)
-                                            : minimal::client::RunPluginCommand(args);
+            if (sessions_command) return OutputChecked(RunSessionsCommand(args));
+            if (group_command) return OutputChecked(RunGroupCommand(args));
+            if (watch_command) return OutputChecked(RunWatch(args));
+            if (!plugin_command) return OutputChecked(minimal::client::RunStatusBarCommand(args));
+            return OutputChecked(IsPluginRpcCommand(args)
+                                     ? RunPluginRpcCommand(args)
+                                     : minimal::client::RunPluginCommand(args));
         } catch (const std::exception& error) {
             std::fprintf(stderr, "minimal: internal error: %s\n", error.what());
             return kInternalError;
@@ -86,10 +113,10 @@ int main(int argc, char** argv) {
     switch (parsed.action) {
         case minimal::client::ParsedArgs::Action::Version:
             std::printf("minimal %s\n", minimal::common::Version());
-            return kOk;
+            return OutputChecked(kOk);
         case minimal::client::ParsedArgs::Action::Usage:
             std::fputs(usage().c_str(), stdout);
-            return kOk;
+            return OutputChecked(kOk);
         case minimal::client::ParsedArgs::Action::Error:
             std::fprintf(stderr, "%s\n\n", parsed.error.c_str());
             std::fputs(usage().c_str(), stderr);
@@ -152,7 +179,7 @@ int main(int argc, char** argv) {
         }
 
         if (parsed.action == minimal::client::ParsedArgs::Action::Headless) {
-            return minimal::client::app::RunHeadless(parsed.headless);
+            return OutputChecked(minimal::client::app::RunHeadless(parsed.headless));
         }
         return minimal::client::app::RunTui(parsed);
     } catch (const std::exception& error) {

@@ -390,6 +390,7 @@ TEST_CASE("each mode's help is its own", "[client_args][run]") {
                              "--no-autospawn", "--allow-version-mismatch", "--workdir DIR",
                              "--agent PRESET", "--model P/M", "minimal run [flags] -",
                              "minimal run [flags] -- TEXT", "Exit codes", "70 internal error",
+                             "74 the output was lost",
                              "minimal run \"task\" --output-format jsonl",
                              "minimal run --resume \"$id\""}) {
         INFO(flag);
@@ -398,7 +399,8 @@ TEST_CASE("each mode's help is its own", "[client_args][run]") {
 
     const auto watch = WatchUsageText();
     for (const char* flag : {"minimal watch SESSION_ID", "--output-format FMT", "--server TARGET",
-                             "--no-autospawn", "--allow-version-mismatch", "Exit codes"}) {
+                             "--no-autospawn", "--allow-version-mismatch", "Exit codes",
+                             "74 the output was lost"}) {
         INFO(flag);
         CHECK(watch.find(flag) != std::string::npos);
     }
