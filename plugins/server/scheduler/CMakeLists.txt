@@ -1,0 +1,10 @@
+minimal_add_plugin(scheduler
+    plugin.cpp
+    cron.cpp
+    local_time.cpp
+    schedule.cpp
+    schedule_store.cpp
+    scheduler.cpp
+    session_fire_target.cpp
+    schedule_tools.cpp
+    schedule_commands.cpp)
