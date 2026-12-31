@@ -252,7 +252,9 @@ bool ModelsDevCatalog::Refresh(bool only_if_missing, const lifetime::PendingTask
             if (!llm::JsonDepthWithinLimit(fetched.body)) {
                 throw std::runtime_error("nested too deeply");
             }
-            auto index = ModelsDevIndex::FromModelsDev(json::parse(fetched.body));
+            auto index = ModelsDevIndex::ParseModelsDev(fetched.body);
+            // Megabytes, not needed past the parse.
+            std::string().swap(fetched.body);
             if (index.ModelCount() == 0) throw std::runtime_error("the document lists no models");
             fresh = std::make_shared<const ModelsDevIndex>(std::move(index));
         }
@@ -290,13 +292,12 @@ bool ModelsDevCatalog::Refresh(bool only_if_missing, const lifetime::PendingTask
     // one document written whole, which an atomic file write is.
     if (!store_file_.empty()) {
         try {
-            json record = fresh->ToStored();
-            record["fetched_at"] = now;
-            record["etag"] = validators.etag;
-            record["last_modified"] = validators.last_modified;
+            const json header{{"fetched_at", now},
+                              {"etag", validators.etag},
+                              {"last_modified", validators.last_modified}};
             // Owner-only, like everything else in the data dir.
-            const auto written = common::write_owner_only_file(
-                store_file_, record.dump(-1, ' ', false, json::error_handler_t::replace));
+            const auto written =
+                common::write_owner_only_file(store_file_, fresh->ToStored(header));
             if (!written.ok) throw std::runtime_error(written.error);
         } catch (const std::exception& failure) {
             common::DefaultLogger().warn("{}: storing the models.dev catalog failed: {}",

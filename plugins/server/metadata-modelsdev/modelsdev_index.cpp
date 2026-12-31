@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
@@ -195,95 +196,198 @@ std::string AmbiguousNote(const llm::MetadataQuery& query, llm::MetadataMatch ma
     return note;
 }
 
+// One models.dev table, translated: see FromModelsDev.
+ProviderTable TableFromModelsDev(const json& table) {
+    ProviderTable out;
+    out.api = StringMember(table, "api");
+    const auto models = table.find("models");
+    if (models == table.end() || !models->is_object()) return out;
+    for (const auto& [key, record] : models->items()) {
+        if (!record.is_object()) continue;
+        // The record's own id is the wire id; the key is the same string in
+        // practice, and the fallback when the id is missing.
+        std::string id = StringMember(record, "id");
+        if (id.empty()) id = key;
+        if (id.empty()) continue;
+        ModelFacts facts;
+        if (const auto limit = record.find("limit"); limit != record.end()) {
+            facts.context_window_tokens = PositiveMember<std::int64_t>(*limit, "context");
+            facts.max_tokens = PositiveMember<int>(*limit, "output");
+        }
+        facts.efforts = EffortsOf(record);
+        if (!SaysAnything(facts)) continue;
+        const std::string canonical = StringMember(record, "canonical_model_id");
+        if (canonical.find('/') != std::string::npos) facts.canonical = canonical;
+        out.models.insert_or_assign(std::move(id), std::move(facts));
+    }
+    return out;
+}
+
+// What TableFromModelsDev reads, by the depth of a key in the document.
+enum KeyDepth : int {
+    kTableName = 1,
+    kTableMember,   // "api", "models"
+    kModelId,
+    kRecordMember,  // "id", "limit", "reasoning_options", "canonical_model_id"
+    kLimitMember,   // "context", "output"
+    kOptionMember,  // a reasoning option's "type", "values"
+};
+
+bool Read(const std::vector<std::string>& keys) {
+    const std::string& key = keys.back();
+    switch (keys.size()) {
+        case kTableName:
+        case kModelId: return true;
+        case kTableMember: return key == "api" || key == "models";
+        case kRecordMember:
+            return key == "id" || key == "limit" || key == "reasoning_options" ||
+                   key == "canonical_model_id";
+        case kLimitMember:
+            return keys[kRecordMember - 1] == "limit" && (key == "context" || key == "output");
+        case kOptionMember:
+            return keys[kRecordMember - 1] == "reasoning_options" &&
+                   (key == "type" || key == "values");
+        default: return false;
+    }
+}
+
+// api.json parsed table by table, as a json::parse callback: a member no
+// translation reads is dropped as it is parsed, and each table is translated
+// once complete and then dropped too, so no more than one table's reduced
+// DOM is ever held -- the whole document's is several times its text. A
+// table named twice is the second, as in a DOM.
+class ModelsDevReader {
+public:
+    bool operator()(int depth, json::parse_event_t event, json& parsed) {
+        if (event == json::parse_event_t::object_start && depth == 0) root_object_ = true;
+        if (event == json::parse_event_t::key) {
+            keys_.resize(static_cast<std::size_t>(depth));
+            keys_.back() = parsed.get<std::string>();
+            if (depth == kTableName) tables_.erase(keys_.back());
+            return Read(keys_);
+        }
+        if (event == json::parse_event_t::object_end && depth == kTableName) {
+            if (root_object_) tables_.insert_or_assign(keys_.front(), TableFromModelsDev(parsed));
+            return false;
+        }
+        return true;
+    }
+
+    std::map<std::string, ProviderTable> Take() { return std::move(tables_); }
+
+private:
+    bool root_object_ = false;
+    std::vector<std::string> keys_;  // keys_[d - 1]: the key at depth d
+    std::map<std::string, ProviderTable> tables_;
+};
+
+constexpr const char* kNotStored = "not a stored catalog of this version";
+
+// A stored copy's members above its tables: this version's format, and a
+// tables object.
+bool IsStoredHeader(const json& stored) {
+    if (!stored.is_object()) return false;
+    const auto format = stored.find("format");
+    const auto tables = stored.find("tables");
+    return format != stored.end() && format->is_number_integer() &&
+           format->get<std::int64_t>() == kStoredFormat && tables != stored.end() &&
+           tables->is_object();
+}
+
+json TableToStored(const ProviderTable& table) {
+    json models = json::object();
+    for (const auto& [id, facts] : table.models) {
+        json record = json::object();
+        if (facts.context_window_tokens) record["context"] = *facts.context_window_tokens;
+        if (facts.max_tokens) record["output"] = *facts.max_tokens;
+        if (!facts.efforts.empty()) record["efforts"] = facts.efforts;
+        if (!facts.canonical.empty()) record["canonical"] = facts.canonical;
+        models[id] = std::move(record);
+    }
+    return json{{"api", table.api}, {"models", std::move(models)}};
+}
+
+// One stored table, read back. Throws on one of the wrong shape.
+ProviderTable TableFromStored(const std::string& name, const json& table) {
+    // The name is the document's, and the message reaches the log.
+    if (!table.is_object()) {
+        throw std::runtime_error("table '" + ForNote(name) + "' is not an object");
+    }
+    ProviderTable out;
+    out.api = StringMember(table, "api");
+    const auto models = table.find("models");
+    if (models == table.end() || !models->is_object()) {
+        throw std::runtime_error("table '" + ForNote(name) + "' has no models object");
+    }
+    // Read back under the download's rules: a record past them (a store
+    // written by hand, or damaged) is dropped like a malformed download's.
+    for (const auto& [id, record] : models->items()) {
+        if (id.empty() || !record.is_object()) continue;
+        ModelFacts facts;
+        facts.context_window_tokens = PositiveMember<std::int64_t>(record, "context");
+        facts.max_tokens = PositiveMember<int>(record, "output");
+        if (const auto efforts = record.find("efforts"); efforts != record.end()) {
+            facts.efforts = DistinctWords(*efforts);
+        }
+        if (!SaysAnything(facts)) continue;
+        const std::string canonical = StringMember(record, "canonical");
+        if (canonical.find('/') != std::string::npos) facts.canonical = canonical;
+        out.models.emplace(id, std::move(facts));
+    }
+    return out;
+}
+
+std::string Dump(const json& value) {
+    return value.dump(-1, ' ', false, json::error_handler_t::replace);
+}
+
 }  // namespace
 
 ModelsDevIndex ModelsDevIndex::FromModelsDev(const json& document) {
     ModelsDevIndex index;
     if (!document.is_object()) return index;
     for (const auto& [name, table] : document.items()) {
-        if (!table.is_object()) continue;
-        ProviderTable out;
-        out.api = StringMember(table, "api");
-        const auto models = table.find("models");
-        if (models != table.end() && models->is_object()) {
-            for (const auto& [key, record] : models->items()) {
-                if (!record.is_object()) continue;
-                // The record's own id is the wire id; the key is the same
-                // string in practice, and the fallback when the id is missing.
-                std::string id = StringMember(record, "id");
-                if (id.empty()) id = key;
-                if (id.empty()) continue;
-                ModelFacts facts;
-                if (const auto limit = record.find("limit"); limit != record.end()) {
-                    facts.context_window_tokens = PositiveMember<std::int64_t>(*limit, "context");
-                    facts.max_tokens = PositiveMember<int>(*limit, "output");
-                }
-                facts.efforts = EffortsOf(record);
-                if (!SaysAnything(facts)) continue;
-                const std::string canonical = StringMember(record, "canonical_model_id");
-                if (canonical.find('/') != std::string::npos) facts.canonical = canonical;
-                out.models.insert_or_assign(std::move(id), std::move(facts));
-            }
-        }
-        // Kept even with no usable record: a pin naming it is a real table,
-        // not a typo.
-        index.tables_.insert_or_assign(name, std::move(out));
+        if (table.is_object()) index.tables_.insert_or_assign(name, TableFromModelsDev(table));
     }
     return index;
 }
 
-json ModelsDevIndex::ToStored() const {
-    json tables = json::object();
+ModelsDevIndex ModelsDevIndex::ParseModelsDev(std::string_view text) {
+    ModelsDevReader reader;
+    // What is left once the tables are taken out: nothing a translation reads.
+    [[maybe_unused]] const json rest = json::parse(text, std::ref(reader));
+    ModelsDevIndex index;
+    index.tables_ = reader.Take();
+    return index;
+}
+
+std::string ModelsDevIndex::ToStored(const json& header) const {
+    // The header's members, then the tables one at a time: the stored form
+    // whole, as a DOM, is several times its text.
+    json head = header;
+    if (head.is_object()) head.erase("tables");
+    head["format"] = kStoredFormat;
+    std::string text = Dump(head);
+    text.pop_back();  // the closing brace: the tables member follows
+    text += ",\"tables\":{";
+    bool first = true;
     for (const auto& [name, table] : tables_) {
-        json models = json::object();
-        for (const auto& [id, facts] : table.models) {
-            json record = json::object();
-            if (facts.context_window_tokens) record["context"] = *facts.context_window_tokens;
-            if (facts.max_tokens) record["output"] = *facts.max_tokens;
-            if (!facts.efforts.empty()) record["efforts"] = facts.efforts;
-            if (!facts.canonical.empty()) record["canonical"] = facts.canonical;
-            models[id] = std::move(record);
-        }
-        tables[name] = json{{"api", table.api}, {"models", std::move(models)}};
+        if (!first) text += ',';
+        first = false;
+        text += Dump(json(name));
+        text += ':';
+        text += Dump(TableToStored(table));
     }
-    return json{{"format", kStoredFormat}, {"tables", std::move(tables)}};
+    text += "}}";
+    return text;
 }
 
 ModelsDevIndex ModelsDevIndex::FromStored(const json& stored) {
-    const auto format = stored.is_object() ? stored.find("format") : stored.end();
-    if (!stored.is_object() || format == stored.end() || !format->is_number_integer() ||
-        format->get<std::int64_t>() != kStoredFormat || !stored.contains("tables") ||
-        !stored.at("tables").is_object()) {
-        throw std::runtime_error("not a stored catalog of this version");
-    }
+    if (!IsStoredHeader(stored)) throw std::runtime_error(kNotStored);
     ModelsDevIndex index;
+    // In name order, the first damaged table refusing the whole copy.
     for (const auto& [name, table] : stored.at("tables").items()) {
-        // The name is the document's, and the message reaches the log.
-        if (!table.is_object()) {
-            throw std::runtime_error("table '" + ForNote(name) + "' is not an object");
-        }
-        ProviderTable out;
-        out.api = StringMember(table, "api");
-        const auto models = table.find("models");
-        if (models == table.end() || !models->is_object()) {
-            throw std::runtime_error("table '" + ForNote(name) + "' has no models object");
-        }
-        // Read back under the download's rules: a record past them (a store
-        // written by hand, or damaged) is dropped like a malformed download's.
-        for (const auto& [id, record] : models->items()) {
-            if (id.empty() || !record.is_object()) continue;
-            ModelFacts facts;
-            facts.context_window_tokens = PositiveMember<std::int64_t>(record, "context");
-            facts.max_tokens = PositiveMember<int>(record, "output");
-            if (const auto efforts = record.find("efforts"); efforts != record.end()) {
-                facts.efforts = DistinctWords(*efforts);
-            }
-            if (!SaysAnything(facts)) continue;
-            const std::string canonical = StringMember(record, "canonical");
-            if (canonical.find('/') != std::string::npos) facts.canonical = canonical;
-            out.models.emplace(id, std::move(facts));
-        }
-        index.tables_.emplace(name, std::move(out));
+        index.tables_.emplace(name, TableFromStored(name, table));
     }
     return index;
 }
