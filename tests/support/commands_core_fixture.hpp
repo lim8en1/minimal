@@ -252,6 +252,14 @@ public:
         return false;
     }
 
+    // What /reload's session answers: a test sets the outcome to format.
+    commands::PromptReload reload;
+    int reload_calls = 0;
+    commands::PromptReload ReloadPrompt() override {
+        ++reload_calls;
+        return reload;
+    }
+
     // Set (from any thread) to cancel a running command, the way the
     // session's CancelTurn would.
     std::atomic<bool> cancel_requested{false};
