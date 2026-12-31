@@ -28,3 +28,16 @@ until the user runs `/trust-directory` for that repository; project-local
 presets that do load can only narrow permissions, never widen them. Setting the
 mode to `"all"` removes this gate and is the user's explicit choice. See
 `docs/CONFIGURATION.md`, `project_local.*`.
+
+## Reviewing an untrusted repository
+
+The read-only presets (`explore`, `plan`, `review`, `review-lead`,
+`review-node`) run repository-confined `git` through bash, with git's options
+that run another program (`--ext-diff`, `--textconv`, …) denied. Git still
+runs the helpers a repository configures for itself, with no option at all:
+`core.fsmonitor`, `diff.external`, textconv and filter drivers (chosen per path
+by `.gitattributes`), and hooks. They run as the user. This is git's design,
+and the bash permission rules are not a sandbox (`docs/CONFIGURATION.md`,
+"Defaults, per plugin"): review an untrusted repository in an isolated
+environment (a container or VM, or a throwaway user). Such a helper running
+is out of scope.

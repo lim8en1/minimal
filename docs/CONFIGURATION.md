@@ -1760,12 +1760,21 @@ A stage with an env prefix (`VAR=x git diff`) or an `export` matches no
 allow, nor does a command with a word the shell brace-expands (`git diff
 {/etc/passwd,a}` is two paths to git).
 These are command-line rules, not a sandbox. Not caught: git shows what the
-repository holds (`git show HEAD:.env` of a committed dotenv file), a program
-the repository's own git config makes git run (`core.fsmonitor`,
-`diff.external`, a textconv driver), in a project that is not a git
-repository `git diff a b` comparing two files in it, and a symlink the
-repository holds under `.minimal/code-reviews/briefs/`, which review-lead's
-`--prompt-file` follows.
+repository holds (`git show HEAD:.env` of a committed dotenv file), in a
+project that is not a git repository `git diff a b` comparing two files in
+it, and a symlink the repository holds under `.minimal/code-reviews/briefs/`,
+which review-lead's `--prompt-file` follows.
+
+Nor do they reach the helpers a repository configures for itself, which git
+runs with no option on the command line: `core.fsmonitor` (run by `git
+status` and `git diff`), `diff.external`, a textconv driver
+(`diff.<driver>.textconv`, chosen per path by `.gitattributes`), a filter
+driver (`filter.<driver>.clean`, `smudge` or `process`) when git reads or
+writes a worktree file, and hooks. They come from the repository's git
+config and hooks directory and run as the user, so reviewing an untrusted
+repository with a read-only preset runs programs that repository chose. This
+is git's design: review an untrusted repository in an isolated environment
+(a container or VM, or a throwaway user).
 
 ### Plugins with their own slice shape
 
