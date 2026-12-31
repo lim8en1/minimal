@@ -110,6 +110,13 @@ const Doc kDocs[] = {
      "> 1. first item `with code` and a long tail of words\n>    > inner quote text words"},
     {"empty_spans", "a `` b ** c __ d [](e) f"},
     {"heading_in_list", "- # heading item words\n- plain"},
+    // A delivered signal: an HTML block, its tag, body and closing tag each
+    // on a line of its own.
+    {"signal_block",
+     "<signal source=\"scheduler\" from=\"scheduler\" schedule=\"sch-4\">\n"
+     "(This scheduled prompt is late: it was due at 2026-12-31 15:56.) Check the build "
+     "and report.\n</signal>"},
+    {"html_newlines", "a <span\nclass=\"x\">b</span> c `code\nspan` d"},
 };
 
 const int kWidths[] = {20, 40, 80, 120};
