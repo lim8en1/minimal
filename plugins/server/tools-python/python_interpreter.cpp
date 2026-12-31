@@ -657,22 +657,39 @@ void Interpreter::DeliverResponse(const std::string& id, RequestOutcome outcome,
 
     // Lifecycle events exist only for background (async or demoted) work;
     // Started went out under mu_ before this request could complete, so a
-    // client never sees the terminal state first. A session that is gone
-    // refuses the injection anyway -- skipping is equivalent.
+    // client never sees the terminal state first. The result is staged
+    // BEFORE the terminal event (ToolContext::schedule_injection): whoever
+    // sees the task end finds its result already there. A session that is
+    // gone refuses the injection anyway -- skipping is equivalent.
     // The deadline's soft interrupt ends nothing by itself -- the code may
     // ignore it or finish anyway -- so timed out is the TERMINAL state, sent
     // when the request ends, never a second one at the interrupt: a waiter
     // on the task (the loop before a last round) takes the first terminal
-    // event as "the result follows now".
+    // event as "the task is over".
     if (!async) return;
+    if (!p->handles.session_lifetime.expired()) InjectAsync(*p);
     EmitEvent(p->handles, p->id,
               p->outcome.deadline_interrupted ? BackgroundTaskEvent::State::kTimedOut
               : p->outcome.ok                 ? BackgroundTaskEvent::State::kCompleted
                                               : BackgroundTaskEvent::State::kFailed);
-    if (!p->handles.session_lifetime.expired()) InjectAsync(*p);
 }
 
 void Interpreter::InjectAsync(const Pending& p) {
+    // Never throws: the terminal event follows it, and a task whose end is
+    // never reported reads running in its session forever.
+    try {
+        StageResult(p);
+    } catch (const std::exception& error) {
+        try {
+            logger_.warn("python[{}]: {} result dropped; staging it threw: {}", pid_, p.id,
+                         error.what());
+        } catch (...) {
+        }
+    } catch (...) {
+    }
+}
+
+void Interpreter::StageResult(const Pending& p) {
     const bool ok = p.outcome.ok;
     tools::ToolOutputSpill spill(p.handles.project_root, p.handles.session_id,
                                  p.handles.tool_use_id.empty() ? "" : p.handles.tool_use_id + ".txt");
@@ -1014,10 +1031,10 @@ void Interpreter::MarkDead(std::string reason, bool session_dead) {
             EmitEvent(p->handles, p->id, BackgroundTaskEvent::State::kKilled);
             continue;
         }
+        InjectAsync(*p);
         EmitEvent(p->handles, p->id,
                   timed_out[i] ? BackgroundTaskEvent::State::kTimedOut
                                : BackgroundTaskEvent::State::kFailed);
-        InjectAsync(*p);
     }
 }
 

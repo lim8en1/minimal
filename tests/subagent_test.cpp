@@ -2397,7 +2397,7 @@ TEST_CASE("a non-blocking subagent reports as one of its parent's background tas
     CHECK(ended.task_id == *child_id);
     CHECK(parent->background_tasks_live() == 0);
 
-    // Its result still arrives as before: staged after the terminal event.
+    // Its result still arrives as before: staged before the terminal event.
     fixture.scripts["parent-script"]->Push(testing::TextResponse("turn two"));
     auto child = fixture.sessions->Find(*child_id);
     REQUIRE(child != nullptr);
@@ -2416,6 +2416,51 @@ TEST_CASE("a non-blocking subagent reports as one of its parent's background tas
     CHECK(delivered);
     // Exactly one start and one end, however the result travelled.
     CHECK(log->Events().size() == 2);
+}
+
+TEST_CASE("a non-blocking subagent stages its result before it reports its end",
+          "[subagent][nonblocking][background][order]") {
+    // The producer contract (ToolContext::schedule_injection): whoever sees
+    // the task end finds its result staged. In the other order the parent
+    // read settled in between -- no task live, nothing queued -- and an
+    // until-idle run ended before the turn the result woke.
+    SubagentFixture fixture;
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    fixture.scripts["child-script"]->Push(testing::TextResponse("the child's answer"));
+
+    // Shared with the handles, never borrowed: the child's completion runs
+    // on its own worker and outlives a failed check here.
+    struct Seen {
+        std::mutex mu;
+        std::size_t staged = 0;
+        std::vector<std::size_t> staged_at_end;
+    };
+    auto seen = std::make_shared<Seen>();
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = parent->info().session_id;
+    ctx.tool_use_id = "tu-order";
+    ctx.schedule_injection = [seen](llm::Message) {
+        std::lock_guard<std::mutex> lock(seen->mu);
+        ++seen->staged;
+        return true;
+    };
+    ctx.emit_task_event = [seen](const tools::BackgroundTaskEvent& event) {
+        std::lock_guard<std::mutex> lock(seen->mu);
+        if (event.state != tools::BackgroundTaskEvent::State::kStarted) {
+            seen->staged_at_end.push_back(seen->staged);
+        }
+    };
+    const auto outcome =
+        fixture.Spawn(ctx, {{"task", "work"}, {"agent_preset", "child"}, {"blocking", false}});
+    REQUIRE_FALSE(outcome.is_error);
+    const auto ended = [&] {
+        std::lock_guard<std::mutex> lock(seen->mu);
+        return !seen->staged_at_end.empty();
+    };
+    REQUIRE(Eventually(ended));
+    std::lock_guard<std::mutex> lock(seen->mu);
+    CHECK(seen->staged_at_end == std::vector<std::size_t>{1});
 }
 
 TEST_CASE("a blocking subagent is not a background task", "[subagent][background]") {

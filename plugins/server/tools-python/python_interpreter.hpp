@@ -292,7 +292,10 @@ private:
     // " (SIGKILL -- possibly the memory ceiling ...)" for a scoped child the
     // kernel SIGKILLed, else empty. Peeks the exit status without reaping.
     std::string MemoryCeilingHint() const;
+    // Stages an async request's result (StageResult), containing any throw:
+    // it runs right before the terminal event, which must still go out.
     void InjectAsync(const Pending& p);
+    void StageResult(const Pending& p);
     void EmitEvent(const RequestHandles& handles, const std::string& id,
                    tools::BackgroundTaskEvent::State state) const;
     // Wakes the reader out of poll() (a queued request, a kill).
