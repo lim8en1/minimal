@@ -78,8 +78,9 @@ void LoadInto(minimal::commands::CommandRegistry& registry,
              const std::vector<minimal::commands_md::CommandDir>& dirs,
              std::vector<const minimal::commands::Command*>* loaded = nullptr) {
     for (auto& command : minimal::commands_md::LoadCommands(dirs)) {
-        if (loaded != nullptr) loaded->push_back(command.get());
+        const minimal::commands::Command* registered = command.get();
         registry.Register(std::move(command));
+        if (loaded != nullptr) loaded->push_back(registered);
     }
 }
 

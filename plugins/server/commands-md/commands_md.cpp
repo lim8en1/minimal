@@ -630,14 +630,19 @@ public:
     std::string_view Summary() const override { return Current()->spec.summary; }
     std::string_view Usage() const override { return Current()->usage; }
 
-    // Re-reads the file when its stamp moved since the last read. A broken
-    // edit keeps the last good version for the listing and is reported until
-    // it is fixed; Execute refuses to run it.
+    // Re-reads the file when its stamp moved since the last read, or while
+    // it is broken. A broken edit keeps the last good version for the
+    // listing and is reported until it is fixed; Execute refuses to run it.
     CommandRefresh Refresh() const {
-        const FileStamp now = StampOf(file_);
+        // Stat under the lock: two refreshes racing must not record an older
+        // stamp after a newer one.
         std::lock_guard<std::mutex> lock(mu_);
+        const FileStamp now = StampOf(file_);
         CommandRefresh out;
-        if (!(now == stamp_)) {
+        // A broken file is parsed again on every refresh, whatever its stamp:
+        // a fix within one mtime tick at the same size would otherwise go
+        // unseen.
+        if (!(now == stamp_) || !error_.empty()) {
             stamp_ = now;
             gone_ = !now.exists;
             error_.clear();
@@ -1067,9 +1072,16 @@ agent::ReloadReport ReloadCommands(const std::vector<const commands::Command*>& 
             report.changed.push_back("/" + name + " re-read");
         }
     }
-    for (const auto& stem : CommandFileStems(dirs)) {
-        if (names.count(stem) == 0) {
-            report.problems.push_back("/" + stem + " is not loaded; a restart loads it");
+    // A file no loaded command reads: new since startup, or one that failed
+    // to load then. Parsed here, rarely, to say which.
+    for (const auto& file : CommandFiles(dirs)) {
+        if (names.count(file.name) != 0) continue;
+        try {
+            (void)ParseCommandFile(file.path, file.trusted);
+            report.problems.push_back("/" + file.name + " is new; a restart loads it");
+        } catch (const std::exception& error) {
+            report.problems.push_back("/" + file.name + " is not loaded: " + error.what() +
+                                      "; fixed, it loads at a restart");
         }
     }
     return report;

@@ -437,13 +437,13 @@ std::size_t CountCommandFiles(const std::vector<CommandDir>& dirs) {
     return count;
 }
 
-std::vector<std::string> CommandFileStems(const std::vector<CommandDir>& dirs) {
-    std::vector<std::string> stems;
-    for (const auto& file : ScanCommandFiles(dirs, /*log=*/false)) {
+std::vector<CommandFileRef> CommandFiles(const std::vector<CommandDir>& dirs) {
+    std::vector<CommandFileRef> out;
+    for (auto& file : ScanCommandFiles(dirs, /*log=*/false)) {
         std::string stem = file.path.stem().string();
-        if (ValidCommandName(stem)) stems.push_back(std::move(stem));
+        if (ValidCommandName(stem)) out.push_back({std::move(stem), file.path, file.trusted});
     }
-    return stems;
+    return out;
 }
 
 std::string FingerprintCommandDirs(const std::vector<CommandDir>& dirs) {

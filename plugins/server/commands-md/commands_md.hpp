@@ -130,9 +130,14 @@ std::size_t CountCommandFiles(const std::vector<CommandDir>& dirs);
 // plugin's minimal_plugin_project_commands_fingerprint hook.
 std::string FingerprintCommandDirs(const std::vector<CommandDir>& dirs);
 
-// The names LoadCommands(dirs) would try to load: the stems of the regular,
-// nearest-wins *.md files with typeable names. Never parses, never logs.
-std::vector<std::string> CommandFileStems(const std::vector<CommandDir>& dirs);
+// The files LoadCommands(dirs) would try to load: the regular, nearest-wins
+// *.md files with typeable names, by command name. Never parses, never logs.
+struct CommandFileRef {
+    std::string name;
+    std::filesystem::path path;
+    bool trusted = true;
+};
+std::vector<CommandFileRef> CommandFiles(const std::vector<CommandDir>& dirs);
 
 // The global commands' reloadable refresh (agent::ReloadRegistry): re-reads
 // each of `loaded` whose file changed, and names what a restart would add --
