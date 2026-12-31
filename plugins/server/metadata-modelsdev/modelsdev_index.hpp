@@ -85,8 +85,8 @@ public:
     // JSON, as json::parse, and std::runtime_error on text nested past
     // llm::kMaxJsonDepth.
     static ModelsDevIndex ParseModelsDev(std::string_view text);
-    // The same from a download read as it arrives (BodyPipe): the text is
-    // not held whole either.
+    // The same from a download read as it arrives (BodyPipe), on the pipe's
+    // reader thread: the text is not held whole either. Throws as the above.
     static ModelsDevIndex ParseModelsDev(net::BodyPipe::Iterator first, net::BodyPipe::Iterator last);
 
     // The plugin's stored form (ToStored), read back. Throws
