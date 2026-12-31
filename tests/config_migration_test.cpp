@@ -2057,6 +2057,18 @@ TEST_CASE("preset frontmatter keys starting with // are reported, at any depth, 
     WriteFile(config.path() / "agents" / "twice.md",
               "---\nname: twice\nparameters:\n  a: &x {\"// same\": 1}\n  b: *x\n"
               "tool_config:\n  python: {\"// same\": 2}\n---\nGo.\n");
+    // A // key's value is part of its comment: what is under it is not said.
+    WriteFile(config.path() / "agents" / "outer.md",
+              "---\nname: outer\n\"// outer\": {\"// inner\": 1}\n---\nGo.\n");
+    // Aliases past what a preset may lower to: the walk stops, and says so.
+    std::string bomb = "---\nname: bomb\n\"// first\": x\nparameters:\n  l0: &l0 [x, x, x, x, x, x, x, x, x, x]\n";
+    for (int level = 1; level <= 8; ++level) {
+        const std::string prev = "*l" + std::to_string(level - 1);
+        bomb += "  l" + std::to_string(level) + ": &l" + std::to_string(level) + " [";
+        for (int i = 0; i < 10; ++i) bomb += (i == 0 ? "" : ", ") + prev;
+        bomb += "]\n";
+    }
+    WriteFile(config.path() / "agents" / "bomb.md", bomb + "---\nGo.\n");
     const auto local = project.path() / ".minimal" / "agents" / "local.md";
     const std::string local_text = "---\nname: local\n\"//\": x\n---\nGo.\n";
     WriteFile(local, local_text);
@@ -2080,6 +2092,13 @@ TEST_CASE("preset frontmatter keys starting with // are reported, at any depth, 
         CHECK(AnyContains(report.notes,
                           "twice.md: frontmatter key '// same' (under tool_config.python)"));
         CHECK_FALSE(AnyContains(report.notes, "(under parameters.b)"));
+        CHECK(AnyContains(report.notes, "outer.md: frontmatter key '// outer'"));
+        CHECK_FALSE(AnyContains(report.notes, "// inner"));
+        CHECK(AnyContains(report.notes, "bomb.md: frontmatter key '// first'"));
+        CHECK(AnyContains(report.notes, "bomb.md: its frontmatter holds more than a preset may, "
+                                        "and the preset does not load; its // keys were looked "
+                                        "for only in part"));
+        CHECK_FALSE(AnyContains(report.notes, "top.md: its frontmatter holds more"));
     }
     CHECK(common::ReadFile(top).contents == top_text);
     CHECK(common::ReadFile(local).contents == local_text);

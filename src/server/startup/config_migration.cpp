@@ -33,6 +33,7 @@
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/model_ref.hpp"
 #include "minimal/common/plugin_config_label.hpp"
+#include "minimal/common/policy.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/config/frontmatter.hpp"
 #include "minimal/config/project_dirs.hpp"
@@ -3907,16 +3908,20 @@ void MigrateToolShapePresets(const std::filesystem::path& config_dir,
 // A note per "//" key in a preset's frontmatter, at any depth: a comment in a
 // JSON file, but this is YAML, and the preset parser refuses one, so the
 // preset does not load. Reported, never rewritten: dropping it loses what it
-// says, and only the author can turn it into a # comment where it stood.
+// says, and only the author can turn it into a # comment where it stood. A
+// "//" key's own value is part of the comment, so it is not walked.
 // Each key written is said once (an alias repeats it under another path: it
-// is one key, at one place in the file). The walk stays within the parser's
-// own bounds on what one file lowers to (a project's file is untrusted): its
-// node count, and its byte count for the notes, whose paths an alias can
-// repeat a long key in. A node costs the same whatever its keys' length: the
-// path is joined only for a note. `suffix` follows each note, as in
+// is one key, at one place in the file). A project's file is untrusted, so
+// the walk keeps to the parser's own bounds: a file over the size a preset is
+// read at is the registry's to refuse; a node or a note costs one of the
+// values one file may lower to, and a note's text counts against its bytes
+// (an alias can repeat a long key along a path). A walk those bounds cut
+// says so. A node costs the same whatever its keys' length: the path is
+// joined only for a note. `suffix` follows each note, as in
 // NoteUnknownCommandKeys.
 void NotePresetCommentKeys(const std::string& text, const std::string& file,
                            const std::string& suffix, std::vector<std::string>& notes) {
+    if (text.size() > common::kMaxConfigFileBytes) return;
     const auto parsed = config::parse_frontmatter_markdown(text);
     // A step of the path: a map key (views into the parsed document, which
     // outlives the walk) or a list index.
@@ -3939,13 +3944,27 @@ void NotePresetCommentKeys(const std::string& text, const std::string& file,
     std::set<std::size_t> said;   // the key's offset in the frontmatter
     std::size_t budget = agent::kMaxPresetLoweredValues;
     std::size_t bytes_left = agent::kMaxPresetLoweredBytes;
+    bool cut = false;
+    const auto spend = [&](std::size_t values, std::size_t bytes) {
+        if (values > budget || bytes > bytes_left) {
+            cut = true;
+            return false;
+        }
+        budget -= values;
+        bytes_left -= bytes;
+        return true;
+    };
     const std::function<void(const YAML::Node&, int)> walk = [&](const YAML::Node& node,
                                                                  int depth) {
-        if (budget == 0 || depth > agent::kMaxPresetValueDepth) return;
-        --budget;
+        if (cut) return;
+        if (depth > agent::kMaxPresetValueDepth || !spend(1, 0)) {
+            cut = true;
+            return;
+        }
         if (node.IsSequence()) {
             std::size_t index = 0;
             for (const auto& item : node) {
+                if (cut) return;
                 path.push_back({{}, index++});
                 walk(item, depth + 1);
                 path.pop_back();
@@ -3954,23 +3973,26 @@ void NotePresetCommentKeys(const std::string& text, const std::string& file,
         }
         if (!node.IsMap()) return;
         for (const auto& entry : node) {
+            if (cut) return;
+            // A key that is a map or a list fails the parser on its own.
             if (!entry.first.IsScalar()) continue;
             const std::string& key = entry.first.Scalar();
             if (key.starts_with("//")) {
                 if (!said.insert(static_cast<std::size_t>(entry.first.Mark().pos)).second) continue;
-                std::size_t cost = key.size();
-                for (const auto& step : path) cost += step.key.size() + 1;
-                if (cost > bytes_left) {
-                    budget = 0;   // the rest of the file goes unwalked
+                std::size_t path_bytes = key.size();
+                for (const auto& step : path) path_bytes += step.key.size() + 1;
+                if (path_bytes > bytes_left) {
+                    cut = true;
                     return;
                 }
-                bytes_left -= cost;
                 const std::string at = joined();
-                notes.push_back(file + ": frontmatter key '" + key + "'" +
-                                (at.empty() ? "" : " (under " + at + ")") +
-                                " starts with //, which marks a comment in a JSON file, not "
-                                "in YAML, and the preset does not load; write it as a # "
-                                "comment" + suffix);
+                std::string note = file + ": frontmatter key '" + key + "'" +
+                                   (at.empty() ? "" : " (under " + at + ")") +
+                                   " starts with //, which marks a comment in a JSON file, not "
+                                   "in YAML, and the preset does not load; write it as a # "
+                                   "comment" + suffix;
+                if (!spend(1, note.size())) return;
+                notes.push_back(std::move(note));
                 continue;
             }
             // An empty key would read as a list index: it gets a placeholder.
@@ -3979,7 +4001,12 @@ void NotePresetCommentKeys(const std::string& text, const std::string& file,
             path.pop_back();
         }
     };
-    if (parsed.frontmatter && parsed.frontmatter.IsMap()) walk(parsed.frontmatter, 0);
+    if (!parsed.frontmatter || !parsed.frontmatter.IsMap()) return;
+    walk(parsed.frontmatter, 0);
+    if (cut) {
+        notes.push_back(file + ": its frontmatter holds more than a preset may, and the preset "
+                        "does not load; its // keys were looked for only in part" + suffix);
+    }
 }
 
 // NotePresetCommentKeys over the operator's presets, as the passes above left
