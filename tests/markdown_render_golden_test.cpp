@@ -262,7 +262,8 @@ std::map<std::string, std::string> Parse(const std::string& text) {
     std::string line;
     std::string* current = nullptr;
     while (std::getline(in, line)) {
-        if (line.rfind("=== ", 0) == 0) {
+        // A case's header; a drawn row always carries its '|' columns.
+        if (line.rfind("=== ", 0) == 0 && line.find('|') == std::string::npos) {
             current = &cases[line.substr(4)];
             continue;
         }

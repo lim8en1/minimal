@@ -7,9 +7,11 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <iterator>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -213,4 +215,17 @@ TEST_CASE("InlineFlow: text after an element item starts an item of its own",
         INFO("width " << width);
         CHECK(Draw(built(), width, Context::kBare, 0) == Draw(reference, width, Context::kBare, 0));
     }
+}
+
+TEST_CASE("InlineFlow: a style holds at most kMaxColors colours, a builder one node",
+          "[markdown_md4c][inline_flow]") {
+    CellStyle style;
+    for (std::size_t i = 0; i < CellStyle::kMaxColors + 2; ++i) {
+        style.AddColor(ftxui::Color::RGB(static_cast<std::uint8_t>(i), 0, 0));
+    }
+    REQUIRE(style.Colors().size() == CellStyle::kMaxColors);
+    CHECK(style.Colors().back() == ftxui::Color::RGB(CellStyle::kMaxColors - 1, 0, 0));
+    // A copy would add to the node another builder holds.
+    STATIC_CHECK_FALSE(std::is_copy_constructible_v<InlineFlow>);
+    STATIC_CHECK_FALSE(std::is_copy_assignable_v<InlineFlow>);
 }
