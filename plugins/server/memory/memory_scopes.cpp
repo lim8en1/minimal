@@ -41,12 +41,17 @@ public:
         // Learned skills live in exactly two places (memory_files.hpp): the
         // global skills directory, and a project's. Anything not in the
         // global one is the project's.
+        // Compared as canonical paths, which need not exist: a file that
+        // cannot be stat'ed is still placed by where it lies.
         Locations where;
         where.config_dir = runtime_->config_dir;
         std::error_code ec;
-        const bool global = std::filesystem::equivalent(skill_md.parent_path().parent_path(),
-                                                        SkillsDir(Scope::kGlobal, where), ec);
-        return rules.Reads(global && !ec ? Scope::kGlobal : Scope::kProject);
+        const auto dir = std::filesystem::weakly_canonical(skill_md.parent_path().parent_path(), ec);
+        std::error_code global_ec;
+        const auto global_dir =
+            std::filesystem::weakly_canonical(SkillsDir(Scope::kGlobal, where), global_ec);
+        const bool global = !ec && !global_ec && !runtime_->config_dir.empty() && dir == global_dir;
+        return rules.Reads(global ? Scope::kGlobal : Scope::kProject);
     }
 
 private:
