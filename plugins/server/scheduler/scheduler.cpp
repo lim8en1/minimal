@@ -187,14 +187,38 @@ std::vector<Schedule> Scheduler::ListFor(const std::string& session_id) const {
 }
 
 Scheduler::Cancelled Scheduler::Cancel(const std::string& id, const std::string* session_id) {
-    std::lock_guard<std::mutex> lock(mu_);
-    const auto it = schedules_.find(id);
-    if (it == schedules_.end()) return Cancelled::kUnknown;
-    if (session_id != nullptr && it->second.schedule.session_id != *session_id) {
-        return Cancelled::kNotThisSession;
+    Schedule cancelled;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        const auto it = schedules_.find(id);
+        if (it == schedules_.end()) return Cancelled::kUnknown;
+        if (session_id != nullptr && it->second.schedule.session_id != *session_id) {
+            return Cancelled::kNotThisSession;
+        }
+        cancelled = it->second.schedule;
+        RemoveLocked(id);
     }
-    RemoveLocked(id);
+    // A model that cancels its own knows it did; the person's cancel is told
+    // outside the lock, like a fire.
+    if (session_id == nullptr) NotifyCancelled(cancelled);
     return Cancelled::kCancelled;
+}
+
+void Scheduler::NotifyCancelled(const Schedule& schedule) {
+    const std::string content = "The user cancelled scheduled prompt " + schedule.id + " (\"" +
+                                PromptPreview(schedule.prompt) + "\"): it will not run again.";
+    FireResult result;
+    try {
+        result = target_.NotifyCancelled(schedule.session_id, content, {{"schedule", schedule.id}});
+    } catch (const std::exception& e) {
+        result = {FireOutcome::kLost, e.what()};
+    } catch (...) {
+        result = {FireOutcome::kLost, "an unknown error"};
+    }
+    if (result.outcome != FireOutcome::kDelivered) {
+        logger_.debug("scheduler: session {} was not told that schedule {} was cancelled: {}",
+                      schedule.session_id, schedule.id, result.detail);
+    }
 }
 
 std::size_t Scheduler::DropSession(const std::string& session_id) {

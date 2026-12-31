@@ -4,7 +4,8 @@
 //   - tools: schedule_prompt_after, schedule_prompt_at,
 //     schedule_recurring_prompt, list_schedules, cancel_schedule
 //     (schedule_tools.hpp);
-//   - commands: /schedules and /unschedule <id> (schedule_commands.hpp);
+//   - commands: /schedules and /unschedule <id> (schedule_commands.hpp),
+//     which tells the session that set the schedule;
 //   - delivery: a signal on this plugin's "scheduler" channel, addressed to
 //     the session that set it, reopened from the store when the reaper
 //     closed it (session_fire_target.hpp);
@@ -65,13 +66,14 @@ void Warn(const minimal::plugins::PluginRegistrationContext& context, const std:
     }
 }
 
-// The channel the prompts arrive on: restricted to its one signal, ungated
-// beyond the tool call that set the schedule. False when it cannot be had.
+// The channel the prompts arrive on: restricted to its two signals (a due
+// prompt, the person's cancel), ungated beyond the tool call that set the
+// schedule. False when it cannot be had.
 bool RegisterChannel(minimal::agent::SignalService& signals,
                      const minimal::plugins::PluginRegistrationContext& context) {
     minimal::agent::ExternalChannel channel;
     channel.name = minimal::scheduler::kChannel;
-    channel.signals = {minimal::scheduler::kSignal};
+    channel.signals = {minimal::scheduler::kSignal, minimal::scheduler::kCancelSignal};
     std::string error;
     if (signals.RegisterExternalChannel(channel, nullptr, error)) return true;
     Warn(context, "scheduled prompts cannot be delivered: " + error);

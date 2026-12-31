@@ -24,8 +24,9 @@ the server up until it fires, with or without a client attached.
   only that session's model lists or cancels it, and it fires there.
 - **Commands**, for the person: `/schedules` lists every schedule on the
   server, whichever session set it (the current session's marked), with the
-  local time now; `/unschedule <id>` cancels any of them. Both run beside a
-  turn and in a tab with no session.
+  local time now; `/unschedule <id>` cancels any of them, and tells the
+  session that set it (below). Both run beside a turn and in a tab with no
+  session.
 
 ## When it fires
 
@@ -58,6 +59,25 @@ turn (`sessions.unattended_prompt_timeout_seconds`).
   run is skipped with a log line. One the signal path refuses outright is
   skipped at once. A
   one-time schedule is done either way; a recurring one goes on.
+
+## When the person cancels one
+
+`/unschedule` tells the session that set the schedule, on the same channel,
+or its model would go on believing the schedule pending:
+
+```
+<signal source="scheduler" signal="cancelled" schedule="sch-3">
+The user cancelled scheduled prompt sch-3 ("check whether the nightly build passed"): it will not run again.
+</signal>
+```
+
+The model's own `cancel_schedule` sends nothing: it knows. The notice takes
+the signal path too, so it wakes an idle session for a short turn of its own
+(the path has no delivery that waits for the session's next turn); a busy
+one reads it between its model rounds, a paused one when it is resumed. Only
+a live session is told: one the reaper closed is not reopened for a notice
+(`list_schedules` says what is left when it next runs), and a deleted one has
+nothing to tell.
 
 ## Keeping the server up
 

@@ -77,6 +77,12 @@ public:
     virtual ~FireTarget() = default;
     virtual FireResult Fire(const std::string& session_id, const std::string& content,
                             const std::map<std::string, std::string>& meta) = 0;
+    // The person cancelled one of the session's schedules: a notice, so its
+    // model stops counting on it. Into the live session only -- one the
+    // reaper closed is not reopened for a notice (its model learns what is
+    // left from list_schedules). kDelivered, or kLost with why.
+    virtual FireResult NotifyCancelled(const std::string& session_id, const std::string& content,
+                                       const std::map<std::string, std::string>& meta) = 0;
 };
 
 class Scheduler {
@@ -121,7 +127,9 @@ public:
 
     enum class Cancelled { kCancelled, kUnknown, kNotThisSession };
     // `session_id` set: only that session's schedule (a model cancels its
-    // own); null: any (the person's command).
+    // own); null: any (the person's command), and the session that set it
+    // is told (FireTarget::NotifyCancelled) -- else its model goes on
+    // believing the schedule pending.
     Cancelled Cancel(const std::string& id, const std::string* session_id);
 
     // The session was deleted: its schedules go, with a log line. The count.
@@ -144,6 +152,8 @@ private:
     };
 
     Added Insert(Schedule schedule);
+    // Tells the schedule's session that the person cancelled it.
+    void NotifyCancelled(const Schedule& schedule);
     // The prompt as it is delivered: a late one opens with a note.
     std::string Compose(const Schedule& schedule, std::int64_t now_ms) const;
     // After one fire: delivered, gone, retry or lost.
