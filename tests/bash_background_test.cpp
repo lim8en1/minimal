@@ -85,9 +85,9 @@ struct Sinks {
     std::string streamed;
     std::mutex streamed_mu;
     // Simulates a plugin handle callback that throws on the terminal event --
-    // the watcher's containment wrapper must turn that into a failed task,
-    // never a std::terminate that takes the whole test binary (and in
-    // production, every session) down.
+    // the watcher must contain it (a log line, the end sent again), never a
+    // std::terminate that takes the whole test binary (and in production,
+    // every session) down.
     std::atomic<bool> throw_on_terminal_event{false};
 };
 
@@ -557,9 +557,14 @@ TEST_CASE("a throwing handle callback costs a log line, not the process",
     const auto completion = SingleCompletion(h);
     CHECK(completion.present);
     CHECK_FALSE(completion.is_error);
+    // The end reached the sink (it threw after recording it) -- twice, the
+    // retry with the same outcome -- and never as a failure.
+    bool completed = false;
     for (const auto& event : h.Events()) {
         CHECK(event.state != BackgroundTaskEvent::State::kFailed);
+        completed = completed || event.state == BackgroundTaskEvent::State::kCompleted;
     }
+    CHECK(completed);
 }
 
 TEST_CASE("background tasks are tracked per session and erased with it",
