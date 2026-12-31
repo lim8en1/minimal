@@ -167,9 +167,9 @@ public:
     void MoveRowFocus(int delta);
 
     // Clears the row cursor, returning to the bottom-pin scroll default.
-    // Called alongside ScrollToBottom() (chat.scroll_bottom, turn submit) and
-    // on a tab switch -- a cursor left over from a DIFFERENT session's rows
-    // would address nothing meaningful here.
+    // Called alongside ScrollToBottom() on a turn submit. A tab switch keeps
+    // it: the view is the tab's own, and its cursor is where the reader
+    // left it.
     void ClearRowFocus() {
         focused_row_.reset();
         focused_live_.reset();
@@ -234,6 +234,17 @@ public:
     // LAST Render() recorded (see row_boxes_); a click before the first
     // render hits nothing. True when a row was toggled.
     bool ToggleCollapseAt(int screen_y);
+
+    // The tab went out of view: lets go of what its rows were drawn as --
+    // the rendered rows, the rows they came from, the live thinking's wrap
+    // -- by far most of a tab's memory (tens of times its transcript's
+    // size), none of which an unseen tab needs. The next Render() draws them
+    // again. What the reader sees survives: the scroll offset and its
+    // anchor, the row cursor, every collapse choice, and the measured row
+    // geometry the scroll and the row windowing restore from.
+    void DropRenderCaches();
+    // Test seam: how many rows are held drawn (the row cache's entries).
+    std::size_t cached_row_count_for_test() const { return row_cache_.size(); }
 
     // Test seam: the shared ScrollState the ScrollRegion node writes its
     // measurements into. Read-only; scroll-accounting assertions read the
@@ -325,6 +336,9 @@ private:
     std::string toggle_collapse_hint_ = "alt+c";
     // chat.load_older's binding, named by the "earlier messages" marker.
     std::string load_older_hint_ = "pageup";
+    // DropRenderCaches ran: the next Render() rebuilds the rows whatever
+    // the version says.
+    bool renders_dropped_ = false;
     uint64_t rendered_version_ = 0;   // transcript_version these rows came from
     std::string rendered_session_id_; // which tab they came from (see Render)
     uint64_t rendered_rewind_epoch_ = 0;   // Snapshot::rewind_epoch the caches were keyed under

@@ -269,10 +269,14 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
     // Elements cache below already handles "which RENDERS to skip"; this is
     // "skip re-deriving the ChatRows to render in the first place".
     auto senders = SenderNamesOf(snapshot);
-    if (materialized_page_ != snapshot.scrollback_page ||
+    if (!snapshot.scrollback_page || materialized_page_ != snapshot.scrollback_page ||
         materialized_compactions_ != snapshot.compactions || materialized_senders_ != senders) {
-        materialized_rows_ =
-            ChatRowsFromMessages(*snapshot.scrollback_page, snapshot.compactions.get());
+        // A frame without a page (core's never lacks one) is an empty one:
+        // since DropRenderCaches, a rebuild can come without a version change.
+        materialized_rows_ = snapshot.scrollback_page
+                                 ? ChatRowsFromMessages(*snapshot.scrollback_page,
+                                                        snapshot.compactions.get())
+                                 : std::vector<ChatRow>{};
         MarkSentTasks(materialized_rows_, senders);
         materialized_page_ = snapshot.scrollback_page;
         materialized_compactions_ = snapshot.compactions;
@@ -481,6 +485,26 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
     rendered_version_ = snapshot.transcript_version;
     rendered_session_id_ = snapshot.session_id;
     rendered_collapse_epoch_ = collapse_epoch_;
+    renders_dropped_ = false;
+}
+
+void ChatView::DropRenderCaches() {
+    // Swapped with empties, not cleared: clear() keeps a vector's capacity.
+    row_cache_.clear();
+    std::vector<ftxui::Elements>().swap(rendered_rows_);
+    std::vector<ChatRow>().swap(materialized_rows_);
+    materialized_page_.reset();   // re-derived from the frame's page
+    materialized_compactions_.reset();
+    thinking_render_cache_.clear();
+    ftxui::Elements().swap(assembled_column_rows_);
+    assembly_valid_ = false;
+    renders_dropped_ = true;
+    // Kept, each small and each what a refocused tab is drawn from as it
+    // was: row_keys_ and row_boxes_ (the boxes follow their rows through the
+    // rebuild, and the scroll anchor is one of them), row_spans_ and the box
+    // slots (the windowing resumes on the first frame, no full re-measure),
+    // the collapse state, the cursor, the scroll offset, the senders (a
+    // change there re-measures every row).
 }
 
 // One dim status row for ONE tool call of the CURRENT turn -- the same
@@ -715,7 +739,7 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
         assembly_valid_ = false;
         ++collapse_epoch_;
     }
-    if (rendered_version_ != snapshot.transcript_version ||
+    if (renders_dropped_ || rendered_version_ != snapshot.transcript_version ||
         rendered_session_id_ != snapshot.session_id ||
         rendered_collapse_epoch_ != collapse_epoch_) {
         RebuildRows(snapshot);

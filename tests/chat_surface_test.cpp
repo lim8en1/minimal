@@ -422,3 +422,112 @@ TEST_CASE("chat surface: the breadcrumb names the shown member's place, root fir
     CHECK(narrow.find("grep-callers") != std::string::npos);
     CHECK(narrow.find("rrrr") != std::string::npos);   // the root's start, cut after
 }
+
+TEST_CASE("chat surface: a pane out of focus lets its drawn rows go, and draws the same on return",
+          "[chat_surface]") {
+    FakeChatHost host;
+    auto link = std::make_shared<chat_view::SurfaceLink>();
+    chat_view::Surface surface({}, nullptr, link, host.Copier());
+    auto a_made = surface.Make(host, "tab-a", TestTheme());
+    auto b_made = surface.Make(host, "tab-b", TestTheme());
+    auto& a = static_cast<chat_view::Pane&>(*a_made);
+    auto& b = static_cast<chat_view::Pane&>(*b_made);
+
+    // Far more rows than the viewport, a thinking row among them to fold.
+    std::vector<minimal::v1::StoredMessage> messages;
+    for (int i = 1; i <= 40; ++i) {
+        const std::string number = std::to_string(i);
+        messages.push_back(i % 2 == 1 ? UserText(i, number) : AssistantText(i, number));
+    }
+    messages[9].mutable_message()->add_content()->mutable_thinking()->set_text("a thought");
+    const plugins::ChatFrame frame = FrameOf(messages);
+    const auto draw = [&](chat_view::Pane& pane) {
+        return RenderElement(pane.Render(frame), 80, 12);
+    };
+    draw(a);
+    draw(a);   // the second layout measures what the first laid out
+    // What the reader set up: scrolled back, everything folded, the row
+    // cursor on a row.
+    a.OnAction("chat.scroll_up");
+    a.OnAction("chat.scroll_up");
+    a.OnAction("chat.toggle_collapse_all");
+    draw(a);
+    a.OnAction("chat.row_up");
+    draw(a);
+    const std::string shown = draw(a);
+    REQUIRE(a.view().cached_row_count_for_test() > 0);
+    REQUIRE(a.view().IsScrolledAway());
+    draw(b);
+
+    // Focus moves to tab b: a lets its rows go, b keeps its own.
+    chat_view::FocusObserver observer(link);
+    observer.OnFocusChanged({.tab_id = "tab-b", .view_id = "tab-b"});
+    CHECK(a.view().cached_row_count_for_test() == 0);
+    CHECK(b.view().cached_row_count_for_test() > 0);
+
+    // And back: the first frame is the one the reader left, cell for cell --
+    // the scroll, the fold, the cursor.
+    observer.OnFocusChanged({.tab_id = "tab-a", .view_id = "tab-a"});
+    CHECK(draw(a) == shown);
+    CHECK(a.view().cached_row_count_for_test() > 0);
+    CHECK(a.view().IsScrolledAway());
+    CHECK(b.view().cached_row_count_for_test() == 0);
+}
+
+TEST_CASE("chat surface: focus on no tab, or one with no chat, drops every pane's drawn rows",
+          "[chat_surface]") {
+    FakeChatHost host;
+    auto link = std::make_shared<chat_view::SurfaceLink>();
+    chat_view::Surface surface({}, nullptr, link, host.Copier());
+    auto made = surface.Make(host, "tab-a", TestTheme());
+    auto& pane = static_cast<chat_view::Pane&>(*made);
+    const plugins::ChatFrame frame = FrameOf({UserText(1, "hello"), AssistantText(2, "hi")});
+    RenderElement(pane.Render(frame), 80, 10);
+    REQUIRE(pane.view().cached_row_count_for_test() > 0);
+    chat_view::FocusObserver(link).OnFocusChanged({});   // no tab focused
+    CHECK(pane.view().cached_row_count_for_test() == 0);
+    RenderElement(pane.Render(frame), 80, 10);
+    REQUIRE(pane.view().cached_row_count_for_test() > 0);
+    // A sessionless tab: its view id names no pane.
+    chat_view::FocusObserver(link).OnFocusChanged({.tab_id = "tab-b", .view_id = "v2"});
+    CHECK(pane.view().cached_row_count_for_test() == 0);
+    // The surface gone, the link is empty and focus is nothing to act on.
+    link->surface = nullptr;
+    chat_view::FocusObserver(link).OnFocusChanged({.tab_id = "tab-a", .view_id = "tab-a"});
+    chat_view::FocusObserver(nullptr).OnFocusChanged({.tab_id = "tab-a", .view_id = "tab-a"});
+}
+
+TEST_CASE("chat surface: a pane whose rows were dropped draws a frame without a page",
+          "[chat_surface]") {
+    FakeChatHost host;
+    chat_view::Surface surface({}, nullptr, nullptr, host.Copier());
+    auto made = surface.Make(host, "tab-a", TestTheme());
+    auto& pane = static_cast<chat_view::Pane&>(*made);
+    RenderElement(pane.Render(FrameOf({UserText(1, "hello")})), 80, 10);
+    surface.ShowOnly("tab-b");
+    plugins::ChatFrame bare;   // no page: drawn as an empty chat
+    bare.session_id = "s";
+    bare.transcript_version = 1;
+    CHECK(RenderElement(pane.Render(bare), 80, 10).find("hello") == std::string::npos);
+}
+
+TEST_CASE("chat surface: a pane out of focus lets its live reply's stream go, and replays it",
+          "[chat_surface]") {
+    FakeChatHost host;
+    chat_view::Surface surface({}, nullptr, nullptr, host.Copier());
+    auto made = surface.Make(host, "tab-a", TestTheme());
+    auto& pane = static_cast<chat_view::Pane&>(*made);
+    plugins::ChatFrame frame = FrameOf({UserText(1, "question")});
+    plugins::ChatLiveSegment segment;
+    segment.segment_id = 7;
+    segment.text = std::make_shared<const std::string>("the streamed answer");
+    frame.live_segments.push_back(segment);
+    frame.turn_busy = true;
+    CHECK(RenderElement(pane.Render(frame), 80, 10).find("the streamed answer") != std::string::npos);
+    REQUIRE(pane.live_stream_count_for_test() == 1);
+
+    surface.ShowOnly("tab-b");
+    CHECK(pane.live_stream_count_for_test() == 0);
+    CHECK(RenderElement(pane.Render(frame), 80, 10).find("the streamed answer") != std::string::npos);
+    CHECK(pane.live_stream_count_for_test() == 1);
+}

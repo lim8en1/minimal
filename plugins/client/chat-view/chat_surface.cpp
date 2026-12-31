@@ -130,6 +130,12 @@ void Surface::Attach(Pane* pane) { panes_.push_back(pane); }
 
 void Surface::Detach(Pane* pane) { std::erase(panes_, pane); }
 
+void Surface::ShowOnly(const std::string& view_id) {
+    for (Pane* pane : panes_) {
+        if (pane->tab_id() != view_id) pane->Hide();
+    }
+}
+
 Pane* Surface::PaneFor(const std::string& tab_id) const {
     for (Pane* pane : panes_) {
         if (pane->tab_id() == tab_id) return pane;
@@ -367,6 +373,13 @@ void Pane::OnSubmitted() {
     // cursor left over from browsing.
     view_.ScrollToBottom();
     view_.ClearRowFocus();
+}
+
+void Pane::Hide() {
+    view_.DropRenderCaches();
+    // Whatever the slots had parsed and finalized, a new slot replays from
+    // the segment's whole text, and finalizes a block that ended meanwhile.
+    std::vector<LiveTextStreamSlot>().swap(streams_);
 }
 
 void Pane::MaintainStreams(const plugins::ChatFrame& frame) {
