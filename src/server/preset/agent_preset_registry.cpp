@@ -330,8 +330,9 @@ std::optional<config::ModelRef> AgentPresetRegistry::ConfiguredDefaultModel() co
     // membership: the picker's whitelist/blacklist filter what it shows, not
     // what serves, and an @effort the listing cannot judge is ResolveCached's
     // to accept or refuse. Else (the callers) the only model the listing shows.
-    if (settings_.default_model.empty()) return std::nullopt;
-    auto ref = config::SplitModelRef(settings_.default_model);
+    const std::string setting = DefaultModelSetting();
+    if (setting.empty()) return std::nullopt;
+    auto ref = config::SplitModelRef(setting);
     if (!ref || providers_.ResolveCached(*ref) == nullptr) return std::nullopt;
     return ref;
 }
@@ -352,16 +353,30 @@ std::optional<config::ModelRef> AgentPresetRegistry::OnlyModel(
     return config::SplitModelRef(*only);
 }
 
+void AgentPresetRegistry::SetDefaults(std::string default_agent_preset,
+                                      std::string default_model) {
+    std::lock_guard<std::mutex> lock(defaults_mu_);
+    settings_.default_agent_preset = std::move(default_agent_preset);
+    settings_.default_model = std::move(default_model);
+}
+
+std::string AgentPresetRegistry::DefaultAgentPresetSetting() const {
+    std::lock_guard<std::mutex> lock(defaults_mu_);
+    return settings_.default_agent_preset;
+}
+
+std::string AgentPresetRegistry::DefaultModelSetting() const {
+    std::lock_guard<std::mutex> lock(defaults_mu_);
+    return settings_.default_model;
+}
+
 std::optional<std::string> AgentPresetRegistry::DefaultAgentPreset(
     const std::filesystem::path& project_root) const {
-    if (!settings_.default_agent_preset.empty()) {
+    if (const std::string setting = DefaultAgentPresetSetting(); !setting.empty()) {
         try {
             bool from_project = false;
-            const auto path = FindPresetPath(settings_.default_agent_preset,
-                                             EffectiveRoot(project_root), from_project);
-            if (!LoadAgentPresetFrontmatter(path).disable) {
-                return settings_.default_agent_preset;
-            }
+            const auto path = FindPresetPath(setting, EffectiveRoot(project_root), from_project);
+            if (!LoadAgentPresetFrontmatter(path).disable) return setting;
         } catch (const std::exception&) {
             // Missing or broken: the sanity check warned; fall through.
         }
@@ -567,11 +582,11 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
             model_text = raw.model;
         } else if (const auto fallback = DefaultModel()) {
             model_text = fallback->str();
-        } else if (!settings_.default_model.empty()) {
+        } else if (std::string setting = DefaultModelSetting(); !setting.empty()) {
             // Set but unresolvable, with no only-model to fall back to: the
             // resolve below fails naming it and why (a typo, or a catalog
             // that did not answer) -- "no model chosen" hid both.
-            model_text = settings_.default_model;
+            model_text = std::move(setting);
         } else {
             throw std::runtime_error(
                 "no model chosen: providers.json defines " + config::DescribeModels(providers_) +

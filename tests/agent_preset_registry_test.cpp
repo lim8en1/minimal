@@ -1834,3 +1834,31 @@ TEST_CASE("AgentPresetRegistry: a resolve follows a refreshed listing's window",
     (void)catalog.RefreshDiscovery();
     CHECK(registry.Resolve("build").context_window_tokens == 2000);
 }
+
+TEST_CASE("AgentPresetRegistry: SetDefaults changes what a new session starts with",
+          "[agent_preset_registry][hot_reload]") {
+    // /config saves settings.json's default agent and model live: the next
+    // resolve that falls back to the default model, and the next session
+    // naming no preset, take the new ones without a restart.
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("agents/plan.md", "---\nname: plan\n---\nYou plan.\n");
+    AgentPresetRegistry registry(config.dir,
+                                  config::LoadSettingsConfig(config.dir / "settings.json"));
+    CHECK(registry.Resolve("build").model_ref.str() == "openai-main/gpt-4o-mini");
+    CHECK_FALSE(registry.DefaultAgentPreset().has_value());  // two presets, none named
+
+    registry.SetDefaults("plan", "openai-main/gpt-4.1");
+    CHECK(registry.DefaultAgentPreset() == std::optional<std::string>("plan"));
+    REQUIRE(registry.DefaultModel().has_value());
+    CHECK(registry.DefaultModel()->str() == "openai-main/gpt-4.1");
+    CHECK(registry.Resolve("build").model_ref.str() == "openai-main/gpt-4.1");
+    // A child's own model: still the preset's.
+    CHECK(registry.Resolve("build", {}, /*for_child=*/true).model_ref.str() ==
+          "openai-main/gpt-4o-mini");
+
+    // Cleared: back to the only-one rules.
+    registry.SetDefaults("", "");
+    CHECK_FALSE(registry.DefaultAgentPreset().has_value());
+    CHECK_FALSE(registry.DefaultModel().has_value());
+}
