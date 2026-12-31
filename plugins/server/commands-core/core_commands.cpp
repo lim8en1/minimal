@@ -127,7 +127,7 @@ CommandResult FormatReload(const minimal::commands::PromptReload& reload) {
 
     std::string out;
     if (!reload.request_changed()) {
-        out = "nothing in this session's prompt or tools changed; the prompt cache is kept";
+        out = "this session's prompt and tools are unchanged; the prompt cache is kept";
     } else {
         out = "reloaded:";
         if (reload.system_changed) {
