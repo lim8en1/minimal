@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "minimal/common/utf8.hpp"
+#include "minimal/llm/json_policy.hpp"
 #include "policy.hpp"
 
 namespace minimal::metadata_modelsdev {
@@ -256,10 +257,17 @@ bool Read(const std::vector<std::string>& keys) {
 // once complete and then dropped too, so no more than one table's reduced
 // DOM is ever held -- the whole document's is several times its text. (A
 // root member of another shape is no table, and is kept as a DOM keeps it.)
-// A table named twice is the second, as in a DOM.
+// A table named twice is the second, as in a DOM. Nesting past
+// kMaxJsonDepth is refused as it opens: a document read as it arrives has
+// no text to measure first.
 class ModelsDevReader {
 public:
     bool operator()(int depth, json::parse_event_t event, json& parsed) {
+        if ((event == json::parse_event_t::object_start ||
+             event == json::parse_event_t::array_start) &&
+            depth >= static_cast<int>(llm::kMaxJsonDepth)) {
+            throw std::runtime_error("nested too deeply");
+        }
         if (event == json::parse_event_t::object_start && depth == 0) root_object_ = true;
         if (event == json::parse_event_t::key) {
             keys_.resize(static_cast<std::size_t>(depth));
@@ -420,13 +428,21 @@ ModelsDevIndex ModelsDevIndex::FromModelsDev(const json& document) {
     return index;
 }
 
-ModelsDevIndex ModelsDevIndex::ParseModelsDev(std::string_view text) {
+template <typename... Text>
+ModelsDevIndex ModelsDevIndex::Translate(Text... text) {
     ModelsDevReader reader;
     // What is left once the tables are taken out: nothing a translation reads.
-    [[maybe_unused]] const json rest = json::parse(text, std::ref(reader));
+    [[maybe_unused]] const json rest = json::parse(text..., std::ref(reader));
     ModelsDevIndex index;
     index.tables_ = reader.Take();
     return index;
+}
+
+ModelsDevIndex ModelsDevIndex::ParseModelsDev(std::string_view text) { return Translate(text); }
+
+ModelsDevIndex ModelsDevIndex::ParseModelsDev(net::BodyPipe::Iterator first,
+                                              net::BodyPipe::Iterator last) {
+    return Translate(first, last);
 }
 
 std::string ModelsDevIndex::ToStored(const json& header) const {

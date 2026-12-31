@@ -44,6 +44,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/llm/metadata_catalog.hpp"
+#include "minimal/net/body_pipe.hpp"
 
 namespace minimal::metadata_modelsdev {
 
@@ -81,8 +82,12 @@ public:
     // The same from the document's text, translated as it is parsed: a
     // document of api.json's shape is never held whole as a DOM, several
     // times its text. Throws nlohmann::json::parse_error on text that is not
-    // JSON, as json::parse.
+    // JSON, as json::parse, and std::runtime_error on text nested past
+    // llm::kMaxJsonDepth.
     static ModelsDevIndex ParseModelsDev(std::string_view text);
+    // The same from a download read as it arrives (BodyPipe): the text is
+    // not held whole either.
+    static ModelsDevIndex ParseModelsDev(net::BodyPipe::Iterator first, net::BodyPipe::Iterator last);
 
     // The plugin's stored form (ToStored), read back. Throws
     // std::runtime_error on a document that is not one.
@@ -105,6 +110,10 @@ public:
     bool operator==(const ModelsDevIndex&) const = default;
 
 private:
+    // ParseModelsDev over either kind of text: json::parse's arguments.
+    template <typename... Text>
+    static ModelsDevIndex Translate(Text... text);
+
     std::map<std::string, ProviderTable> tables_;
 };
 
