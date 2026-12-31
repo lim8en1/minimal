@@ -1338,8 +1338,15 @@ static int RunServer(int argc, char** argv) {
         }
     } catalog_watch_unhook{model_catalog, pending_tasks, catalog_watch, plugin_teardown};
     // An early exit (a failed bind, a throw) stops the plugins through
-    // plugin_teardown, before this frame reaches the struct above.
-    plugin_teardown.before_plugins_stop = [&catalog_watch_unhook] { catalog_watch_unhook.Run(); };
+    // plugin_teardown, before this frame reaches the struct above. The
+    // sessions end before that too, as on the normal exit: a plugin's
+    // shutdown is promised every session has ended (tools-bash waits there
+    // for its watchers, which stop only once their sessions are gone).
+    plugin_teardown.before_plugins_stop = [&catalog_watch_unhook, &sessions] {
+        catalog_watch_unhook.Run();
+        sessions.StopReaper();
+        sessions.TerminateAll();
+    };
 
     // settings.json's live fields, from /config: the default agent and model
     // every new session starts with. The catalog generation moves with the

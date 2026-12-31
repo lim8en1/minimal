@@ -52,8 +52,9 @@ inline constexpr std::chrono::milliseconds kFinalDrainCeiling{1000};
 // then every session is gone, so each process watcher is stopping, and the
 // ceilings above bound that: a cancel noticed within a drain slice, the
 // terminate grace, the reap after SIGKILL, the final drain -- plus a second
-// for the result and the end it reports. A watcher past it is stuck where no
-// ceiling reaches, and the exit goes on without it.
+// for the result and the end it reports. A watcher past it is stuck: a child
+// in uninterruptible sleep, killed once more by a failed body's cleanup, or a
+// seam that blocks. The exit goes on without it.
 inline constexpr std::chrono::milliseconds kWatcherWindDownCeiling =
     kDrainSlice + kTerminateGrace + kPostKillReapCeiling + kFinalDrainCeiling +
     std::chrono::seconds(1);
