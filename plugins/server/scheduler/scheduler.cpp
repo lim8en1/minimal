@@ -1,8 +1,10 @@
 #include "scheduler.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <exception>
+#include <string_view>
 #include <utility>
 
 #include "cron.hpp"
@@ -23,6 +25,17 @@ std::int64_t Millis(std::chrono::milliseconds duration) { return duration.count(
 std::int64_t ToSeconds(std::int64_t ms) { return common::MillisToSeconds(ms); }
 
 // The next run of `cron` strictly after `after_ms`, in milliseconds.
+// The number in "sch-<n>"; 0 for anything else.
+std::uint64_t IdNumber(const std::string& id) {
+    const std::string_view prefix = kIdPrefix;
+    if (id.size() <= prefix.size() || id.compare(0, prefix.size(), prefix) != 0) return 0;
+    std::uint64_t value = 0;
+    const char* begin = id.data() + prefix.size();
+    const char* end = id.data() + id.size();
+    const auto [ptr, ec] = std::from_chars(begin, end, value);
+    return ec == std::errc() && ptr == end ? value : 0;
+}
+
 std::optional<std::int64_t> NextRun(const std::string& cron, std::int64_t after_ms) {
     std::string error;
     const auto parsed = CronSchedule::Parse(cron, error);
@@ -41,36 +54,47 @@ Scheduler::Scheduler(Deps deps)
       target_(deps.target),
       clock_(deps.clock),
       pending_(deps.pending),
-      logger_(deps.logger) {
+      logger_(deps.logger),
+      timer_thread_(deps.timer_thread) {
     try {
         auto loaded = store_.Load(logger_);
         next_id_ = loaded.next_id;
         for (auto& schedule : loaded.schedules) {
+            // Never below a stored id, whatever the counter says (a lost or
+            // older counter row): a new id must not overwrite one.
+            next_id_ = std::max(next_id_, IdNumber(schedule.id) + 1);
             const std::string id = schedule.id;
             schedules_.emplace(id, Pending{std::move(schedule)});
         }
     } catch (const std::exception& e) {
-        logger_.warn("scheduler: reading the stored schedules failed: {}", e.what());
+        store_unreadable_ = true;
+        schedules_.clear();
+        logger_.warn("scheduler: reading the stored schedules failed: {}; no new schedule is "
+                     "taken until a restart reads them",
+                     e.what());
     }
-    std::lock_guard<std::mutex> lock(mu_);
-    UpdateHoldLocked();
 }
 
 Scheduler::~Scheduler() { Stop(); }
 
 void Scheduler::Start() {
     std::lock_guard<std::mutex> lock(mu_);
-    if (thread_.joinable() || stop_) return;
-    thread_ = std::thread([this] { Loop(); });
+    if (started_ || stop_) return;
+    started_ = true;
+    UpdateHoldLocked();
+    if (timer_thread_) thread_ = std::thread([this] { Loop(); });
 }
 
 void Scheduler::Stop() {
+    std::thread thread;
     {
         std::lock_guard<std::mutex> lock(mu_);
         stop_ = true;
+        UpdateHoldLocked();  // released: nothing fires from here on
+        thread = std::move(thread_);
     }
     wake_.notify_all();
-    if (thread_.joinable()) thread_.join();
+    if (thread.joinable()) thread.join();
 }
 
 Scheduler::Added Scheduler::AddOnce(const std::string& session_id, std::int64_t due_ms,
@@ -107,6 +131,9 @@ Scheduler::Added Scheduler::AddRecurring(const std::string& session_id, const st
 
 Scheduler::Added Scheduler::Insert(Schedule schedule) {
     if (schedule.prompt.empty()) return {std::nullopt, "the prompt is empty"};
+    if (store_unreadable_) {
+        return {std::nullopt, "schedules cannot be kept right now; try again later"};
+    }
     if (schedule.prompt.size() > kMaxPromptBytes) {
         return {std::nullopt, "the prompt is longer than " + std::to_string(kMaxPromptBytes) +
                                   " bytes; put the detail in a file and name it"};
@@ -124,6 +151,7 @@ Scheduler::Added Scheduler::Insert(Schedule schedule) {
                                   std::to_string(kMaxSchedulesPerSession) +
                                   " schedules, the most one keeps; cancel one first"};
     }
+    while (schedules_.count(kIdPrefix + std::to_string(next_id_)) != 0) ++next_id_;
     schedule.id = kIdPrefix + std::to_string(next_id_);
     try {
         store_.SetNextId(next_id_ + 1);
@@ -192,17 +220,25 @@ std::optional<std::int64_t> Scheduler::RunDue() {
     std::vector<Schedule> due;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        // The server is stopping: its sessions are being ended, and a prompt
-        // staged now would die with them. Left as it is, it fires late at
-        // the next start.
-        if (hold_ != nullptr && hold_->cancel_requested()) return std::nullopt;
+        if (StoppingLocked()) return std::nullopt;
         for (const auto& [id, pending] : schedules_) {
-            if (pending.schedule.due_ms <= now && pending.retry_at <= now) {
+            if (pending.schedule.due_ms <= now && pending.retry_at <= now &&
+                firing_.count(id) == 0) {
                 due.push_back(pending.schedule);
+                firing_.insert(id);
             }
         }
     }
     for (const auto& schedule : due) {
+        {
+            // Checked before each fire, not once a pass: a shutdown that
+            // starts mid-pass leaves the rest to fire late at the next start.
+            std::lock_guard<std::mutex> lock(mu_);
+            if (StoppingLocked()) {
+                for (const auto& left : due) firing_.erase(left.id);
+                return std::nullopt;
+            }
+        }
         FireResult result;
         try {
             result = target_.Fire(schedule.session_id, Compose(schedule, now),
@@ -210,6 +246,8 @@ std::optional<std::int64_t> Scheduler::RunDue() {
                                    {"due", FormatLocalMinute(schedule.due_ms)}});
         } catch (const std::exception& e) {
             result = {FireOutcome::kLost, e.what()};
+        } catch (...) {
+            result = {FireOutcome::kLost, "an unknown error"};
         }
         Apply(schedule, result, now);
     }
@@ -230,17 +268,18 @@ std::string Scheduler::Compose(const Schedule& schedule, std::int64_t now_ms) co
         "(This scheduled prompt is late: it was due at " + FormatLocalMinute(schedule.due_ms) + ".";
     if (schedule.recurring()) {
         // The runs it missed after that one, folded into this delivery.
+        // Counted one past the cap, to tell "exactly the cap" from "more".
         int missed = 0;
         std::string error;
         if (const auto cron = CronSchedule::Parse(schedule.cron, error)) {
             auto run = cron->NextAfter(ToSeconds(schedule.due_ms));
-            while (run && common::SecondsToMillis(*run) <= now_ms && missed < kMaxMissedCounted) {
+            while (run && common::SecondsToMillis(*run) <= now_ms && missed <= kMaxMissedCounted) {
                 ++missed;
                 run = cron->NextAfter(*run);
             }
         }
         if (missed > 0) {
-            const std::string count = missed >= kMaxMissedCounted
+            const std::string count = missed > kMaxMissedCounted
                                           ? "More than " + std::to_string(kMaxMissedCounted)
                                           : std::to_string(missed);
             note += " " + count + (missed == 1 ? " later run was" : " later runs were") +
@@ -253,6 +292,7 @@ std::string Scheduler::Compose(const Schedule& schedule, std::int64_t now_ms) co
 
 void Scheduler::Apply(const Schedule& fired, const FireResult& result, std::int64_t now_ms) {
     std::lock_guard<std::mutex> lock(mu_);
+    firing_.erase(fired.id);
     const auto it = schedules_.find(fired.id);
     // Cancelled, or its session deleted, while it fired: nothing to move on.
     if (it == schedules_.end()) return;
@@ -333,11 +373,18 @@ void Scheduler::RemoveLocked(const std::string& id) {
 }
 
 void Scheduler::UpdateHoldLocked() {
-    if (schedules_.empty()) {
+    if (!started_ || stop_ || schedules_.empty()) {
         hold_.reset();
     } else if (hold_ == nullptr && pending_ != nullptr) {
         hold_ = pending_->Begin(kHoldName);
     }
+}
+
+bool Scheduler::StoppingLocked() const {
+    // The server is stopping: its sessions are being ended, and a prompt
+    // staged now would die with them. Left as it is, it fires late at the
+    // next start.
+    return stop_ || (hold_ != nullptr && hold_->cancel_requested());
 }
 
 void Scheduler::Loop() {
@@ -350,6 +397,8 @@ void Scheduler::Loop() {
             next = RunDue();
         } catch (const std::exception& e) {
             logger_.warn("scheduler: a pass over the schedules failed: {}", e.what());
+        } catch (...) {
+            logger_.warn("scheduler: a pass over the schedules failed");
         }
         lock.lock();
         if (stop_) break;

@@ -985,9 +985,10 @@ worker_ = std::thread([task = tasks->Begin("my-plugin: refresh")] {
   task for as long as any schedule is pending (`scheduler: pending
   schedules`): the server was asked to fire a prompt at a time, and waits for
   it as a starting server waits for its first client. It drops the handle
-  only after the last prompt is delivered -- by then the session it woke
-  holds the server itself -- so there is no moment in between with nothing
-  holding it.
+  when the last schedule goes -- after its prompt is delivered, when the
+  session it woke already holds the server itself, so there is no moment in
+  between with nothing holding it; or when it is cancelled, given up or
+  dropped with its session.
 - **A fetch of model metadata says so.** Background work that fetches what
   the model catalog is built from -- a model listing, a metadata catalog's
   download, a price list -- begins with

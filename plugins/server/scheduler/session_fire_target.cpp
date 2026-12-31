@@ -48,7 +48,9 @@ FireResult SessionFireTarget::Fire(const std::string& session_id, const std::str
         case agent::SessionReopenOutcome::kGone:
             return {FireOutcome::kGone, reopen.detail};
         case agent::SessionReopenOutcome::kFailed:
-            return {FireOutcome::kLost, "reopening it failed: " + reopen.detail};
+            // Maybe for now (a busy store, a shutdown under way), maybe for
+            // good (its preset is gone): the bounded retries tell which.
+            return {FireOutcome::kRetry, "reopening it failed: " + reopen.detail};
         case agent::SessionReopenOutcome::kUnavailable:
             return {FireOutcome::kRetry, reopen.detail};
     }

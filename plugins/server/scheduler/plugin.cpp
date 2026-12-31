@@ -155,8 +155,10 @@ void minimal_plugin_register_commands(minimal::commands::CommandRegistry& regist
     }
 }
 
-// The observer drops a deleted session's schedules; the timer starts here,
-// once every piece it fires through exists.
+// The observer drops a deleted session's schedules; the timer -- and with it
+// the hold on the server -- starts here, once every piece it fires through
+// exists. A host without session observers never calls this: nothing fires,
+// and nothing holds the server for it.
 void minimal_plugin_register_session_observer(
     minimal::agent::SessionObserverRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {

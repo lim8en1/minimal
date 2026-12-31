@@ -29,9 +29,13 @@ std::optional<int> Digits(std::string_view text, std::size_t at, std::size_t cou
 std::string FormatLocalMinute(std::int64_t unix_ms) {
     const std::time_t seconds = common::UnixMillisToTimeT(unix_ms);
     std::tm local{};
-    localtime_r(&seconds, &local);
-    char buffer[sizeof("YYYY-MM-DD HH:MM")];
-    std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M", &local);
+    // Room for any year a time_t holds, not only four digits: a stored
+    // value is read back from disk and may be anything.
+    char buffer[sizeof("-2147483648-12-31 23:59")];
+    if (localtime_r(&seconds, &local) == nullptr ||
+        std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M", &local) == 0) {
+        return "(an unknown time)";
+    }
     return buffer;
 }
 

@@ -111,10 +111,17 @@ bool ParseItem(std::string_view item, std::size_t field, std::vector<bool>& set,
         // `N/STEP` runs from N to the field's end; a bare N is N alone.
         if (item.find('/') == std::string_view::npos) high = low;
     }
-    if (low < spec.low || high > spec.high) {
+    // Both ends: `N/STEP` takes its end from the field, so an N past it
+    // would otherwise slip through as an empty item.
+    if (low < spec.low || low > spec.high || high < spec.low || high > spec.high) {
         return fail("outside " + std::to_string(spec.low) + "-" + std::to_string(spec.high));
     }
-    for (int v = low; v <= high; v += step) set[static_cast<std::size_t>(v)] = true;
+    // A step past the range sets `low` alone; counting by distance, never
+    // past `high`, keeps a huge step from overflowing.
+    for (int v = low;; v += step) {
+        set[static_cast<std::size_t>(v)] = true;
+        if (high - v < step) break;
+    }
     return true;
 }
 
@@ -141,7 +148,7 @@ std::optional<CronSchedule> CronSchedule::Parse(std::string_view text, std::stri
         }
         if (!known) {
             error = "unknown macro \"" + std::string(text) +
-                    "\" (@yearly, @monthly, @weekly, @daily, @hourly)";
+                    "\" (@yearly, @annually, @monthly, @weekly, @daily, @midnight, @hourly)";
             return std::nullopt;
         }
     }
