@@ -12,7 +12,8 @@
 // -- registers a refresh here, and core runs every registered refresh:
 //
 //   - when a session starts (created, resumed, forked or spawned), before it
-//     is built, so a new session sees the files as they are now; and
+//     is built -- after its preset resolves, which reads no registered cache
+//     -- so a new session sees the files as they are now; and
 //   - on /reload, which then rebuilds that one session's prompt and tools
 //     from the refreshed content, and shows the person what each cache found.
 //
@@ -22,7 +23,9 @@
 //
 // The caches are process-wide: a refresh one session asks for is what every
 // session reads from then on. What a session already captured (its preset,
-// its context sections) changes only for it, at its own /reload.
+// its context sections) changes only for it, at its own /reload -- so a
+// cache must not feed a live session's request directly; text read at its
+// use (a compaction instruction, a command body) may follow the refresh.
 
 #include <filesystem>
 #include <functional>
@@ -40,8 +43,9 @@ struct ReloadScope {
     std::filesystem::path project_root;
 };
 
-// What one refresh found, for the person who asked. One short line per item,
-// naming the thing ("skill 'deploy'", "/ship"), never a path or a config key.
+// What one refresh found, for the person who asked (and the server log; never
+// the model). One short line per item, naming the thing as the person knows
+// it ("skill 'deploy'", "/ship").
 struct ReloadReport {
     // What now differs from before the refresh ("/ship re-read"). Empty:
     // nothing changed.

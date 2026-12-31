@@ -659,6 +659,9 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
     std::shared_ptr<Session> child = sessions->Find(child_id);
     if (child != nullptr && child->owned()) return refuse(ChildStartError::kBusy, child_id);
 
+    // The child keeps the prefix it started with (its row's): a continue's
+    // is not read, so an unreadable one cannot refuse it.
+    spec.system_prefix_prompt.clear();
     Plan plan = Prepare(*parent, spec);
     if (plan.failed) return std::move(*plan.failed);
     const auto fail = [&plan](ChildStartError error, std::string detail) {

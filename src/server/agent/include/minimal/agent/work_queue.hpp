@@ -31,7 +31,7 @@ struct QueuedCommand {
     // the command has run -- only if the epoch is unchanged, i.e. nobody
     // paused, resumed or cancelled since (see there).
     std::optional<std::uint64_t> resume_if_pause_epoch{};
-    // Set by Session::SubmitFenced: the session's compaction count when
+    // Set by Session::SubmitFenced for a compaction: the session's compaction count when
     // the command was accepted. A different count at the boundary means
     // another compaction (auto, overflow) already folded the history, and
     // the command is answered without running.

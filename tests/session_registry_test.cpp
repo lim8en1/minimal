@@ -1734,11 +1734,13 @@ commands::PromptReload Reload(agent::Session& session, ReloadProbe& probe) {
 }
 
 // A registry with /reload and the session it runs in.
+// Declared before the fixture, so destroyed after it: its sessions hold the
+// command registry and the provider factory until they are gone.
 struct ReloadFixture {
-    RegistryFixture fixture;
     CapturingProviders providers;
     commands::CommandRegistry commands;
     ReloadProbe* probe = nullptr;
+    RegistryFixture fixture;
 
     ReloadFixture() {
         fixture.config.WriteDefaults();

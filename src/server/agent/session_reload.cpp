@@ -90,11 +90,19 @@ commands::PromptReload Session::ReloadPrompt() {
     // ApplyPreset re-renders the context tail for the new preset, swaps the
     // policies and the tool sources, and announces the metadata; it refuses
     // only when the provider cannot be reached, having changed nothing.
-    if (std::string refusal = ApplyPreset(std::move(next)); !refusal.empty()) {
-        result.error = "agent preset '" + preset_.key + "' could not be applied (" + refusal + ")";
+    try {
+        if (std::string refusal = ApplyPreset(std::move(next)); !refusal.empty()) {
+            result.error =
+                "agent preset '" + preset_.key + "' could not be applied (" + refusal + ")";
+            return result;
+        }
+    } catch (const std::exception& error) {
+        result.error = "agent preset '" + preset_.key + "' could not be applied (" +
+                       std::string(error.what()) + ")";
         return result;
     }
-    loop_->SetSystemPrefix(std::move(prefix));
+    // A session started without a prefix prompt keeps whatever prefix it has.
+    if (!params_.system_prefix_prompt.empty()) loop_->SetSystemPrefix(std::move(prefix));
 
     const RequestBuilder::SystemAndTools after = loop_->SystemAndTools();
     result.system_bytes_before = before.system ? before.system->size() : 0;
@@ -107,7 +115,8 @@ commands::PromptReload Session::ReloadPrompt() {
         if (it == tools_before.end()) {
             result.tools_added.push_back(name);
         } else if (it->second->description != tool->description ||
-                   it->second->input_schema != tool->input_schema) {
+                   it->second->input_schema != tool->input_schema ||
+                   it->second->strict != tool->strict) {
             result.tools_changed.push_back(name);
         }
     }
