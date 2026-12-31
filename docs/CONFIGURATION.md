@@ -730,7 +730,7 @@ All values must be ≥ 0 (negative → **fatal**); `0` means "never" where noted
 | `sessions.scrollback_page_size` | int | `0` | messages per page when a client pages back through a stored transcript, and sessions (and run groups) per page of the session list; `0` = the built-in `100` (the seeded file sets `100`). Was `memory.scrollback_page_size` |
 | `sessions.retention_classes` | object | `{"default": "30d", "runs": "7d", "scratch": "0"}` | named retention classes: a class name (`[a-z0-9][a-z0-9._-]*`) → how long a stored session in it is kept after its last activity: `"0"` (purged when the session ends) or a whole number with `m`, `h`, `d` or `w` (`"90m"`, `"12h"`, `"30d"`, `"2w"`), at most a century (`36500d`; `keep` is forever). Merged over the shipped three (override or add). `keep` is built in (forever) and redefining it is **fatal**, as is a malformed duration. See [Session retention](#session-retention) |
 | `sessions.retention_defaults` | object | `{"interactive": "keep", "headless": "default", "launched": "runs"}` | the class a new session gets when neither `--retention`, its preset nor its group named one: `interactive` (the TUI), `headless` (`minimal run`), `launched` (a run another session's process started). A name no class defines is **fatal** |
-| `server.idle_grace_ms` | int | `1000` | the server exits this long after nothing holds it any more: no attached client (every running `minimal` holds it, a TUI on its welcome view included), no live session still doing work (a detached-but-busy one holds it until it finishes) and no pending background task. A client arriving within the grace reuses the server, so back-to-back `minimal run`s pay one cold start; `0` = never exit (daemon). Replaces `server.idle_shutdown_seconds`: `minimal-server --migrate-config` carries a chosen value over as the same span and `0` as `0`, drops the old default (`5`) for the new one, and leaves an `idle_grace_ms` already set alone |
+| `server.idle_grace_ms` | int | `1000` | the server exits this long after nothing holds it any more: no attached client (every running `minimal` holds it, a TUI on its welcome view included), no live session still doing work (a detached-but-busy one holds it until it finishes) and no pending background task -- a pending schedule of the `scheduler` plugin is one, until it fires ([scheduler](#scheduler-scheduled-prompts)). A client arriving within the grace reuses the server, so back-to-back `minimal run`s pay one cold start; `0` = never exit (daemon). Replaces `server.idle_shutdown_seconds`: `minimal-server --migrate-config` carries a chosen value over as the same span and `0` as `0`, drops the old default (`5`) for the new one, and leaves an `idle_grace_ms` already set alone |
 | `server.discovery_warmup` | bool | `true` | let an interactive client's start (the TUI) refresh the model lists of `discover: true` providers in the background: the lists that are missing, have no good fetch, or are older than 5 minutes are fetched -- each endpoint once, all in parallel -- and the next `/model` picker shows them; the server itself fetches nothing at startup, and a headless run never asks. `false` = lists change only on the picker's ctrl+r. Either way a fresh server serves the last good lists, persisted in the data dir (`model-discovery.json`). Replaces `server.discovery_warmup_timeout_seconds`: `--migrate-config` drops it, and its `0` becomes `false` unless `discovery_warmup` is already set |
 
 ### Run group names and titles
@@ -1667,6 +1667,8 @@ lists the keys.
 | `tasks` | `wait_tasks`, `wait_task` | allow | — | waiting changes nothing outside the turn |
 | `signals-message` | `message_session` | allow | — | the message only lands in the recipient's conversation, framed with its sender |
 | | `search_sessions` | allow | — | listing sessions changes nothing |
+| `scheduler` | `schedule_prompt_after`, `schedule_prompt_at`, `schedule_recurring_prompt` | allow | — | the prompt comes back to the same session, whose turn is gated then as now; what it adds is a later turn, capped per session and per server |
+| | `list_schedules`, `cancel_schedule` | allow | — | a session's own schedules |
 | `subagents` | `spawn_subagent` | allow for a target your own or a bundled preset's explicit `allowed` names; ask without a list, and from a project-local preset | per target preset | its own slice, below; a target the preset's `tool_config.subagents.allowed` does not name is denied |
 | `tools-web` | `web_fetch`, `web_search` | ask | per host | its own slice, below |
 | `mcp` | `mcp__<server>__<tool>` | ask | per server / tool | its own slice, below |
@@ -2567,6 +2569,7 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   | skills | `skill` |
   | checklist | `checklist_set`, `checklist_update`, `checklist_view` |
   | signals-message | `message_session`, `search_sessions` |
+  | scheduler | `schedule_prompt_after`, `schedule_prompt_at`, `schedule_recurring_prompt`, `list_schedules`, `cancel_schedule` |
   | tool-ask | `ask_user` |
   | node | `submit_result`, `report_failure` |
   | tasks | `wait_tasks`, `wait_task` |
@@ -2851,6 +2854,45 @@ Deploy {env} from {branch} per {output:summary.plan}.
   as error status lines; nothing is submitted and nothing reaches the model.
 
 ---
+
+## scheduler (scheduled prompts)
+
+A bundled plugin, enabled by default, that lets the model schedule a prompt
+to come back to its own session later: once (`schedule_prompt_after`,
+`schedule_prompt_at`) or on a 5-field cron schedule in local time
+(`schedule_recurring_prompt`), with `list_schedules` and `cancel_schedule`
+for its own. The bundled `helper` and `build` presets list it. It takes no
+settings (`plugins.d/scheduler.json` may carry only `"permissions"`; all five
+tools default to `allow`).
+
+**Commands.** `/schedules` lists every schedule on the server -- id, next
+run, how often, the session that set it, the prompt's first line -- and
+`/unschedule <id>` cancels one, whichever session set it.
+
+**Firing.** A due prompt arrives in its session as `<signal
+source="scheduler" signal="prompt" schedule="sch-3" due="...">`: an idle
+session wakes for it, a busy one reads it between model rounds, a paused one
+when it is resumed. A session the reaper closed is reopened from the store
+the way a `--resume` reopens it (its preset's run mode; nobody attached, so
+`sessions.initial_attach_guard_seconds` after its work is done it is
+collected again). A deleted session's schedules are dropped.
+
+**The server stays up while a schedule is pending.** Like a client or a
+running task, a pending schedule holds the idle exit (`server.idle_grace_ms`)
+off, however far ahead it is; with none left the server exits by the usual
+rules once the woken session's work is done. A `minimal run` that schedules
+and exits leaves its server waiting to fire.
+
+**Catch-up (best effort).** Schedules survive a restart (plugin storage).
+A run that came due while the server was down, or the machine asleep, fires
+once when the server is next started (by any client), opening with a note
+that it is late and when it was due. A recurring schedule's other missed runs
+are not replayed: the note counts them, and the schedule continues with its
+next run after that moment. Nothing starts a server to catch up.
+
+**Bounds.** At most 20 schedules per session and 200 per server, a prompt of
+at most 16 KiB, a one-time schedule at most a year ahead; a refusal says which.
+See [plugins/server/scheduler/README.md](../plugins/server/scheduler/README.md).
 
 ## tools-python (persistent Python interpreter)
 
