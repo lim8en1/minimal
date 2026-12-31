@@ -607,6 +607,9 @@ tools::ToolResult Hub::Invoke(const std::string& toolset, const std::string& too
     } catch (const std::exception& error) {
         unregister();
         return Error(std::string("could not send the call to the SDK client: ") + error.what());
+    } catch (...) {
+        unregister();
+        return Error("could not send the call to the SDK client");
     }
     if (!pushed) {
         Drop(pending->token, "the SDK client disconnected");

@@ -800,12 +800,14 @@ public:
     bool throw_on_closed = false;
     bool throw_on_end = false;
     bool throw_on_cancel = false;
+    bool throw_other_on_call = false;  // a throw that is not a std::exception
     int ends = 0;
 
     bool Push(std::string payload) override {
         if (throw_on_push) throw std::runtime_error("push exploded");
         const std::string type = json::parse(payload).value("type", "");
         if (throw_on_cancel && type == "cancel") throw std::runtime_error("cancel exploded");
+        if (throw_other_on_call && type == "call") throw 42;
         return !(refuse_calls && type == "call");
     }
     bool Closed() const override {
@@ -920,6 +922,19 @@ TEST_CASE("sdk-tools: a cancel push that throws still answers the call", "[sdk-t
     const auto answer = f.Call("s1", json::object()).get();
     CHECK(answer.is_error);
     CHECK_THAT(answer.content_text, Catch::Matchers::ContainsSubstring("did not answer"));
+}
+
+TEST_CASE("sdk-tools: a call push that throws a non-exception unregisters the call",
+          "[sdk-tools]") {
+    // Review of the fixes: only std::exception was caught there.
+    Fixture f;
+    auto sink = std::make_shared<FaultySink>();
+    sink->throw_other_on_call = true;
+    f.hub->Serve(CalcToolsets(), sink);
+    const auto answer = f.Call("s1", json::object()).get();
+    CHECK(answer.is_error);
+    CHECK_THAT(answer.content_text, Catch::Matchers::ContainsSubstring("could not send"));
+    CHECK(f.hub->Status()["connections"][0]["pending_calls"] == 0);
 }
 
 TEST_CASE("sdk-tools: a sub-second timeout is reported in milliseconds", "[sdk-tools]") {
