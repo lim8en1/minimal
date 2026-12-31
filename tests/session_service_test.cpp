@@ -4693,6 +4693,67 @@ TEST_CASE("a fencing command mid-turn pauses the turn, runs at the boundary, the
     CHECK_FALSE(session->paused());
 }
 
+TEST_CASE("a fencing command fences even before the project's commands are cached",
+          "[session_service][commands][hot_reload][regression]") {
+    // With no project catalog cached yet the reader queued every command
+    // plainly for the worker: /compact and /reload waited out the turn.
+    struct NoCommands : commands::ProjectCommandProvider {
+        void RegisterProjectCommands(commands::CommandRegistry&,
+                                     const std::filesystem::path&) const override {}
+        std::string ProjectCommandsFingerprint(const std::filesystem::path&) const override {
+            return "fp";
+        }
+    };
+    NoCommands provider;
+    const commands::ProjectCommandSource source(provider);
+    ServiceFixture fixture;
+    fixture.project_commands = &source;
+    fixture.commands.Register(std::make_unique<testing::RecordingFencedCommand>());
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("bash", "ran"));
+    fixture.Script(testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}));
+    fixture.Script(testing::TextResponse("done"));
+    fixture.Start();
+
+    const std::string session_id = fixture.CreateSession();
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    REQUIRE(stream->Write(ChatTurn(session_id, "build it")));
+    v1::ServerEvent event;
+    std::string permission_id;
+    while (stream->Read(&event)) {
+        if (event.has_permission_request()) {
+            permission_id = event.permission_request().request_id();
+            break;
+        }
+    }
+    REQUIRE_FALSE(permission_id.empty());
+    REQUIRE(source.Cached(fixture.dir / "work") == nullptr);
+
+    v1::ClientEvent invocation;
+    invocation.set_session_id(session_id);
+    invocation.mutable_command()->set_request_id("fence");
+    invocation.mutable_command()->set_name("fencerecord");
+    REQUIRE(stream->Write(invocation));
+    v1::ClientEvent answer;
+    answer.set_session_id(session_id);
+    answer.mutable_permission_response()->set_request_id(permission_id);
+    answer.mutable_permission_response()->set_decision(v1::PERMISSION_DECISION_ALLOW);
+    REQUIRE(stream->Write(answer));
+
+    std::vector<std::string> order;
+    while (stream->Read(&event)) {
+        if (event.has_command_result()) order.push_back("command");
+        if (event.has_turn_completed()) {
+            order.push_back(event.turn_completed().stop_reason() == v1::STOP_REASON_PAUSED
+                                ? "paused"
+                                : "completed");
+            if (order.back() == "completed") break;
+        }
+    }
+    (void)DrainAndFinish(stream);
+    CHECK(order == std::vector<std::string>{"paused", "command", "completed"});
+}
+
 TEST_CASE("a second LLM command is refused while the first is still pending",
           "[session_service][commands][invariant]") {
     // Compaction is exclusive: two /compact typed during one turn would
