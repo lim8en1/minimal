@@ -2116,8 +2116,11 @@ TEST_CASE("the // key report on presets is bounded however many keys a file writ
     std::string many = "---\nname: many\n";
     for (int i = 0; i < 40000; ++i) many += "\"//" + std::to_string(i) + "\": 1\n";
     WriteFile(config.path() / "agents" / "many.md", many + "---\nGo.\n");
-    std::string big = "---\nname: big\n\"// x\": 1\ndescription: \"" +
-                      std::string(common::kMaxConfigFileBytes, 'x') + "\"\n---\nGo.\n";
+    // Appended, not concatenated: GCC 13 misreads the long temporary's copy
+    // as out of bounds (-Warray-bounds).
+    std::string big = "---\nname: big\n\"// x\": 1\ndescription: \"";
+    big.append(common::kMaxConfigFileBytes, 'x');
+    big += "\"\n---\nGo.\n";
     WriteFile(config.path() / "agents" / "big.md", big);
 
     const auto report = startup::MigrateConfig(config.path(), models, true, {});
