@@ -249,7 +249,11 @@ SessionReopen SessionSupport::ReopenSession(const std::string& session_id) {
                     live != nullptr && !live->terminated()) {
                     return {SessionReopenOutcome::kOpen, ""};
                 }
-                return {SessionReopenOutcome::kFailed, error.what()};
+                logger_.info("session {}: not reopened: its id is held by a delete, a prune "
+                             "or another reopen under way",
+                             session_id);
+                return {SessionReopenOutcome::kFailed,
+                        "its id is held by a delete, a prune or another reopen under way"};
             case LaunchError::Code::kInvalidArgument:
             case LaunchError::Code::kFailedPrecondition:
             case LaunchError::Code::kInternal:

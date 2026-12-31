@@ -12,7 +12,7 @@
 // a time a daylight-saving jump skips still runs that night, once, moved by
 // the jump (02:30 on the night 02:00 becomes 03:00 runs at 03:30 -- and so a
 // schedule naming both 02:30 and 03:30 runs once then). A repeated time runs
-// once, at its first moment.
+// once, at one of its two moments (the C library's choice).
 
 #include <bitset>
 #include <cstdint>
