@@ -42,6 +42,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "minimal/common/logger.hpp"
 #include "minimal/llm/context_section.hpp"
 #include "minimal/config/context_contributor_settings.hpp"
@@ -74,6 +76,11 @@ struct ContextRequest {
     const tools::PermissionModels* permission_models = nullptr;
     std::vector<std::string> tool_keys;
     bool permissions_narrowed = false;
+    // The preset's `tool_config` map (AgentPreset::tool_config), verbatim:
+    // a plugin whose tools read their slice at each call (ToolContext::
+    // tool_config) describes them by the same slice here. Borrowed for the
+    // call; null when the caller has no preset.
+    const nlohmann::json* tool_config = nullptr;
 
     // The byte cap core applies to THIS contributor's body (its max_bytes()
     // or the operator's max_bytes_per_section; 0 or less = uncapped), set by
