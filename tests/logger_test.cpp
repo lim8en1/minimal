@@ -69,6 +69,35 @@ TEST_CASE("ConfigureLogging's swap is visible through DefaultLogger", "[logging]
     fs::remove(log, ec);
 }
 
+TEST_CASE("an info line reaches the log file while the logger still runs",
+          "[logging][regression]") {
+    // The file sink is stdio-buffered. Flushed only at warn, a server's info
+    // lines (a schedule firing) reached the file at exit, while the console
+    // showed them live. Read back with the logger still installed
+    // and nothing flushing it by hand -- the line must already be there.
+    std::string name = "minimal-logger-info-";
+    name += std::to_string(::getpid());
+    name += ".log";
+    const fs::path log = fs::temp_directory_path() / name;
+    std::error_code ec;
+    fs::remove(log, ec);
+    const RestoreDefaultLogger restore;
+
+    REQUIRE(minimal::common::ConfigureLogging(
+                {.level = "info", .path = log.string(), .max_size_mb = 5, .max_files = 1,
+                 .console = false})
+                .empty());
+    minimal::common::DefaultLogger().info("info-flush-probe");
+
+    std::ifstream in(log);
+    REQUIRE(in.is_open());
+    const std::string contents((std::istreambuf_iterator<char>(in)),
+                               std::istreambuf_iterator<char>());
+    CHECK(contents.find("info-flush-probe") != std::string::npos);
+    REQUIRE(minimal::common::ConfigureLogging({}).empty());  // releases the file
+    fs::remove(log, ec);
+}
+
 namespace {
 
 // What `write` sends to file descriptor `fd` while it runs. The restore is
