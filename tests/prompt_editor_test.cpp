@@ -114,9 +114,8 @@ TEST_CASE("PromptEditor: key_matches overrides the default Alt+Enter list",
     // default; a non-null one replaces it entirely, so a spec that ISN'T in
     // the default list can insert a newline (via InsertNewlineAtCursor,
     // splicing at the cursor), and Alt+Enter -- no longer recognized once
-    // overridden -- falls through to the Input's plain-character handling
-    // instead (the raw ESC/CR bytes get typed in verbatim, not a clean
-    // newline split).
+    // overridden -- is no newline: control bytes no action takes are
+    // swallowed, never typed in.
     const auto only_ctrl_n = [](std::string_view action, const ftxui::Event& event) {
         return action == "prompt.newline" &&
                event == ftxui::Event::Special(std::string(1, '\x0E'));  // ctrl+n
@@ -127,8 +126,8 @@ TEST_CASE("PromptEditor: key_matches overrides the default Alt+Enter list",
     alt_enter_state.cursor_position = 1;
     auto alt_enter_editor = MakeTestPromptEditor(TestTheme(), alt_enter_state, {}, {}, {}, nullptr,
                                              nullptr, nullptr, nullptr, only_ctrl_n);
-    CHECK(alt_enter_editor->OnEvent(ftxui::Event::Character("\x1b\r")));  // consumed as plain text
-    CHECK(alt_enter_state.content != "a\nb");   // NOT the newline-insert splice anymore
+    CHECK(alt_enter_editor->OnEvent(ftxui::Event::Character("\x1b\r")));  // consumed
+    CHECK(alt_enter_state.content == "ab");   // neither a newline nor the raw bytes
 
     PromptEditorState ctrl_n_state;
     ctrl_n_state.content = "ab";
@@ -1182,6 +1181,9 @@ TEST_CASE("PromptEditor: the readline line keys are declared actions that follow
     // encoding): no longer a kill, and not typed into the prompt either.
     CHECK(editor->OnEvent(ftxui::Event::Character(std::string(1, '\x15'))));
     CHECK(state.content == "after");
+    // Printable text beside a control byte in one event is not dropped.
+    editor->OnEvent(ftxui::Event::Character("x\x15"));
+    CHECK(state.content.find('x') != std::string::npos);
 }
 
 TEST_CASE("PromptEditor: a global binding on a readline line key is said at startup",

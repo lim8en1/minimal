@@ -647,16 +647,6 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
                 }
                 return true;
             }
-            // A typed control byte nothing above took -- a ctrl+letter no
-            // action is bound to, a line key the user moved -- is not text:
-            // it draws nothing and would ride the message unseen. Swallowed,
-            // as inside a paste, never handed to the Input.
-            if (event.is_character() && !event.character().empty()) {
-                const std::string& bytes = event.character();
-                for (std::size_t at = 0; at < bytes.size();) {
-                    if (IsControlCodePoint(Utf8Decode(bytes, at))) return true;
-                }
-            }
         }
         // Enter accepts the highlighted suggestion when the list is open,
         // the same as Tab, rather than submitting the raw (incomplete)
@@ -915,6 +905,18 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
                 }
                 return true;   // a press inside the prompt body is ours
             }
+        }
+        // Typed control bytes nothing above took -- a ctrl+letter no action
+        // is bound to, a line key the user moved -- are not text: they draw
+        // nothing and would ride the message unseen. Swallowed, never handed
+        // to the Input; an event with printable text in it goes on whole.
+        if (!*pasting && event.is_character() && !event.character().empty()) {
+            const std::string& bytes = event.character();
+            bool all_control = true;
+            for (std::size_t at = 0; at < bytes.size() && all_control;) {
+                all_control = IsControlCodePoint(Utf8Decode(bytes, at));
+            }
+            if (all_control) return true;
         }
         return false;   // everything else goes to the Input
     });
