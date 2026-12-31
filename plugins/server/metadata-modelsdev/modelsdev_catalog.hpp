@@ -63,16 +63,17 @@ inline constexpr const char* kCatalogUrl = "https://models.dev/api.json";
 inline constexpr const char* kStoreFileName = "catalog.json";
 
 // One download of the catalog document, conditional on `stored` (the held
-// copy's validators; empty = unconditional): the body of a 2xx response and
-// its validators, or not_modified (no body) when the document is unchanged.
-// Throws std::exception on anything else. `stop` returning true abandons it.
+// copy's validators; empty = unconditional): a 2xx response's body handed to
+// `body` as it arrives, and its validators, or not_modified (no body) when
+// the document is unchanged. Throws std::exception on anything else, what
+// `body` threw included. `stop` returning true abandons it.
 struct Fetched {
     bool not_modified = false;
-    std::string body;
     net::HttpValidators validators;
 };
 using Fetcher = std::function<Fetched(const net::HttpValidators& stored,
-                                      const std::function<bool()>& stop)>;
+                                      const std::function<bool()>& stop,
+                                      const net::HttpBodyChunkSink& body)>;
 
 // Unix seconds now; injectable so a test can age the stored copy.
 using Clock = std::function<std::int64_t()>;

@@ -18,6 +18,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -26,7 +27,9 @@
 #include "log_capture.hpp"
 #include "temp_dir.hpp"
 #include "minimal/lifetime/pending_tasks.hpp"
+#include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/metadata_catalog.hpp"
+#include "minimal/net/body_pipe.hpp"
 
 // The plugin's own sources are compiled into the test binary; its headers
 // are reached by path, like cost-tracker's.
@@ -334,6 +337,18 @@ Outcome OutcomeOf(Parse parse) {
     return outcome;
 }
 
+// ParseModelsDev over `text` read as a download arrives: through a pipe, in
+// `piece`-byte chunks.
+ModelsDevIndex ParsedThroughPipe(std::string_view text, std::size_t piece) {
+    ModelsDevIndex index;
+    net::BodyPipe pipe([&index](net::BodyPipe::Iterator first, net::BodyPipe::Iterator last) {
+        index = ModelsDevIndex::ParseModelsDev(first, last);
+    });
+    for (std::size_t at = 0; at < text.size(); at += piece) pipe.Feed(text.substr(at, piece));
+    pipe.Finish();
+    return index;
+}
+
 void CheckSameDownload(const std::string& text) {
     CAPTURE(text);
     const auto dom =
@@ -341,6 +356,16 @@ void CheckSameDownload(const std::string& text) {
     const auto streamed = OutcomeOf([&](json&) { return ModelsDevIndex::ParseModelsDev(text); });
     CHECK(streamed.error == dom.error);
     CHECK(streamed.index == dom.index);
+    // Chunks that end inside tokens and UTF-8 sequences; a byte at a time
+    // where the text is short enough for it.
+    std::vector<std::size_t> pieces = {7, 4096};
+    if (text.size() < 4096) pieces.push_back(1);
+    for (const std::size_t piece : pieces) {
+        CAPTURE(piece);
+        const auto piped = OutcomeOf([&](json&) { return ParsedThroughPipe(text, piece); });
+        CHECK(piped.error == dom.error);
+        CHECK(piped.index == dom.index);
+    }
 }
 
 void CheckSameStored(const std::string& text) {
@@ -469,6 +494,23 @@ TEST_CASE("models.dev: text that is not JSON fails to parse as json::parse fails
     CHECK_THROWS_AS(ModelsDevIndex::ParseStored("{\"format\": 1,", header), json::parse_error);
 }
 
+TEST_CASE("models.dev: a download nested past the depth limit is refused as it opens",
+          "[metadata_modelsdev]") {
+    // Read as it arrives, there is no text to measure first: the parse
+    // refuses the level past the limit.
+    const auto nested = [](std::size_t levels) {
+        std::string text = "{\"t\": {\"x\": ";
+        text.append(levels - 2, '[');
+        text.append(levels - 2, ']');
+        text.append("}}");
+        return text;
+    };
+    CHECK_NOTHROW(ModelsDevIndex::ParseModelsDev(nested(llm::kMaxJsonDepth)));
+    CHECK_THROWS_WITH(ModelsDevIndex::ParseModelsDev(nested(llm::kMaxJsonDepth + 1)),
+                      "nested too deeply");
+    CHECK_THROWS_WITH(ParsedThroughPipe(nested(llm::kMaxJsonDepth + 1), 7), "nested too deeply");
+}
+
 TEST_CASE("models.dev: the streamed stored-copy parse reads what the DOM parse read",
           "[metadata_modelsdev][invariant]") {
     CheckSameStored(Fixture().ToStored(json{{"fetched_at", 7}, {"etag", "\"e\""}}));
@@ -548,8 +590,8 @@ TEST_CASE("models.dev: settings default, bound, and refuse unknown keys",
 
 namespace {
 
-// A download that counts itself and returns `body` -- or throws, or waits
-// for `release` when one is set.
+// A download that counts itself and hands over `body` in pieces, as a
+// transfer does -- or throws, or waits for `release` when one is set.
 struct FakeDownload {
     std::atomic<int> calls{0};
     std::atomic<int> finished{0};  // downloads that have returned or thrown
@@ -558,7 +600,8 @@ struct FakeDownload {
     std::atomic<bool>* release = nullptr;
 
     Fetcher AsFetcher() {
-        return [this](const net::HttpValidators& stored, const std::function<bool()>& stop) {
+        return [this](const net::HttpValidators& stored, const std::function<bool()>& stop,
+                      const net::HttpBodyChunkSink& sink) {
             ++calls;
             {
                 std::lock_guard<std::mutex> lock(seen_mtx);
@@ -581,7 +624,14 @@ struct FakeDownload {
                 fetched.not_modified = true;
                 return fetched;
             }
-            fetched.body = body;
+            // Pieces that split tokens and UTF-8 sequences: the catalog
+            // reads the body as it arrives.
+            constexpr std::size_t kPiece = 7;
+            for (std::size_t at = 0; at < body.size(); at += kPiece) {
+                if (!sink(std::string_view(body).substr(at, kPiece))) {
+                    throw std::runtime_error("aborted by sink");
+                }
+            }
             fetched.validators.last_modified = last_modified;
             return fetched;
         };

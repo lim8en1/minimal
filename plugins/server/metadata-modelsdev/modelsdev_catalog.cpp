@@ -3,6 +3,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -13,6 +14,7 @@
 #include "minimal/common/logger.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/llm/json_depth.hpp"
+#include "minimal/net/body_pipe.hpp"
 #include "minimal/net/http_client.hpp"
 #include "policy.hpp"
 
@@ -21,7 +23,8 @@ namespace minimal::metadata_modelsdev {
 using nlohmann::json;
 
 Fetcher HttpFetcher(std::chrono::milliseconds timeout) {
-    return [timeout](const net::HttpValidators& stored, const std::function<bool()>& stop) {
+    return [timeout](const net::HttpValidators& stored, const std::function<bool()>& stop,
+                     const net::HttpBodyChunkSink& body) {
         net::HttpRequest request;
         request.url = kCatalogUrl;
         request.request_timeout = timeout;
@@ -31,7 +34,7 @@ Fetcher HttpFetcher(std::chrono::milliseconds timeout) {
         request.should_abort = stop;
         // models.dev sends an ETag: an unchanged catalog costs a 304.
         request.validators = stored;
-        net::HttpResponse response = net::HttpClient{}.Get(request);
+        const net::HttpResponse response = net::HttpClient{}.StreamGet(request, body);
         Fetched fetched;
         fetched.validators = response.validators();
         if (response.not_modified() && !stored.empty()) {
@@ -41,7 +44,6 @@ Fetcher HttpFetcher(std::chrono::milliseconds timeout) {
         if (!common::IsSuccessStatus(response.status)) {
             throw std::runtime_error("HTTP " + std::to_string(response.status));
         }
-        fetched.body = std::move(response.body);
         return fetched;
     };
 }
@@ -244,18 +246,22 @@ bool ModelsDevCatalog::Refresh(bool only_if_missing, const lifetime::PendingTask
     bool unchanged = false;
     std::string error;
     try {
-        Fetched fetched = fetch_(stored, stop);
+        // Translated as it arrives: the document's megabytes are never held
+        // whole, as text or as a DOM.
+        ModelsDevIndex index;
+        net::BodyPipe pipe([&index](net::BodyPipe::Iterator first, net::BodyPipe::Iterator last) {
+            index = ModelsDevIndex::ParseModelsDev(first, last);
+        });
+        Fetched fetched = fetch_(stored, stop, [&pipe](std::string_view chunk) {
+            pipe.Feed(chunk);
+            return true;
+        });
         validators = std::move(fetched.validators);
         if (fetched.not_modified && held) {
             unchanged = true;
             fresh = held;  // no parse: the held index is the document's
         } else {
-            if (!llm::JsonDepthWithinLimit(fetched.body)) {
-                throw std::runtime_error("nested too deeply");
-            }
-            auto index = ModelsDevIndex::ParseModelsDev(fetched.body);
-            // Megabytes, not needed past the parse.
-            std::string().swap(fetched.body);
+            pipe.Finish();
             if (index.ModelCount() == 0) throw std::runtime_error("the document lists no models");
             fresh = std::make_shared<const ModelsDevIndex>(std::move(index));
         }
