@@ -463,7 +463,7 @@ public:
                 }
                 break;
             case MD_TEXT_HTML:
-                PushMuted(top, std::string(value));
+                PushHtml(top, value);
                 break;
             case MD_TEXT_ENTITY:
                 // md4c hands the entity's SOURCE text through and expects the
@@ -473,7 +473,7 @@ public:
                 if (top.type == MD_BLOCK_CODE) {
                     top.code_text.append(value);
                 } else if (top.type == MD_BLOCK_HTML) {
-                    PushMuted(top, std::string(value));
+                    PushHtml(top, value);
                 } else {
                     PushStyledText(top, DecodeEntity(value), CurrentStyle());
                 }
@@ -501,7 +501,7 @@ public:
                     // Raw HTML renders dimmed (see MD_BLOCK_HTML) -- accumulating
                     // into code_text here was a dead write: HTML blocks render
                     // via RenderInlineBlock, which never reads code_text.
-                    PushMuted(top, std::string(value));
+                    PushHtml(top, value);
                 } else {
                     PushStyledText(top, std::string(value), CurrentStyle());
                 }
@@ -718,7 +718,32 @@ private:
         }
     }
 
+    // Raw HTML, muted. In an HTML block a newline ends the line, as the
+    // block was written: as a piece of its own it was a word two rows tall,
+    // which left a blank row under the line it wrapped into and ran the
+    // block's lines together (a delivered <signal>, tag and body).
+    void PushHtml(Block& block, std::string_view text) {
+        if (block.type != MD_BLOCK_HTML) {
+            PushMuted(block, std::string(text));
+            return;
+        }
+        while (true) {
+            const std::size_t newline = text.find('\n');
+            if (newline != 0) PushMuted(block, std::string(text.substr(0, newline)));
+            if (newline == std::string_view::npos) return;
+            block.lines.push_back(std::move(block.current_line));
+            block.current_line = {};
+            text.remove_prefix(newline + 1);
+            if (text.empty()) return;
+        }
+    }
+
     Element RenderInlineBlock(Block& block) {
+        // An HTML block's last line ends in a newline too: no empty line
+        // after it.
+        if (block.type == MD_BLOCK_HTML && block.current_line.empty() && !block.lines.empty()) {
+            return LinesToElement(block.lines);
+        }
         block.lines.push_back(std::move(block.current_line));
         block.current_line = {};
         return LinesToElement(block.lines);
