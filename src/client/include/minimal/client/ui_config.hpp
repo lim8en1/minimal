@@ -16,7 +16,8 @@
 //   scrollback_window_max_messages -- the per-tab scrollback window's message
 //     cap (track R2: the window is a bounded sliding window, not an
 //     unbounded append; loading older pages beyond the cap evicts the
-//     newest-loaded pages, flagged in the view).
+//     newest-loaded pages, flagged in the view). The byte budget
+//     (kScrollbackWindowMaxBytes) bounds it the same way, and is not here.
 //   tool_output_buffer_bytes -- the per-tool live-stdout ring buffer's byte
 //     cap, applied at append time (head + marker + tail), mirroring the
 //     server's persisted-result cap.

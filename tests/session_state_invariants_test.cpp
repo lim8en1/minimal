@@ -380,6 +380,40 @@ TEST_CASE("the window's rows no snapshot holds change in place, never copied",
     CHECK(Seqs(*now) == SeqList{3, 2, 1, 0});
 }
 
+TEST_CASE("the window keeps no more than its byte budget, and older rows still load",
+          "[session_state][invariants]") {
+    // Three of these pass the budget, two do not: the window holds two.
+    const std::string big(minimal::client::kScrollbackWindowMaxBytes / 3, 'x');
+    const auto row = [&big](std::int64_t seq) { return Row{seq, v1::ROLE_USER, big}; };
+    SessionState state("s");
+    const auto rows_now = [&state] { return Seqs(*state.TakeSnapshot().scrollback_page); };
+
+    // The newest page: its newest rows kept, and the rest are earlier pages
+    // to load -- even though the server says it sent everything.
+    state.ApplyScrollbackPage(Page({row(8), row(7), row(6), row(5)}, /*has_more=*/false));
+    CHECK(rows_now() == SeqList{8, 7});
+    CHECK(state.CanLoadMore());
+
+    // A delta lands at the newest end; the oldest row goes to hold the budget.
+    state.ApplyScrollbackPage(Page({row(9)}), /*delta=*/true);
+    CHECK(rows_now() == SeqList{9, 8});
+    CHECK(state.CanLoadMore());
+
+    // Scrolling back loads the older rows: the newest go instead, marked.
+    REQUIRE(state.TryBeginOlderFetch());
+    state.ApplyScrollbackPage(Page({row(7), row(6)}, /*has_more=*/true));
+    state.EndOlderFetch();
+    CHECK(rows_now() == SeqList{7, 6});
+    CHECK(state.TakeSnapshot().scrollback_trimmed);
+    CHECK(state.CanLoadMore());
+
+    // One row past the budget on its own still shows.
+    SessionState huge("h");
+    const std::string past(minimal::client::kScrollbackWindowMaxBytes + 1, 'y');
+    huge.ApplyScrollbackPage(Page({{2, v1::ROLE_USER, past}, row(1)}));
+    CHECK(Seqs(*huge.TakeSnapshot().scrollback_page) == SeqList{2});
+}
+
 TEST_CASE("a resync bumps both counters and keeps the pending prompt",
           "[session_state][invariants]") {
     SessionState state("s");

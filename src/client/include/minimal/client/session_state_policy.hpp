@@ -32,6 +32,14 @@ inline constexpr int kScrollbackFailureNoticeAfter = 3;
 
 // Messages kept in a tab's scrollback window; older ones reload on scroll.
 inline constexpr int kDefaultScrollbackWindowMaxMessages = 2000;
+// Bytes of messages (their wire size) the window keeps beside that cap, the
+// same way: a window's rows cost ~50x their size once drawn, and 2000 rows of
+// tool results (up to 256 KiB each by default) put no bound on it worth the
+// name -- hundreds of MB of rows, tens of GB drawn. A 200-message working
+// session runs ~1.5 MB, so 4 MiB keeps a long one whole and the focused
+// tab's drawing to a few hundred MB at worst. Not ui.json: the count is the
+// knob, this is the backstop behind it.
+inline constexpr std::size_t kScrollbackWindowMaxBytes = 4 * common::kMiB;
 // One tool's live output kept per row (head and tail); the persisted result
 // is the record.
 inline constexpr int kDefaultToolOutputBufferBytes = 64 * static_cast<int>(common::kKiB);

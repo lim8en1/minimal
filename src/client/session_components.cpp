@@ -366,6 +366,25 @@ std::vector<ToolExecutionState> ToolRunTracker::Copy(bool include_output) const 
 
 // --- ScrollbackWindow --------------------------------------------------------------
 
+namespace {
+
+// How many of the window's `rows` it keeps, counted from its newest end
+// (`from_newest`, the front) or its oldest: at most `max_messages`, and no
+// more than kScrollbackWindowMaxBytes of them by wire size -- yet always one,
+// so a single row past the budget still shows.
+std::size_t RowsToKeep(const std::vector<v1::StoredMessage>& rows, bool from_newest,
+                       int max_messages) {
+    const std::size_t cap = std::min(rows.size(), static_cast<std::size_t>(max_messages));
+    std::size_t bytes = 0;
+    for (std::size_t kept = 0; kept < cap; ++kept) {
+        bytes += (from_newest ? rows[kept] : rows[rows.size() - 1 - kept]).ByteSizeLong();
+        if (bytes > kScrollbackWindowMaxBytes && kept > 0) return kept;
+    }
+    return cap;
+}
+
+}  // namespace
+
 // use_count() is a relaxed read, and 1 is exact here: a holder gets the rows
 // only from page_view(), under the owner's lock, or from another holder -- so
 // with none, none can appear meanwhile. The acquire fence orders the writes
@@ -494,13 +513,14 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
             // evicted from the window's NEWEST end is visible again. (A gap
             // INSIDE the window is a different flag and stays.)
             if (!resp.has_more()) trimmed_ = false;
-            // Sliding window, oldest end only. Rows the cap evicts there are
+            // Sliding window, oldest end only. Rows the caps evict there are
             // fetchable earlier pages -- the conservative rule Rewind applies
             // (true costs at most one empty load-older round trip). Without
             // it, a window that grew up from the transcript's first rows kept
             // has_earlier_ false forever and "load older" was wedged.
-            if (static_cast<int>(rows.size()) > max_messages_) {
-                rows.resize(static_cast<std::size_t>(max_messages_));
+            if (const auto keep = RowsToKeep(rows, /*from_newest=*/true, max_messages_);
+                keep < rows.size()) {
+                rows.resize(keep);
                 has_earlier_ = true;
             }
         }
@@ -512,11 +532,12 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
         trimmed_ = false;
         gap_ = false;   // same reset as the newest-slice refresh's other boundary flag
         // RequestScrollback always asks for up to 100 rows, independent of
-        // max_messages_ -- without this, a newest apply could exceed the cap
+        // the caps -- without this, a newest apply could exceed them
         // outright, and the next older-page load's eviction would evict rows
         // just shown instead of only the ones it fetched.
-        if (static_cast<int>(rows.size()) > max_messages_) {
-            rows.resize(static_cast<std::size_t>(max_messages_));
+        if (const auto keep = RowsToKeep(rows, /*from_newest=*/true, max_messages_);
+            keep < rows.size()) {
+            rows.resize(keep);
             assign_capped = true;
         }
     } else {
@@ -546,16 +567,17 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
         if (!older.empty()) {
             auto& rows = MutableRows();
             for (const auto* stored : older) rows.push_back(*stored);
-            // Sliding window (track R2): an older-page load evicts from the
-            // NEWEST end to hold the cap -- flagged (trimmed_) and rendered
-            // as a boundary marker, never a silent gap. A delta fetch that
-            // catches back up to the server's newest clears it (the branch
-            // above).
-            if (static_cast<int>(rows.size()) > max_messages_) {
-                const auto excess = rows.size() - static_cast<std::size_t>(max_messages_);
-                rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(excess));
-                trimmed_ = true;
-            }
+        }
+        // Sliding window (track R2): an older-page load evicts from the
+        // NEWEST end to hold the caps -- flagged (trimmed_) and rendered as a
+        // boundary marker, never a silent gap. A delta fetch that catches
+        // back up to the server's newest clears it (the branch above).
+        if (const auto keep = RowsToKeep(*page_, /*from_newest=*/false, max_messages_);
+            keep < page_->size()) {
+            auto& rows = MutableRows();
+            const auto excess = rows.size() - keep;
+            rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(excess));
+            trimmed_ = true;
         }
     }
 
