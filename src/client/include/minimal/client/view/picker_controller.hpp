@@ -15,6 +15,7 @@
 // TabMaintenance::Run().
 
 #include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -128,6 +129,10 @@ private:
 
     Dependencies deps_;
     std::optional<PendingSelection> pending_selection_;
+    // Per tab, the first messages whose listings are still out (the bulk
+    // lane's FIFO, then QueueApply's): a newer message for the tab waits
+    // behind them. Loop thread only.
+    std::map<std::string, int> asking_;
     std::mutex async_mtx_;
     std::vector<std::function<void()>> pending_apply_;
 };
