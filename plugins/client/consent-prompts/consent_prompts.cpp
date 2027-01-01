@@ -107,7 +107,8 @@ PendingConfirmation ParseConfirmation(const json& payload) {
 
 class PermissionRenderer final : public plugins::PromptRenderer {
 public:
-    explicit PermissionRenderer(const plugins::WidgetKit* widgets) : widgets_(widgets) {}
+    PermissionRenderer(const plugins::WidgetKit* widgets, std::shared_ptr<const KeyTiming> timing)
+        : widgets_(widgets), timing_(std::move(timing)) {}
     std::string_view kind() const override { return "permission"; }
     ftxui::Component Make(const plugins::PromptView& prompt, const Theme& theme,
                           std::function<void(plugins::PromptReply)> on_reply) const override {
@@ -129,17 +130,19 @@ public:
                 }
                 on_reply({v1::PROMPT_OUTCOME_ANSWERED, std::move(answer)});
             },
-            std::string(prompt.asker), prompt.origin);
+            std::string(prompt.asker), prompt.origin, timing_);
     }
 
 private:
     const plugins::WidgetKit* widgets_;
+    std::shared_ptr<const KeyTiming> timing_;
 };
 
 class PermissionBatchRenderer final : public plugins::PromptRenderer {
 public:
-    PermissionBatchRenderer(const plugins::WidgetKit* widgets, const plugins::ActionKeys* keys)
-        : widgets_(widgets), keys_(keys) {}
+    PermissionBatchRenderer(const plugins::WidgetKit* widgets, const plugins::ActionKeys* keys,
+                            std::shared_ptr<const KeyTiming> timing)
+        : widgets_(widgets), keys_(keys), timing_(std::move(timing)) {}
     std::string_view kind() const override { return "permission_batch"; }
     std::vector<plugins::DeclaredAction> Actions() const override { return BatchActions(); }
     ftxui::Component Make(const plugins::PromptView& prompt, const Theme& theme,
@@ -187,12 +190,13 @@ public:
                 }
                 on_reply({v1::PROMPT_OUTCOME_ANSWERED, json{{"answers", std::move(answers)}}});
             },
-            carry, from.get());
+            carry, from.get(), timing_);
     }
 
 private:
     const plugins::WidgetKit* widgets_;
     const plugins::ActionKeys* keys_;
+    std::shared_ptr<const KeyTiming> timing_;
     // Each listed item's list, by item id, held weakly: the list (its
     // component) owns its carry. Make is the UI thread's, like every key the
     // list takes.
@@ -201,7 +205,8 @@ private:
 
 class ConfirmationRenderer final : public plugins::PromptRenderer {
 public:
-    explicit ConfirmationRenderer(const plugins::WidgetKit* widgets) : widgets_(widgets) {}
+    ConfirmationRenderer(const plugins::WidgetKit* widgets, std::shared_ptr<const KeyTiming> timing)
+        : widgets_(widgets), timing_(std::move(timing)) {}
     std::string_view kind() const override { return "confirmation"; }
     ftxui::Component Make(const plugins::PromptView& prompt, const Theme& theme,
                           std::function<void(plugins::PromptReply)> on_reply) const override {
@@ -210,22 +215,36 @@ public:
             [on_reply = std::move(on_reply)](std::string chosen) {
                 on_reply({v1::PROMPT_OUTCOME_ANSWERED, json{{"chosen", std::move(chosen)}}});
             },
-            std::string(prompt.asker), prompt.origin);
+            std::string(prompt.asker), prompt.origin, timing_);
     }
 
 private:
     const plugins::WidgetKit* widgets_;
+    std::shared_ptr<const KeyTiming> timing_;
 };
 
 }  // namespace
 
 std::vector<std::unique_ptr<plugins::PromptRenderer>> MakeRenderers(
-    const plugins::WidgetKit* widgets, const plugins::ActionKeys* keys) {
+    const plugins::WidgetKit* widgets, const plugins::ActionKeys* keys,
+    std::shared_ptr<const KeyTiming> timing) {
     std::vector<std::unique_ptr<plugins::PromptRenderer>> out;
-    out.push_back(std::make_unique<PermissionRenderer>(widgets));
-    out.push_back(std::make_unique<PermissionBatchRenderer>(widgets, keys));
-    out.push_back(std::make_unique<ConfirmationRenderer>(widgets));
+    out.push_back(std::make_unique<PermissionRenderer>(widgets, timing));
+    out.push_back(std::make_unique<PermissionBatchRenderer>(widgets, keys, timing));
+    out.push_back(std::make_unique<ConfirmationRenderer>(widgets, std::move(timing)));
     return out;
+}
+
+std::shared_ptr<const KeyTiming> HostTiming(const ConsentConfig& config, plugins::HostUi* ui) {
+    auto timing = std::make_shared<KeyTiming>();
+    timing->quiet = config.typing_guard;
+    if (ui != nullptr) {
+        timing->last_key = [ui] { return ui->LastKeyAt(); };
+        timing->redraw_after = [ui](std::chrono::milliseconds delay) {
+            ui->RequestRedrawAfter(delay);
+        };
+    }
+    return timing;
 }
 
 }  // namespace minimal::client::consent_prompts

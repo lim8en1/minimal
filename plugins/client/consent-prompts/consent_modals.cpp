@@ -132,13 +132,15 @@ constexpr int kPermissionChoiceCount =
 // CatchEvent (below) drive both keyboard and mouse for the whole modal, so
 // every row is reachable every way.
 struct PermissionModalState {
+    explicit PermissionModalState(std::shared_ptr<const KeyTiming> timing)
+        : guard(std::move(timing)) {}
+
     int cursor = 0;            // set to grant_count (Allow) once the request is known
     bool composing = false;    // the deny-with-message input is open
-    bool interacted = false;   // the arming rule (see the CatchEvent)
-    // Text arrived that is no key of this modal: the user is still typing a
-    // message. Only a navigation key (or a click) answers from here.
-    bool typing = false;
+    TypingGuard guard;         // the typing guard (typing_guard.hpp)
     std::string message;
+    // The whole modal, for a click that lands on no row: it arms the modal.
+    ftxui::Box frame_box = kNoHitBox;
     // Per-row hit boxes, captured by `reflect()` during Render and read back
     // by the SAME CatchEvent on the next mouse event -- one path drives both
     // input methods, rather than delegating mouse handling to FTXUI's own
@@ -202,7 +204,8 @@ ftxui::Element PreviewBlock(const std::string& preview, const Theme& theme) {
 ftxui::Component MakePermissionModal(const PendingPermission& request, GrantToggles& toggles,
                                      const plugins::WidgetKit& widgets, const Theme& theme,
                                      std::function<void(PermissionVerdict verdict)> on_answer,
-                                     std::string asker, plugins::PromptOrigin origin) {
+                                     std::string asker, plugins::PromptOrigin origin,
+                                     std::shared_ptr<const KeyTiming> timing) {
     using namespace ftxui;
     const auto origin_state =
         std::make_shared<std::pair<std::string, plugins::PromptOrigin>>(std::move(asker),
@@ -213,7 +216,7 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
     // memory on every frame after the one that built it. `theme` stays a
     // reference -- it is a RunTui local that provably outlives the modal.
     const auto request_state = std::make_shared<PendingPermission>(request);
-    const auto state = std::make_shared<PermissionModalState>();
+    const auto state = std::make_shared<PermissionModalState>(std::move(timing));
     state->grant_boxes.assign(request.grants.size(), kNoHitBox);
     // Default cursor: the first ANSWER (Allow), not the first grant -- a
     // grant is an addition to Allow, never the default action itself.
@@ -256,6 +259,7 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
     auto body = Renderer([request_state, state, input, origin_state, &toggles, &widgets, &theme] {
         const PendingPermission& request = *request_state;
         const int grant_count = static_cast<int>(request.grants.size());
+        state->guard.Sync();   // the keys typed before it showed; the footer's tick
         // Another member's question says so before anything else.
         Elements rows = OriginRows(origin_state->first, origin_state->second, theme);
         // The frame's title already says "permission": the tool leads, with
@@ -300,9 +304,8 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
             }
         }
 
-        // The answer list. Highlighting is shown regardless of `interacted`
-        // (Allow reads as the default from the first frame); only the
-        // FOCUS/scroll target is conditioned on it, below. Pinned under the
+        // The answer list, Allow highlighted from the first frame (the
+        // default). Pinned under the
         // scrolling content: a preview taller than the screen pushed the
         // four answers off it, and the user had to scroll before even
         // seeing what 1-4 mean.
@@ -328,11 +331,11 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
             answers.push_back(hbox({text("   message: "), input->Render() | flex}));
         }
 
-        // The scroll anchor: the summary until the user touches a key, then
-        // the grant the cursor points at. The answers and the message line
-        // are pinned, always in view. One anchor at a time: two `focus`
-        // markers would fight over the frame's viewport.
-        if (!state->interacted || cursor_row < 0) {
+        // The scroll anchor: the summary until the cursor is on a grant,
+        // then that grant. The answers and the message line are pinned,
+        // always in view. One anchor at a time: two `focus` markers would
+        // fight over the frame's viewport.
+        if (cursor_row < 0) {
             rows[summary_row] |= focus;
         } else {
             rows[cursor_row] |= focus;
@@ -346,8 +349,9 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
         std::string footer_text;
         if (state->composing) {
             footer_text = "enter: deny with this message  ·  esc: back to the list";
-        } else if (state->typing) {
-            footer_text = "typing went here, not to the prompt  ·  ↑/↓: answer  ·  esc: deny";
+        } else if (state->guard.typing()) {
+            footer_text = "typing went here, not to the prompt  ·  pause or ↑/↓ to answer  ·  "
+                          "esc: deny";
         } else if (grant_count > 0) {
             // Kept under the modal's 78 usable columns: a wrap could split an
             // affordance across two lines.
@@ -364,7 +368,8 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
         // further) -- text() would silently clip the tail (the exact "toggle
         // grants" the user needs), paragraph() wraps onto a second line.
         return widgets.ModalFrame(theme, "permission", std::move(rows), std::move(answers),
-                                  footer_text, client::ModalAccent::Attention);
+                                  footer_text, client::ModalAccent::Attention) |
+               reflect(state->frame_box);
     });
     // RunTui's on_answer reads toggles.GrantedKeys(request) -- the filtered
     // keys ride along from state it owns, so the modal never mints a key.
@@ -375,8 +380,12 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
     // reads via GrantedKeys -- a copy here would toggle a box nobody reads.
     return CatchEvent(body, [on_answer, state, input, request_state, &toggles](Event event) {
         if (event == Event::CtrlC) return false;   // the root's turn-cancel
-        // The host's frame wake-ups are not keys: they must not arm it.
-        if (event == Event::Custom) return false;
+        // The host's frame wake-ups are not keys -- but one may be the
+        // pause that arms it.
+        if (event == Event::Custom) {
+            state->guard.Sync();
+            return false;
+        }
 
         if (state->composing) {
             if (event == Event::Escape) {
@@ -400,15 +409,11 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
         const int grant_count = static_cast<int>(request_state->grants.size());
         const int total = grant_count + kPermissionChoiceCount;
 
-        // A CLICK is a deliberate, aimed action -- unlike a keystroke landing
-        // in the same input batch as the request's own arrival (a paste's
-        // trailing newline, a fast typist's stray key), there is no realistic
-        // way to click a row by accident before having seen it. It acts
-        // immediately, bypassing the arming rule below. Hover/motion/other
-        // buttons are ignored outright: THE BUG this replaces -- any mouse
-        // event, including a passive move, used to satisfy the arming rule,
-        // so a stray Return arriving right after could answer an unread
-        // prompt.
+        // A CLICK is a deliberate, aimed action -- nobody clicks a row of a
+        // prompt they have not seen -- so it acts at once, typing or not: a
+        // grant toggles, an answer is picked. A click anywhere else in the
+        // modal arms it (the user is looking at it now). Hover, motion and
+        // other buttons are ignored outright: a passive move used to arm it.
         if (event.is_mouse()) {
             const auto& mouse = event.mouse();
             if (mouse.button != Mouse::Left || mouse.motion != Mouse::Pressed) return false;
@@ -416,8 +421,7 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
                 if (!state->grant_boxes[static_cast<std::size_t>(i)].Contain(mouse.x, mouse.y)) {
                     continue;
                 }
-                state->interacted = true;
-                state->typing = false;
+                state->guard.Arm();
                 state->cursor = i;
                 toggles.selected[static_cast<std::size_t>(i)] =
                     !toggles.selected[static_cast<std::size_t>(i)];
@@ -427,8 +431,7 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
                 if (!state->answer_boxes[static_cast<std::size_t>(i)].Contain(mouse.x, mouse.y)) {
                     continue;
                 }
-                state->interacted = true;
-                state->typing = false;
+                state->guard.Arm();
                 state->cursor = grant_count + i;
                 switch (kPermissionChoices[i].choice) {
                     case PermissionChoice::Allow: on_answer({PermissionChoice::Allow, {}}); break;
@@ -440,45 +443,26 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
                 }
                 return true;
             }
-            return false;   // click missed every row
+            if (!state->frame_box.Contain(mouse.x, mouse.y)) return false;
+            state->guard.Arm();
+            return true;
         }
 
-        // Escape denies, even as the first key: denying an unseen prompt is
-        // always the safe outcome.
+        // Escape denies, even as the first key and mid-sentence: denying an
+        // unseen prompt is always the safe outcome.
         if (event == Event::Escape) {
             on_answer({PermissionChoice::Deny, {}});
             return true;
         }
-        // THE TYPING RULE: a character is text meant for somewhere else
-        // while the user is typing, and before the modal is armed -- a
-        // sentence that starts with a digit or a space must not pick or
-        // tick. From then on the Enter that ends the sentence is part of it
-        // too. Nobody types an arrow or Tab into a sentence, so those -- and
-        // only those -- resume answering.
-        const bool navigation = event == Event::ArrowUp || event == Event::ArrowDown ||
-                                event == Event::Tab || event == Event::TabReverse;
-        if (state->typing || (!state->interacted && event.is_character())) {
-            if (!navigation) {
-                if (event.is_character()) state->typing = true;
-                return true;
-            }
-            state->typing = false;
-        }
-        // THE ARMING RULE, keyboard only: only a navigation key or a Return
-        // arms it, and the Return only arms -- it never itself answers or
-        // toggles a grant: one landing in the same input batch as the
-        // request's own arrival must not answer a prompt the user has not
-        // seen yet. Any other key (a Backspace, a ctrl+w) is not the user's
-        // to this prompt: it arms nothing.
-        if (!state->interacted && !navigation && event != Event::Return) return false;
-        const bool armed = state->interacted;
-        state->interacted = true;
+        // Nobody types an arrow or Tab into a sentence: they arm it at once.
         if (event == Event::ArrowUp || event == Event::ArrowDown) {
+            state->guard.Arm();
             const int step = event == Event::ArrowUp ? -1 : 1;
             state->cursor = std::clamp(state->cursor + step, 0, total - 1);
             return true;
         }
         if (event == Event::Tab || event == Event::TabReverse) {
+            state->guard.Arm();
             // Jumps to the START of the other section -- the fast way across
             // a long grants list -- rather than stepping row by row. A quiet
             // no-op with nothing to jump to (no grants offered): the footer
@@ -491,9 +475,8 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
 
         // Enter acts on whatever the cursor points at: toggle a grant, or
         // pick an answer. Space only ever toggles a grant -- between words it
-        // is the likeliest key to land here unread, so it never answers.
-        // Digits pick an answer directly. Only an armed modal gets here with
-        // a character (the typing rule above).
+        // is the likeliest key to land here unread, so on an answer row it is
+        // typing. Digits pick an answer directly.
         int pick = -1;             // an answer index, once resolved below
         bool toggle_grant = false;
         if (event == Event::Return) {
@@ -508,21 +491,20 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
             const char c = event.character()[0];
             if (c >= '1' && c < '1' + kPermissionChoiceCount) pick = c - '1';
         }
-        // Any other printable key is text meant for somewhere else: the user
-        // is still typing, not answering.
-        if (pick < 0 && !toggle_grant && event.is_character()) {
-            state->typing = true;
-            return true;
+        // THE TYPING GUARD: while the user is typing, every key -- its own
+        // included, and the sentence's Enter -- is text meant for somewhere
+        // else; so is any key that is none of its own (and it starts the
+        // quiet window again).
+        if (!state->guard.Key(pick >= 0 || toggle_grant)) {
+            return event.is_character() || event == Event::Return;
         }
 
         if (toggle_grant) {
-            if (!armed) return true;   // arms; never toggles on the reveal itself
             const auto idx = static_cast<std::size_t>(state->cursor);
             if (idx < toggles.selected.size()) toggles.selected[idx] = !toggles.selected[idx];
             return true;
         }
-        if (pick < 0) return false;   // an unrecognized key -- nothing left to forward it to
-        if (!armed) return true;      // a Return: arms, never answers
+        if (pick < 0) return true;   // unreachable: an own key is a toggle or a pick
         state->cursor = grant_count + pick;
 
         switch (kPermissionChoices[pick].choice) {
@@ -543,10 +525,29 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
     });
 }
 
+namespace {
+
+struct ConfirmationModalState {
+    explicit ConfirmationModalState(std::shared_ptr<const KeyTiming> timing)
+        : guard(std::move(timing)) {}
+
+    TypingGuard guard;   // the typing guard (typing_guard.hpp)
+    // A navigation key, a click or an Enter has touched it: the frame follows
+    // the buttons, and (no safe option) an Enter confirms.
+    bool touched = false;
+    // An Enter the no-safe-option rule held back (below): the footer says
+    // one more confirms, or the dialog looked frozen.
+    bool enter_held = false;
+    ftxui::Box frame_box = kNoHitBox;   // the whole modal, for a click
+};
+
+}  // namespace
+
 ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
                                        const plugins::WidgetKit& widgets, const Theme& theme,
                                        std::function<void(std::string chosen)> on_answer,
-                                       std::string asker, plugins::PromptOrigin origin) {
+                                       std::string asker, plugins::PromptOrigin origin,
+                                       std::shared_ptr<const KeyTiming> timing) {
     using namespace ftxui;
     const auto origin_state =
         std::make_shared<std::pair<std::string, plugins::PromptOrigin>>(std::move(asker),
@@ -576,7 +577,7 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
     // "close anyway", the picker's "delete") put the destructive action
     // FIRST -- a reflexive Enter as the modal opens fired it with no arming
     // delay. A request with no safe option has no single safe default and is
-    // left at index 0, behind the arming rule below.
+    // left at index 0, behind the held first Enter below.
     if (has_cancel) {
         for (std::size_t i = 0; i < request_state->options.size(); ++i) {
             if (request_state->options[i] == cancel_option) {
@@ -585,19 +586,16 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
             }
         }
     }
-    const auto interacted = std::make_shared<bool>(false);
-    const auto typing = std::make_shared<bool>(false);   // the permission modal's rule
-    // An Enter the arming rule held back (below): the footer says one more
-    // confirms, or the dialog looked frozen.
-    const auto enter_held = std::make_shared<bool>(false);
+    const auto state = std::make_shared<ConfirmationModalState>(std::move(timing));
     auto body = Renderer(buttons, [buttons_val, request_state, has_cancel, cancel_option, &widgets,
-                                   &theme, interacted, typing, enter_held, origin_state] {
+                                   &theme, state, origin_state] {
         const PendingConfirmation& request = *request_state;
+        state->guard.Sync();   // the keys typed before it showed; the footer's tick
         Elements rows = OriginRows(origin_state->first, origin_state->second, theme);
         rows.push_back(text(request.title) | bold | color(theme.ColorFor("attention")));
         rows.push_back(paragraph(request.detail));
         auto button_row = buttons_val->Render() | hcenter;
-        if (*interacted) button_row |= focus;   // frame follows the buttons once touched
+        if (state->touched) button_row |= focus;   // frame follows the buttons once touched
         rows.push_back(std::move(button_row));
         // Content scrolls; the key hints stay pinned below it. Every key
         // that answers is named: with only "esc: cancel" (or, with no safe
@@ -605,60 +603,66 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
         // the option it picks; no esc hint when the request names no safe
         // option -- see the CatchEvent below.
         const std::string esc = has_cancel ? "  ·  esc: " + cancel_option : "";
-        std::string footer = *enter_held ? "enter again: confirm  ·  ←/→: choose" + esc
-                                         : "←/→: choose  ·  enter: confirm" + esc;
-        if (*typing) footer = "typing went here, not to the prompt  ·  ←/→: answer" + esc;
+        std::string footer = state->enter_held ? "enter again: confirm  ·  ←/→: choose" + esc
+                                               : "←/→: choose  ·  enter: confirm" + esc;
+        if (state->guard.typing()) {
+            footer = "typing went here, not to the prompt  ·  pause or ←/→ to answer" + esc;
+        }
         return widgets.ModalFrame(theme, "confirm", std::move(rows), {}, footer,
                                   client::ModalAccent::Attention) |
-               size(WIDTH, LESS_THAN, kConfirmModalMaxWidth);
+               size(WIDTH, LESS_THAN, kConfirmModalMaxWidth) | reflect(state->frame_box);
     });
     // Escape picks the safe option when the request names one: the
     // destructive confirms do, and the picker/permission modals already honor
     // Escape -- the inconsistency made the most destructive dialogs the only
     // ones without a keyboard out.
     //
-    // Without a safe option, focus starts on the
-    // first answer, so a reflexive Enter as the modal opens -- the user was
-    // mid-way through submitting a message -- answered "Yes". The permission
-    // modal's arming rule applies: until some other key has touched the
-    // modal, Enter only arms it (and the focus frame appears).
-    // Printable keys are typing meant for somewhere else (the permission
-    // modal's rule): from then on only a navigation key resumes answering.
-    return CatchEvent(body, [on_answer, has_cancel, cancel_option, interacted, typing,
-                             enter_held](const Event& event) {
-        if (event == Event::Custom || event.is_mouse()) return false;   // not keys
-        // The root's turn-cancel, and an Escape that answers nothing here: a
-        // way out, not a touch -- armed by either, the next Enter confirmed
-        // the focused (first, often destructive) option.
-        if (event == Event::CtrlC) return false;
-        if (event == Event::Escape && !has_cancel) return false;
-        if (event.is_character()) {
-            *typing = true;
-            return true;
-        }
-        const bool navigation = event == Event::ArrowLeft || event == Event::ArrowRight ||
-                                event == Event::Tab || event == Event::TabReverse;
-        if (*typing && event != Event::Escape) {
-            if (!navigation) return true;
-            *typing = false;
-        }
-        // Only a navigation key, a Return or Escape arms it: an editing key
-        // (a Backspace, a ctrl+w) armed it for the sentence's Return.
-        if (!*interacted && !navigation && event != Event::Return && event != Event::Escape) {
+    // The typing guard (typing_guard.hpp) holds the Enter that ends a
+    // sentence typed as the modal opens: it confirms nothing. Without a safe
+    // option focus starts on the first answer -- often the destructive one
+    // -- so the first Enter on an untouched modal only arms it ("enter
+    // again"), as it always has.
+    return CatchEvent(body, [on_answer, has_cancel, cancel_option, state](const Event& event) {
+        if (event == Event::CtrlC) return false;   // the root's turn-cancel
+        if (event == Event::Custom) {
+            state->guard.Sync();   // not a key; maybe the pause that arms it
             return false;
         }
-        const bool armed = *interacted;
-        *interacted = true;
-        *enter_held = !has_cancel && !armed && event == Event::Return;
-        if (*enter_held) return true;
-        if (event == Event::Escape) {
-            if (has_cancel) {
-                on_answer(cancel_option);
-                return true;
+        // A click in the modal arms it; a button under it answers (the
+        // buttons' own mouse handling -- a click is aimed, never typing).
+        if (event.is_mouse()) {
+            Event copy = event;   // mouse() is not const
+            const auto& mouse = copy.mouse();
+            if (mouse.button == Mouse::Left && mouse.motion == Mouse::Pressed &&
+                state->frame_box.Contain(mouse.x, mouse.y)) {
+                state->guard.Arm();
+                state->touched = true;
             }
-            return false;   // no cancel option: Escape is not an answer
+            return false;
         }
-        return false;
+        if (event == Event::Escape) {
+            if (!has_cancel) return false;   // no cancel option: Escape is not an answer
+            on_answer(cancel_option);
+            return true;
+        }
+        if (event == Event::ArrowLeft || event == Event::ArrowRight || event == Event::Tab ||
+            event == Event::TabReverse) {
+            state->guard.Arm();
+            state->touched = true;
+            state->enter_held = false;
+            return false;   // the buttons move their focus
+        }
+        if (event != Event::Return) {
+            // No character is one of its keys: all are typing.
+            state->guard.Key(/*own=*/false);
+            return event.is_character();
+        }
+        if (!state->guard.Key(/*own=*/true)) return true;   // the sentence's Enter
+        const bool touched = state->touched;
+        state->touched = true;
+        state->enter_held = !has_cancel && !touched;
+        if (state->enter_held) return true;
+        return false;   // the focused button answers
     });
 }
 
@@ -680,13 +684,16 @@ namespace {
 constexpr const char* kNoBreakSpace = "\u00a0";
 
 struct BatchModalState {
+    explicit BatchModalState(std::shared_ptr<const KeyTiming> timing) : guard(std::move(timing)) {}
+
     std::vector<BatchItem> items;
     std::vector<BatchMark> marks;
     std::deque<bool> grant;            // per item: its offers ticked for the run
     std::vector<ftxui::Box> boxes;     // per item, for clicks
+    ftxui::Box frame_box = kNoHitBox;  // the whole list, for a click on no item
     int cursor = 0;
-    bool interacted = false;           // the arming rule
-    bool typing = false;               // the typing rule
+    TypingGuard guard;                 // the typing guard (typing_guard.hpp)
+    bool touched = false;              // moved (or carried): the frame follows the cursor
 };
 
 bool Pending(const BatchModalState& state, int i) {
@@ -754,15 +761,16 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
                                           const plugins::WidgetKit& widgets, const Theme& theme,
                                           std::function<void(BatchReply reply)> on_reply,
                                           std::shared_ptr<BatchCarry> carry,
-                                          const BatchCarry* from) {
+                                          const BatchCarry* from,
+                                          std::shared_ptr<const KeyTiming> timing) {
     using namespace ftxui;
-    const auto state = std::make_shared<BatchModalState>();
+    const auto state = std::make_shared<BatchModalState>(std::move(timing));
     state->items = std::move(items);
     state->marks.assign(state->items.size(), BatchMark::Pending);
     state->grant.assign(state->items.size(), false);
     state->boxes.assign(state->items.size(), kNoHitBox);
     if (from != nullptr) {
-        state->typing = from->typing;
+        if (from->typing) state->guard.CarryTyping();
         for (std::size_t i = 0; i < state->items.size(); ++i) {
             const PendingPermission& request = state->items[i].request;
             const auto ticked = from->ticked.find(request.request_id);
@@ -770,7 +778,8 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
                               ticked->second == OfferKeys(request);
             if (!from->armed || request.request_id != from->cursor) continue;
             state->cursor = static_cast<int>(i);
-            state->interacted = true;
+            state->touched = true;
+            state->guard.Arm();
         }
     }
     // What this list would leave the one that replaces it, as it is now.
@@ -781,8 +790,8 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
         const auto at = static_cast<std::size_t>(
             std::clamp(state->cursor, 0, static_cast<int>(state->items.size()) - 1));
         carry->cursor = state->items[at].request.request_id;
-        carry->armed = state->interacted;
-        carry->typing = state->typing;
+        carry->armed = state->guard.armed();
+        carry->typing = state->guard.typing();
         carry->ticked.clear();
         for (std::size_t i = 0; i < state->items.size(); ++i) {
             if (state->grant[i] && Pending(*state, static_cast<int>(i))) {
@@ -836,7 +845,9 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
     hint(key_for(kBatchOpen), "open");
     hint("esc", "deny all");
 
-    auto body = Renderer([state, footer, &widgets, &theme] {
+    auto body = Renderer([state, footer, note_carry, &widgets, &theme] {
+        state->guard.Sync();   // the keys typed before it showed; the footer's tick
+        note_carry();
         const int count = static_cast<int>(state->items.size());
         int waiting = 0;
         for (int i = 0; i < count; ++i) waiting += Pending(*state, i) ? 1 : 0;
@@ -911,18 +922,23 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
             }
             rows.push_back(std::move(row));
         }
-        if (state->interacted) rows[static_cast<std::size_t>(cursor_row)] |= focus;
+        if (state->touched) rows[static_cast<std::size_t>(cursor_row)] |= focus;
         else rows.front() |= focus;
         const std::string shown_footer =
-            state->typing ? "typing went here, not to the prompt  ·  ↑/↓: answer  ·  esc: deny all"
-                          : footer;
+            state->guard.typing()
+                ? "typing went here, not to the prompt  ·  pause or ↑/↓ to answer  ·  esc: deny all"
+                : footer;
         return widgets.ModalFrame(theme, "approvals", std::move(rows), {}, shown_footer,
-                                  client::ModalAccent::Attention);
+                                  client::ModalAccent::Attention) |
+               reflect(state->frame_box);
     });
 
     const auto handle = [state, on_reply, matches](const Event& event) {
         if (event == Event::CtrlC) return false;   // the root's turn-cancel
-        if (event == Event::Custom) return false;  // the host's wake-ups are not keys
+        if (event == Event::Custom) {
+            state->guard.Sync();   // not a key; maybe the pause that arms it
+            return false;
+        }
         const int count = static_cast<int>(state->items.size());
         if (count == 0) return false;
 
@@ -945,7 +961,8 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
         };
 
         // A click moves the cursor: navigation only, never an answer -- the
-        // list's rows are dense, and a mis-aimed click must not allow.
+        // list's rows are dense, and a mis-aimed click must not allow. A
+        // click anywhere in the list arms it.
         if (event.is_mouse()) {
             Event copy = event;
             const auto& mouse = copy.mouse();
@@ -953,11 +970,13 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
             for (int i = 0; i < count; ++i) {
                 if (!state->boxes[static_cast<std::size_t>(i)].Contain(mouse.x, mouse.y)) continue;
                 state->cursor = i;
-                state->interacted = true;
-                state->typing = false;
+                state->touched = true;
+                state->guard.Arm();
                 return true;
             }
-            return false;
+            if (!state->frame_box.Contain(mouse.x, mouse.y)) return false;
+            state->guard.Arm();
+            return true;
         }
 
         // Escape denies every item, even as the first key: denying what was
@@ -966,28 +985,16 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
             answer(all(), /*allow=*/false);
             return true;
         }
-        // THE TYPING AND ARMING RULES (the permission modal's): a character
-        // before the list is armed, or while the user is typing, is typing --
-        // an action key too, so prose that starts with one answers nothing --
-        // and only a navigation key resumes. A navigation key or a Return
-        // arms it (the Return only arms); no other key does.
-        const bool navigation = event == Event::ArrowUp || event == Event::ArrowDown ||
-                                event == Event::Tab || event == Event::TabReverse;
-        if (state->typing || (!state->interacted && event.is_character())) {
-            if (!navigation) {
-                if (event.is_character()) state->typing = true;
-                return true;
-            }
-            state->typing = false;
-        }
-        if (!state->interacted && !navigation && event != Event::Return) return false;
-        const bool armed = state->interacted;
-        state->interacted = true;
+        // Nobody types an arrow or Tab into a sentence: they arm it at once.
         if (event == Event::ArrowUp || event == Event::TabReverse) {
+            state->guard.Arm();
+            state->touched = true;
             state->cursor = std::max(0, state->cursor - 1);
             return true;
         }
         if (event == Event::ArrowDown || event == Event::Tab) {
+            state->guard.Arm();
+            state->touched = true;
             state->cursor = std::min(count - 1, state->cursor + 1);
             return true;
         }
@@ -999,12 +1006,13 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
                 break;
             }
         }
-        if (action == nullptr) {
-            // Text meant for somewhere else: the user is still typing.
-            if (event.is_character()) state->typing = true;
-            return event.is_character();
+        // THE TYPING GUARD (the permission modal's): while the user is
+        // typing every key is text meant elsewhere, an action key too, so
+        // prose that starts with one answers nothing; so is any key that is
+        // none of the list's.
+        if (!state->guard.Key(action != nullptr)) {
+            return event.is_character() || event == Event::Return;
         }
-        if (!armed) return true;   // arms; never answers on the reveal itself
 
         const std::string_view id = action;
         const int at = state->cursor;

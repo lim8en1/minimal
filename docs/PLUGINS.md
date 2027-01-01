@@ -66,7 +66,7 @@ cannot start without (**required**): replace one by disabling it in
 | `chat-view` | **Required.** The chat surface (exclusive `chat_surface` slot): the transcript and the turn in flight, row folding, timestamps, line-granular scrolling, the row cursor, `chat.copy`/`chat.copy_code`. Draws rows through the message and display renderers |
 | `prompt-editor` | **Required.** The prompt editor (exclusive `prompt_editor` slot): multi-line editing with soft wrap, undo/redo, history recall, bracketed paste, `@`-mention and `/`-command suggestions |
 | `ui-kit` | **Required.** The widget kit (exclusive `widget_kit` slot) every view draws with: the filterable menu, the schema form, the model selector, the filterable paged list/tree and its finder, the modal chrome |
-| `consent-prompts` | **Required.** The prompt renderers for core's `permission`, `permission_batch` and `confirmation` kinds: the permission modal (answers, grants for the run, deny with a message), the batched approvals list (several waiting in a unit, answered one by one or all at once) and the confirmation modal; another member's question is marked `⤷ from <asker> › "<title>"` |
+| `consent-prompts` | **Required.** The prompt renderers for core's `permission`, `permission_batch` and `confirmation` kinds: the permission modal (answers, grants for the run, deny with a message), the batched approvals list (several waiting in a unit, answered one by one or all at once) and the confirmation modal; another member's question is marked `⤷ from <asker> › "<title>"`. `client-plugins.d/consent-prompts.json`: `typing_guard_ms` (default `600`, `0`-`5000`; `0` turns the guard off) -- a prompt that appears within it of the user's last key takes keys as typing until they stop that long |
 | `chat-renderers` | Fallback renderers for every chat row kind (messages through the markdown engine, thinking, tool activity, attachments, system notes, switches, compactions, delivered signals) and the core display kinds (`diff`, `file`, `process`, `markdown`). A plugin claiming one kind replaces just that one. Disabled: rows read as plain text |
 | `markdown-md4c` | The markdown engine (exclusive `markdown_engine` slot): GFM via md4c, code highlighted by the host's highlighter, streaming reparse on a debounce. Disabled: core's plain-text engine |
 | `syntax-grammars` | The tree-sitter grammars (cpp, python, javascript, typescript, bash, json, yaml, rust, go) for the host's highlighter. Disabled: code renders plain |
@@ -717,7 +717,10 @@ the keyboard back to the prompt -- so a view a plugin shows on its own with
 column's height less its chrome). A plugin that fits text to a width itself
 rather than through the layout -- the prompt editor's wrap, the logo's art --
 reads `HostUi::MainColumns()`: the width beside a docked side view, the
-terminal's otherwise. `checklist-view`'s `checklist.panel` and
+terminal's otherwise. `HostUi::LastKeyAt()` is when the TUI last took a key,
+wherever it went (the prompt editor's included): what a modal that must not
+take the rest of a sentence as its answer reads when it appears
+(`consent-prompts`' typing guard). `checklist-view`'s `checklist.panel` and
 `session-view`'s `unit.tree` are the in-tree side views; a side view's list
 sets `ListViewSpec::compact_header` so its filter controls fit the column.
 
