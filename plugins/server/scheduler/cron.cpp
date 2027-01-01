@@ -39,6 +39,7 @@ constexpr std::size_t kNameCount[] = {0, 0, 0, kMonthNames.size(), kWeekdayNames
 // Noon: a date normalized at noon is never moved by a daylight-saving jump,
 // which happens at night.
 constexpr int kNoon = 12;
+constexpr int kMinutesPerHour = 60;
 // NOLINTEND(readability-magic-numbers)
 
 // The macros: what each stands for.
@@ -220,7 +221,7 @@ bool CronSchedule::DayMatches(int day_of_month, int month, int weekday) const {
 std::optional<std::int64_t> CronSchedule::NextAfter(std::int64_t after_unix_s) const {
     const auto after = static_cast<std::time_t>(after_unix_s);
     std::tm start{};
-    localtime_r(&after, &start);
+    if (localtime_r(&after, &start) == nullptr) return std::nullopt;
     for (int offset = 0; offset <= kCronSearchDays; ++offset) {
         // The date `offset` days on, normalized at noon.
         std::tm date{};
@@ -231,10 +232,20 @@ std::optional<std::int64_t> CronSchedule::NextAfter(std::int64_t after_unix_s) c
         date.tm_isdst = -1;
         if (std::mktime(&date) == static_cast<std::time_t>(-1)) return std::nullopt;
         if (!DayMatches(date.tm_mday, date.tm_mon + 1, date.tm_wday)) continue;
+        // Ascending wall-clock order is ascending time but for a skipped
+        // hour: its candidates move past the jump, maybe beyond a real run
+        // after it (a 30-minute jump). So the earliest of the candidates
+        // within kMaxDstShiftMinutes of the first one found.
+        std::optional<std::time_t> best;
+        int first_found = -1;  // wall-clock minute of the day
         for (std::size_t hour = 0; hour < hours_.size(); ++hour) {
             if (!hours_.test(hour)) continue;
             for (std::size_t minute = 0; minute < minutes_.size(); ++minute) {
                 if (!minutes_.test(minute)) continue;
+                const int wall = static_cast<int>(hour * kMinutesPerHour + minute);
+                if (first_found >= 0 && wall - first_found > kMaxDstShiftMinutes) {
+                    return static_cast<std::int64_t>(*best);
+                }
                 std::tm at{};
                 at.tm_year = date.tm_year;
                 at.tm_mon = date.tm_mon;
@@ -247,10 +258,12 @@ std::optional<std::int64_t> CronSchedule::NextAfter(std::int64_t after_unix_s) c
                 // after `after` either way: the same moment never fires twice.
                 const std::time_t when = std::mktime(&at);
                 if (when != static_cast<std::time_t>(-1) && when > after) {
-                    return static_cast<std::int64_t>(when);
+                    if (!best) first_found = wall;
+                    if (!best || when < *best) best = when;
                 }
             }
         }
+        if (best) return static_cast<std::int64_t>(*best);
     }
     return std::nullopt;
 }

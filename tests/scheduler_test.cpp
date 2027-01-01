@@ -285,6 +285,21 @@ TEST_CASE("cron: a daylight-saving night runs a daily time once", "[scheduler][c
     CHECK(RunsOn(Cron("30 1 * * *"), 2027, 11, 8) == 1);
 }
 
+TEST_CASE("cron: a half-hour jump does not put a moved run before a real one",
+          "[scheduler][cron][regression]") {
+    const TimeZone zone("Australia/Lord_Howe");
+    // The zone took: summer is half an hour ahead of winter.
+    REQUIRE(LocalSeconds(2027, 7, 15, 12, 0) - LocalSeconds(2027, 1, 15, 12, 0) ==
+            181LL * 24 * 3600 + 1800);
+    // 2027-10-03 02:00 becomes 02:30. 02:20 does not exist and moves to
+    // 02:50; 02:45 is real and comes first -- it used to be skipped.
+    const auto cron = Cron("20,45 2 * * *");
+    const auto first = cron.NextAfter(LocalSeconds(2027, 10, 2, 12, 0));
+    CHECK(first == LocalSeconds(2027, 10, 3, 2, 45));
+    REQUIRE(first.has_value());
+    CHECK(cron.NextAfter(*first) == *first + 5 * 60);  // then the moved 02:20
+}
+
 TEST_CASE("local time: \"YYYY-MM-DD HH:MM\" only, and only dates that exist",
           "[scheduler][time]") {
     std::string error;
@@ -315,6 +330,13 @@ TEST_CASE("a listed prompt is one safe line", "[scheduler]") {
     CHECK(PromptPreview("\nbelow") == "...");
     const std::string long_line(kListedPromptChars + 5, 'x');
     CHECK(PromptPreview(long_line) == std::string(kListedPromptChars, 'x').append("..."));
+
+    // The cron text too: any whitespace separates its fields, a newline or
+    // an ESC's neighbours included, and the line stays one line.
+    Schedule recurring;
+    recurring.cron = "0 9\n* * \x1b*";
+    recurring.due_ms = LocalMillis(2027, 1, 15, 9, 0);
+    CHECK(WhenLine(recurring).find_first_of("\n\x1b") == std::string::npos);
 }
 
 // --- the scheduler -------------------------------------------------------------
@@ -586,6 +608,27 @@ TEST_CASE("a fire names its due minute only once it is late", "[scheduler][catch
     CHECK(late.meta.at("due") == "2027-01-01 10:30");
     CHECK(late.meta.at("schedule") == "sch-1");
     CHECK_THAT(late.content, ContainsSubstring("it was due at 2027-01-01 10:30."));
+}
+
+TEST_CASE("a slow fire makes a later one in the same pass late, measured when it fires",
+          "[scheduler][catchup][regression]") {
+    // The pass read the clock once: a fire after a slow one (a session
+    // reopened) was reported on time.
+    Harness h(LocalMillis(2027, 1, 1, 10, 0));
+    const auto due = LocalMillis(2027, 1, 1, 10, 30);
+    MustAdd(h.scheduler->AddOnce("s1", due, "first"));
+    MustAdd(h.scheduler->AddOnce("s2", due, "second"));
+    h.clock.Set(due);
+    bool slowed = false;
+    h.target.during = [&] {
+        if (!slowed) h.clock.Advance(std::chrono::minutes(10));
+        slowed = true;
+    };
+    h.scheduler->RunDue();
+    const auto fired = h.target.fired();
+    REQUIRE(fired.size() == 2);
+    CHECK(fired[0].content == "first");
+    CHECK_THAT(fired[1].content, ContainsSubstring("it was due at 2027-01-01 10:30."));
 }
 
 TEST_CASE("the missed-run count stops at its cap, and says so past it", "[scheduler][catchup]") {
@@ -927,13 +970,17 @@ TEST_CASE("the tools refuse what they cannot schedule, saying why", "[scheduler]
     };
     CHECK_THAT(error("schedule_prompt_after", {{"delay_minutes", 0}, {"prompt", "x"}}),
                ContainsSubstring("delay_minutes is 1 to"));
+    // The refusal echoes the value, and a time refusal the local time now:
+    // the model corrects it without another call.
+    CHECK_THAT(error("schedule_prompt_after", {{"delay_minutes", 0}, {"prompt", "x"}}),
+               ContainsSubstring("(a year), not 0"));
     CHECK_THAT(error("schedule_prompt_after", {{"delay_minutes", "ten"}, {"prompt", "x"}}),
                ContainsSubstring("delay_minutes"));
     CHECK_THAT(error("schedule_prompt_after", {{"delay_minutes", 5}}), ContainsSubstring("prompt"));
     CHECK_THAT(error("schedule_prompt_at", {{"time", "tomorrow 9am"}, {"prompt", "x"}}),
                ContainsSubstring("YYYY-MM-DD HH:MM"));
     CHECK_THAT(error("schedule_prompt_at", {{"time", "2026-12-31 09:00"}, {"prompt", "x"}}),
-               ContainsSubstring("not in the future"));
+               ContainsSubstring("not in the future (local time now 2027-01-01 10:00)"));
     CHECK_THAT(error("schedule_recurring_prompt", {{"cron", "every day"}, {"prompt", "x"}}),
                ContainsSubstring("5 fields"));
     CHECK_THAT(error("cancel_schedule", nlohmann::json::object()), ContainsSubstring("schedule_id"));

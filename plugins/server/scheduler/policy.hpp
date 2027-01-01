@@ -31,6 +31,12 @@ inline constexpr std::chrono::minutes kMaxHorizon{366LL * 24 * 60};
 // no run inside it never fires and is refused.
 inline constexpr int kCronSearchDays = 8 * 366;
 
+// The widest daylight-saving jump a zone makes (two hours: Antarctica/Troll).
+// A cron time in a skipped hour is moved past the jump, possibly beyond a
+// real run later that night; the next run is the earliest candidate within
+// this far of the first one found.
+inline constexpr int kMaxDstShiftMinutes = 120;
+
 // The timer's longest sleep. The wait runs on the monotonic clock, which
 // stops while the machine sleeps; waking at least this often notices a wall
 // clock that moved on (a laptop opened again) and fires what came due.
