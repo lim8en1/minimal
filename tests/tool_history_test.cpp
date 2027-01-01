@@ -385,3 +385,30 @@ TEST_CASE("HistoryWindow clamps the page size instead of honoring a tool's huge 
     const auto negative = window.GetMessages(std::nullopt, -5);
     CHECK(negative.messages.size() == 1);
 }
+
+TEST_CASE("SessionReader caps the page size for every holder, not only its RPC callers",
+          "[tool_history][invariant]") {
+    // Plugins get a SessionReader through SessionSupportService::HistoryFor, so
+    // the cap must live on the reader: a limit past it returns one capped page
+    // with has_more set, in both directions.
+    testing::TempDir db_dir;
+    session::SessionDatabase db(db_dir.path() / "sessions.db");
+    const auto row = db.CreateSession("r", "/p", "build");
+    const llm::Message message = testing::UserText("m");
+    session::SessionDatabase::AppendEntry entry;
+    entry.message = &message;
+    std::vector<session::SessionDatabase::AppendEntry> entries(session::kMaxHistoryPageSize + 1,
+                                                               entry);
+    db.AppendMessages(row.session_id, entries);
+    session::SessionReader reader(db);
+
+    const auto newest = reader.GetMessages(row.session_id, std::nullopt,
+                                           2 * session::kMaxHistoryPageSize);
+    CHECK(static_cast<int>(newest.messages.size()) == session::kMaxHistoryPageSize);
+    CHECK(newest.has_more);
+
+    const auto oldest = reader.GetMessagesAfter(row.session_id, -1,
+                                                2 * session::kMaxHistoryPageSize);
+    CHECK(static_cast<int>(oldest.messages.size()) == session::kMaxHistoryPageSize);
+    CHECK(oldest.has_more);
+}

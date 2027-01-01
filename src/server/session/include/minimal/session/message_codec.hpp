@@ -19,7 +19,15 @@ namespace minimal::session {
 // every row it was in unreadable, an upgrade hazard for a public release with
 // mixed versions. The placeholder text is the warning: it is visible to the
 // client and travels to the model as part of the message.
+//
+// Two presentation-only tool_result fields are lenient too: a wrong-typed
+// `display` or `summary` is dropped rather than thrown on, since neither is
+// what the model or resume reads, and losing one must not cost the row its
+// text.
+//
+// JsonToMessage takes the DOM by value and moves its strings out, so a caller
+// handing it a temporary never holds a large body twice.
 nlohmann::json MessageToJson(const llm::Message& message);
-llm::Message JsonToMessage(const nlohmann::json& doc);
+llm::Message JsonToMessage(nlohmann::json doc);
 
 }  // namespace minimal::session

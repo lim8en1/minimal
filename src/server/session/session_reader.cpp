@@ -1,5 +1,6 @@
 #include "minimal/session/session_reader.hpp"
 
+#include "minimal/session/history_policy.hpp"
 #include "minimal/session/session_database.hpp"
 
 #include <algorithm>
@@ -34,14 +35,16 @@ void AttachCompactions(const SessionDatabase& db, const std::string& session_id,
 
 MessagePage SessionReader::GetMessages(const std::string& session_id,
                                        std::optional<std::int64_t> before_seq, int limit) const {
-    MessagePage page = db_.GetMessagesPage(session_id, before_seq, limit);
+    MessagePage page =
+        db_.GetMessagesPage(session_id, before_seq, std::min(limit, kMaxHistoryPageSize));
     AttachCompactions(db_, session_id, page);
     return page;
 }
 
 MessagePage SessionReader::GetMessagesAfter(const std::string& session_id,
                                             std::int64_t after_seq, int limit) const {
-    MessagePage page = db_.GetMessagesPageAfter(session_id, after_seq, limit);
+    MessagePage page =
+        db_.GetMessagesPageAfter(session_id, after_seq, std::min(limit, kMaxHistoryPageSize));
     AttachCompactions(db_, session_id, page, after_seq);
     return page;
 }
