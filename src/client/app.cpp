@@ -99,10 +99,10 @@ int main(int argc, char** argv) {
                                      : minimal::client::RunPluginCommand(args));
         } catch (const std::exception& error) {
             std::fprintf(stderr, "minimal: internal error: %s\n", error.what());
-            return kInternalError;
+            return OutputChecked(kInternalError);   // 74 wins, whatever else it exits with
         } catch (...) {
             std::fprintf(stderr, "minimal: internal error (non-standard exception)\n");
-            return kInternalError;
+            return OutputChecked(kInternalError);
         }
     }
 
@@ -159,6 +159,9 @@ int main(int argc, char** argv) {
     // spdlog's stdout console logger, and the catches must not put a line
     // on headless stdout (a DataDir() throw lands there first).
     bool logging_configured = false;
+    // A run's output that was lost exits 74 even when it then throws (the
+    // README's exit-code rule); the TUI's stdout is the terminal.
+    const bool headless = parsed.action == minimal::client::ParsedArgs::Action::Headless;
     try {
         minimal::common::LoggingOptions logging;
         logging.path = (minimal::common::DataDir() / "log" / "client.log").string();
@@ -182,7 +185,7 @@ int main(int argc, char** argv) {
             minimal::common::DefaultLogger().warn("logging: {}", logging_error);
         }
 
-        if (parsed.action == minimal::client::ParsedArgs::Action::Headless) {
+        if (headless) {
             return OutputChecked(minimal::client::app::RunHeadless(parsed.headless));
         }
         return minimal::client::app::RunTui(parsed);
@@ -194,13 +197,13 @@ int main(int argc, char** argv) {
             minimal::common::DefaultLogger().error("main: escaping exception: {}", error.what());
         }
         std::fprintf(stderr, "minimal: internal error: %s\n", error.what());
-        return kInternalError;
+        return headless ? OutputChecked(kInternalError) : kInternalError;
     } catch (...) {
         minimal::client::ReleaseStartupWarnings();
         if (logging_configured) {
             minimal::common::DefaultLogger().error("main: escaping non-standard exception");
         }
         std::fprintf(stderr, "minimal: internal error (non-standard exception)\n");
-        return kInternalError;
+        return headless ? OutputChecked(kInternalError) : kInternalError;
     }
 }

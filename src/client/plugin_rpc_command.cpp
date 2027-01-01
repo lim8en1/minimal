@@ -62,6 +62,11 @@ bool IsPluginRpcCommand(const std::vector<std::string>& args) {
 }
 
 int RunPluginRpcCommand(const std::vector<std::string>& args) {
+    // `call --help` answers as the other plugin subcommands do: on stdout, 0.
+    if (args.size() >= 2 && (args[1] == "--help" || args[1] == "-h")) {
+        std::fputs(kRpcUsage, stdout);
+        return kOk;
+    }
     if (args.size() < 3 || args.size() > 4) {
         std::fputs(kRpcUsage, stderr);
         return kUsage;

@@ -40,6 +40,7 @@
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
+#include "child_links.hpp"
 #include "minimal/config/policy.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/config/providers_config.hpp"
@@ -3110,6 +3111,34 @@ TEST_CASE("`minimal group create|rename` print exactly '<ulid> <name>' or one JS
     run = RunClient(fixture, {"--retention", "forever"}, 30s, {}, {}, {}, {"group", "create"});
     CHECK(run.exit_code == 64);
     CHECK(fixture.db->ListGroups(std::nullopt, true).size() == groups_before);
+}
+
+TEST_CASE("`minimal group show` lists the group's members, not their subagents",
+          "[headless][groups][e2e][regression]") {
+    HeadlessFixture fixture;
+    fixture.Start();
+    session::NewGroup request;
+    request.name = "review-main";
+    request.project_root = Work(fixture);
+    const auto group = fixture.db->CreateGroup(request);
+    session::SessionLinks in_group;
+    in_group.group_id = group.group_id;
+    const auto member = fixture.db->CreateSession("member", Work(fixture), "main", std::nullopt,
+                                                  in_group);
+    auto child_links = minimal::testing::ChildOf(member.session_id);
+    child_links.group_id = group.group_id;
+    const auto child = fixture.db->CreateSession("child", Work(fixture), "main", std::nullopt,
+                                                 child_links);
+
+    auto run = RunClient(fixture, {"review-main", "--json"}, 30s, {}, {}, {}, {"group", "show"});
+    REQUIRE(run.exit_code == 0);
+    const auto shown = nlohmann::json::parse(run.out);
+    REQUIRE(shown["sessions"].size() == 1);
+    CHECK(shown["sessions"][0]["session_id"] == member.session_id);
+    run = RunClient(fixture, {"review-main"}, 30s, {}, {}, {}, {"group", "show"});
+    REQUIRE(run.exit_code == 0);
+    CHECK(run.out.find(member.session_id) != std::string::npos);
+    CHECK(run.out.find(child.session_id) == std::string::npos);
 }
 
 TEST_CASE("`minimal group title` sets what lists show; the name stays", "[headless][groups][e2e]") {

@@ -5,7 +5,10 @@
 // fields, named as in the proto (enums by their proto names) -- except a
 // plugin's stop, whose plugin and code are one derived field, "stop_code":
 // "<plugin>.<code>" (QualifiedStopCode), on the error and turn_completed
-// lines. A ServerEvent
+// lines, and turn_completed's result_json and result_failure, carried as
+// "result" (parsed, in band) and "failure". Not every proto field is carried:
+// a prompt's options, detail, preview and grants, and a command's display and
+// view hint, are not. A ServerEvent
 // kind this build does not know yet prints as {"type": "event"}, so a newer
 // server never breaks the stream. The line before the first event,
 // {"type": "session_created"}, is the headless client's own (headless.cpp).

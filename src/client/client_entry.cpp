@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <limits>
 
 #include "minimal/client/server_spawn.hpp"
 #include "minimal/client/connection_policy.hpp"
@@ -57,7 +58,8 @@ std::shared_ptr<SessionClient> ConnectOrReport(const std::string& target, bool a
         }
         // The server this client just started is of no use to anyone: left
         // running it would only answer the next run the same way.
-        if (spawned && info.status.ok() && info.info.pid() > 0) {
+        if (spawned && info.status.ok() && info.info.pid() > 0 &&
+            info.info.pid() <= std::numeric_limits<pid_t>::max()) {
             ::kill(static_cast<pid_t>(info.info.pid()), SIGTERM);
         }
         std::fprintf(stderr, "(or pass --allow-version-mismatch to connect regardless)\n");
@@ -75,11 +77,13 @@ std::shared_ptr<SessionClient> ConnectOrReport(const std::string& target, bool a
                      target.c_str(), SpawnedServerLogPath().c_str());
         return nullptr;
     }
-    std::fprintf(stderr, "cannot reach a minimal-server at %s\n", target.c_str());
-    std::fprintf(stderr, "start one with: minimal-server --listen %s\n",
-                 target.starts_with(common::kUnixSocketScheme)
-                     ? target.c_str() + common::kUnixSocketScheme.size()
-                                                 : "<socket path>");
+    std::fprintf(stderr, "minimal: cannot reach a minimal-server at %s\n", target.c_str());
+    // minimal-server listens on a socket path only: for any other target
+    // there is no command line to offer.
+    if (target.starts_with(common::kUnixSocketScheme)) {
+        std::fprintf(stderr, "minimal: start one with: minimal-server --listen %s\n",
+                     target.c_str() + common::kUnixSocketScheme.size());
+    }
     return nullptr;
 }
 

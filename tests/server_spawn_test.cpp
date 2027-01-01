@@ -176,6 +176,16 @@ TEST_CASE("LocateServerBinary honours MINIMAL_SERVER_BIN", "[server_spawn]") {
     CHECK(LocateServerBinary() == script.string());
 }
 
+TEST_CASE("LocateServerBinary anchors a relative MINIMAL_SERVER_BIN at the cwd",
+          "[server_spawn][regression]") {
+    // The spawned child chdirs to / before its exec: unanchored, a relative
+    // override named nothing there.
+    ScopedEnv server_env("MINIMAL_SERVER_BIN", "build/src/server/minimal-server");
+    const std::filesystem::path located = LocateServerBinary();
+    CHECK(located.is_absolute());
+    CHECK(located == std::filesystem::current_path() / "build/src/server/minimal-server");
+}
+
 TEST_CASE("EnsureServerRunning with spawn disabled fails fast on a dead target",
           "[server_spawn]") {
     minimal::testing::TempDir dir;

@@ -138,6 +138,13 @@ TEST_CASE("an unrecognised argument is an error, not a shrug", "[client_args][in
         CHECK(parsed.error.find("minimal run 'fix the parser'") != std::string::npos);
     }
 
+    SECTION("a subcommand behind a TUI flag says it goes first") {
+        const auto parsed = Parse({"--workdir", "/tmp", "sessions", "list"});
+        REQUIRE(parsed.action == ParsedArgs::Action::Error);
+        CHECK(parsed.error.find("minimal sessions goes first") != std::string::npos);
+        CHECK(parsed.error.find("minimal run 'sessions'") == std::string::npos);
+    }
+
     SECTION("a dash-leading word in run's prompt slot says where it goes") {
         const auto parsed = Parse({"run", "-v"});
         REQUIRE(parsed.action == ParsedArgs::Action::Error);
@@ -284,6 +291,12 @@ TEST_CASE("the server flag accepts what the listen flag accepts", "[client_args]
         CHECK(target.rfind("unix:///", 0) == 0);
         CHECK(target.find("/run/x.sock") != std::string::npos);
         CHECK(target.find("./") == std::string::npos);
+    }
+
+    SECTION("a relative path with a directory is a path, as --listen takes it") {
+        const auto target = ResolveServerTarget("run/x");
+        CHECK(target.rfind("unix:///", 0) == 0);
+        CHECK(target.ends_with("/run/x"));
     }
 }
 

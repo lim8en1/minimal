@@ -47,8 +47,8 @@ std::string ResolveServerTarget(std::string_view value) {
     }
 
     const std::string expanded = ExpandTilde(value);
-    const bool path_shaped = expanded.front() == '/' || expanded.rfind("./", 0) == 0 ||
-                             expanded.rfind("../", 0) == 0 ||
+    // Any '/' makes it a path, as it does for --listen: run/x is a socket.
+    const bool path_shaped = expanded.find('/') != std::string::npos ||
                              (expanded.size() >= 5 && expanded.compare(expanded.size() - 5, 5,
                                                                        ".sock") == 0);
     if (!path_shaped) {
@@ -57,8 +57,8 @@ std::string ResolveServerTarget(std::string_view value) {
         // with the shape that works, rather than after a mysterious timeout.
         throw std::runtime_error(
             "'" + std::string(value) +
-            "' is not a usable --server target: use a socket path (absolute, ./x, "
-            "../x or *.sock), a unix://path target, or host:port");
+            "' is not a usable --server target: use a socket path (one with a '/', "
+            "or *.sock), a unix://path target, or host:port");
     }
 
     // Relative paths are resolved here rather than handed to gRPC, which would
@@ -160,7 +160,8 @@ constexpr std::string_view kServerHelp =
 constexpr std::string_view kSessionFlagsHelp =
     "      --workdir DIR         run as if started in DIR: the session's project\n"
     "                              root (for a caller that cannot cd first);\n"
-    "                              other relative paths stay relative to here\n"
+    "                              other relative paths stay relative to where\n"
+    "                              minimal started\n"
     "                              (not with --resume)\n"
     "      --agent PRESET        agent preset (default: settings.json)\n"
     "      --model P/M           provider/model (default: settings.json\n"
@@ -269,7 +270,7 @@ std::string RunUsageText() {
     text +=
         "\n"
         "A typical scripting loop captures the session id a run prints:\n"
-        "  id=$(minimal run \"task\" --output-format jsonl | head -1 | jq -r .session_id)\n"
+        "  id=$(minimal run \"task\" --output-format jsonl | jq -rs '.[0].session_id')\n"
         "  minimal run --resume \"$id\" \"next step\"   # continue it\n"
         "  minimal --resume \"$id\"        # open it (and its live subagents) in the TUI\n"
         "\n"
@@ -376,6 +377,13 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
                 continue;
             }
             if (!parsed.run) {
+                // A subcommand word behind a flag FindSubcommand does not
+                // take there: say where it goes, not "run it as a prompt".
+                if (arg == "sessions" || arg == "group" || arg == "watch" || arg == "plugin" ||
+                    arg == "status-bar") {
+                    return fail("unexpected argument: " + std::string(arg) + "\nminimal " +
+                                std::string(arg) + " goes first on the line, its flags after it");
+                }
                 // NOT IGNORED. Dropping unrecognised arguments is what let the
                 // swallowed-prompt bug above stay quiet.
                 return fail("unexpected argument: " + std::string(arg) +

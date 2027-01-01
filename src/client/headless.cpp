@@ -60,7 +60,8 @@ using minimal::client::HeadlessOptions;
 // partially flushed line cannot interleave either.
 void PrintJsonLine(const nlohmann::json& value) {
     static std::mutex mu;
-    const std::string line = value.dump() + "\n";
+    std::string line = value.dump();
+    line.push_back('\n');
     std::lock_guard<std::mutex> lock(mu);
     std::fwrite(line.data(), 1, line.size(), stdout);
     std::fflush(stdout);
@@ -113,9 +114,11 @@ std::string TruncationOf(minimal::v1::StopReason stop_reason) {
 int g_cancel_pipe[2] = {-1, -1};
 
 void CancelSignalHandler(int) {
+    const int saved_errno = errno;   // the interrupted thread may be reading it
     const char byte = 'c';
     const ssize_t ignored = write(g_cancel_pipe[1], &byte, 1);
     (void)ignored;
+    errno = saved_errno;
 }
 
 void InstallCancelHandlers() {
@@ -202,11 +205,17 @@ public:
     void Separate() {
         if (last_ != '\0' && last_ != '\n') Write("\n");
     }
+    // The run is over: its output ends with a newline -- none when it
+    // printed nothing, so a failed run's stdout stays empty.
+    void End() {
+        if (last_ != '\0') Write("\n");
+    }
 
 private:
     void Write(const std::string& text) {
         if (text.empty()) return;
-        std::fputs(text.c_str(), stdout);
+        // fwrite, not fputs: a model's U+0000 must not cut the rest off.
+        std::fwrite(text.data(), 1, text.size(), stdout);
         std::fflush(stdout);
         last_ = text.back();
     }
@@ -395,10 +404,23 @@ void ApplyLaunchLinks(SessionClient& client, const std::string& target,
                std::filesystem::path(value.substr(kScheme.size())).lexically_normal().string();
     };
     if (env_target.empty() || normal(env_target) != normal(target)) {
-        std::fprintf(stderr,
-                     "minimal: not linking this run to the session that started it: that one "
-                     "ran on another server (%s)\n",
-                     env_server ? env_server->c_str() : "unknown");
+        // Named for what was set: a run may inherit only the group.
+        const bool session_link = want_parent && env_session;
+        const bool group_link = want_group && env_group;
+        const char* what = session_link && group_link ? "session and group"
+                           : session_link             ? "session"
+                                                      : "group";
+        if (env_server) {
+            std::fprintf(stderr,
+                         "minimal: not linking this run to the %s that started it: that one "
+                         "ran on another server (%s)\n",
+                         what, env_server->c_str());
+        } else {
+            std::fprintf(stderr,
+                         "minimal: not linking this run to the %s that started it: "
+                         "MINIMAL_SERVER, the server it ran on, is not set\n",
+                         what);
+        }
         return;
     }
     if (want_parent && env_session) {
@@ -558,6 +580,20 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         if (listed.status.ok()) {
             for (const auto& info : listed.response.commands()) {
                 if (info.name() == options.command->name && !info.requires_session()) {
+                    // Refused, never dropped (LiveSessionRefusal's rule): a
+                    // flag only a session's start takes has none to go to.
+                    const char* start_only = !options.group.empty()             ? "--group"
+                                             : !options.signals.empty()         ? "--signals"
+                                             : options.max_steps > 0            ? "--max-steps"
+                                             : !options.plugin_options.empty()  ? "--plugin-option"
+                                             : !options.retention_class.empty() ? "--retention"
+                                             : !options.parent_session_id.empty() ? "--parent"
+                                                                                  : nullptr;
+                    if (start_only != nullptr) {
+                        std::fprintf(stderr, "minimal: /%s runs without a session: %s has none "
+                                     "to apply to\n", info.name().c_str(), start_only);
+                        return kUsage;
+                    }
                     const auto result = client.RunSessionlessCommand(
                         options.command->name, options.command->positional,
                         options.command->raw);
@@ -574,7 +610,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                         const bool is_output = !options.result_only &&
                                                result.status() == minimal::v1::COMMAND_STATUS_OK;
                         std::FILE* sink = is_output ? stdout : stderr;
-                        std::fputs(result.message().c_str(), sink);
+                        std::fwrite(result.message().data(), 1, result.message().size(), sink);
                         if (result.message().back() != '\n') std::fputc('\n', sink);
                     }
                     // Not OK is never 0: a script asked for the command's
@@ -759,6 +795,11 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     std::atomic<bool> turn_owed{true};
     // The run is over: nothing more will arrive for a cancel to wait on.
     std::atomic<bool> run_over{false};
+    // Makes the watcher's "not over yet, so interrupted" one step against
+    // unwire's run_over: checked and stored apart, a signal racing the run's
+    // end latched `interrupted` after run_over was published and turned a
+    // finished run into a cancelled one (exit 4).
+    std::mutex run_end_mutex;
 
     // Shared by the ordinary turn path (RunTurn, below) and a command whose
     // CommandResult carries submitted_turn (right below): both need to print
@@ -899,7 +940,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     const auto finish_run = [&](const grpc::Status& status) -> int {
         join_children();
 
-        if (!options.jsonl && !options.result_only) std::fputc('\n', stdout);
+        if (!options.jsonl && !options.result_only) text_output.End();
 
         // In result mode the result is the whole output -- printed even when
         // the run then failed (a later wake turn's provider error, a broken
@@ -910,12 +951,14 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             std::fwrite(line.data(), 1, line.size(), stdout);
             std::fflush(stdout);
         }
+        // The interrupt first, as RunWatch has it: a stream that broke after
+        // Ctrl-C is still the user's cancel (4).
+        if (interrupted.load(std::memory_order_acquire)) return kCancelled;
         if (!status.ok()) {
             std::fprintf(stderr, "stream ended with an error: %s\n",
                          status.error_message().c_str());
             return kUnavailable;
         }
-        if (interrupted.load(std::memory_order_acquire)) return kCancelled;
         if (switch_refused) return kUnavailable;
         const auto verdict = outcome.Verdict(options.jsonl);
         // Exit 2 with nothing said read as a clean run that exited oddly.
@@ -956,7 +999,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     if (cancel_wired) {
         InstallCancelHandlers();
         cancel_watcher = std::thread([&turn_handle, &turn_handle_ready, &interrupted,
-                                      &turn_owed, &run_over, live] {
+                                      &turn_owed, &run_over, &run_end_mutex, live] {
             char byte = 0;
             ssize_t n;
             do {
@@ -980,13 +1023,16 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
             // The run's outcome is decided already: a signal now is past the
             // run, not an interrupt of it, and must not turn a finished run
             // into a cancelled one or end its session.
-            if (run_over.load(std::memory_order_acquire)) return;
+            {
+                std::lock_guard<std::mutex> lock(run_end_mutex);
+                if (run_over.load(std::memory_order_acquire)) return;
+                interrupted.store(true, std::memory_order_release);
+            }
             // Cancel the running turn, then end the session: detached work
             // it still runs dies with it (SIGTERM first), rather than keeping
             // this process waiting for results nobody wants. Terminate, not a
             // bare close: closing the stream only detaches, and the session
             // would run on unobserved.
-            interrupted.store(true, std::memory_order_release);
             turn_handle->Cancel();
             // Terminate half-closes the stream, and events past that are not
             // delivered: terminating at once cost the cancelled turn its
@@ -1018,7 +1064,10 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
     // abandon, and a late signal should kill, not defer.
     const auto unwire = [&] {
         if (!cancel_wired) return;
-        run_over.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> lock(run_end_mutex);
+            run_over.store(true, std::memory_order_release);
+        }
         const char wake = 'q';
         const ssize_t ignored = write(g_cancel_pipe[1], &wake, 1);
         (void)ignored;
@@ -1076,7 +1125,7 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
                     const bool is_output = !options.result_only && !submitted_turn &&
                                            result.status() == minimal::v1::COMMAND_STATUS_OK;
                     std::FILE* sink = is_output ? stdout : stderr;
-                    std::fputs(result.message().c_str(), sink);
+                    std::fwrite(result.message().data(), 1, result.message().size(), sink);
                     if (result.message().back() != '\n') std::fputc('\n', sink);
                 }
                 return true;

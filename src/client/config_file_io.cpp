@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "minimal/common/atomic_write.hpp"
+#include "minimal/common/logger.hpp"
 #include "minimal/common/read_file.hpp"
 
 namespace minimal::client {
@@ -20,7 +21,11 @@ bool TryReadConfigFile(const std::filesystem::path& path, std::string* out, std:
 bool WriteConfigFileAtomic(const std::filesystem::path& path, std::string_view contents) {
     // The shared writer: a same-directory temp file, fsync, rename -- and a
     // unique temp name, so two clients saving at once cannot collide.
-    return common::write_file(path, contents).ok;
+    // The writer's reason, logged here: the caller's own warning says only
+    // what was not saved.
+    const auto outcome = common::write_file(path, contents);
+    if (!outcome.ok) common::DefaultLogger().warn("{}: {}", path.string(), outcome.error);
+    return outcome.ok;
 }
 
 }  // namespace minimal::client
