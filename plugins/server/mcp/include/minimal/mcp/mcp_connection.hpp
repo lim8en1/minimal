@@ -90,7 +90,9 @@ public:
     struct Transport;
 
     // Spawns/connects and completes the MCP initialize handshake. nullptr with
-    // `error` set on failure -- always bounded by limits.connect. `sink`
+    // `error` set on failure. The handshake is bounded by limits.connect; a
+    // failed one's teardown can add up to kWorkerJoinGrace and, for a stdio
+    // child that ignores SIGTERM, kChildTerminateGrace. `sink`
     // (stdio only) receives server-originated notifications on the reader
     // thread, from the handshake on; it must not block.
     static std::unique_ptr<McpConnection> Open(const McpEndpoint& endpoint,
@@ -124,6 +126,12 @@ public:
     // Liveness probe for session start and /agent switches. Value, not
     // exception: a dead server is an expected state, not a crash.
     bool Ping(const tools::CancelTokenPtr& cancel, Failure& error);
+
+    // Whether the worker is running or holding a request. A ping would queue
+    // behind them, so a busy connection is judged by those requests instead:
+    // each is bounded by the request timeout, and one that times out marks
+    // the connection dead.
+    bool Busy() const;
 
     // tools/list. nullopt with `error` set on failure.
     std::optional<std::vector<ToolListing>> ListTools(const tools::CancelTokenPtr& cancel,

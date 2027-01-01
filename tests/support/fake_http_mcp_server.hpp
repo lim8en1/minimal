@@ -61,9 +61,18 @@ public:
                 AwaitGate(options_.gate_initialize);  // no-op unless gated
                 session_id_ = "session-" + std::to_string(session_counter_++);
                 res.set_header("mcp-session-id", session_id_);
+                {
+                    std::lock_guard<std::mutex> lock(info_mu_);
+                    const auto& params = body.contains("params") ? body.at("params") : body;
+                    client_name_ = params.contains("clientInfo") &&
+                                           params.at("clientInfo").is_object()
+                                       ? params.at("clientInfo").value("name", "")
+                                       : "";
+                }
                 nlohmann::json result = {
                     {"protocolVersion", "2025-03-26"},
-                    {"capabilities", nlohmann::json::object()},
+                    {"capabilities", {{"tools", nlohmann::json::object()}}},
+                    {"instructions", "Fake HTTP server."},
                     {"serverInfo", {{"name", "fake-http"}, {"version", "0.0.1"}}}};
                 Reply(res, body, result);
                 return;
@@ -182,6 +191,11 @@ public:
     int requests() const { return requests_; }
     int calls() const { return calls_; }  // tools/call requests received
     int list_pages_served() const { return list_pages_served_; }
+    // The clientInfo name the last initialize sent.
+    std::string client_name() const {
+        std::lock_guard<std::mutex> lock(info_mu_);
+        return client_name_;
+    }
 
     // Gate support: with gate_initialize, the initialize handler parks until
     // released -- a deterministic way to hold one server's connect while
@@ -263,4 +277,7 @@ private:
     std::mutex gate_mu_;
     std::condition_variable gate_cv_;
     bool gate_open_ = false;
+
+    mutable std::mutex info_mu_;
+    std::string client_name_;  // guarded by info_mu_
 };

@@ -604,6 +604,26 @@ TEST_CASE("McpConnection http: SSE-framed responses drive the full protocol", "[
     CHECK(outcome.result.at("content")[0].at("text") == "http-echo");
 }
 
+TEST_CASE("McpConnection http: initialize keeps the server's capabilities and instructions",
+          "[mcp_connection][regression]") {
+    // The http handshake dropped its result: capabilities read "{}" and
+    // instructions "" for every http server, and the client name sent was a
+    // fixed one rather than the caller's.
+    FakeHttpMcpServer server(FakeHttpMcpServer::Options{.reply_sse = false});
+    McpEndpoint endpoint;
+    endpoint.transport = McpTransport::Http;
+    endpoint.url = server.url();
+
+    McpConnection::Failure error;
+    auto connection = McpConnection::Open(endpoint, {std::chrono::seconds(5), std::chrono::seconds(5)},
+                                          "test-client", "0.0.1", error);
+    REQUIRE(connection != nullptr);
+    const auto capabilities = nlohmann::json::parse(connection->ServerCapabilitiesJson());
+    CHECK(capabilities.contains("tools"));
+    CHECK(connection->Instructions() == "Fake HTTP server.");
+    CHECK(server.client_name() == "test-client");
+}
+
 TEST_CASE("McpConnection http: plain JSON responses work too", "[mcp_connection]") {
     FakeHttpMcpServer server(FakeHttpMcpServer::Options{.reply_sse = false});
     McpEndpoint endpoint;

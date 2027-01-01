@@ -13,6 +13,10 @@ channels delivered through core's signal router. Also `/mcp`, and the
 [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#mcpsjson). Disabled,
 nothing MCP remains.
 
+One response is at most 16 MiB over stdio or as a plain JSON HTTP body; an
+HTTP server that answers as an SSE stream is held to 1 MiB per event, the
+shared SSE parser's bound. A tool result's text is cut at 1 MiB either way.
+
 ## Permissions
 
 MCP tools are ruled per server, by this plugin's own permission model rather
