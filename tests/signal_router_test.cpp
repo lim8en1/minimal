@@ -156,6 +156,10 @@ TEST_CASE("CheckSelector: syntax and mode rules", "[signals][router]") {
 
     // Syntax: empty channel, bad signal charset.
     CHECK_FALSE(router.CheckSelector("", error));
+    // A trailing slash is neither 'channel' nor 'channel/signal'.
+    CHECK_FALSE(router.CheckSelector("reminder/", error));
+    CHECK_FALSE(router.CheckSelector("sessions/", error));
+    CHECK(error.find("invalid signal selector") != std::string::npos);
     CHECK_FALSE(router.CheckSelector("ci/build failed", error));
     CHECK_FALSE(router.CheckSelector("ci/BUILD", error));
 
@@ -494,6 +498,33 @@ TEST_CASE("EnsureChannelAlive: asks the channel's producer", "[signals][router]"
     CHECK(error == "connect refused");
     CHECK(source.asked == std::vector<std::string>{"ci", "ci"});
     CHECK_FALSE(router.EnsureChannelAlive("nowhere", error));
+}
+
+TEST_CASE("Subscribe by id: a repeat is a no-op even with the producer down",
+          "[signals][router][regression]") {
+    // The channel was brought up before the repeat was noticed, so a down
+    // producer failed a subscription the session already held.
+    struct Source : agent::ExternalChannelSource {
+        bool up = true;
+        bool EnsureAlive(const std::string& /*channel*/, std::string& error) override {
+            if (!up) error = "connect refused";
+            return up;
+        }
+    } source;
+    agent::SignalRouter router;
+    Register(router, CiChannel(), &source);
+    RouterSessionFixture fixture;
+    fixture.Start("held");
+    router.SetSessionLookup([&fixture](const std::string& id) {
+        return id == "held" ? fixture.session : nullptr;
+    });
+    std::string error;
+    REQUIRE(router.Subscribe("held", "ci/build.completed", error));
+    source.up = false;
+    CHECK(router.Subscribe("held", "ci/build.completed", error));
+    // A new subscription still needs its producer.
+    CHECK_FALSE(router.Subscribe("held", "ci/build.failed", error));
+    CHECK(error == "connect refused");
 }
 
 TEST_CASE("DeliverExternal: refusals are kInvalid, not silent", "[signals][router]") {
