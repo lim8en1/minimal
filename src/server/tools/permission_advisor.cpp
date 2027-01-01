@@ -16,7 +16,8 @@ namespace {
 
 // kMaxAbandonedAdvisors caps advisor threads launched and not yet exited (a
 // normal call returns to zero; an abandoned one stays counted until its thread
-// finishes). Past it the advisor is skipped and the human is prompted
+// finishes); kMaxAdvisorThreads caps the host's count of them across every
+// checker. Past either the advisor is skipped and the human is prompted
 // directly, the same fallback an abandoned wait already takes (FallThrough:
 // a denial instead when the turn is cancelled).
 
@@ -132,6 +133,13 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
         common::DefaultLogger().warn(
             "permission advisor has {} abandoned threads in flight; skipping it for tool '{}'",
             abandoned_count_->load(std::memory_order_relaxed), request.tool_name);
+        return FallThrough(request, cancel_source_->CheckProbe(), release);
+    }
+    if (advisor_threads_ && advisor_threads_->count() >= kMaxAdvisorThreads) {
+        common::DefaultLogger().warn(
+            "permission advisors have {} threads in flight across sessions; skipping the advisor "
+            "for tool '{}'",
+            advisor_threads_->count(), request.tool_name);
         return FallThrough(request, cancel_source_->CheckProbe(), release);
     }
     // Advise runs on its own thread so a plugin that ignores the cancellation

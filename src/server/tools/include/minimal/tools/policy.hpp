@@ -24,6 +24,12 @@ inline constexpr std::size_t kHardLineCapBytes = common::kMiB;
 // but an advisor that wedges on every call would add one per Ask; past this
 // the advisor is skipped and the human is asked directly.
 inline constexpr int kMaxAbandonedAdvisors = 8;
+// The same ceiling over every session's checkers together (the host's count,
+// PermissionAdvisorRegistry::advisor_threads): each session and subagent has
+// its own checker, so the per-checker one alone let a wedged shared advisor
+// hold kMaxAbandonedAdvisors threads per session. Above any normal number of
+// advisor calls in flight at once.
+inline constexpr std::size_t kMaxAdvisorThreads = 32;
 
 // How long the exit waits for advise threads still running (an abandoned
 // one: PermissionAdvisorRegistry::WaitForAdvisorThreads) before the plugins
