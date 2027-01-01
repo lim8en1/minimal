@@ -172,6 +172,26 @@ TEST_CASE("awaiting first client times out, and the server then exits once idle"
     CHECK(h.exits == 1);
 }
 
+TEST_CASE("a model-metadata fetch does not keep the server once its client quit",
+          "[server_housekeeping][pending_tasks]") {
+    // The bug: a client's start asks for a background discovery refresh,
+    // the client quits at once, and the refresh -- every stale listing and
+    // each listed model's metadata lookups -- held the server for as long
+    // as it took, minutes on a slow catalog. It is a cache refresh: the exit
+    // goes ahead, and its teardown cancels it.
+    Harness h;
+    ServerHousekeeping housekeeping(h.Config(/*with_tasks=*/true));
+    auto refresh = h.tasks.Begin("discovery: model list refresh",
+                                 minimal::lifetime::PendingTaskKind::kModelMetadata);
+    { const auto quick = h.gate.Admit(); }  // the client came, asked, and quit
+    housekeeping.Tick(h.At(0ms));           // sees the call: the grace starts here
+    housekeeping.Tick(h.At(900ms));
+    CHECK(h.exits == 0);
+    housekeeping.Tick(h.At(1100ms));
+    CHECK(h.exits == 1);
+    CHECK(h.tasks.Count() == 1);  // still running; the teardown cancels it
+}
+
 TEST_CASE("a call arriving once the drain has begun cancels it and is served",
           "[server_housekeeping][drain]") {
     Harness h;

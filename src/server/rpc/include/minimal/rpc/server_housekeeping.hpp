@@ -9,7 +9,8 @@
 //     stream, a plugin subscription, any unary call;
 //   - something else holds it (`holds`: attached clients, a live session --
 //     SessionRegistry::AnySessionHolds);
-//   - a task is pending (lifetime::PendingTasks), "awaiting first client"
+//   - a task is pending (lifetime::PendingTasks) -- a model-metadata fetch
+//     aside, a cache refresh nobody waits on -- "awaiting first client"
 //     among them: registered at construction, it ends with the first call or
 //     after first_client_wait, so a server whose spawner never connects
 //     still goes away.
@@ -60,8 +61,8 @@ public:
         std::chrono::milliseconds idle_grace = config::kDefaultIdleGrace;
         // The calls in flight and the drain. Null: the server never exits.
         CallGate* gate = nullptr;
-        // Pending tasks hold the server; "awaiting first client" is one.
-        // Null: no tasks, and no first-client wait.
+        // Pending tasks hold the server (HoldingCount); "awaiting first
+        // client" is one. Null: no tasks, and no first-client wait.
         lifetime::PendingTasks* tasks = nullptr;
         std::chrono::milliseconds first_client_wait = kFirstClientWait;
         // Anything else that holds the server (attached clients, live

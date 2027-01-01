@@ -3,7 +3,7 @@
 // The core registry behind core.pending_tasks (pending_task_service.hpp):
 // the background work that holds the server up. Core owns it because core
 // owns the server's lifetime -- the idle exit (rpc::ServerHousekeeping) reads
-// Count(), and shutdown raises CancelAll().
+// HoldingCount(), and shutdown raises CancelAll().
 //
 // Entries carry what a listing needs (id, name, kind, state, started-at):
 // the presence stream (rpc::SessionServiceImpl::Presence) reads Snapshot()
@@ -59,10 +59,15 @@ public:
     // The tasks pending now, oldest first.
     std::vector<Entry> Snapshot() const;
     std::size_t Count() const;
+    // Those that hold the server up: every kind but kModelMetadata, a cache
+    // refresh the idle exit does not wait for (pending_task_service.hpp).
+    std::size_t HoldingCount() const;
 
     // Raises the cancel signal of every pending task and of every task begun
     // from now on. Idempotent; never blocks.
     void CancelAll();
+    // Whether CancelAll has run: the server is stopping.
+    bool cancelled() const;
 
 private:
     struct Shared;
