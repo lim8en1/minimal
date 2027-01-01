@@ -1019,7 +1019,8 @@ private:
                 return CommandResult::Error(
                     shown + " is over " + std::to_string(kMaxSecretImportBytes / common::kKiB) +
                     " KiB, too large for a credential file");
-            default: return CommandResult::Error(file.error);
+            // The reader's text names the path: folded like `shown`.
+            default: return CommandResult::Error(common::FoldControls(file.error));
         }
         // JSON when it opens like JSON, so a broken export is told where it
         // broke; anything else is read as dotenv (KEY=VALUE lines) into the
