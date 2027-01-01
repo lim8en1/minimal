@@ -345,6 +345,13 @@ std::vector<SessionListing> SessionSupport::ListSessionsUnguarded(const Wiring& 
     filter.project_root = query.project_root;
     filter.limit = query.limit;
     filter.roots_only = query.roots_only;
+    // The fold is for stored rows (SessionListQuery::roots_only): a live
+    // child, run or member stays listed.
+    if (query.roots_only) {
+        for (auto& id : w.sessions->LiveSessionIds()) {
+            if (is_live(id)) filter.fold_exempt.push_back(std::move(id));
+        }
+    }
     for (const auto& row : w.db->ListSessions(filter)) {
         out.push_back(to_listing(row, is_live(row.session_id)));
     }

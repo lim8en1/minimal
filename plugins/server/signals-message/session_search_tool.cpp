@@ -136,9 +136,10 @@ public:
         const bool scan_capped =
             !*active && sessions.size() > static_cast<std::size_t>(kStoredSessionScanLimit);
         if (scan_capped) sessions.erase(sessions.begin() + kStoredSessionScanLimit, sessions.end());
-        // The fold is for stored rows: the store applies it to every row, so
-        // a live child, launched run or group member -- the caller itself,
-        // when it is a subagent -- comes back from the live listing.
+        // The fold spares live rows, but the window is cut by recency: a live
+        // child, launched run or group member older than the window -- the
+        // caller itself, when it is a subagent -- comes back from the live
+        // listing.
         if (!live.empty()) {
             std::unordered_set<std::string> listed;
             for (const auto& session : sessions) listed.insert(session.session_id);

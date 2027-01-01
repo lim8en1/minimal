@@ -92,7 +92,7 @@ inline constexpr std::string_view kSessionsPageSql =
     " AND s.updated_at <= COALESCE(?2, 9223372036854775807)"
     " AND (s.updated_at < COALESCE(?2, 9223372036854775807)"
     "      OR (?3 IS NOT NULL AND s.updated_at = ?2 AND s.id > ?3))"
-    " AND (?5 = 0"
+    " AND (?5 = 0 OR (?14 IS NOT NULL AND s.id IN (SELECT value FROM json_each(?14)))"
     "      OR ((s.launched_by_session_id IS NULL OR NOT EXISTS (SELECT 1 FROM sessions l"
     "           WHERE l.id = s.launched_by_session_id AND l.project_root = s.project_root"
     "           AND (?8 OR l.pruned_at IS NULL)))"
@@ -114,6 +114,8 @@ inline constexpr std::string_view kSessionsPageSql =
     "      OR ((?11 & 8) AND s.last_failure = ''"
     "          AND s.last_stop_reason NOT IN ('', 'end_turn')))"
     " AND (?12 IS NULL OR s.agent_preset IN (SELECT value FROM json_each(?12)))"
+    // ?14 (JSON array; ListSessionsFilter::fold_exempt) the rows roots_only
+    // never folds: the live sessions, which a caller must still find.
     // ?13 one unit: its top and every row under it. A filter like ?6/?7,
     // not the seek: the page still walks the updated_at order.
     " AND (?13 IS NULL OR s.id = ?13 OR s.root_session_id = ?13)"
@@ -394,6 +396,10 @@ struct ListSessionsFilter {
 
     // v13 filters (kSessionsPageSql's ?5..?8).
     bool roots_only = false;                   // fold launched runs and group members away
+    // Ids roots_only leaves listed whatever they fold under (?14): the
+    // SessionSupport host passes the live sessions -- the fold is for
+    // stored rows.
+    std::vector<std::string> fold_exempt{};
     std::optional<std::string> children_of{};  // the runs this id launched
     std::optional<std::string> group_id{};     // this group's members
     bool include_pruned = false;               // run records too
