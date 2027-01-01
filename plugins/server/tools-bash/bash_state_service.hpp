@@ -39,12 +39,14 @@ public:
     virtual ~BashSessionStateService() = default;
 
     // Forget a session's cwd and env entirely; the next bash command re-seeds
-    // from project_root and a fresh process environment. This is exactly what
-    // `restart: true` does and what OnSessionEnded does at teardown.
+    // from project_root and a fresh process environment. This is what
+    // /restart-shell does. A command already running when it lands adopts
+    // nothing on its way out.
     virtual void Erase(const std::string& session_id) = 0;
 
     // Re-seed NOW from `project_root` + the process environment, forgetting any
-    // adopted state without dropping the entry.
+    // adopted state without dropping the entry -- what `restart: true` does.
+    // As with Erase, a command already running adopts nothing on its way out.
     virtual void Reset(const std::string& session_id,
                        const std::filesystem::path& project_root) = 0;
 };

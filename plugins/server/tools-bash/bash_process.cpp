@@ -80,10 +80,15 @@ std::string WrapCommand(const std::string& command) {
     // current shell, so cd/export still reach the trailer. Reaching the
     // trailer means the assignment ran, so the exit status is always the
     // command's own, never an inherited `__minimal_rc`.
+    // The `:;` keeps the group non-empty: an empty or comment-only command
+    // (`# note`) is a no-op, not the syntax error `{ \n}` is. On the
+    // command's first line, so the shell's line numbers stay the command's.
+    // env's stderr is dropped: on a host with no env at all (EnvProgram) its
+    // "not found" would end every result; the log says the state was lost.
     const bool trailing_backslash = !command.empty() && command.back() == '\\';
-    return "{ " + command + (trailing_backslash ? "\n\n" : "\n") +
-           "}\n__minimal_rc=$?\n{ pwd -P; printf '\\0'; '" + EnvProgram() + "' -0; } >&" +
-           std::to_string(kStateFd) + "\nexit \"$__minimal_rc\"\n";
+    return "{ :; " + command + (trailing_backslash ? "\n\n" : "\n") +
+           "}\n__minimal_rc=$?\n{ pwd -P; printf '\\0'; '" + EnvProgram() +
+           "' -0 2>/dev/null; } >&" + std::to_string(kStateFd) + "\nexit \"$__minimal_rc\"\n";
 }
 
 std::string ComposeResult(const std::string& output, const std::string& footer,
@@ -102,10 +107,15 @@ ShellState ParseStatePayload(const std::string& payload) {
     if (nul == std::string::npos || nul == 0) return state;
 
     // `pwd` terminates its line, so the cwd arrives with a trailing newline that
-    // would make every subsequent chdir() fail.
+    // would make every subsequent chdir() fail. Exactly one: a directory's
+    // own name may end in a newline.
     std::string cwd = payload.substr(0, nul);
-    while (!cwd.empty() && (cwd.back() == '\n' || cwd.back() == '\r')) cwd.pop_back();
+    if (!cwd.empty() && cwd.back() == '\n') cwd.pop_back();
     if (cwd.empty() || cwd.front() != '/') return state;  // must be an absolute path
+    // A directory, or every later call would fail to start in it (a command
+    // writing its own payload to the state fd names anything it likes).
+    std::error_code ec;
+    if (!std::filesystem::is_directory(cwd, ec) || ec) return state;
     state.cwd = cwd;
 
     std::size_t pos = nul + 1;

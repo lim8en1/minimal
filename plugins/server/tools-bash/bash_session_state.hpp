@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -21,6 +22,10 @@ struct SessionShellState {
     std::filesystem::path cwd;
     // Sorted, so the envp handed to exec has deterministic order.
     std::map<std::string, std::string> env;
+    // Which seeding of the session's entry this was read from: a call hands
+    // it back to SetState, which drops the adoption when a Reset or Erase
+    // re-seeded the entry since (BashSessionStateStore::SetState).
+    std::uint64_t generation = 0;
 };
 
 // Plugin-owned and keyed by session id -- core holds no bash state (see the
@@ -63,9 +68,12 @@ public:
     // Applied wholesale from what the shell reported on its state channel after a
     // command finished. Wholesale rather than per-variable because `unset` and
     // any `export` inside the command must both be reflected -- a merge would
-    // resurrect variables the command deliberately removed.
-    void SetState(const std::string& session_id, std::filesystem::path cwd,
-                  std::map<std::string, std::string> env);
+    // resurrect variables the command deliberately removed. `generation` is
+    // the one of the Snapshot the command ran from: a Reset or Erase since
+    // (a service consumer, /restart-shell) wins over the late adoption of a
+    // command that was already running. True when adopted.
+    bool SetState(const std::string& session_id, std::uint64_t generation,
+                  std::filesystem::path cwd, std::map<std::string, std::string> env);
 
     // Back to the seed: project_root + a fresh copy of the process environment.
     void Reset(const std::string& session_id,
@@ -93,6 +101,9 @@ private:
 
     std::string inherit_env_;
     mutable std::mutex mutex_;
+    // Process-wide rather than per entry: an entry erased and seeded again
+    // must not reuse a generation a running command still holds.
+    std::uint64_t next_generation_ = 1;
     std::unordered_map<std::string, Entry> states_;
 };
 

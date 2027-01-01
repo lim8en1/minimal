@@ -63,11 +63,19 @@ void WatchBackgroundTask(TaskRegistry::TaskState& task,
     options.idle_after_reap_ms = kIdleAfterReap.count();
 
     // session_lifetime is the ONLY stop source (no turn CancelToken is held).
-    const auto outcome = minimal::sidecar::DrainAndReap(
-        std::move(launched), std::move(sinks), options,
-        [&] { return TaskRegistry::SessionGone(handles); });
     // DrainAndReap has reaped (or given up on) the shell and forgotten its
-    // pgid: from here the pid may be recycled, so the cleanup must not kill it.
+    // pgid when it returns -- and when it throws: a throwing emit or spill
+    // sink unwinds through its own kill+reap+forget. Either way the pid may
+    // be recycled from here, so the containment cleanup must not kill it.
+    minimal::sidecar::DrainOutcome outcome;
+    try {
+        outcome = minimal::sidecar::DrainAndReap(
+            std::move(launched), std::move(sinks), options,
+            [&] { return TaskRegistry::SessionGone(handles); });
+    } catch (...) {
+        reaped.store(true, std::memory_order_release);
+        throw;
+    }
     reaped.store(true, std::memory_order_release);
 
     // Classification. Session death wins over the deadline (the drain loop
@@ -107,8 +115,10 @@ void WatchBackgroundTask(TaskRegistry::TaskState& task,
                         task.session_id, task.id, task.label, duration_ms);
             break;
         default:
-            logger.warn("bash[{}] background {} ended (state {}): '{}' ({} ms)",
-                        task.session_id, task.id, static_cast<int>(exit), task.label,
+            logger.warn("bash[{}] background {} ended (state {}{}{}): '{}' ({} ms)",
+                        task.session_id, task.id, static_cast<int>(exit),
+                        outcome.io_error ? "; reading output: " : "",
+                        outcome.io_error ? outcome.io_error_message : std::string(), task.label,
                         duration_ms);
             break;
     }
@@ -149,7 +159,8 @@ void WatchBackgroundTask(TaskRegistry::TaskState& task,
             // The read failure first, as the state above decided: the
             // process it leaves is killed, and its signal is not the cause.
             if (outcome.io_error) {
-                text = with_output("[background task " + task.id + " failed reading output]");
+                text = with_output("[background task " + task.id +
+                                   " failed reading output: " + outcome.io_error_message + "]");
             } else if (outcome.reap_error) {
                 text = with_output("[could not determine exit status (process already reaped)]");
             } else if (WIFSIGNALED(outcome.wait_status)) {

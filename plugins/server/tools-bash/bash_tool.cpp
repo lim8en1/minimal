@@ -1,5 +1,6 @@
 #include "bash_tool.hpp"
 
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -232,9 +234,11 @@ std::optional<std::filesystem::path> ResolveOnPath(const SessionShellState& stat
         // had drifted, and without it `access(dir, X_OK)` succeeds for a
         // DIRECTORY, offering a grant for a path that cannot be a program.
         // Over-discloses only, but disclosure is what consent is given against.
+        // Executable for the EFFECTIVE uid, the one execve checks
+        // (access(2) tests the real uid); FindEnvProgram checks the same way.
         if (ec) return std::nullopt;
         const bool regular = std::filesystem::is_regular_file(canonical, ec);
-        if (!regular || ec || access(canonical.c_str(), X_OK) != 0) return std::nullopt;
+        if (!regular || ec || ::faccessat(AT_FDCWD, canonical.c_str(), X_OK, AT_EACCESS) != 0) return std::nullopt;
         return canonical;
     }
 
@@ -264,7 +268,7 @@ std::optional<std::filesystem::path> ResolveOnPath(const SessionShellState& stat
             candidate = state.cwd / dir_path / word;
         }
         if (std::filesystem::is_regular_file(candidate, ec) && !ec &&
-            access(candidate.c_str(), X_OK) == 0) {
+            ::faccessat(AT_FDCWD, candidate.c_str(), X_OK, AT_EACCESS) == 0) {
             // Canonical so the grant key is stable: /var/... and /private/var/...
             // are the same binary, and must not need granting twice.
             const auto canonical = std::filesystem::canonical(candidate, ec);
@@ -608,6 +612,7 @@ public:
         const auto scan = ScanCommand(command);
         disclosure.complete = scan.complete;
 
+        std::set<std::string> offered;
         for (const auto& word : scan.command_words) {
             const auto resolved = ResolveOnPath(state, word);
             // A word that resolves to nothing -- a builtin like `export`, or a
@@ -623,6 +628,8 @@ public:
             // stricter -- more keys to hold, never fewer.
             if (!resolved) continue;
             const auto path = resolved->string();
+            // Two spellings of one binary (`ls`, `/bin/ls`) are one grant.
+            if (!offered.insert(path).second) continue;
             // The label carries the blanket wording itself (consent-scoping
             // rule 5): the modal prints labels verbatim, and not every
             // tool's grant is about arguments.
@@ -915,7 +922,8 @@ public:
             ctx.logger.warn("bash[{}] fd-9 state payload exceeded {} bytes; cwd and environment "
                             "left unchanged",
                             ctx.session_id, kMaxStatePayloadBytes);
-        } else if (const auto new_cwd = AdoptShellState(ctx, outcome.state_payload)) {
+        } else if (const auto new_cwd =
+                       AdoptShellState(ctx, state.generation, outcome.state_payload)) {
             final_cwd = *new_cwd;
         }
         const std::string cwd_note = CwdNote(state.cwd, final_cwd, ctx.project_root);
@@ -1095,8 +1103,11 @@ private:
                      : "[still running after " + FormatSpan(elapsed_ms) +
                            ": it continues in the background as task ") +
             task->id + " (pid " + std::to_string(task->pid) +
-            (deadline.supplied && !deadline.capped
-                 ? ", " + FormatSpan(remaining) + " left of its timeout"
+            (deadline.supplied
+                 ? ", " + FormatSpan(remaining) +
+                       (deadline.capped
+                            ? " left: its timeout was capped at the longest a command may run"
+                            : " left of its timeout")
                  : "") +
             "); the output above is what it printed so far. " +
             ctx.ResolveToolReferences(ResultDelivery(ctx.tool_use_id) + " " + kNoPolling) +
@@ -1111,6 +1122,7 @@ private:
     // adopted -- the command exited before the trailer ran, or the payload
     // was malformed).
     std::optional<std::filesystem::path> AdoptShellState(ToolContext& ctx,
+                                                          std::uint64_t generation,
                                                           const std::string& payload) {
         if (payload.empty()) return std::nullopt;  // the command exited before the trailer ran
         const ShellState reported = ParseStatePayload(payload);
@@ -1120,7 +1132,11 @@ private:
                             ctx.session_id, payload.size());
             return std::nullopt;
         }
-        store_.SetState(ctx.session_id, reported.cwd, reported.env);
+        // Not adopted: the state was reset while the command ran, and the
+        // reset stands.
+        if (!store_.SetState(ctx.session_id, generation, reported.cwd, reported.env)) {
+            return std::nullopt;
+        }
         return reported.cwd;
     }
 

@@ -1650,7 +1650,9 @@ command. The literal targets beside it are still judged each on its own, so
 judged where the command starts (the session's cwd): a `cd` in the command
 is not followed (`cd /tmp && echo x > f` is judged as `f` there). The output files
 of the readers below are writes too: `sort -o f`, `uniq in out`, `find
--fprint f`, and find's `-delete` as a write of its start paths.
+-fprint f`, and find's `-delete` as a write of its start paths; an unquoted
+expansion given to `sort`, `uniq` or `find` (`sort $OPTS f`, `find . $ACTIONS`)
+may be one of those, so it is a write the shell computes.
 
 A file a command **names as a read** is judged by the `bash_read` rule as
 the `read` tool judges a path: an input redirect's target (`head < f`), and

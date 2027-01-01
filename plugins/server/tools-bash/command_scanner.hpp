@@ -107,8 +107,10 @@ struct ScanResult {
     // the target is known. `write_targets` holds each literal target as
     // written (quotes removed, relative to the shell's cwd as the command
     // starts -- a `cd` in it is not followed); `write_targets_known` is false
-    // when any target is computed or expanded (`> $OUT`, `> ~/x`, `> *.log`)
-    // or the parse is not complete. A redirect this scan cannot read
+    // when any target is computed or expanded (`> $OUT`, `> ~/x`, `> *.log`),
+    // when a reader that can write is given a word the scan cannot read
+    // (`sort $OPTS f`, `find . $ACTIONS`: a write it may hide), or the parse
+    // is not complete. A redirect this scan cannot read
     // (`1<>f`, which the grammar does not know) is a write with an unknown
     // target.
     bool writes_files = false;

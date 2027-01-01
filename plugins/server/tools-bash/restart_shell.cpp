@@ -29,8 +29,8 @@ minimal::commands::CommandResult RestartShellCommand::Execute(
             "' (is tools-bash disabled, or built before the service registry?)");
     }
 
-    // Exactly what `restart: true` on a bash call does, and what
-    // OnSessionEnded does at teardown -- one map, one owner, three callers.
+    // The same end state as `restart: true` on a bash call (which re-seeds
+    // in place) -- one map, one owner; the next command seeds afresh.
     service->Erase(context.session().session_id());
     return minimal::commands::CommandResult::Ok(
         "shell reset; the next command starts in the project root with a fresh environment");
