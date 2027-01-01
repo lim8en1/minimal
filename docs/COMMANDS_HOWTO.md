@@ -43,9 +43,10 @@ no project root) until one exists:
   it changed, so the next invocation runs the new version (a file that no
   longer parses runs nothing and says why; `/reload` lists it). A file
   **added or removed** is picked up at the next **session start or
-  `/reload`** in any tab, which lists it (`/deploy added`). A file named
-  like a built-in command (`help.md`) is not loaded; the built-in keeps
-  the name and `/reload` says so.
+  `/reload`** in any tab; a `/reload` that picked it up lists it
+  (`/deploy added`). A file named like a built-in or plugin command
+  (`help.md`) is not loaded; that command keeps the name, and `/reload`
+  says so.
 - **Project-local** registers lazily, the **first time a session rooted at
   that project** asks for its command catalog, and is cached for that root —
   **rebuilt automatically** when a file there is added, edited or removed

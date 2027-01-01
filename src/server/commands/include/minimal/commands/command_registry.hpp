@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -119,6 +120,9 @@ private:
     std::unordered_map<std::string, std::string> aliases_;  // "plugin.name" -> alias
     std::vector<Attribution> attributions_;
     std::vector<std::shared_ptr<ReplaceableCommands>> replaceable_;
+    // One ReplaceableCommands::Replace at a time, across the sets: each
+    // reads the others' names to decide its conflicts.
+    mutable std::mutex replace_mu_;
 };
 
 // --- The effective catalog: the global registry plus a project's own ---------

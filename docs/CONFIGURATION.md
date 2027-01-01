@@ -3008,8 +3008,9 @@ Prompt content is read when it is used, so editing it needs no restart:
   next session start or `/reload` in any tab, which rescans `commands/` when
   anything in it changed (`/reload` lists each `/x added`, `/x removed` or
   `/x re-read`, and a file that did not load, with why). Typing `/` or
-  listing commands never rescans. A command already running finishes as it
-  started. Project commands are rescanned on their own.
+  listing commands never rescans the global directory. A command already
+  running finishes as it started. Project commands are rescanned on their
+  own.
 - **Settings saved from `/config`**: `settings.json`'s live fields --
   `default_agent_preset`, `default_model`, `fallback_models` and
   `compaction.compaction_strategy` -- apply without a restart, to every

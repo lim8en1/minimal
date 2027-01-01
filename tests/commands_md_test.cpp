@@ -1627,9 +1627,25 @@ TEST_CASE("commands-md: a global file named like a built-in is left out, and say
     CHECK(report.problems[0] ==
           "/help is not loaded: plugin 'commands-core' has that name and runs instead; "
           "rename the file or alias it");
-    // A standing problem is reported until fixed.
+    // A standing problem is reported until fixed; an edit to the left-out
+    // file is no "re-read".
+    std::ofstream(files.path() / "help.md") << "my longer help\n";
     report = global.Refresh();
+    CHECK(report.changed.empty());
     CHECK(report.problems.size() == 1);
+}
+
+TEST_CASE("commands-md: a rescan names an aliased command by its alias",
+          "[commands_md][hot_reload]") {
+    testing::TempDir files;
+    std::ofstream(files.path() / "ship.md") << "ship\n";
+    const std::vector<CommandDir> dirs{{files.path(), true}};
+    commands::CommandRegistry registry;
+    registry.SetAliases({{"commands-md.ship", "deploy"}});
+    GlobalCommandSet global(registry.OpenReplaceable("commands-md"), dirs);
+    CHECK(global.Refresh().changed == std::vector<std::string>{"/deploy added"});
+    std::ofstream(files.path() / "ship.md") << "ship, edited\n";
+    CHECK(global.Refresh().changed == std::vector<std::string>{"/deploy re-read"});
 }
 
 TEST_CASE("commands-md: a fix is seen even when it keeps the broken file's stamp",

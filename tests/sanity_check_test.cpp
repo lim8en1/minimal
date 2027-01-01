@@ -1531,6 +1531,29 @@ TEST_CASE("a replaceable command named like a code command warns, naming the hol
     CHECK_FALSE(HasFatal(results));
 }
 
+TEST_CASE("a code command registered after a replaceable set was filled warns too",
+          "[sanity_check][name_collisions]") {
+    // A plugin loaded after commands-md: its command wins the lookup, and
+    // the set learns of it only at its next rescan.
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+
+    commands::CommandRegistry registry;
+    std::vector<std::unique_ptr<commands::Command>> files;
+    files.push_back(std::make_unique<testing::ThrowingCommand>());
+    (void)registry.OpenReplaceable("commands-md").Replace(std::move(files));
+    registry.SetAttribution("plugin-late");
+    registry.Register(std::make_unique<testing::ThrowingCommand>());
+    registry.ClearAttribution();
+
+    const auto results = RunChecks(f, {}, {}, &registry);
+    const auto hits = ByCheck(results, "name_collisions");
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0]->severity == CheckSeverity::Warning);
+    CHECK(hits[0]->message.find("plugin 'plugin-late'") != std::string::npos);
+}
+
 TEST_CASE("an aliases key naming a COMMAND is not reported dangling",
           "[sanity_check][aliases][invariant]") {
     // The routing in ResolveRegistrationNames. Applying every alias as a Tool

@@ -102,7 +102,9 @@ void CommandRegistry::RemoveByAttribution(std::string plugin_name) {
 }
 
 ReplaceableCommands& CommandRegistry::OpenReplaceable(std::string plugin) {
-    replaceable_.push_back(std::make_shared<ReplaceableCommands>(*this, std::move(plugin)));
+    // Not make_shared: the constructor is private to this friend.
+    replaceable_.push_back(
+        std::shared_ptr<ReplaceableCommands>(new ReplaceableCommands(*this, std::move(plugin))));
     return *replaceable_.back();
 }
 
@@ -138,7 +140,7 @@ ReplaceableCommands::ReplaceableCommands(const CommandRegistry& owner, std::stri
 
 ReplaceableCommands::Change ReplaceableCommands::Replace(
     std::vector<std::unique_ptr<Command>> commands) {
-    std::lock_guard<std::mutex> replacing(replace_mu_);
+    std::lock_guard<std::mutex> replacing(owner_.replace_mu_);
     Change change;
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -177,21 +179,19 @@ ReplaceableCommands::Change ReplaceableCommands::Replace(
     }
     for (const auto& conflict : change.conflicts) next->Erase(conflict.surface);
 
+    // Declared before the lock, so released after it: the old set's last
+    // holder may be a command still running, which keeps it past this swap.
     std::shared_ptr<const CommandRegistry> previous;
-    {
-        std::lock_guard<std::mutex> lock(mu_);
-        if (closed_) return {};
-        previous = std::exchange(current_, next);
-        conflicts_ = change.conflicts;
-    }
+    std::lock_guard<std::mutex> lock(mu_);
+    if (closed_) return {};
+    previous = std::exchange(current_, next);
+    conflicts_ = change.conflicts;
     for (const auto& entry : next->All()) {
         if (previous->Find(entry.surface) == nullptr) change.added.push_back(entry.surface);
     }
     for (const auto& entry : previous->All()) {
         if (next->Find(entry.surface) == nullptr) change.removed.push_back(entry.surface);
     }
-    // `previous` is released here, outside mu_: its last holder may be a
-    // command still running, which keeps it alive past this swap.
     return change;
 }
 

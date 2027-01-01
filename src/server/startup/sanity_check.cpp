@@ -533,14 +533,32 @@ std::vector<CheckResult> StartupSanityCheck::check_name_collisions() {
     // A plugin's replaceable commands (commands-md's files) yield to the
     // code's: a warning, since a user's file must not stop the server. The
     // set reports the same conflict again at each rescan.
-    if (inputs_.registries.commands != nullptr) {
-        for (const auto& set : inputs_.registries.commands->replaceable()) {
+    if (const commands::CommandRegistry* registry = inputs_.registries.commands) {
+        const auto warn = [&](const std::string& surface, const std::string& plugin,
+                              const std::string& holder) {
+            results.push_back(Warning(
+                "name_collisions", "command name '/" + surface + "' from plugin '" + plugin +
+                                       "' is taken by " + PluginLabel(holder) +
+                                       ", whose command runs -- rename it, or give it an "
+                                       "aliases entry"));
+        };
+        for (const auto& set : registry->replaceable()) {
             for (const auto& conflict : set->conflicts()) {
-                results.push_back(Warning(
-                    "name_collisions",
-                    "command name '/" + conflict.surface + "' from plugin '" + set->plugin() +
-                        "' is taken by " + PluginLabel(conflict.holder) +
-                        ", whose command runs -- rename it, or give it an aliases entry"));
+                warn(conflict.surface, set->plugin(), conflict.holder);
+            }
+            // A code command a plugin loaded after the set's fill registered:
+            // it wins the lookup, and the set learns of it at its next
+            // Replace.
+            for (const auto& entry : set->Current()->All()) {
+                if (registry->Find(entry.surface) == nullptr) continue;
+                std::string holder;
+                for (const auto& attribution : registry->attributions()) {
+                    if (attribution.surface_name == entry.surface) {
+                        holder = attribution.plugin_name;
+                        break;
+                    }
+                }
+                warn(entry.surface, set->plugin(), holder);
             }
         }
     }

@@ -21,6 +21,7 @@
 
 #include "minimal/agent/policy.hpp"
 #include "minimal/commands/command_context.hpp"
+#include "minimal/commands/command_registry.hpp"
 #include "minimal/commands/confirmation_broker.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/config/frontmatter.hpp"
@@ -1191,24 +1192,33 @@ agent::ReloadReport GlobalCommandSet::Refresh() {
     for (const auto& file : files) stamps[file.name] = FileStampOf(file.path);
 
     auto loaded = LoadCommands(dirs_);
-    std::set<std::string> names;
-    for (const auto& command : loaded) names.emplace(command->Name());
+    std::set<std::string> parsed;
+    for (const auto& command : loaded) parsed.emplace(command->Name());
     const auto change = set_.Replace(std::move(loaded));
+    // What the set holds, by file stem: its surface (a plugins.json alias
+    // renames it), and none for a file left out over a conflict.
+    std::map<std::string, std::string> surfaces;
+    for (const auto& attribution : set_.Current()->attributions()) {
+        surfaces.emplace(attribution.original_name, attribution.surface_name);
+    }
 
     for (const auto& name : change.added) report.changed.push_back("/" + name + " added");
     for (const auto& name : change.removed) report.changed.push_back("/" + name + " removed");
     if (scanned_) {
         for (const auto& [name, stamp] : stamps) {
+            const auto surface = surfaces.find(name);
             const auto before = stamps_.find(name);
-            if (names.count(name) != 0 && before != stamps_.end() && before->second != stamp &&
-                std::find(change.added.begin(), change.added.end(), name) == change.added.end()) {
-                report.changed.push_back("/" + name + " re-read");
+            if (surface == surfaces.end() || before == stamps_.end() || before->second == stamp ||
+                std::find(change.added.begin(), change.added.end(), surface->second) !=
+                    change.added.end()) {
+                continue;
             }
+            report.changed.push_back("/" + surface->second + " re-read");
         }
     }
     // A file LoadCommands skipped: parsed again, rarely, to say why.
     for (const auto& file : files) {
-        if (names.count(file.name) != 0) continue;
+        if (parsed.count(file.name) != 0) continue;
         try {
             (void)ParseCommandFile(file.path, file.trusted);
         } catch (const std::exception& error) {
