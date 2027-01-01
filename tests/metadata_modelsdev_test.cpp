@@ -10,9 +10,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -188,6 +190,15 @@ TEST_CASE("models.dev: the entry's url picks the platform's own table",
     const auto b = Find("shared-model", llm::MetadataMatch::Full, "https://api.example.com/b/v1");
     REQUIRE(b.answer.has_value());
     CHECK(b.answer->context_window_tokens == 65536);
+    // The scheme's own default port is the same origin; the other scheme's
+    // is not (it used to be stripped too), so no table is the url's and the
+    // two records disagree.
+    const auto default_port =
+        Find("shared-model", llm::MetadataMatch::Full, "https://api.example.com:443/b/v1");
+    REQUIRE(default_port.answer.has_value());
+    CHECK(default_port.answer->context_window_tokens == 65536);
+    CHECK_FALSE(
+        Find("shared-model", llm::MetadataMatch::Full, "https://api.example.com:80/b/v1").answer);
 
     // The url's table without the model: every table is asked.
     const auto elsewhere =
@@ -856,6 +867,24 @@ TEST_CASE("models.dev catalog: a stored time in the future or a damaged validato
     std::lock_guard<std::mutex> lock(refresh.seen_mtx);
     REQUIRE(refresh.seen.size() == 1);
     CHECK(refresh.seen.front().empty());
+}
+
+TEST_CASE("models.dev catalog: a stored time far in the past is stale, not an overflow",
+          "[metadata_modelsdev][catalog]") {
+    // Regression: now - INT64_MIN overflowed, and the copy could read as
+    // fresh and never refresh.
+    Harness harness;
+    FakeDownload first;
+    REQUIRE(WindowOf(*harness.Make(first), "claude-sonnet-5") == 1000000);
+    json stored = harness.StoredJson();
+    stored["fetched_at"] = std::numeric_limits<std::int64_t>::min() + 1;
+    harness.Store(stored.dump());
+
+    FakeDownload refresh;
+    refresh.body = WithSonnetWindow(2000000);
+    const auto catalog = harness.Make(refresh);
+    CHECK(WindowOf(*catalog, "claude-sonnet-5") == 1000000);
+    REQUIRE(Eventually([&] { return WindowOf(*catalog, "claude-sonnet-5") == 2000000; }));
 }
 
 TEST_CASE("models.dev catalog: offline is no answer, logged once, and not retried per lookup",
