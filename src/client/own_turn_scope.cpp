@@ -23,10 +23,12 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
                     !started_ && !finished() && it != unclaimed_starts_.end()) {
                     started_ = true;
                     wake_turn_ = false;
-                    // Ended already: the run's turn is done, not running.
+                    // Ended already: the run's turn is done, not running --
+                    // and whatever started after it (another client's turn,
+                    // still running) keeps other_turn_ as its start set it.
                     in_turn_ = !it->second;
                     own_done_ = it->second;
-                    other_turn_ = false;
+                    if (in_turn_) other_turn_ = false;
                 }
                 unclaimed_starts_.clear();
                 return true;
@@ -105,7 +107,16 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
             return true;
 
         case v1::ServerEvent::kCommandResult:
-            return results_.count(event.command_result().request_id()) != 0;
+            // Answered: no longer awaited (Repair reads what still is).
+            return results_.erase(event.command_result().request_id()) != 0;
+
+        case v1::ServerEvent::kConfirmationRequest: {
+            // A command's question names the command: the run's own command
+            // asks it whoever's turn runs now, and waits on the answer.
+            const auto& command = event.confirmation_request().command_request_id();
+            if (!command.empty()) return results_.count(command) != 0;
+            return Ambient();
+        }
 
         case v1::ServerEvent::kSessionIdle:
             return own_done_ && !in_turn_;
@@ -141,6 +152,10 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
                 return true;
             }
             if (started && other_turn_) foreign_tasks_.insert(task.tool_use_id());
+            // The end of a task no turn of the run's started, outside any
+            // turn: not the run's, and neither is the wake it brings -- as
+            // inside the run's turn above.
+            if (!started) foreign_wake_owed_ = true;
             return false;
         }
 
@@ -185,6 +200,12 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
                 it != foreign_runs_.end() && it->second &&
                 foreign_runs_.count(ended.launched_by_session_id()) == 0) {
                 foreign_wake_owed_ = true;
+            } else if (it == foreign_runs_.end() &&
+                       ended.launched_by_session_id() == event.session_id()) {
+                // A run of this session's that no turn here was seen
+                // launching (from before the run attached): whatever it
+                // wakes is not the run's.
+                foreign_wake_owed_ = true;
             }
             foreign_waiting_.erase(id);
             return false;
@@ -212,10 +233,11 @@ bool OwnTurnScope::Observe(const v1::ServerEvent& event) {
 }
 
 void OwnTurnScope::Repair(const v1::ResyncRequiredEvent& resync) {
-    // Nothing of the run's is out yet: nothing of it can have been lost.
-    // Or its end is already known (refused, withdrawn, the session over): a
-    // later gap loses none of it, and must not turn that end into a lost one.
-    if (!submitted_ || refused_ || withdrawn_ || session_ended_) return;
+    // Nothing of the run's is out yet -- no turn, no switch awaiting its
+    // result: nothing of it can have been lost. Or its end is already known
+    // (refused, withdrawn, the session over): a later gap loses none of it,
+    // and must not turn that end into a lost one.
+    if ((!submitted_ && results_.empty()) || refused_ || withdrawn_ || session_ended_) return;
     // A start the gap may have ended, or announced: none is claimable now.
     unclaimed_starts_.clear();
     // Before its turn's end was seen, the gap may hold any of its edges --
@@ -236,16 +258,22 @@ void OwnTurnScope::Repair(const v1::ResyncRequiredEvent& resync) {
     // it is a guess: the run's when its own work was still out or owed a
     // wake (its end may be in the gap) -- or, on its own session, when no
     // other client's was. The settle ends the run either way.
+    // A wake turn of the run's running at the gap is most likely the one
+    // still running. With no turn running, nothing took what was owed: a
+    // wake still to come is owed as before the gap (or to work still out,
+    // whose end the gap may hold).
     const bool running = resync.has_turn_in_flight() && resync.turn_in_flight();
     const bool own_out = wake_owed_ || !own_tasks_.empty() || !own_waiting_.empty();
     const bool foreign_out =
         foreign_wake_owed_ || !foreign_tasks_.empty() || !foreign_waiting_.empty();
-    in_turn_ = running && resync.running_turn_id() == 0 && (own_out || (owner_ && !foreign_out));
+    const bool own_wake_running = in_turn_ && wake_turn_;
+    in_turn_ = running && resync.running_turn_id() == 0 &&
+               (own_wake_running || own_out || (owner_ && !foreign_out));
     wake_turn_ = in_turn_;
     other_turn_ = running && !in_turn_;
     error_in_turn_ = false;
-    wake_owed_ = false;
-    foreign_wake_owed_ = false;
+    wake_owed_ = !running && own_out;
+    foreign_wake_owed_ = !running && foreign_out;
 }
 
 }  // namespace minimal::client

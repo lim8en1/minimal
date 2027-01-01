@@ -89,6 +89,8 @@ public:
         // Session management (CreateSessionRequest). origin picks the
         // retention default: the headless client says HEADLESS.
         v1::SessionOrigin origin = v1::SESSION_ORIGIN_UNSPECIFIED;
+        // Not sent on a resume, like name/project_root: the stored row's
+        // launcher and retention class govern.
         std::string launched_by_session_id;
         std::string retention_class;
         // A group reference ("new:<name>", "<name>", "<name>@<path>", ULID).
@@ -137,23 +139,31 @@ public:
         bool observing() const { return observing_.load(std::memory_order_acquire); }
 
         // Starts the reader + writer threads. Call AFTER the owning tab is registered in
-        // AppState so a dispatched event can never find an unregistered entry. Safe to
-        // call once; idempotent.
+        // AppState so a dispatched event can never find an unregistered entry, and after
+        // Open() or Attach() named the stream (an unnamed one has no call: Send() is
+        // queued for nothing). Idempotent. Throws std::system_error when a thread cannot
+        // be started; the stream is then closed (Send() refuses) and stays so.
         void Resume();
 
-        // Fires exactly once, from the reader thread, when the server closes this
-        // stream (session terminated) -- as opposed to a normal turn completing,
-        // which the stream stays open across. Set BEFORE Resume(), same two-phase
-        // discipline as the event callback: the owning tab must be registered
-        // first so this can never be dispatched to something that doesn't exist.
+        // Fires at most once, from the reader thread, when the reader ends --
+        // whatever ended the call: the server closing it (the session
+        // terminated), this client's Close() (CANCELLED) or Detach(), a
+        // transport failure, or an attach the server refused -- as opposed to a
+        // normal turn completing, which the stream stays open across. Never for
+        // a stream whose Resume() did not start a reader (it was closed first).
+        // Set BEFORE Resume(), same two-phase discipline as the event callback:
+        // the owning tab must be registered first so this can never be
+        // dispatched to something that doesn't exist.
         //
-        // The reader's Finish() status is handed TO the callback. It must not
+        // The reader's Finish() status is handed TO the callback, borrowed for
+        // the call (copy it to keep it). It must not
         // block: Detach's bounded reader wait covers the reader's Read(), not
         // this callback, so a blocking one holds Detach (and quit) with it.
-        // The callback
-        // must never reach back into this Stream (a GetStream copy made here can
-        // be the last owner while ~Stream is running, and the reader would then
-        // join itself -- std::terminate).
+        // It must not take an owning copy of this Stream (a GetStream copy made
+        // here can be the last owner while ~Stream is running, and the reader
+        // would then join itself -- std::terminate) nor call its lifecycle or
+        // writing members (Close, Detach, Send, Resume). Reading its atomics --
+        // received_any(), observing() -- is fine: that is what they are for.
         void SetOnClosed(std::function<void(const grpc::Status&)> cb);
 
         // Thread-safe enqueue of any ClientEvent (turn input, command invocation,
@@ -354,8 +364,9 @@ public:
     explicit SessionClient(std::string server_address);
     ~SessionClient();
 
-    // Cancels every live PluginSubscribe reader (the destructor's sweep,
-    // callable early). The TUI calls this BEFORE its plugin environment is
+    // Cancels every live PluginSubscribe and Watch call (the destructor's
+    // sweep, callable early), and latches later ones off: they are not made
+    // (kCancelled). The TUI calls this BEFORE its plugin environment is
     // destroyed: plugin destructors run at env teardown and a subscribing
     // plugin that joins its worker there would otherwise deadlock -- the
     // worker parked in Read() on a stream nobody has cancelled yet, while
@@ -375,7 +386,10 @@ public:
 
     // Creates a new persistent Stream sharing this channel. The callback is the one place
     // every tab's reader funnels events: AppState.DispatchToSlot keys off each event's own
-    // session_id, so all streams can share a single dispatcher.
+    // session_id, so all streams can share a single dispatcher. It runs on the stream's
+    // reader thread, so it must not Close()/Detach() that stream or drop its last
+    // reference: the reader reads on after it returns (a throw is contained and logged).
+    // A made stream is unnamed: Open() or Attach() it, once, before Send()/Resume().
     std::shared_ptr<Stream> MakeStream(EventCallback cb);
 
     // --- Headless single-turn plumbing (kept intact; see app.cpp) ---
@@ -456,21 +470,24 @@ public:
     };
     ListSessionsResult ListSessions(const ListSessionsOptions& options);
 
-    // The request id a /-command invocation carries ("cmd-N"), echoed on its
-    // CommandResult. ONE counter per client, for the headless and the TUI
-    // paths alike: two commands on two streams must never echo-collide.
+    // The request id a TUI /-command invocation carries ("cmd-N"), echoed on
+    // its CommandResult. ONE counter per client: two commands on two of its
+    // streams must never echo-collide. (The headless runs name theirs with a
+    // process-unique id, since two `minimal run`s share a session.)
     std::string NextCommandRequestId() {
         return "cmd-" + std::to_string(command_counter_.fetch_add(1, std::memory_order_relaxed) + 1);
     }
     // Every page of a listing, following the server's next_cursor until a
     // page comes back without one; a cursor that does not move ends the walk
     // with an error rather than looping. `options`' cursor fields are ignored (the
-    // walk starts at the first page); `options.limit` is the page size.
+    // walk starts at the first page); `options.limit` is the page size (<= 0:
+    // kSessionListPageSize).
     // `keep` filters rows as they arrive (null keeps all). On a failed page
     // the rows gathered so far come back with that page's status.
     // `max_rows` (0: none) ends the walk once that many rows are kept -- a
     // caller that holds what it lists in a bounded place pages no further
-    // than it can hold (`truncated` then says more matched).
+    // than it can hold (`truncated` then says more MAY match: the server had
+    // rows past them, unfiltered).
     struct ListAllSessionsResult {
         std::vector<v1::SessionSummary> sessions;
         grpc::Status status;
@@ -633,10 +650,11 @@ public:
     // A plugin's push stream (PluginSubscribe in the proto). Blocks the
     // calling thread for the subscription's life -- call it from a worker,
     // never the UI thread -- handing each payload to `on_payload`. It ends
-    // when `on_payload` returns false (kCancelled), the plugin ends it
-    // (kEnded), the call fails (kError, `status` says why), or
-    // CancelSubscriptions runs (kError, CANCELLED; a call after it is not
-    // made: kCancelled). A throw from `on_payload` ends the call and leaves.
+    // when `on_payload` returns false (kCancelled, `status` the cancelled
+    // call's), the plugin ends it (kEnded), the call fails (kError, `status`
+    // says why), or CancelSubscriptions runs (kError, CANCELLED; a call after
+    // it is not made: kCancelled, `status` untouched). A throw from
+    // `on_payload` ends the call and leaves.
     SubscribeOutcome PluginSubscribe(const std::string& plugin_name, const std::string& method,
                                      const std::string& json_payload,
                                      const std::function<bool(const std::string& json_payload)>& on_payload,
@@ -690,7 +708,10 @@ public:
     //
     // `on_handle` is invoked ON RUNTURN'S THREAD, once, as soon as the handle
     // exists and BEFORE the first event is read. The handle's Cancel()
-    // interrupts the in-flight turn (a CancelTurn ClientEvent on this stream);
+    // interrupts the session's running turn (an untargeted CancelTurn on this
+    // stream: the session is the run's, so on one another client has joined
+    // that may be the joiner's turn, and a turn of the run's still queued is
+    // not withdrawn -- Terminate() ends them all);
     // Cancel is safe to call from another thread while RunTurn's thread reads,
     // and a no-op once the stream has closed. Publication is a callback rather
     // than an out-param because the reader is BY DESIGN another thread (SIGINT
@@ -702,7 +723,10 @@ public:
     // true: it ends only when `on_event` returns false, the session ends, or
     // TurnHandle::Terminate() is called -- for a caller that stays for the
     // turns the session runs on its own afterwards (a detached task's result
-    // waking it) until SessionIdleEvent.
+    // waking it); stopping at SessionIdleEvent is `on_event`'s to do.
+    // Either way it also ends when the turn is refused or withdrawn (no
+    // TurnCompletedEvent comes), and with DATA_LOSS when a gap in the stream
+    // may hold the turn's end.
     grpc::Status RunTurn(const std::string& session_id, const std::string& text,
                          const std::function<bool(const ServerEvent&)>& on_event,
                          const std::function<void(const std::shared_ptr<TurnHandle>&)>&
@@ -817,7 +841,9 @@ private:
         bool cancel_pending = false;
         // Set once the write side is closed -- by RunTurn, or by a
         // Terminate() from another thread -- so it is closed exactly once.
-        bool half_closed = false;
+        // Set under mu; atomic so the run's reader can peek at it per event
+        // without queueing behind a Cancel()/Terminate() blocked in Write().
+        std::atomic<bool> half_closed{false};
         bool terminate_pending = false;
         // A Cancel() was asked for (whatever it wrote). RunLiveTurn acts on it
         // as the run's turn moves: withdrawn once queued, cancelled once it
@@ -841,13 +867,25 @@ private:
         bool detach_on_terminate = false);
 
 public:
-    // Cancels the turn of the RunTurn (or RunCommand) call that produced this
-    // handle. The
-    // server ends the turn with a TurnCompletedEvent carrying
-    // STOP_REASON_CANCELLED; RunTurn keeps reading until it arrives. Safe to
-    // call before the turn's stream exists (the cancel is remembered and
-    // delivered by RunTurn the moment it stores the stream) and a no-op once
-    // the stream has closed.
+    // A run's interrupt, published by the call that made it -- what Cancel()
+    // and Terminate() do depends on which:
+    //   * RunTurn / RunCommand (a session of the run's own): Cancel() sends
+    //     an untargeted CancelTurn -- the session's running turn ends with a
+    //     TurnCompletedEvent carrying STOP_REASON_CANCELLED, and the run
+    //     keeps reading until it arrives; Terminate() ends the SESSION
+    //     (EndSession{TERMINATE}).
+    //   * RunLiveTurn (another client's session): Cancel() withdraws the
+    //     run's queued turn or cancels it by id once it runs, and sends
+    //     nothing when asked before the turn went out; Terminate() only
+    //     DETACHES (EndSession{DETACH}) -- the session stays.
+    //   * Observe: Cancel() does nothing (an observer cancels nothing);
+    //     Terminate() detaches.
+    // Either is safe to call before the run's stream exists (remembered, and
+    // delivered the moment the run stores the stream) and a no-op once the
+    // stream has closed. Both WRITE on the run's stream, and a gRPC sync
+    // Write blocks while the server is not reading: against a wedged server
+    // the caller blocks with it (headless restores the default signal
+    // disposition first, so a second Ctrl-C still kills).
     class TurnHandle {
     private:
         // Pass-key: Token is private, so only SessionClient (a friend) can
@@ -892,18 +930,24 @@ public:
             }
         }
 
-        // Ends the SESSION from another thread: EndSession{TERMINATE}, then
-        // half-close. A bare half-close only detaches -- the session, and any
-        // detached work it runs, would go on unobserved. The server answers
-        // with SessionEndedEvent and RunTurn's read loop drains to the end.
-        // Same before-the-stream latching as Cancel; a no-op once closed.
+        // Ends the run from another thread: its EndSession (TERMINATE for
+        // RunTurn/RunCommand, DETACH for RunLiveTurn/Observe -- see the
+        // class comment), then half-close. A bare half-close only detaches --
+        // the session, and any detached work it runs, would go on unobserved.
+        // On TERMINATE the server answers with SessionEndedEvent and the
+        // run's read loop drains to the end. Same before-the-stream latching
+        // as Cancel; a no-op once closed.
         void Terminate() {
             const auto control = control_;
             if (!control) return;
             std::lock_guard<std::mutex> lock(control->mu);
             if (control->half_closed) return;
             if (control->stream != nullptr) {
-                control->stream->Write(control->terminate_event);
+                // As Cancel: a failed Write never left, so say so.
+                if (!control->stream->Write(control->terminate_event)) {
+                    common::DefaultLogger().warn("session terminate could not be written "
+                                                 "(stream already dead)");
+                }
                 control->stream->WritesDone();
                 control->half_closed = true;
             } else {

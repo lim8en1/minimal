@@ -151,8 +151,9 @@ public:
     std::size_t capacity() const { return capacity_; }
 
 private:
-    // The row for `session_id`, made when new -- evicting first when full:
-    // the oldest ended member, else the oldest of all.
+    // The row for `session_id`, made when new -- evicting first when full
+    // (EvictOne): a leaf before a launcher, then an ended member before a
+    // live one, the oldest among equals.
     MemberStatus& Upsert(const std::string& session_id);
     void EvictOne();
     // Applies `evt` to the row: false when it was old news.

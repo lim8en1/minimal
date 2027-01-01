@@ -450,8 +450,14 @@ void SessionState::MaybeGoIdleLocked() {
     // whole branch off forever -- state_ simply stopped being re-derived by
     // this function for as long as that background task ran.
     const bool tool_active = tools_.AnyForegroundRunning() || command_runs_.AnyRunning();
-    if (!tool_active && !prompts_.Any()) {
+    if (prompts_.Any()) return;
+    if (!tool_active) {
         state_ = turn_in_flight_ ? SessionStateKind::Working : SessionStateKind::Idle;
+    } else if (state_ == SessionStateKind::Waiting) {
+        // Answered while the asking call still runs (an ask_user, a plugin
+        // prompt mid-tool): nothing waits on the user any more, and the
+        // tab read "!" until that call finished.
+        state_ = SessionStateKind::Working;
     }
 }
 
@@ -701,6 +707,8 @@ SessionState::CancelAim SessionState::RequestCancel() {
         // client's command, a turn whose start the tab never heard) has no
         // turn or command here, and the cancel is what denies it.
         aim.send = false;
+        // Nothing goes out, so nothing will end the "cancelling" hint.
+        cancel_requested_ = false;
     }
     return aim;
 }
@@ -912,6 +920,11 @@ void SessionState::OnResyncRequired(const std::string& reason,
             server_turn_active_ = true;
             running_turn_id_ = running_turn_id;
             if (state_ == SessionStateKind::Error) state_ = SessionStateKind::Working;
+        } else if (!server_turn_active_ && snapshot != nullptr && !window_.echoes().empty()) {
+            // Armed here and never started: a submit the server still lists
+            // as queued (its echo survived the reconcile against the
+            // snapshot's queue) runs next -- not a turn that ended, nor one
+            // to say was lost.
         } else {
             // A turn the tab still had running ended inside the gap: how is
             // unknown (an ErrorEvent may have gone with it, and the
@@ -1376,6 +1389,7 @@ AppState::~AppState() {
 }
 
 void AppState::SetUiBounds(int scrollback_max_messages, int tool_output_buffer_bytes) {
+    std::lock_guard lk(mtx_);   // ApplyUiBounds reads them under it (NewSlotLocked)
     if (scrollback_max_messages > 0) scrollback_max_messages_ = scrollback_max_messages;
     if (tool_output_buffer_bytes > 0) tool_output_buffer_bytes_ = tool_output_buffer_bytes;
 }
@@ -2779,7 +2793,7 @@ void AppState::EndTabSessions(const std::vector<std::string>& tab_ids, EndSessio
             (closing.count(tab.tab_id) != 0 ? ending : staying).push_back(&tab);
         }
         // What a staying tab still needs of a slot: it shows it, or it is a
-        // question waiting in its unit, or work is in flight on it.
+        // question waiting in its unit.
         const auto kept = [&](const SessionSlot& slot) {
             const MemberStatus* member = index_.Find(slot.session_id);
             const bool waiting = slot.state->Kind() == SessionStateKind::Waiting ||
@@ -3216,7 +3230,35 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
     }
 
     WireOnClosed(*stream, state, slot_id, /*attached=*/!attach_to.empty());
-    stream->Resume();   // start threads AFTER unlock — a dispatched event must find this slot
+    try {
+        stream->Resume();   // start threads AFTER unlock — a dispatched event must find this slot
+    } catch (const std::system_error& error) {
+        // No thread to carry the stream (thread exhaustion): it is closed
+        // already (Resume's contract). What was queued behind the connect is
+        // dropped, as on a refused connect -- said, with the slot reopened
+        // rather than left draining (busy) for good -- and the dead stream
+        // goes, so the next message attaches afresh.
+        state->OnError(std::string("could not start the session's stream: ") + error.what());
+        std::shared_ptr<SessionClient::Stream> dead;
+        {
+            std::lock_guard lk(mtx_);
+            if (SessionSlot* slot = FindSlotLocked(slot_id)) {
+                slot->draining = false;
+                if (slot->stream == stream) {
+                    // The session lives on server-side (a cancelled stream
+                    // is a detach): the next connect attaches to it.
+                    dead = std::move(slot->stream);
+                    slot->attach = true;
+                }
+                drained.insert(drained.end(), std::make_move_iterator(slot->pending.begin()),
+                               std::make_move_iterator(slot->pending.end()));
+                slot->pending.clear();
+            }
+        }
+        drained.clear();   // outside the lock: a closure's captures may take locks
+        BumpUiVersion();
+        return "";
+    }
     // The drain LOOPS: anything submitted while `draining` is set lands on
     // slot->pending instead of overtaking the backlog, and each pass sweeps
     // it in arrival order. The flag only clears under mtx_ once a pass found
@@ -3579,7 +3621,12 @@ void AppState::SendSetRunMode(const std::string& session_id, v1::PermissionRunMo
             ev.mutable_set_run_mode()->set_run_mode(mode);
             return true;
         })) {
-        if (state) state->SetDesiredPermissionMode(previous);
+        // Put back only our own marker: a failure that errored the tab
+        // (OnError) dropped every pending one, and the previous value would
+        // come back on a stream nothing will confirm it on.
+        if (state && state->DesiredPermissionMode() == PermissionModeName(mode)) {
+            state->SetDesiredPermissionMode(previous);
+        }
     }
 }
 
@@ -3594,7 +3641,8 @@ void AppState::SendSetPaused(const std::string& session_id, bool paused) {
             ev.mutable_set_paused()->set_paused(paused);
             return true;
         })) {
-        if (state) state->SetDesiredPaused(previous);
+        // As SendSetRunMode: only our own marker goes back.
+        if (state && state->DesiredPaused() == paused) state->SetDesiredPaused(previous);
     }
 }
 
@@ -3648,7 +3696,11 @@ AppState::PauseToggle AppState::RequestPaused(bool want_paused) {
     if (tab_id.empty()) return PauseToggle::NoSession;
     const std::string session = FocusedSessionId();
     if (session.empty()) return PauseToggle::NoSession;
-    if (GetDetails(tab_id).paused == want_paused) {
+    // The state asked for, not only the one confirmed: right after the
+    // opposite request (its metadata not back yet) the confirmed state
+    // still reads as what the user just asked to leave (alt+p's rule).
+    const auto details = GetDetails(tab_id);
+    if (details.desired_paused.value_or(details.paused) == want_paused) {
         return want_paused ? PauseToggle::AlreadyPaused : PauseToggle::AlreadyRunning;
     }
     SendSetPaused(session, want_paused);
@@ -3680,7 +3732,9 @@ std::optional<int64_t> AppState::FindRewindTargetSeq(const std::string& session_
     // exceeded by older-page loads) -- counting "the last n user turns" off
     // it can name a turn far older than the user asked for, and /rewind
     // enacts whatever target this returns. Refuse rather than guess wrong.
-    if (snapshot.scrollback_trimmed) return std::nullopt;
+    // So for a stitching hole inside the window: the user rows missing from
+    // it are turns the count would step over.
+    if (snapshot.scrollback_trimmed || snapshot.scrollback_gap) return std::nullopt;
     int remaining = n;
     for (const auto& stored : *snapshot.scrollback_page) {
         if (stored.message().role() != v1::ROLE_USER) continue;
@@ -3772,9 +3826,15 @@ void AppState::RequestScrollback(const std::string& session_id, bool newest) {
         // the live ones are in the window -- clearing after a failed fetch
         // blanked the turn's live rows until a retry happened to succeed.
         bool applied_all = true;
+        bool caught_up = false;   // a delta fetch reached the server's newest
         for (int page = 0; page < kMaxScrollbackPagesPerRefresh; ++page) {
             // Bounded (GetMessagesPage's deadline): a wedged server must not
-            // wedge the worker, and every OTHER queued request with it.
+            // wedge the worker, and every OTHER queued request with it. A
+            // quit stops the paging: Stop()'s join waits one page, not 50.
+            if (page > 0 && rpc_queue_.Stopping()) {
+                applied_all = false;
+                break;
+            }
             v1::GetMessagesRequest request;
             request.set_session_id(session_id);
             if (cursor.has_value()) {
@@ -3814,8 +3874,17 @@ void AppState::RequestScrollback(const std::string& session_id, bool newest) {
             if (!delta) break;
             // Continue only while this page came back full (has_more on an
             // after_seq response = more NEWER rows) and non-empty.
-            if (resp.messages().empty() || !resp.has_more()) break;
+            if (resp.messages().empty() || !resp.has_more()) {
+                caught_up = true;
+                break;
+            }
             after = resp.messages().rbegin()->seq();   // ascending: last row is the newest
+        }
+        if (delta && applied_all && !caught_up) {
+            // Stopped at the page bound with newer rows left: not caught up,
+            // so no turn-end clear, and the rest is the next refresh's.
+            applied_all = false;
+            state->NoteFetchNeeded();
         }
         if (newest && turn_ended_at_submit && applied_all) {
             // Turn-end refresh only: coarsely retire the covered turns' live
@@ -4201,7 +4270,14 @@ bool AppState::SendOnStream(const std::string& session_id, const std::string& wh
         // A slot with no stream (a refused resume, a stored member) must say
         // why nothing happened -- a silent return reads as "ignored".
         if (auto state = GetState(session_id)) {
-            state->OnError("cannot " + what + ": this session is not attached");
+            // The refusal's rule, as for a refused Send below: an answer
+            // keeps its prompt up to retry.
+            const std::string message = "cannot " + what + ": this session is not attached";
+            if (refusal == SendRefusal::kKeepPending) {
+                state->OnSendFailed(message);
+            } else {
+                state->OnError(message);
+            }
         }
         return false;
     }
@@ -4235,7 +4311,9 @@ void AppState::ResolvePending(const std::string& session_id, const std::string& 
 bool AppState::RefuseIfEnded(const std::string& session_id, const char* verb) {
     const auto state = GetState(session_id);
     if (!state || !state->IsEnded()) return false;
-    state->OnError(std::string("cannot ") + verb + ": this session has ended");
+    // Said, and nothing else: OnError would move the ended tab off Done to
+    // Error, reading as a failure a retry could fix.
+    state->OnSendFailed(std::string("cannot ") + verb + ": this session has ended");
     BumpUiVersion();
     return true;
 }

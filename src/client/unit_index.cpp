@@ -179,6 +179,9 @@ void UnitIndex::OnEnded(const std::string& session_id) {
     const auto it = members_.find(session_id);
     if (it == members_.end()) return;
     it->second.state = MemberState::kGone;
+    // The launch's session ended with it: a task end of the same launch
+    // still in flight must not read it back as kDone.
+    it->second.launch_session_ended = true;
     it->second.heard = ++live_events_;
 }
 
@@ -189,10 +192,14 @@ void UnitIndex::OnListed(const v1::SessionSummary& summary, std::uint64_t stamp)
     row.root_session_id = summary.root_session_id();
     row.depth = summary.depth();
     if (!summary.group_id().empty()) row.group_id = summary.group_id();
-    if (!summary.name().empty()) row.title = summary.name();
-    if (!summary.agent_preset().empty()) row.agent_preset = summary.agent_preset();
     row.created_at_unix_ms = summary.created_at_unix_ms();
-    row.updated_at_unix_ms = summary.updated_at_unix_ms();
+    // What changes with time is the newest listing's to say: an older page
+    // landing late would revert a rename and re-sort the siblings.
+    if (row.listed <= stamp) {
+        if (!summary.name().empty()) row.title = summary.name();
+        if (!summary.agent_preset().empty()) row.agent_preset = summary.agent_preset();
+        row.updated_at_unix_ms = summary.updated_at_unix_ms();
+    }
     // A listing is a page computed a while ago: what the launch events and
     // the watch said of a member since it was asked for outranks it, and so
     // does a listing asked for after it (rows a listing created were never
@@ -208,6 +215,7 @@ void UnitIndex::OnListed(const v1::SessionSummary& summary, std::uint64_t stamp)
         row.failed = !summary.outcome().failure().empty() && row.state != MemberState::kRunning &&
                      row.state != MemberState::kWaiting;
     }
+    row.listed = std::max(row.listed, stamp);
     // Launched, yet the top of its own unit and in no group: its launcher's
     // process started it. (A group's members are such runs too -- and the
     // group's work.)

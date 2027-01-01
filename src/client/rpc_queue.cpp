@@ -42,12 +42,21 @@ bool RpcQueue::Submit(Job job, const bool must_run) {
 void RpcQueue::Stop() {
     {
         std::lock_guard lk(mtx_);
-        if (stopping_) return;   // idempotent
-        stopping_ = true;
-        if (!drain_on_stop_) queue_.clear();   // discard, not drain -- see header
+        if (!stopping_) {
+            stopping_ = true;
+            if (!drain_on_stop_) queue_.clear();   // discard, not drain -- see header
+        }
     }
     cv_.notify_one();
+    // A second caller waits here for the first one's join: returning before
+    // it, the destructor could destroy a still-joinable worker_ (terminate).
+    const std::lock_guard join_lk(join_mtx_);
     if (worker_.joinable()) worker_.join();
+}
+
+bool RpcQueue::Stopping() const {
+    std::lock_guard lk(mtx_);
+    return stopping_;
 }
 
 bool RpcQueue::Busy() const {

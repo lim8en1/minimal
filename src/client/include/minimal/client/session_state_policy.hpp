@@ -46,8 +46,9 @@ inline constexpr int kDefaultToolOutputBufferBytes = 64 * static_cast<int>(commo
 // Below this, the head + marker + tail split of a tool's output has no room;
 // a ui.json value under it is raised to it.
 inline constexpr int kMinToolOutputBufferBytes = 4 * static_cast<int>(common::kKiB);
-// Live text of the streaming turn: far past what a human reads mid-turn; the
-// turn-end refresh re-fetches the persisted text.
+// Live text of the streaming turn, per segment and per flat accumulation (so
+// a turn holds up to kMaxLiveSegments times this): far past what a human
+// reads mid-turn; the turn-end refresh re-fetches the persisted text.
 inline constexpr std::size_t kLiveTextCapBytes = 2 * common::kMiB;
 // Live segments of the streaming turn (newest kept; the status bar says so).
 inline constexpr std::size_t kMaxLiveSegments = 100;

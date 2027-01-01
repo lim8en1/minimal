@@ -40,10 +40,11 @@ public:
     // wedged server (no per-job deadline is enforced here -- each job is
     // expected to carry its own, the way every unary call already does) must
     // not grow client memory without limit. A full queue drops the OLDEST
-    // job rather than refusing the newest: a stale scrollback-refresh request
-    // is worthless once a newer one is queued behind it, and dropping the
-    // front keeps Submit() from ever blocking the loop thread -- the one
-    // thing this class exists to prevent.
+    // droppable job rather than refusing the newest: a stale @-mention query
+    // is worthless once a newer one is queued behind it (must-run jobs are
+    // never dropped -- see Submit), and dropping the front keeps Submit()
+    // from ever blocking the loop thread -- the one thing this class exists
+    // to prevent.
     // `drain_on_stop`: Stop() runs every job still queued before joining,
     // instead of discarding them -- for queues whose jobs are obligations
     // (the stream closer: a queued Detach IS the server's goodbye), not
@@ -75,7 +76,9 @@ public:
     // Returns false when the job was refused (the queue is stopping).
     bool Submit(Job job, bool must_run = false);
 
-    // Wakes the worker with no more work coming and joins it. Idempotent.
+    // Wakes the worker with no more work coming and joins it. Idempotent,
+    // and every call returns only once the worker is joined: a second,
+    // concurrent Stop() (the destructor's) waits for the first one's join.
     // Jobs still queued when Stop() runs are DISCARDED unless the queue was
     // constructed with drain_on_stop. The TUI's is not -- the
     // caller state they'd mutate (AppState/SessionState) may already be
@@ -90,7 +93,14 @@ public:
     // There is no cancellation hook into an arbitrary job's own
     // grpc::ClientContext (a larger change, not undertaken here) -- Busy()
     // below exists so the caller can at least say something before joining.
+    // A job that makes several calls (the multi-page scrollback refresh)
+    // checks Stopping() between them, so the wait is one call's deadline,
+    // not the sum of them.
     void Stop();
+
+    // True once Stop() has begun: a job running several RPCs in a row stops
+    // before its next one, since nobody will read its answer.
+    bool Stopping() const;
 
     // True if a job is queued or currently executing. Racy by construction
     // (the answer can change the instant after this returns) -- meant only
@@ -116,6 +126,7 @@ private:
     std::deque<Item> queue_;
     bool stopping_ = false;
     bool running_job_ = false;   // guarded by mtx_; true only while WorkerMain is inside job()
+    std::mutex join_mtx_;        // serializes Stop()'s join (never taken under mtx_)
     std::thread worker_;
 };
 

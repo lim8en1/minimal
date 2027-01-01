@@ -14,8 +14,14 @@ namespace minimal::client {
 
 // Unary RPC deadlines. Every call is bounded: a wedged (or still-spawning)
 // server surfaces as DEADLINE_EXCEEDED, never a hang of the asking thread.
-// Listings, lookups, deletes, one scrollback page:
+// Listings, lookups, small updates, one scrollback page:
 inline constexpr std::chrono::seconds kUnaryDeadline{2};
+// A fork copies a whole transcript and a delete cascades through children,
+// launched runs or a group: store work that grows with what it touches. Past
+// its deadline the client reports a failure the server may already have
+// committed (a retry then forks twice), so the bound is a wedge's, not a
+// listing's.
+inline constexpr std::chrono::seconds kStoreMutationDeadline{15};
 // Session creation and plugin calls touch the database or plugin code:
 inline constexpr std::chrono::seconds kCreateDeadline{5};
 inline constexpr std::chrono::seconds kPluginCallDeadline{5};
@@ -29,8 +35,10 @@ inline constexpr std::chrono::seconds kPresenceConfirmDeadline{5};
 inline constexpr std::chrono::seconds kListModelsRefreshDeadline{15};
 // @-mention suggestions answer while the user types.
 inline constexpr std::chrono::milliseconds kSuggestPathsDeadline{250};
-// Detach waits this long for its writer to flush before cancelling: any
-// healthy round trip, far short of hanging quit.
+// Detach waits this long for its writer to flush before cancelling, and as
+// long again for its reader to finish: any healthy round trip, far short of
+// hanging quit. Each wait is bounded on its own, so a wedged server costs up
+// to twice this, plus kTerminateRetryDeadline for a TERMINATE said again.
 inline constexpr std::chrono::seconds kDetachJoinTimeout{2};
 // A TERMINATE whose stream did not finish cleanly is resent on a fresh call
 // bounded by this: as long as any healthy round trip, and it runs on the
@@ -43,9 +51,11 @@ inline constexpr std::size_t kStreamSendQueueCap = 256;
 // Room for one cross-process request id ("<prefix>-<pid>-<16 hex>-<counter>"):
 // a short prefix and three integers, with slack.
 inline constexpr std::size_t kRequestIdBufferBytes = 96;
-// RPCs queued for a background RPC worker; the stream closer queues a
-// group's worth of Detach/Close jobs, which must never be refused.
+// RPCs queued for a background RPC worker; past it the oldest droppable job
+// goes (rpc_queue.hpp).
 inline constexpr std::size_t kRpcQueueCapacity = 64;
+// The stream closer's queue: a group's worth of Detach/Close jobs, which must
+// never be refused.
 inline constexpr std::size_t kStreamCloserQueueCapacity = 1024;
 
 }  // namespace minimal::client

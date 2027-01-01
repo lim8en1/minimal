@@ -258,7 +258,11 @@ bool ToolRunTracker::BackgroundTask(const v1::BackgroundTaskEvent& evt) {
         if (row.tool_use_id != evt.tool_use_id()) continue;
         row.is_background = true;
         row.started = !is_terminal;
-        if (is_terminal) row.is_error = is_error;
+        // This run's outcome alone: a reopened row drops an earlier end's
+        // error, and no row keeps the launching call's ack duration -- the
+        // task's own runtime is not on the wire.
+        row.is_error = is_terminal && is_error;
+        row.duration = std::chrono::milliseconds{-1};
         if (!evt.command().empty()) row.summary = evt.command();
         return false;
     }
@@ -444,8 +448,10 @@ ScrollbackWindow::Coverage ScrollbackWindow::ApplyPage(const v1::GetMessagesResp
     // older page (or a rewind) resolving meanwhile read as that fetch done,
     // marked its generation fetched, and a later failure of the real fetch
     // was never retried.
-    if (newest) refresh_succeeded_ = true;   // resolved OK, even when the page is empty
-    failures_ = 0;               // a success ends any failure streak (and its notice)
+    if (newest) {
+        refresh_succeeded_ = true;   // resolved OK, even when the page is empty
+        failures_ = 0;               // a success ends any failure streak (and its notice)
+    }
     // A resync's replace (Resync): this newest page IS the window now, rows
     // and compactions alike -- nothing held before survives it.
     const bool replace = replace_pending_ && newest && !delta;
@@ -691,11 +697,22 @@ void ScrollbackWindow::Rewind(std::int64_t truncated_to_seq, std::int64_t active
     gap_ = false;
     // The rewound turn's echo has nothing left to retire it.
     echoes_.clear();
-    // Rows past the cut are gone: their seqs are the next rows', uncounted.
-    if (truncated_to_seq >= 0) echo_rows_through_ = std::min(echo_rows_through_, active_last_seq);
-    // The window was trimmed to the active transcript, so its newest seq is
-    // the server's again: a resync's last_seq is older than this rewind.
-    resync_last_seq_.reset();
+    if (truncated_to_seq >= 0) {
+        // Rows past the cut are gone: their seqs are the next rows', uncounted.
+        echo_rows_through_ = std::min(echo_rows_through_, active_last_seq);
+        // The window was trimmed to the active transcript, so its newest seq
+        // is the server's again: a resync's last_seq is older than this rewind.
+        resync_last_seq_.reset();
+    } else {
+        // REDO: the transcript runs to active_last_seq again, though the
+        // emptied window holds none of it. Until the refetch replaces the
+        // window (as a resync's does), that is what anything persisted from
+        // now lands past -- a new echo's baseline, the live segments' floor
+        // -- and the restored user rows, old ones, retire no new echo.
+        replace_pending_ = true;
+        resync_last_seq_ = active_last_seq;
+        echo_rows_through_ = active_last_seq;
+    }
     // No refresh_seq bump: a rewind resolves no fetch. The one in flight
     // across it resolves itself (its job always runs and sees the epoch
     // moved: DiscardStale), and resolving the frame's latch here instead let
@@ -980,16 +997,20 @@ void LiveTurnBuffer::PushToolMarker(const std::string& tool_use_id) {
 // struct, and its disappearance mid-turn is exactly the "tool calls invisible
 // until finished" failure -- the persisted rows that would replace it only
 // arrive with the refresh. A Tool marker is trimmed only when the turn is
-// entirely tool calls. The cut itself is never rendered as a segment: the
-// latch it sets is what the status bar's {activity} suffix reports.
+// entirely tool calls. The NEWEST segment is never the victim: it is the
+// one streaming now, and erasing it (every other one a Tool marker) dropped
+// the answer as it arrived, delta after delta. The cut itself is never
+// rendered as a segment: the latch it sets is what the status bar's
+// {activity} suffix reports.
 void LiveTurnBuffer::Trim() {
     if (segments_.size() <= kMaxLiveSegments) return;
     view_truncated_ = true;
     while (segments_.size() > kMaxLiveSegments) {
-        auto victim = std::find_if(segments_.begin(), segments_.end(), [](const LiveTurnSegment& s) {
+        const auto newest = std::prev(segments_.end());
+        auto victim = std::find_if(segments_.begin(), newest, [](const LiveTurnSegment& s) {
             return s.kind != LiveTurnSegment::Kind::Tool;
         });
-        if (victim == segments_.end()) victim = segments_.begin();   // all tools: drop the oldest
+        if (victim == newest) victim = segments_.begin();   // the rest all tools: drop the oldest
         segments_.erase(victim);
     }
 }
@@ -1047,7 +1068,10 @@ void LiveTurnBuffer::CaptureFinalTools(const std::vector<ToolExecutionState>& ro
             copy->input = row.input;
             copy->started_at_unix_ms = row.started_at_unix_ms;
             copy->duration = row.duration;
-            copy->started = row.started;
+            // Captured as the turn ends: a foreground call with no finish
+            // will get none, and kept "started" it rendered as running --
+            // spinner and growing elapsed -- until a persisted row landed.
+            copy->started = false;
             copy->is_error = row.is_error;
             copy->is_background = row.is_background;
             segment.final_tool = std::move(copy);
@@ -1080,8 +1104,10 @@ void LiveTurnBuffer::ClearIfTurn(std::uint64_t turn_seq) {
     // whatever pushed the old buffer past the cap (retired segments go with
     // their turn), so the budget starts fresh -- and holds.
     segments_.erase(keep_end, segments_.end());
+    // This turn's alone: Arm emptied the flat text for it, and an older
+    // turn's unretired segment folded back in would read as its text.
     RebuildFlat(text_, text_truncated_, segments_, LiveTurnSegment::Kind::Text,
-                [](const LiveTurnSegment&) { return true; });
+                [this](const LiveTurnSegment& segment) { return segment.turn_seq == turn_seq_; });
     // The retired segments are exactly what a count-cap overflow would have
     // dropped; once the page covering them landed, the latch no longer holds.
     view_truncated_ = false;
@@ -1191,10 +1217,13 @@ void LiveTurnBuffer::Retire(const std::set<std::string>& answered_tool_ids,
         is_streaming_ = false;
     }
     // Rebuild the flat accumulations from the survivors, in the shapes the
-    // append paths maintain.
-    const auto all = [](const LiveTurnSegment&) { return true; };
-    RebuildFlat(text_, text_truncated_, segments_, LiveTurnSegment::Kind::Text, all);
-    RebuildFlat(thinking_, thinking_truncated_, segments_, LiveTurnSegment::Kind::Thinking, all);
+    // append paths maintain -- this turn's only (see ClearIfTurn).
+    const auto this_turn = [this](const LiveTurnSegment& segment) {
+        return segment.turn_seq == turn_seq_;
+    };
+    RebuildFlat(text_, text_truncated_, segments_, LiveTurnSegment::Kind::Text, this_turn);
+    RebuildFlat(thinking_, thinking_truncated_, segments_, LiveTurnSegment::Kind::Thinking,
+                this_turn);
     view_truncated_ = false;   // see ClearIfTurn
 }
 
@@ -1213,6 +1242,7 @@ std::vector<LiveTurnSegment> LiveTurnBuffer::CopySegments() const {
         s.text_truncated = segment.text_truncated;
         s.head_missed = segment.head_missed;
         s.gap_after_seq = segment.gap_after_seq;
+        s.opened_after_seq = segment.opened_after_seq;
         s.tool_use_id = segment.tool_use_id;
         s.final_tool = segment.final_tool;
         if ((segment.kind == LiveTurnSegment::Kind::Text ||

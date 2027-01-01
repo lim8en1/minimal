@@ -104,6 +104,7 @@ public:
         // (AppendStreamingText's block joins, the retirement matching) still
         // lives in SessionState; tests read it via FlatStreamingText().
         bool has_streaming_text = false;
+        // No block is streaming now: between blocks, or the turn is over.
         bool is_streaming_finalized = false;
         // This turn's live content in arrival order (LiveTurnSegment above).
         // Empty exactly when has_streaming_text is false AND no tool/thinking
@@ -229,10 +230,13 @@ public:
         // (MaybeGoIdleLocked), during which a turn can still be alive --
         // treating that Idle as "nothing to cancel" made ESC dead and
         // ctrl+c lethal (idle-quit) for exactly as long as the provider
-        // stayed silent.
+        // stayed silent. Also true while a /-command this tab sent awaits
+        // its result (OnCommandSent), and a resync sets it to the server's
+        // word -- so it can stand on an idle session.
         bool turn_in_flight = false;
-        // Turns begun / ended since the tab opened (turn_in_flight's
-        // false->true and true->false edges), and how the last one ended:
+        // Turns begun / ended since the tab opened (the TURN edges behind
+        // turn_in_flight -- a command in flight moves neither), and how the
+        // last one ended:
         // completed (a TurnCompletedEvent, any stop reason) or not (an error,
         // the session ending). What plugin observers' turn events derive from:
         // two counters cannot miss a turn that started and ended between two
@@ -262,7 +266,9 @@ public:
         // bar's paused segment renders from this.
         bool paused = false;
         // The session's retention class (SessionMetadataEvent): "" until
-        // announced; seconds -1 = kept forever, 0 = purged when it ends.
+        // announced (retention_seconds then means nothing); seconds -1 = kept
+        // forever, 0 = purged when it ends. retention_unknown: the class names
+        // none the server defines, so the server keeps the session.
         std::string retention_class;
         std::int64_t retention_seconds = -1;
         bool retention_unknown = false;
@@ -758,8 +764,10 @@ public:
     // first sign the context shrank. A skipped one leaves the bar alone.
     void OnCompaction(const v1::CompactionEvent& evt);
 
-    // Resolves an outstanding async scrollback refresh that came back EMPTY
-    // or failed: bumps refresh_seq without touching any content, so the frame
+    // Resolves an outstanding async scrollback refresh whose fetch FAILED (an
+    // empty page that arrived is a success: ApplyScrollbackPage's, which
+    // must not count toward the failure streak below): bumps refresh_seq
+    // without touching any content, so the frame
     // that requested it can tell "resolved, nothing changed" from "still
     // waiting" and is free to retry on the next mismatch. ApplyScrollbackPage
     // bumps refresh_seq itself on the success path.
@@ -908,8 +916,11 @@ public:
         std::string tab_id;            // the UI's tab handle (focus/close/the tab bar)
         // The shown member's VIEW id: the key of the per-session UI caches
         // (chat pane, prompt modals, refresh state) -- one per session, shared
-        // by every tab that shows it. Every tab-keyed AppState call takes it
-        // too.
+        // by every tab that shows it. The per-session calls that resolve a
+        // tab id or a view id (SlotForLocked: sends, answers, snapshots of the
+        // shown member) take it too; the UNIT verbs take the tab id alone --
+        // SelectMember, PopOut, StopMember, UnitPrompts, CloseTab, HasTab,
+        // NoteSelectionCheck, EndTabSessions -- and refuse a view id.
         std::string view_id;
         std::string session_id;        // the shown member's; empty while sessionless
         bool has_session = false;      // its session's stream is open (not merely an id)
@@ -987,8 +998,8 @@ public:
         // neither has said: a first attach gets the question ahead of the
         // metadata.
         std::string asker;
-        plugins::MemberPath path;   // the unit's root first, the asker last
-        bool shown = false;         // the asker is the member the tab's chat shows
+        plugins::MemberPath path;   // the unit's root first, the asking member last
+        bool shown = false;         // the asking member is the one the tab's chat shows
         std::uint64_t arrival = 0;  // PendingPrompts::Entry::arrival
         PendingPrompts::Request request;
         const std::string& request_id() const {
@@ -1225,14 +1236,16 @@ public:
 
     // permission.cycle (shift+tab): a client-native wire event, like
     // SendCancel/SendRewind -- no command, no confirmation modal (the
-    // keybinding IS the confirmation). The server queues the change for its
-    // worker and announces it back via SessionMetadataEvent, which is what
-    // the {permission_mode} status segment refreshes from. On an accepted
+    // keybinding IS the confirmation). The server applies it on its reader
+    // (an atomic flip, like SetPaused -- no turn-boundary wait) and
+    // announces it back via SessionMetadataEvent, which is what the
+    // {permission_mode} status segment refreshes from. On an accepted
     // send the requested mode becomes the tab's desired state (see
     // Snapshot::desired_permission_mode): the pending marker and the next
     // press's cycle source until that metadata event confirms it. Recorded
     // before the send, so a confirmation that beats the call's return finds
-    // it; a failed send puts the previous one back.
+    // it; a failed send puts the previous one back, unless the failure
+    // errored the tab (OnError drops every pending marker).
     void SendSetRunMode(const std::string& session_id, v1::PermissionRunMode mode);
 
     // session.pause (alt+p, /pause // /resume): a client-native wire event,
@@ -1240,7 +1253,8 @@ public:
     // the confirmation). Applied READER-SIDE (an atomic flip), so there is no
     // turn-boundary wait; the requested state is the tab's desired_paused
     // until the confirming SessionMetadataEvent lands, so a second alt+p
-    // before it toggles from what the first asked for.
+    // before it toggles from what the first asked for. A failed send as
+    // SendSetRunMode's.
     void SendSetPaused(const std::string& session_id, bool paused);
 
     // turn.background (alt+b): asks the server to move the session's running
@@ -1300,7 +1314,10 @@ public:
     // FTXUI loop thread, including from inside a Renderer lambda -- a merely
     // slow server stalled the whole UI for up to the RPC's 2s deadline on
     // every frame that changed transcript_version).
-    //   newest=true: replace the window with the freshest page (post-turn).
+    //   newest=true: bring the window up to date -- the rows after its
+    //     newest seq, merged onto it (up to kMaxScrollbackPagesPerRefresh
+    //     pages), or the freshest page when it holds nothing or a resync's
+    //     replace is pending.
     //   newest=false: page OLDER via the keyset cursor (scroll-up "load more").
     // Returns immediately; enqueues the fetch on the async RPC worker
     // (rpc_queue.hpp). The result publishes into SessionState under its own
@@ -1383,8 +1400,11 @@ public:
                           bool is_default = false);
 
     // Selection persistence, wired by the TUI to its LastSelectionStore (the
-    // headless client wires nothing: scripts stay deterministic). Both run on
-    // the calling thread, outside the state lock.
+    // headless client wires nothing: scripts stay deterministic). Both run
+    // outside the state lock: `picked` on the thread that staged the pick
+    // (the UI's), `dropped` on the thread whose connect found the pick
+    // unhonored -- the RPC worker, or a blocking opener's -- so it must be
+    // safe off the UI thread.
     struct SelectionHooks {
         // The user staged an agent and/or model: nullopt = that field
         // unchanged; "" = back to the default.
@@ -1547,7 +1567,8 @@ public:
     // 15 s for a model-discovery refresh). Every ordinary AppState mutation
     // already bumps this same counter at its own entry point; a caller with
     // no AppState state of its own to mutate has no other way to get the same
-    // wake. Safe from any thread, like every other AppState method.
+    // wake. Safe from any thread, like every AppState method that names no
+    // thread of its own.
     void NotifyExternalUpdate() { BumpUiVersion(); }
 
     // Memory bounds for every SessionState created AFTER this call
@@ -1633,7 +1654,8 @@ public:
     // method itself (AttachTab/ResumeTab, whose CreateSession/Attach RPCs
     // carry 5s deadlines; ConnectSlot likewise) run off-thread, without
     // widening that method's own contract
-    // -- every AppState method's locking is already safe from any thread,
+    // -- every AppState method's locking (bar the few that name their
+    // thread) is already safe from any thread,
     // so this relocates WHERE it runs rather than changing what it does or
     // returns, which matters here because the blocking tab openers'
     // synchronous contract is load-bearing for the existing E2E
