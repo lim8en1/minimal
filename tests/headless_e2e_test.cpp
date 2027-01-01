@@ -3503,12 +3503,21 @@ TEST_CASE("`minimal sessions delete` and `group delete` say what goes before the
 
     auto run = RunClient(fixture, {launcher}, 30s, {}, {}, {}, {"sessions", "delete"});
     CHECK(run.exit_code == 64);
-    CHECK(run.err.find("1 run(s) it launched") != std::string::npos);
+    CHECK(run.err.find("1 run(s) launched under it") != std::string::npos);
     CHECK(fixture.db->SessionExists(launcher));
     run = RunClient(fixture, {launcher, "--yes"}, 30s, {}, {}, {}, {"sessions", "delete"});
     CHECK(run.exit_code == 0);
     CHECK_FALSE(fixture.db->SessionExists(launcher));
     CHECK_FALSE(fixture.db->SessionExists(run_id));
+
+    // Child sessions go with a delete too, so they are named before it.
+    const auto parent = fixture.db->CreateSession("parent", Work(fixture), "main");
+    const auto child = fixture.db->CreateSession("", Work(fixture), "main", std::nullopt,
+                                                 minimal::testing::ChildOf(parent.session_id));
+    run = RunClient(fixture, {parent.session_id}, 30s, {}, {}, {}, {"sessions", "delete"});
+    CHECK(run.exit_code == 64);
+    CHECK(run.err.find("its 1 child session(s)") != std::string::npos);
+    CHECK(fixture.db->SessionExists(child.session_id));
 
     session::NewGroup request;
     request.name = "batch";

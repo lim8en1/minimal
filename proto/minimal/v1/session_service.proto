@@ -1091,6 +1091,12 @@ message SessionSummary {
   // session that tops its own unit.
   string root_session_id = 28;
   int32 depth = 29;
+  // GetSession only (0 in a listing): every session a delete takes with
+  // this one -- its child sessions and the runs launched anywhere under it,
+  // recursively -- and, of those, the runs --keep-launched keeps. What a
+  // delete's confirmation names; launched_count counts direct runs only.
+  int32 subtree_count = 30;
+  int32 subtree_launched_count = 31;
 }
 
 // A session's runtime state, as ListSessions and GetSession report it and as
