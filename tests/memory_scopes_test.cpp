@@ -689,8 +689,8 @@ TEST_CASE("a skill in a scope the preset does not read leaves no trace the model
           "[memory][memory_scopes][skills]") {
     // A learned skill there, and one there that fails to load -- its
     // frontmatter cannot say it is not learned -- are in no listing, no
-    // preload and no answer: naming one gets the answer a name no skill has
-    // gets, never its load error.
+    // preload, no Memory section and no answer: naming one gets the answer
+    // a name no skill has gets, never its load error.
     PresetHarness h;
     h.Write("skills/secret-recipe/SKILL.md",
             "---\nname: secret-recipe\ndescription: Hidden.\nlearned: true\n---\nGLOBAL SECRET.\n");
@@ -703,32 +703,44 @@ TEST_CASE("a skill in a scope the preset does not read leaves no trace the model
     // Where memory never writes: a shipped skill is not learned, so its load
     // error is the operator's to see whatever the scopes.
     h.Write("proj/.claude/skills/shipped-broken/SKILL.md", "---\nname: shipped-broken\n---\nB.\n");
-    // Everything allowed and everything preloaded: only memory's scopes decide.
-    h.Preset("no-global", "  memory: {options: {scopes: {global: off}}}\n",
-             "{permissions: {\"*\": allow}}");
-    h.Preset("no-global-preload", "  memory: {options: {scopes: {global: off}}}\n",
-             "{permissions: {\"*\": preload, \"@learned\": preload}}");
-    h.Preset("no-project", "  memory: {options: {scopes: {project: off}}}\n",
-             "{permissions: {\"*\": allow}}");
+    // Learned skills ruled apart from every other name (`*`), so a hidden
+    // one answered as learned would not pass for an unknown name.
+    const std::string no_global = "  memory: {options: {scopes: {global: off}}}\n";
+    const std::string no_project = "  memory: {options: {scopes: {project: off}}}\n";
+    h.Preset("no-global", no_global, "{permissions: {\"*\": deny}}");
+    h.Preset("no-global-preload", no_global,
+             "{permissions: {\"*\": allow, \"@learned\": preload}}");
+    h.Preset("no-project", no_project, "{permissions: {\"*\": deny}}");
+    h.Preset("no-project-preload", no_project,
+             "{permissions: {\"*\": allow, \"@learned\": preload}}");
     h.Build();
     minimal::skills::SkillTool tool(*h.skills, &h.services);
     const auto model = minimal::skills::MakeSkillsPermissionModel(h.skills.get(), &h.services);
 
     struct Case {
         const char* preset;
+        ScopeRules rules;
         std::vector<std::string> unseen;  // learned (or maybe learned) in the scope turned off
-        const char* seen;                 // the other scope's learned skill, as shown
+        const char* seen;                 // the other scope's learned skill
+        const char* seen_shown;           // ...as the preset is shown it
         const char* hidden_body;          // what the unseen skills' files hold
     };
+    const std::vector<std::string> global_names{"secret-recipe", "secret-broken"};
+    const std::vector<std::string> project_names{"proj-secret", "proj-broken"};
     for (const Case& c :
-         {Case{"no-global", {"secret-recipe", "secret-broken"}, "- mine:", "GLOBAL SECRET"},
-          Case{"no-global-preload", {"secret-recipe", "secret-broken"}, "Preloaded skill: mine",
+         {Case{"no-global", Rules("off", "read_write"), global_names, "mine", "- mine:",
                "GLOBAL SECRET"},
-          Case{"no-project", {"proj-secret", "proj-broken"}, "- saved:", "PROJECT SECRET"}}) {
+          Case{"no-global-preload", Rules("off", "read_write"), global_names, "mine",
+               "Preloaded skill: mine", "GLOBAL SECRET"},
+          Case{"no-project", Rules("read_write", "off"), project_names, "saved", "- saved:",
+               "PROJECT SECRET"},
+          Case{"no-project-preload", Rules("read_write", "off"), project_names, "saved",
+               "Preloaded skill: saved", "PROJECT SECRET"}}) {
         INFO(c.preset);
         const auto preset = h.registry->Resolve(c.preset, h.project);
-        const std::string shown = ModelVisible(preset);
-        CHECK_THAT(shown, ContainsSubstring(c.seen));
+        std::string shown = ModelVisible(preset);
+        shown += RenderMemorySection(*h.rt, h.project, OfferedUnder(c.rules), 0, c.rules);
+        CHECK_THAT(shown, ContainsSubstring(c.seen_shown));
         for (const auto& name : c.unseen) {
             INFO(name);
             CHECK(shown.find(name) == std::string::npos);
@@ -756,6 +768,9 @@ TEST_CASE("a skill in a scope the preset does not read leaves no trace the model
             }
             return text;
         };
+        // A learned skill the preset sees is answered otherwise: the checks
+        // below can tell the two apart.
+        CHECK(gate(c.seen).mode != nothing.mode);
         for (const auto& name : c.unseen) {
             INFO(name);
             const auto answer = gate(name);
@@ -772,10 +787,10 @@ TEST_CASE("a skill in a scope the preset does not read leaves no trace the model
     // A broken skill the preset does see still says why it does not load:
     // the shipped one under either preset, and the learned roots' own with
     // no memory scopes at all.
-    const auto no_project = h.registry->Resolve("no-project", h.project);
+    const auto no_project_preset = h.registry->Resolve("no-project", h.project);
     minimal::tools::ToolContext ctx{minimal::common::DefaultLogger()};
     ctx.project_root = h.project;
-    ctx.preset_states = &no_project.plugin_states;
+    ctx.preset_states = &no_project_preset.plugin_states;
     CHECK_THAT(tool.execute(json{{"name", "shipped-broken"}}, ctx).content_text,
                ContainsSubstring("skill 'shipped-broken' is not loaded: "));
     minimal::tools::ToolContext plain{minimal::common::DefaultLogger()};
@@ -785,6 +800,62 @@ TEST_CASE("a skill in a scope the preset does not read leaves no trace the model
         CHECK_THAT(tool.execute(json{{"name", name}}, plain).content_text,
                    ContainsSubstring("is not loaded: "));
     }
+}
+
+TEST_CASE("a hidden skill shadows nothing: the next declaration of its name stands",
+          "[memory][memory_scopes][skills]") {
+    // A project learned skill and a global one of the same name (saved by a
+    // preset that does not read the project's, or by hand). Where the
+    // project's is hidden, the global one is the preset's -- listed,
+    // preloaded and loaded -- as if the project's were not there. Likewise a
+    // skill the project ships farther along the walk.
+    PresetHarness h;
+    h.Write("skills/dup/SKILL.md",
+            "---\nname: dup\ndescription: The global one.\nlearned: true\n---\nGLOBAL DUP.\n");
+    h.Write("proj/.minimal/skills/dup/SKILL.md",
+            "---\nname: dup\ndescription: The project one.\nlearned: true\n---\nPROJECT DUP.\n");
+    h.Write("proj/.minimal/skills/shipped/SKILL.md",
+            "---\nname: shipped\ndescription: Hidden.\nlearned: true\n---\nPROJECT DUP.\n");
+    h.Write("proj/.claude/skills/shipped/SKILL.md",
+            "---\nname: shipped\ndescription: Shipped.\n---\nSHIPPED BODY.\n");
+    const std::string no_project = "  memory: {options: {scopes: {project: off}}}\n";
+    h.Preset("no-project", no_project, "{permissions: {\"*\": allow}}");
+    h.Preset("no-project-preload", no_project, "{permissions: {\"*\": preload, \"@learned\": preload}}");
+    h.Preset("build", "", "{permissions: {\"*\": allow}}");
+    h.Build();
+    minimal::skills::SkillTool tool(*h.skills, &h.services);
+
+    const auto preset = h.registry->Resolve("no-project", h.project);
+    const std::string listing = PresetHarness::Def(preset, "skill").description;
+    CHECK_THAT(listing, ContainsSubstring("- dup: The global one."));
+    CHECK_THAT(listing, ContainsSubstring("- shipped: Shipped."));
+    CHECK(listing.find("The project one") == std::string::npos);
+    CHECK(listing.find("Hidden") == std::string::npos);
+    minimal::tools::ToolContext ctx{minimal::common::DefaultLogger()};
+    ctx.project_root = h.project;
+    ctx.preset_states = &preset.plugin_states;
+    const auto dup = tool.execute(json{{"name", "dup"}}, ctx);
+    REQUIRE_FALSE(dup.is_error);
+    CHECK_THAT(dup.content_text, ContainsSubstring("GLOBAL DUP."));
+    CHECK(dup.content_text.find("PROJECT DUP") == std::string::npos);
+    const auto shipped = tool.execute(json{{"name", "shipped"}}, ctx);
+    REQUIRE_FALSE(shipped.is_error);
+    CHECK_THAT(shipped.content_text, ContainsSubstring("SHIPPED BODY."));
+
+    const auto preloaded = h.registry->Resolve("no-project-preload", h.project).system_prompt;
+    CHECK_THAT(preloaded, ContainsSubstring("GLOBAL DUP."));
+    CHECK_THAT(preloaded, ContainsSubstring("SHIPPED BODY."));
+    CHECK(preloaded.find("PROJECT DUP") == std::string::npos);
+
+    // A preset that reads both sees the nearest, as before.
+    const auto build = h.registry->Resolve("build", h.project);
+    CHECK_THAT(PresetHarness::Def(build, "skill").description,
+               ContainsSubstring("- dup: The project one."));
+    minimal::tools::ToolContext both{minimal::common::DefaultLogger()};
+    both.project_root = h.project;
+    both.preset_states = &build.plugin_states;
+    CHECK_THAT(tool.execute(json{{"name", "dup"}}, both).content_text,
+               ContainsSubstring("PROJECT DUP."));
 }
 
 TEST_CASE("the skill tool speaks of saved skills only where the preset sees learned ones",
@@ -825,32 +896,13 @@ TEST_CASE("the skill tool speaks of saved skills only where the preset sees lear
 
 namespace {
 
-// The skills plugin's name lookup as it answers memory (plugin.cpp): the
-// registry as the preset sees it.
-class SeenSkillNames final : public minimal::skills::SkillNames {
-public:
-    SeenSkillNames(const minimal::skills::SkillRegistry& registry,
-                   const minimal::plugins::ServiceRegistry* services)
-        : registry_(registry), services_(services) {}
-    std::optional<fs::path> Find(const fs::path& root, std::string_view name,
-                                 const minimal::config::PresetStates* states) const override {
-        const auto meta = minimal::skills::FindSeen(registry_, services_, root, name, states);
-        if (!meta) return std::nullopt;
-        return meta->body_path;
-    }
-
-private:
-    const minimal::skills::SkillRegistry& registry_;
-    const minimal::plugins::ServiceRegistry* services_;
-};
-
 // Fixture's memory runtime, with the skills plugin's name lookup and
 // memory's visibility wired as the server wires them.
 struct SaveHarness {
     Fixture f;
     std::unique_ptr<minimal::skills::SkillRegistry> skills;
     std::shared_ptr<minimal::skills::LearnedVisibility> visibility;
-    std::unique_ptr<SeenSkillNames> names;
+    std::unique_ptr<minimal::skills::SeenSkillNames> names;
     minimal::plugins::ServiceRegistry services;
 
     // `config_in_project`: the config directory is the project's own
@@ -861,7 +913,7 @@ struct SaveHarness {
             minimal::skills::SkillRegistry::Load(f.rt->config_dir));
         skills->SetProjectTrust(&f.trust);
         visibility = MakeLearnedVisibility(f.rt);
-        names = std::make_unique<SeenSkillNames>(*skills, &services);
+        names = std::make_unique<minimal::skills::SeenSkillNames>(*skills, &services);
         services.Provide(std::string(minimal::skills::kLearnedVisibilityServiceName),
                          static_cast<minimal::skills::LearnedVisibility*>(visibility.get()));
         services.Provide(std::string(minimal::skills::kSkillNamesServiceName),
@@ -872,7 +924,13 @@ struct SaveHarness {
     // A save as a session on a preset with these scopes makes it: its
     // state, and the preset's whole states for the skills plugin.
     minimal::tools::ToolResult Save(const json& input, const json& slice) {
-        auto save = MakeMemorySaveTool(f.rt);
+        return Call(*MakeMemorySaveTool(f.rt), input, slice);
+    }
+    minimal::tools::ToolResult Forget(const json& input, const json& slice) {
+        return Call(*MakeMemoryForgetTool(f.rt), input, slice);
+    }
+    minimal::tools::ToolResult Call(minimal::tools::Tool& tool, const json& input,
+                                    const json& slice) {
         const minimal::config::PresetState state = Fixture::Bind(&slice);
         minimal::config::PresetStates states;
         states["memory"] = state;
@@ -881,7 +939,7 @@ struct SaveHarness {
         ctx.project_root = f.session_root;
         ctx.preset_state = state.get();
         ctx.preset_states = &states;
-        return save->execute(input, ctx);
+        return tool.execute(input, ctx);
     }
 };
 
@@ -918,15 +976,23 @@ TEST_CASE("memory_save's name check counts only what the preset sees",
     REQUIRE(clash.is_error);
     CHECK_THAT(clash.content_text, ContainsSubstring("already exists"));
 
-    // The same save by a preset that reads both scopes is refused as before:
-    // the global entry is in its memory.
-    const auto both = h.Save(Fixture::Entry("proj-skill", "skill", "global"),
+    // The other way round: the project's learned skill is hidden, and its
+    // name is free for a global one.
+    const auto global = h.Save(Fixture::Entry("proj-skill", "skill", "global"),
+                               Slice("read_write", "off"));
+    REQUIRE_FALSE(global.is_error);
+    CHECK(global.content_text.find("project") == std::string::npos);
+    CHECK(fs::exists(h.f.rt->config_dir / "skills" / "proj-skill" / "SKILL.md"));
+
+    // A save by a preset that reads both scopes is refused as before: the
+    // other scope's entry is in its memory.
+    const auto both = h.Save(Fixture::Entry("proj-fact", "fact", "global"),
                              Slice("read_write", "read_write"));
     REQUIRE(both.is_error);
-    CHECK_THAT(both.content_text, ContainsSubstring("taken by a skill (project)"));
+    CHECK_THAT(both.content_text, ContainsSubstring("taken by a fact (project)"));
 }
 
-TEST_CASE("memory_save does not overwrite another scope's file that is the same file",
+TEST_CASE("memory_save and memory_forget leave another scope's file alone when it is the same file",
           "[memory][memory_scopes]") {
     // The config directory inside the project: the global and the project
     // directories are one, and each file is both scopes' at once.
@@ -935,6 +1001,8 @@ TEST_CASE("memory_save does not overwrite another scope's file that is the same 
     const fs::path skill = h.f.project / ".minimal" / "skills" / "proj-skill" / "SKILL.md";
     const std::string fact_before = ReadAll(fact);
     const std::string skill_before = ReadAll(skill);
+    REQUIRE_FALSE(fact_before.empty());
+    REQUIRE_FALSE(skill_before.empty());
 
     struct Case {
         const char* global;
@@ -963,6 +1031,11 @@ TEST_CASE("memory_save does not overwrite another scope's file that is the same 
                   "a skill named proj-skill already exists and was not saved to memory: choose "
                   "another name");
         }
+        // Nor is either forgotten through the other scope.
+        const auto forget_fact = h.Forget(Fixture::Named("proj-fact", "fact", c.scope), slice);
+        REQUIRE(forget_fact.is_error);
+        CHECK(forget_fact.content_text == "the fact proj-fact cannot be forgotten in this session");
+        CHECK(h.Forget(Fixture::Named("proj-skill", "skill", c.scope), slice).is_error);
         CHECK(ReadAll(fact) == fact_before);
         CHECK(ReadAll(skill) == skill_before);
     }

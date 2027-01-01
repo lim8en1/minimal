@@ -77,7 +77,9 @@ ToolResult SkillTool::execute(const nlohmann::json& input, ToolContext& ctx) {
 
     // Access was settled at the gate (the skills permission model): a call
     // reaching here is allowed, or an ask the operator answered.
-    const auto body = registry_.LoadBodyFor(ctx.project_root, name);
+    // The declaration FindSeen chose: a nearer one the preset does not see
+    // may share its name.
+    const auto body = SkillRegistry::LoadBodyOf(*meta);
     if (!body) {
         return Error("failed to read skill body: " + name);
     }
