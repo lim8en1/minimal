@@ -163,7 +163,7 @@ CommandResult FormatReload(const minimal::commands::PromptReload& reload) {
         const auto name = [](const std::string& strategy) {
             return strategy.empty() ? std::string("built-in") : strategy;
         };
-        out += "\ncompaction: " + name(reload.compaction_strategy_before) + " -> " +
+        out += "\ncompaction strategy: " + name(reload.compaction_strategy_before) + " -> " +
                name(reload.compaction_strategy_after);
     }
     for (const auto& cache : reload.caches) {

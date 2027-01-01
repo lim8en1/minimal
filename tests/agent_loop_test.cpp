@@ -5829,11 +5829,21 @@ TEST_CASE("an unregistered settings-level strategy compacts with the built-in an
     h.compaction_strategies = &strategies;
     config.compaction_strategy = "drop-oldest";
     h.provider.PushResponse(TextResponse("done"));
-    h.Build({}, config);
+    h.provider.PushResponse(TextResponse("the free-text summary"));
+    agent::AgentPreset preset;
+    preset.compression_prompt = "Summarize.";
+    h.Build(preset, config);
 
     (void)h.loop->RunTurn(UserText("go"));
     CHECK(RequestToolNames(h.provider.requests().front()) == std::vector<std::string>{"read"});
     CHECK(h.loop->EffectiveCompactionStrategy().empty());
+
+    // The built-in compactor: the free-text reply is the summary.
+    REQUIRE(h.loop->CompactNow().has_value());
+    REQUIRE(h.provider.requests().size() == 2);
+    CHECK(RequestToolNames(h.provider.requests()[1]) == std::vector<std::string>{"read"});
+    CHECK(std::get<llm::TextBlock>(h.loop->history().front().content.front())
+              .text.ends_with("the free-text summary"));
 }
 
 TEST_CASE("an over-limit tool input is refused with the limit, never the setting's name",

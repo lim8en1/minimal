@@ -89,7 +89,7 @@ commands::PromptReload Session::ReloadPrompt() {
     const RequestBuilder::SystemAndTools before = loop_->SystemAndTools();
     const std::string tail_before = loop_->project_context();
     const std::string compression_before = preset_.compression_prompt;
-    result.compaction_strategy_before = loop_->EffectiveCompactionStrategy();
+    std::string strategy_before = loop_->EffectiveCompactionStrategy();
 
     // ApplyPreset re-renders the context tail for the new preset, swaps the
     // policies and the tool sources, and announces the metadata; it refuses
@@ -122,6 +122,7 @@ commands::PromptReload Session::ReloadPrompt() {
     if (params_.environment.compaction_strategy != nullptr) {
         loop_->SetCompactionStrategy(*params_.environment.compaction_strategy->Get());
     }
+    result.compaction_strategy_before = std::move(strategy_before);
     result.compaction_strategy_after = loop_->EffectiveCompactionStrategy();
 
     const RequestBuilder::SystemAndTools after = loop_->SystemAndTools();

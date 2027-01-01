@@ -1365,8 +1365,9 @@ static int RunServer(int argc, char** argv) {
     // strategy -- new
     // sessions at once, a running one at its /reload. The catalog generation
     // moves with the advertised default, so an open picker lists it again.
-    // A strategy no plugin registered is refused, and then nothing is taken:
-    // the file is saved and waits for a restart. Emptied before the registry
+    // A change to a strategy no plugin registered is refused, and then
+    // nothing is taken: the file stays saved, and a restart warns and falls
+    // back to the built-in. Emptied before the registry
     // goes (the RPC server, declared below, stops first).
     {
         std::lock_guard<std::mutex> lock(settings_reconfigure->mu);

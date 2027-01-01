@@ -17,9 +17,9 @@
 namespace minimal::agent {
 
 // True when the server now runs with `file`'s live fields. False with
-// `error` when the file does not parse or names a compaction strategy
-// `strategies` does not hold; then nothing is taken (the save waits for a
-// restart). Any thread.
+// `error` when the file does not parse, or changes the compaction strategy
+// to one `strategies` does not hold; then nothing is taken (the file stays
+// saved, and a restart warns and falls back to the built-in). Any thread.
 bool ApplyLiveSettings(const nlohmann::json& file, AgentPresetRegistry& presets,
                        SessionRegistry& sessions, const CompactionStrategyRegistry& strategies,
                        std::string& error);

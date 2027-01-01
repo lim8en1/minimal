@@ -233,9 +233,10 @@ struct LoopConfig {
         return strategy.summarize ? strategy.summarize : Compactor(compact_messages);
     }
 
-    // The name steps 2-3 above pick; "" for the built-in.
-    std::string_view EffectiveStrategyName(const AgentPreset& preset,
-                                           const CompactionStrategyRegistry* strategies) const {
+    // The name steps 2-3 above pick; "" for the built-in. A copy: both
+    // names it reads are replaced at /reload and /agent.
+    std::string EffectiveStrategyName(const AgentPreset& preset,
+                                      const CompactionStrategyRegistry* strategies) const {
         if (strategies == nullptr) return {};
         if (!preset.compaction_strategy.empty() &&
             strategies->Find(preset.compaction_strategy) != nullptr) {
@@ -254,7 +255,7 @@ struct LoopConfig {
     const CompactionStrategy& EffectiveStrategy(const AgentPreset& preset,
                                                 const CompactionStrategyRegistry* strategies) const {
         static const CompactionStrategy kBuiltIn{};
-        const std::string_view name = EffectiveStrategyName(preset, strategies);
+        const std::string name = EffectiveStrategyName(preset, strategies);
         return name.empty() ? kBuiltIn : *strategies->Find(name);
     }
 };
