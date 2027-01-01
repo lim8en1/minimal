@@ -159,9 +159,14 @@ private:
     // The prompt as it is delivered: a late one opens with a note.
     std::string Compose(const Schedule& schedule, std::int64_t now_ms) const;
     // After one fire: delivered, gone, retry or lost; then the person's
-    // cancel of it, if one came while it fired.
-    void Apply(const Schedule& fired, const FireResult& result, std::int64_t now_ms);
-    void ApplyLocked(const Schedule& fired, const FireResult& result, std::int64_t now_ms);
+    // cancel of it, if one came while it fired. `fired_ms` is when the fire
+    // started -- what its prompt was composed at, so lateness and the next
+    // run agree with the late note -- and `done_ms` when it returned, which
+    // a retry's delay runs from.
+    void Apply(const Schedule& fired, const FireResult& result, std::int64_t fired_ms,
+               std::int64_t done_ms);
+    void ApplyLocked(const Schedule& fired, const FireResult& result, std::int64_t fired_ms,
+                     std::int64_t done_ms);
     // The fire of `id` is over (or will not happen): the person's cancel that
     // waited for it, if any.
     std::optional<Schedule> TakeCancelNoticeLocked(const std::string& id);

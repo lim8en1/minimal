@@ -325,9 +325,9 @@ std::optional<std::int64_t> Scheduler::RunDue() {
         } catch (...) {
             result = {FireOutcome::kLost, "an unknown error"};
         }
-        // Applied as of after the fire: a slow one that asks for a retry
-        // waits kRetryDelay from now, not from before it.
-        Apply(schedule, result, clock_.NowMillis());
+        // A slow fire that asks for a retry waits kRetryDelay from when it
+        // returned; everything else is as of when it started.
+        Apply(schedule, result, fire_now, clock_.NowMillis());
     }
 
     std::lock_guard<std::mutex> lock(mu_);
@@ -369,13 +369,14 @@ std::string Scheduler::Compose(const Schedule& schedule, std::int64_t now_ms) co
     return note + ")\n\n" + schedule.prompt;
 }
 
-void Scheduler::Apply(const Schedule& fired, const FireResult& result, std::int64_t now_ms) {
+void Scheduler::Apply(const Schedule& fired, const FireResult& result, std::int64_t fired_ms,
+                      std::int64_t done_ms) {
     std::optional<Schedule> cancelled;
     {
         std::lock_guard<std::mutex> lock(mu_);
         firing_.erase(fired.id);
         cancelled = TakeCancelNoticeLocked(fired.id);
-        ApplyLocked(fired, result, now_ms);
+        ApplyLocked(fired, result, fired_ms, done_ms);
     }
     // After the prompt it may have delivered, into the session the fire may
     // have reopened.
@@ -383,7 +384,8 @@ void Scheduler::Apply(const Schedule& fired, const FireResult& result, std::int6
 }
 
 void Scheduler::ApplyLocked(const Schedule& fired, const FireResult& result,
-                            std::int64_t now_ms) {
+                            std::int64_t fired_ms, std::int64_t done_ms) {
+    const std::int64_t now_ms = fired_ms;
     const auto it = schedules_.find(fired.id);
     // Cancelled, or its session deleted, while it fired: nothing to move on.
     if (it == schedules_.end()) return;
@@ -419,8 +421,8 @@ void Scheduler::ApplyLocked(const Schedule& fired, const FireResult& result,
         case FireOutcome::kRetry:
             if (++it->second.attempts < kMaxFireAttempts) {
                 it->second.retry_at =
-                    now_ms + std::chrono::duration_cast<std::chrono::milliseconds>(kRetryDelay)
-                                 .count();
+                    done_ms + std::chrono::duration_cast<std::chrono::milliseconds>(kRetryDelay)
+                                  .count();
                 break;
             }
             logger_.warn("scheduler: schedule {} could not be delivered to session {} after {} "
