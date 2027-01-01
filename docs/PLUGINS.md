@@ -1132,10 +1132,12 @@ void minimal_plugin_register_token_counters(minimal::llm::TokenCounterRegistry& 
   per-message figures from the next additive counter in the chain.
 - **Can't, failed, slow**: return `nullopt` for a request the counter cannot
   count (another backend, a model it does not know): core asks the next one,
-  and that is not a failure. A throw is one, and so is a count that takes
-  past `input.deadline` (2 s): poll `input.should_abort()` in a long wait
-  and give up when it says so. After three failures in a row core leaves the
-  counter alone for a minute; its first failure is logged once per session.
+  and that is not a failure. A throw is one, and so is a count that ends
+  past `input.deadline` (2 s), whatever it returns: poll
+  `input.should_abort()` in a long wait and return at once when it says so
+  (it also says the session cancelled, which is no failure). After three
+  failures in a row core leaves the counter alone for a minute; its first
+  failure is logged once per session.
 - **Thread-safe**: every session's worker calls `Count`, sometimes at once.
 - **`CheckModel(backend, connection)`** (optional): a reason the counter
   cannot count for a providers.json entry, printed as a startup warning

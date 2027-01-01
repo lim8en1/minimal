@@ -3,7 +3,7 @@
 // The "estimate" token counter: serialized bytes over a bytes-per-token
 // ratio. Additive -- any span counts, and the counts sum -- so core asks it
 // per message and caches. A heuristic, never a measurement: the status bar
-// marks its figures "~", and core anchors them to what the backend reports.
+// marks its figures "~". Each count is rounded up.
 
 #include <cstdint>
 #include <optional>

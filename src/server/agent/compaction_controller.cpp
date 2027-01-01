@@ -399,6 +399,19 @@ std::size_t CompactionController::ElideToFit(const ContextMeter& meter,
     if (!window || *window <= 0) return 0;
     const std::int64_t limit = *window - RequestBuilder::CompactionHeadroomTokens(*window);
     std::size_t elided = 0;
+    // Refused for its length with nothing to count it by: the last report
+    // predates what overflowed, so it cannot say how much must go. The
+    // largest result goes; a summarizer that still overflows fails, and the
+    // next rescue elides the next one.
+    if (overflowed && !meter.RequestTokens(request_.Fixed())) {
+        if (working_.MutateInPlace([](std::vector<llm::Message>& messages) {
+                return ElideLargestToolResult(messages);
+            })) {
+            working_.tokens().ForgetLast();
+            elided = 1;
+        }
+        return elided;
+    }
     for (auto tokens = SummarizerContext(meter, overflowed); tokens && *tokens > limit;
          tokens = SummarizerContext(meter, overflowed)) {
         if (!working_.MutateInPlace([](std::vector<llm::Message>& messages) {

@@ -92,18 +92,16 @@ private:
         bool warned = false;
         std::chrono::steady_clock::time_point skip_until{};
     };
-    // The per-message counts of the working set by one additive counter.
+    // The per-message counts of the working set by one additive counter,
+    // kept per counter: one that cannot count a message keeps what it
+    // counted, and the next one its own, so neither starts over each call.
     struct HistoryCache {
-        bool valid = false;
-        std::string counter;
         std::string model;
         std::uint64_t generation = 0;
         std::vector<std::int64_t> counts;
         std::int64_t sum = 0;
     };
     struct FixedCache {
-        bool valid = false;
-        std::string counter;
         std::string model;
         std::uint64_t version = 0;
         std::int64_t value = 0;
@@ -130,10 +128,12 @@ private:
     std::optional<std::int64_t> Ask(const Link& link, const std::optional<std::string>& system,
                                      std::span<const llm::ToolDefinition> tools,
                                      std::span<const llm::Message> messages) const;
+    // False while `link` is backed off: not asked, and its caches untouched.
+    bool Available(const Link& link) const;
     void Failed(const Link& link, CounterState& state, const std::string& reason) const;
-    std::optional<std::int64_t> HistoryWith(const std::vector<Link>& chain) const;
-    std::optional<std::int64_t> FixedWith(const std::vector<Link>& chain,
-                                          const FixedPart& fixed) const;
+    // Through one additive counter, so a sum never mixes two tokenizers.
+    std::optional<std::int64_t> HistoryBy(const Link& link) const;
+    std::optional<std::int64_t> FixedBy(const Link& link, const FixedPart& fixed) const;
 
     const std::string* backend_;
     const llm::ProviderConfig* connection_;
@@ -146,8 +146,10 @@ private:
 
     mutable std::map<std::string, CounterState, std::less<>> states_;
     mutable std::set<std::string, std::less<>> missing_warned_;
-    mutable HistoryCache history_;
-    mutable FixedCache fixed_;
+    mutable std::map<std::string, HistoryCache, std::less<>> history_;
+    mutable std::map<std::string, FixedCache, std::less<>> fixed_;
+    // The counter whose cache the last complete HistoryTokens() read.
+    mutable std::string history_by_;
     mutable WholeCache whole_;
 };
 

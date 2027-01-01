@@ -1152,18 +1152,21 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
             // the wire flag and cost-tracker's unpriced rule keep it honest.
             working_.tokens().ForgetLast();
             std::optional<std::int64_t> counted = ContextTokens();
-            // A tool round's assistant message is not in working_.messages() yet.
+            // A tool round's assistant message is not in working_.messages()
+            // yet. Only an additive counter counts it alone; without one the
+            // working set's count stands, short of that one message.
             if (counted && tool_round) {
-                const auto assistant_tokens = meter_.CountMessages(std::span(&assistant, 1));
-                counted = assistant_tokens ? std::optional(*counted + *assistant_tokens)
-                                           : std::nullopt;
+                if (const auto assistant_tokens = meter_.CountMessages(std::span(&assistant, 1))) {
+                    *counted += *assistant_tokens;
+                }
             }
             if (counted) {
                 result.last_usage.input_tokens = static_cast<int>(std::min<std::int64_t>(
                     std::max<std::int64_t>(*counted, 0), std::numeric_limits<int>::max()));
             } else {
-                // The counter could not count it after all: nothing stands in.
-                result.usage_estimated = false;
+                // The counter could not count it after all: nothing stands
+                // in, and occupancy reads the zeros. The round stays flagged
+                // as observers were told; its figure is simply zero.
                 working_.tokens().RecordTurn(response.usage);
             }
         }

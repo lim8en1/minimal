@@ -1,5 +1,6 @@
 #include "estimate_counter.hpp"
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -86,7 +87,10 @@ std::int64_t EstimateBytes(const std::optional<std::string>& system,
 }
 
 std::optional<std::int64_t> EstimateCounter::Count(const llm::TokenCountInput& input) const {
-    return EstimateBytes(input.system, input.tools, input.messages) / config_.bytes_per_token;
+    // Rounded up: core counts per message and sums, and a floor per span
+    // would sum short of the whole and count a short message as nothing.
+    const std::int64_t ratio = std::max<std::int64_t>(config_.bytes_per_token, 1);
+    return (EstimateBytes(input.system, input.tools, input.messages) + ratio - 1) / ratio;
 }
 
 }  // namespace minimal::tokens_estimate

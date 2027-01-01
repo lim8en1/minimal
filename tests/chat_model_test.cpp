@@ -753,6 +753,8 @@ TEST_CASE("a compaction row marks its figures as estimates beside the reported s
           "(estimated; last reported 110k)");
 
     CHECK(client::CompactionTokenFigures(0, 0, 5000).empty());
+    // One side uncounted: no sizes, rather than "~0".
+    CHECK(client::CompactionTokenFigures(120'000, 0, 5000).empty());
     CHECK(client::CompactionTokenFigures(2000, 1000, 0) == "~2k -> ~1k tokens (estimated)");
 }
 

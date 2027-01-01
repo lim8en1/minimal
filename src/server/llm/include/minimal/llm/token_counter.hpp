@@ -69,7 +69,9 @@ public:
 
     // A reason this counter cannot serve a model of `backend` reached through
     // `connection` (the startup check prints it beside the model), or nullopt
-    // when it can. Only what the counter knows without a call.
+    // when it can. Only what the counter knows without a call. Asked once for
+    // a providers.json entry -- its connection, with model_name empty -- and
+    // once for each model naming a counter of its own, with its wire id.
     virtual std::optional<std::string> CheckModel(std::string_view backend,
                                                   const ProviderConfig& connection) const {
         (void)backend;

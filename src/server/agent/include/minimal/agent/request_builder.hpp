@@ -182,7 +182,6 @@ private:
     const CompactionStrategyRegistry* compaction_strategies_;
     std::vector<std::string> tool_groups_;
     mutable std::optional<Cache> cache_;
-    mutable std::uint64_t cache_builds_ = 0;
 };
 
 }  // namespace minimal::agent

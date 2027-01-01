@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <limits>
 #include <utility>
 
 #include "minimal/agent/policy.hpp"
@@ -11,6 +12,14 @@ namespace minimal::agent {
 namespace {
 
 const std::optional<std::string> kNoSystem;
+
+// Counts come from plugins: a wild one must not overflow a sum.
+std::int64_t SaturatingAdd(std::int64_t a, std::int64_t b) {
+    if (b > 0 && a > std::numeric_limits<std::int64_t>::max() - b) {
+        return std::numeric_limits<std::int64_t>::max();
+    }
+    return a + b;
+}
 
 std::string JoinNames(const std::vector<std::string>& names) {
     if (names.empty()) return "none";
@@ -111,7 +120,8 @@ std::optional<std::int64_t> ContextMeter::Ask(const Link& link,
         failure = "a non-standard exception";
     }
     if (failure.empty()) {
-        state.failures = 0;
+        // "Cannot count this" is neither: the streak stands.
+        if (count) state.failures = 0;
         return count;
     }
     // A cancel ends the count without saying anything about the counter.
@@ -133,76 +143,76 @@ void ContextMeter::Failed(const Link& link, CounterState& state, const std::stri
     }
 }
 
-std::optional<std::int64_t> ContextMeter::HistoryWith(const std::vector<Link>& chain) const {
+bool ContextMeter::Available(const Link& link) const {
+    const auto it = states_.find(link.name);
+    return it == states_.end() || Now() >= it->second.skip_until;
+}
+
+std::optional<std::int64_t> ContextMeter::HistoryBy(const Link& link) const {
+    if (link.counter->Basis() != llm::CountBasis::Additive || !Available(link)) return std::nullopt;
     const auto& messages = working_.messages();
     const std::string model = ModelKey();
-    for (const Link& link : chain) {
-        if (link.counter->Basis() != llm::CountBasis::Additive) continue;
-        if (!history_.valid || history_.counter != link.name || history_.model != model ||
-            history_.generation != working_.generation() ||
-            history_.counts.size() > messages.size()) {
-            history_ = HistoryCache{true, link.name, model, working_.generation(), {}, 0};
-        }
-        bool complete = true;
-        while (history_.counts.size() < messages.size()) {
-            const auto one =
-                Ask(link, kNoSystem, {}, std::span(&messages[history_.counts.size()], 1));
-            if (!one) {
-                complete = false;
-                break;
-            }
-            history_.counts.push_back(*one);
-            history_.sum += *one;
-        }
-        if (complete) return history_.sum;
-        // Counts from two counters do not add up: the next one starts over.
-        history_.valid = false;
+    HistoryCache& cache = history_[link.name];
+    if (cache.model != model || cache.generation != working_.generation() ||
+        cache.counts.size() > messages.size()) {
+        cache = HistoryCache{model, working_.generation(), {}, 0};
     }
-    return std::nullopt;
+    while (cache.counts.size() < messages.size()) {
+        const auto one = Ask(link, kNoSystem, {}, std::span(&messages[cache.counts.size()], 1));
+        // What it counted so far stays: the next call resumes there.
+        if (!one) return std::nullopt;
+        cache.counts.push_back(*one);
+        cache.sum = SaturatingAdd(cache.sum, *one);
+    }
+    history_by_ = link.name;
+    return cache.sum;
 }
 
-std::optional<std::int64_t> ContextMeter::FixedWith(const std::vector<Link>& chain,
-                                                    const FixedPart& fixed) const {
+std::optional<std::int64_t> ContextMeter::FixedBy(const Link& link, const FixedPart& fixed) const {
+    if (link.counter->Basis() != llm::CountBasis::Additive || !Available(link)) return std::nullopt;
     const std::string model = ModelKey();
-    for (const Link& link : chain) {
-        if (link.counter->Basis() != llm::CountBasis::Additive) continue;
-        if (fixed_.valid && fixed_.counter == link.name && fixed_.model == model &&
-            fixed_.version == fixed.version) {
-            return fixed_.value;
-        }
-        if (const auto count = Ask(link, fixed.system, fixed.tools, {})) {
-            fixed_ = FixedCache{true, link.name, model, fixed.version, *count};
-            return count;
-        }
+    const auto it = fixed_.find(link.name);
+    if (it != fixed_.end() && it->second.model == model && it->second.version == fixed.version) {
+        return it->second.value;
+    }
+    const auto count = Ask(link, fixed.system, fixed.tools, {});
+    if (count) fixed_[link.name] = FixedCache{model, fixed.version, *count};
+    return count;
+}
+
+std::optional<std::int64_t> ContextMeter::HistoryTokens() const {
+    for (const Link& link : Chain()) {
+        if (const auto count = HistoryBy(link)) return count;
     }
     return std::nullopt;
 }
-
-std::optional<std::int64_t> ContextMeter::HistoryTokens() const { return HistoryWith(Chain()); }
 
 std::optional<std::int64_t> ContextMeter::FixedTokens(const FixedPart& fixed) const {
-    return FixedWith(Chain(), fixed);
+    for (const Link& link : Chain()) {
+        if (const auto count = FixedBy(link, fixed)) return count;
+    }
+    return std::nullopt;
 }
 
 std::optional<std::int64_t> ContextMeter::MessageTokens(std::size_t index) const {
-    if (!HistoryTokens() || index >= history_.counts.size()) return std::nullopt;
-    return history_.counts[index];
+    if (!HistoryTokens()) return std::nullopt;
+    const auto& counts = history_.at(history_by_).counts;
+    if (index >= counts.size()) return std::nullopt;
+    return counts[index];
 }
 
 std::optional<std::int64_t> ContextMeter::CountMessages(
     std::span<const llm::Message> messages) const {
     for (const Link& link : Chain()) {
-        if (link.counter->Basis() != llm::CountBasis::Additive) continue;
+        if (link.counter->Basis() != llm::CountBasis::Additive || !Available(link)) continue;
         if (const auto count = Ask(link, kNoSystem, {}, messages)) return count;
     }
     return std::nullopt;
 }
 
 std::optional<std::int64_t> ContextMeter::RequestTokens(const FixedPart& fixed) const {
-    const auto chain = Chain();
     const std::string model = ModelKey();
-    bool additive_tried = false;
-    for (const Link& link : chain) {
+    for (const Link& link : Chain()) {
         if (link.counter->Basis() == llm::CountBasis::WholeRequest) {
             const auto& messages = working_.messages();
             if (whole_.valid && whole_.counter == link.name && whole_.model == model &&
@@ -217,14 +227,10 @@ std::optional<std::int64_t> ContextMeter::RequestTokens(const FixedPart& fixed) 
             }
             continue;
         }
-        // The additive links are one path: every one of them is tried in
-        // chain order for both halves, so the first additive link stands for
-        // the rest.
-        if (additive_tried) continue;
-        additive_tried = true;
-        const auto fixed_tokens = FixedWith(chain, fixed);
-        const auto history_tokens = fixed_tokens ? HistoryWith(chain) : std::nullopt;
-        if (fixed_tokens && history_tokens) return *fixed_tokens + *history_tokens;
+        // Both halves by the same counter: two tokenizers do not add up.
+        const auto fixed_tokens = FixedBy(link, fixed);
+        const auto history_tokens = fixed_tokens ? HistoryBy(link) : std::nullopt;
+        if (fixed_tokens && history_tokens) return SaturatingAdd(*fixed_tokens, *history_tokens);
     }
     return std::nullopt;
 }

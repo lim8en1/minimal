@@ -1791,6 +1791,8 @@ std::optional<std::string> MigrateSettingsSections(const Json& original,
             Json& into = page_size ? sessions : compaction;
             const char* into_name = page_size ? "sessions" : "compaction";
             if (const auto it = into.find(key); it != into.end() && *it != value) {
+                // Dropped below whichever it holds: compaction's is reported.
+                if (key == "estimate_zero_usage") continue;
                 if (!is_comment(key)) {
                     fail("memory." + key + " and " + into_name + "." + key +
                          " hold different values; keep one");

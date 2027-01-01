@@ -1041,7 +1041,7 @@ std::vector<CheckResult> StartupSanityCheck::check_token_counters() {
     std::set<std::string> said;
     const auto check = [&](const std::string& where, const std::string& name,
                            const config::ResolvedModel* model, const config::ProviderEntry& entry) {
-        if (name.empty() || !said.insert(where + "\n" + name).second) return;
+        if (name.empty() || !said.insert(where + '\0' + name).second) return;
         const auto counter = counters->Find(name);
         if (counter == nullptr) {
             // The default's own line above covers an inherited default.
@@ -1063,6 +1063,10 @@ std::vector<CheckResult> StartupSanityCheck::check_token_counters() {
         } catch (const std::exception& error) {
             results.push_back(Warning("token_counter", where + ": token counter '" + name +
                                                            "' check failed: " + error.what()));
+        } catch (...) {
+            results.push_back(Warning("token_counter", where + ": token counter '" + name +
+                                                           "' check failed: a non-standard "
+                                                           "exception"));
         }
     };
     for (const auto& [name, entry] : bundle_.providers.provider_entries()) {
@@ -1077,7 +1081,10 @@ std::vector<CheckResult> StartupSanityCheck::check_token_counters() {
         if (model == nullptr || entry == bundle_.providers.provider_entries().end()) continue;
         // Only a model that names a counter other than its entry's.
         if (!model->token_counter || model->token_counter == entry->second.token_counter) continue;
-        check("providers.json provider '" + ref->provider + "' model '" + ref->model + "'",
+        // Named by its wire id: an @effort variant is its base's model, and
+        // says nothing the base's line does not.
+        check("providers.json provider '" + ref->provider + "' model '" +
+                  model->provider.model_name + "'",
               *model->token_counter, model.get(), entry->second);
     }
     return results;

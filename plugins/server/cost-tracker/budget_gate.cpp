@@ -257,8 +257,11 @@ std::optional<agent::RoundRefusal> BudgetGate::Check(const agent::RoundGateReque
             return agent::RoundRefusal{
                 std::string(&scope == &group ? "group budget reached: " : "budget reached: ") +
                     FormatCost(totals.cost) + " of " + FormatCost(budget) + " spent by " +
-                    scope.spent_by + "; the next request would add about " +
-                    FormatCost(next_input) + " before its output",
+                    scope.spent_by +
+                    (request.estimated_input_tokens
+                         ? "; the next request would add about " + FormatCost(next_input) +
+                               " before its output"
+                         : std::string()),
                 scope.code};
         }
         return std::nullopt;

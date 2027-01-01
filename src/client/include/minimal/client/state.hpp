@@ -143,7 +143,8 @@ public:
         // True when context_tokens came from the server's token counter
         // (a proxy that reports no usage, or a compaction's after-figure)
         // rather than a backend count: shown as such ("~") until a backend
-        // report replaces the figure.
+        // report replaces the figure. After a fold nothing counted,
+        // context_tokens is 0 (no size) with this still set.
         bool tokens_estimated = false;
 
         // Bumped whenever the persisted transcript changed in a way the chat
