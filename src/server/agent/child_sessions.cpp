@@ -473,31 +473,43 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     params.launch_generation = generation;
     params.on_turn_finished = TaskFinished(announce_to_, child_info, finisher, generation);
 
-    std::shared_ptr<Session> child;
-    try {
-        child = sessions->CreateResolved(std::move(params), std::move(plan.preset), plan.turns);
-    } catch (const std::exception& e) {
-        // Inserting first is what makes the database the id authority, but it
-        // also means a construction failure would leave a message-less session
-        // in the picker forever. Same rollback as SessionServiceImpl -- guarded
-        // the same way: a delete failure here (locked/corrupt store) must not
-        // replace the real construction error with the rollback's own. The
-        // orphan stub row left behind on a failed delete is inert.
+    // Inserting first is what makes the database the id authority, but it
+    // also means a construction failure would leave a message-less session in
+    // the picker forever. Same rollback as SessionServiceImpl -- guarded the
+    // same way: a delete failure here (locked/corrupt store) must not replace
+    // the real construction error with the rollback's own. The orphan stub
+    // row left behind on a failed delete is inert. A session built but never
+    // published (the registry closed) was already announced to the
+    // observers, so a deleted row is reported to them as the parent-gone
+    // rollback below does; one never announced is an id they ignore.
+    const auto rollback_row = [&] {
         try {
             db_->DeleteSession(row.session_id);
         } catch (const std::exception& rollback_error) {
             logger_.warn("session {}: child rollback delete failed: {}", row.session_id,
                          rollback_error.what());
+            return;
+        } catch (...) {
+            logger_.warn("session {}: child rollback delete failed", row.session_id);
+            return;
         }
+        try {
+            sessions->NotifySessionsDeleted({row.session_id});
+        } catch (const std::exception& e) {
+            logger_.warn("session {}: telling the observers it was deleted failed: {}",
+                         row.session_id, e.what());
+        }
+    };
+    std::shared_ptr<Session> child;
+    try {
+        child = sessions->CreateResolved(std::move(params), std::move(plan.preset), plan.turns);
+    } catch (const std::exception& e) {
+        rollback_row();
         logger_.warn("session {}: cannot start a child session with preset '{}': {}", parent_id,
                      plan.preset_key, e.what());
         return fail(ChildStartError::kUnavailable, e.what());
     } catch (...) {
-        try {
-            db_->DeleteSession(row.session_id);
-        } catch (...) {
-            logger_.warn("session {}: child rollback delete failed", row.session_id);
-        }
+        rollback_row();
         logger_.warn("session {}: cannot start a child session with preset '{}': a "
                      "non-standard exception",
                      parent_id, plan.preset_key);
@@ -624,9 +636,12 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
     }
 
     // The preset the continue was for, on every refusal (ChildStart's
-    // contract once the parent is found live).
-    const std::string asked_preset =
-        !spec.agent_preset.empty() ? spec.agent_preset : parent->info_snapshot().agent_preset;
+    // contract once the parent is found live): chosen as Prepare chooses it,
+    // so an early refusal and a later one name the same preset.
+    const std::string& parent_key = parent->loop().preset().key;
+    const std::string asked_preset = !spec.agent_preset.empty() ? spec.agent_preset
+                                     : !parent_key.empty()      ? parent_key
+                                                                : parent->info_snapshot().agent_preset;
     const auto refuse = [&asked_preset](ChildStartError error, std::string detail) {
         ChildStart start = Failed(error, std::move(detail));
         start.preset_key = asked_preset;
@@ -780,7 +795,15 @@ void ChildSessions::Terminate(const std::string& child_id) {
     // client owns.
     const std::shared_ptr<Session> child = sessions->Find(child_id);
     if (child == nullptr || child->info().depth == 0) return;
-    sessions->Terminate(child_id);
+    // A failed teardown (its worker's join) is logged as at every other
+    // ending here: the contract promises the caller a plain return.
+    try {
+        sessions->Terminate(child_id);
+    } catch (const std::exception& e) {
+        logger_.error("ending child {} threw: {}", child_id, e.what());
+    } catch (...) {
+        logger_.error("ending child {} threw a non-standard exception", child_id);
+    }
 }
 
 }  // namespace minimal::agent
