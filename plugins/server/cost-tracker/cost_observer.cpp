@@ -58,20 +58,20 @@ void CostSessionObserver::OnTurnCompleted(const agent::SessionInfo& info,
                               RollupParentOf(info.launched_by_session_id, info.depth),
                               info.project_root.string(),
                               record);
+            // The turn's provisional rounds are now superseded by the
+            // authoritative record: dropped, so the totals RPC never counts a
+            // round twice (live view + turn record). This turn's alone: a
+            // later turn's rounds may already be here.
+            in_flight_.ClearTurn(info.session_id, summary.turn);
         } catch (const std::exception& error) {
             // Observers are plugin code; one failed append must never stop the
-            // others or wedge the dispatch thread. The cost history loses a
-            // turn; the session does not notice.
+            // others or wedge the dispatch thread. The rounds stay: no record
+            // holds this spend, so they count -- in the totals and in a budget
+            // check -- until the session ends, like an earlier turn's whose
+            // completion was dropped. Cleared, a budget would fail open.
             common::DefaultLogger().warn("cost-tracker: recording turn for session {} failed: {}",
                                          info.session_id, error.what());
         }
-        // The turn's provisional rounds are now superseded by the authoritative
-        // record -- dropped whether or not the append succeeded, so the totals
-        // RPC can never count a round twice (live view + turn record). This
-        // turn's alone: a later turn's rounds may already be here, and an
-        // earlier one's left behind is spend whose completion was dropped --
-        // no record holds it, so it counts until the session ends.
-        in_flight_.ClearTurn(info.session_id, summary.turn);
     }
     Changed(info);
 }
@@ -161,6 +161,8 @@ void CostSessionObserver::OnSessionDeleted(const std::string& session_id) {
     // never be reopened. The stored history stays -- it is the spend record
     // (cost_store.hpp "LIFETIME").
     in_flight_.Clear(session_id);
+    // What the table held is gone from the live totals, the ancestors' too.
+    if (hub_ != nullptr) hub_->MarkDirty(session_id);
 }
 
 void CostSessionObserver::Changed(const agent::SessionInfo& info) {

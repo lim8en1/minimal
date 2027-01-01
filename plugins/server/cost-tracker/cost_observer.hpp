@@ -5,8 +5,8 @@
 // authoritative ledger (written once per turn); in_flight.hpp is the live
 // view the totals RPC merges on top so a RUNNING turn -- subagent runs
 // included -- is visible before OnTurnCompleted lands. /cost, the .rpc
-// service and the tracking service are read-only over the same store, so
-// totals can never disagree with what was recorded.
+// service and the budget gate are read-only over the same store, so totals
+// can never disagree with what was recorded.
 //
 // Observer contract (ARCHITECTURE.md "SessionObserver"): returns void,
 // fire-and-forget, dispatched on the single ordered observer thread. The

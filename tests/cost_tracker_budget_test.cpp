@@ -144,9 +144,15 @@ TEST_CASE("budget: a check re-reads no history the store has not written since t
     CHECK_FALSE(h.Ask("root", "", "root"));
     h.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "child", "not json");
     CHECK_FALSE(h.Ask("root", "", "root"));   // answered from what the last check read
-    // A write through the store moves the generation: the next check reads
-    // again -- and now meets the corrupt blob, and fails closed.
+    // Another session's write leaves this one's memory standing...
     h.Spent("root", "", 1.0);
+    CHECK_FALSE(h.Ask("root", "", "root"));
+    // ...a write to it moves its stamp: the next check reads it again -- and
+    // now meets the corrupt blob, and fails closed.
+    h.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "child",
+                  R"({"parent_session_id": "root", "turns": []})");
+    h.Spent("child", "root", 0.5);
+    h.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "child", "not json");
     const auto refusal = h.Ask("root", "", "root");
     REQUIRE(refusal);
     CHECK(refusal->reason.find("unreadable") != std::string::npos);
@@ -490,4 +496,34 @@ TEST_CASE("group budget: what it cannot check refuses", "[cost_tracker][budget][
         CHECK(refusal->reason.find("cannot tell which run group") != std::string::npos);
         CHECK(refusal->code == kGroupBudgetUncheckedCode);
     }
+}
+
+TEST_CASE("budget: a running turn mixing reported and unreported rounds counts at its floor",
+          "[cost_tracker][budget][regression]") {
+    // Each request round was its own record: the estimated one unpriced, so
+    // the check refused as unchecked mid-turn -- though the turn, once
+    // recorded, prices its reported rounds as a floor.
+    Harness h;
+    h.options = {{"max_usd", 1}};
+    h.rounds = {Round(50000), Round(1000, /*estimated=*/true)};   // $0.50, then an unknown
+    CHECK_FALSE(h.Ask("root", "", "root"));
+    h.rounds = {Round(110000), Round(1000, /*estimated=*/true)};  // $1.10 of floor
+    const auto refusal = h.Ask("root", "", "root");
+    REQUIRE(refusal);
+    CHECK(refusal->code == kRunBudgetCode);
+}
+
+TEST_CASE("budget: a malformed run option refuses with its stop code",
+          "[cost_tracker][budget][regression]") {
+    // The parse error escaped Check(): the refusal lost its stable code.
+    Harness h;
+    h.options = {{"max_usd", -1}};
+    auto refusal = h.Ask("root", "", "root");
+    REQUIRE(refusal);
+    CHECK(refusal->code == kRunBudgetUncheckedCode);
+    CHECK(refusal->reason.find("cannot be checked") != std::string::npos);
+    h.options = {{"group_max_usd", "twenty"}};
+    refusal = h.Ask("root", "", "root");
+    REQUIRE(refusal);
+    CHECK(refusal->code == kGroupBudgetUncheckedCode);
 }

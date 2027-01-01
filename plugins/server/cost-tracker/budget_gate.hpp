@@ -95,11 +95,12 @@ private:
     std::optional<Spend> Spent(const std::vector<std::string>& sessions,
                                const agent::RoundGateRequest& request,
                                std::string& problem) const;
-    // One session's stored spend, remembered while the store and the rates
-    // stay as they were (their generations): a check runs before EVERY
-    // provider request, and the rounds of a running turn write nothing, so
-    // most checks re-read nothing. nullopt with `problem` set when the
-    // history cannot be read.
+    // One session's stored spend, remembered while its history and the
+    // rates stay as they were (CostStore::session_generation, the rates'
+    // generation): a check runs before EVERY provider request, and the
+    // rounds of a running turn write nothing, so most checks re-read
+    // nothing -- nor does another session's commit make them. nullopt with
+    // `problem` set when the history cannot be read.
     std::optional<Spend> StoredSpend(const std::string& session_id, std::string& problem) const;
 
     const CostStore& store_;
@@ -109,14 +110,16 @@ private:
     std::atomic<double> max_session_usd_;
     GroupDirectory groups_;
 
-    // StoredSpend's memory: valid for one (history, rates) generation pair,
-    // emptied when either moves -- so it holds no more than the sessions
-    // checked since the last write.
+    // StoredSpend's memory: each session's spend with the stamps it was
+    // read at. At most kMaxRememberedFolds sessions; past it, it starts
+    // over.
+    struct SpendMemo {
+        std::uint64_t session_generation = 0;
+        std::uint64_t rates_generation = 0;
+        Spend spend;
+    };
     mutable std::mutex spent_mtx_;
-    mutable std::uint64_t spent_history_generation_ = 0;
-    mutable std::uint64_t spent_rates_generation_ = 0;
-    mutable bool spent_valid_ = false;
-    mutable std::unordered_map<std::string, Spend> spent_;
+    mutable std::unordered_map<std::string, SpendMemo> spent_;
 };
 
 // The run options this plugin takes; each nullopt when not named.

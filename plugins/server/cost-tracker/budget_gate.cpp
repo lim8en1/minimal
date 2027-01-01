@@ -10,29 +10,21 @@
 #include <vector>
 
 #include "cost_command.hpp"
+#include "policy.hpp"
 #include "minimal/common/config_reader.hpp"
 
 namespace minimal::cost_tracker {
 
 namespace {
 
-// One round of the asking session's running turn, as the record Aggregate
-// prices. An estimated round's tokens are fabricated, and an all-zero one
-// reported nothing: either counts as unreported, the rule the in-flight table
-// and the turn record follow.
-TurnRecord RecordOf(const agent::RoundUsage& round) {
-    TurnRecord record;
-    record.model = round.model;
-    record.provider = PricedProviderOf(round.provider);
-    record.usage.input_tokens = round.usage.input_tokens;
-    record.usage.output_tokens = round.usage.output_tokens;
-    record.usage.cache_read_tokens = round.usage.cache_read_input_tokens;
-    record.usage.cache_write_tokens = round.usage.cache_creation_input_tokens;
-    record.usage.usage_reported =
-        !round.usage_estimated &&
-        (round.usage.input_tokens > 0 || round.usage.output_tokens > 0 ||
-         round.usage.cache_read_input_tokens > 0 || round.usage.cache_creation_input_tokens > 0);
-    return record;
+// The asking session's running turn, from the request's rounds: folded per
+// provider and model by the in-flight table's own rule, so a turn mixing
+// reported and unreported rounds prices as a floor (partial), never as an
+// unpriced turn -- the same figure its record will have once it completes.
+std::vector<TurnRecord> RunningTurn(const agent::RoundGateRequest& request) {
+    InFlightUsage turn;
+    for (const auto& round : request.turn_rounds) turn.RecordRound(request.session_id, round);
+    return turn.Records(request.session_id);
 }
 
 }  // namespace
@@ -68,29 +60,16 @@ struct Scope {
 
 std::optional<BudgetGate::Spend> BudgetGate::StoredSpend(const std::string& session_id,
                                                          std::string& problem) const {
-    // Read before the load: a write racing it bumps past them, and what was
-    // read is then not kept under the newer generation.
-    const std::uint64_t history_generation = store_.history_generation();
+    // Read before the load: a write racing it moves the stamp past what is
+    // kept here, and the next check reads again.
+    const std::uint64_t written = store_.session_generation(session_id);
     const std::uint64_t rates_generation = rates_.generation();
-    // False when another check already moved the memory to newer
-    // generations than these: this one neither reads nor fills it.
-    bool cacheable = true;
     {
         const std::lock_guard<std::mutex> lock(spent_mtx_);
-        if (!spent_valid_ || spent_history_generation_ != history_generation ||
-            spent_rates_generation_ != rates_generation) {
-            if (spent_valid_ && (history_generation < spent_history_generation_ ||
-                                 rates_generation < spent_rates_generation_)) {
-                cacheable = false;
-            } else {
-                spent_.clear();
-                spent_history_generation_ = history_generation;
-                spent_rates_generation_ = rates_generation;
-                spent_valid_ = true;
-            }
-        }
-        if (cacheable) {
-            if (const auto it = spent_.find(session_id); it != spent_.end()) return it->second;
+        if (const auto it = spent_.find(session_id); it != spent_.end() &&
+                                                     it->second.session_generation == written &&
+                                                     it->second.rates_generation == rates_generation) {
+            return it->second.spend;
         }
     }
     SessionHistory history;
@@ -103,13 +82,9 @@ std::optional<BudgetGate::Spend> BudgetGate::StoredSpend(const std::string& sess
     }
     const SessionTotals totals = Aggregate(session_id, "", history.turns, rates_.Resolver());
     const Spend spend{totals.total_cost, totals.unpriced_turns};
-    if (cacheable) {
-        const std::lock_guard<std::mutex> lock(spent_mtx_);
-        if (spent_valid_ && spent_history_generation_ == history_generation &&
-            spent_rates_generation_ == rates_generation) {
-            spent_.emplace(session_id, spend);
-        }
-    }
+    const std::lock_guard<std::mutex> lock(spent_mtx_);
+    if (spent_.size() >= kMaxRememberedFolds) spent_.clear();
+    spent_.insert_or_assign(session_id, SpendMemo{written, rates_generation, spend});
     return spend;
 }
 
@@ -128,7 +103,9 @@ std::optional<BudgetGate::Spend> BudgetGate::Spent(const std::vector<std::string
         // it. Every other session's from the table alone.
         const bool asking = id == request.session_id;
         if (asking) {
-            for (const auto& round : request.turn_rounds) live.push_back(RecordOf(round));
+            auto running = RunningTurn(request);
+            live.insert(live.end(), std::make_move_iterator(running.begin()),
+                        std::make_move_iterator(running.end()));
         }
         auto rounds = asking ? in_flight_.Records(id, request.turn) : in_flight_.Records(id);
         live.insert(live.end(), std::make_move_iterator(rounds.begin()),
@@ -141,7 +118,21 @@ std::optional<BudgetGate::Spend> BudgetGate::Spent(const std::vector<std::string
 }
 
 std::optional<agent::RoundRefusal> BudgetGate::Check(const agent::RoundGateRequest& request) {
-    const RunBudget options = ParseRunBudget(request.options);
+    RunBudget options;
+    try {
+        options = ParseRunBudget(request.options);
+    } catch (const std::exception& error) {
+        // A budget named wrongly is still a budget: refused with its code,
+        // never waved through, never an uncoded failure. The group's code
+        // only when the group's is all it names.
+        const bool group_only = request.options.is_object() &&
+                                request.options.contains("group_max_usd") &&
+                                !request.options.contains("max_usd");
+        return agent::RoundRefusal{
+            std::string("the budget cannot be checked: ") + error.what() +
+                "; fix the cost-tracker run option, or run without a budget",
+            group_only ? kGroupBudgetUncheckedCode : kRunBudgetUncheckedCode};
+    }
     const double run_budget = options.max_usd.value_or(max_session_usd_.load());
     const double group_budget = options.group_max_usd.value_or(0.0);
     if (run_budget <= 0.0 && group_budget <= 0.0) return std::nullopt;
@@ -269,9 +260,9 @@ std::optional<agent::RoundRefusal> BudgetGate::Check(const agent::RoundGateReque
 
     // The stored histories read once BEFORE the commit lock, to fill
     // StoredSpend's memory: under the lock below they are then answered from
-    // it -- unless a commit landed in between, which moved the generation
-    // and makes the locked pass read again. A commit waits on a whole-tree
-    // decode only then, never on every check. A failure here is retried
+    // it -- unless a commit to one of them landed in between, which moved
+    // its stamp and makes the locked pass read that history again. A commit
+    // waits on a decode only then, and only on that session's. A failure here is retried
     // under the lock, where it is reported.
     {
         std::string ignored;
