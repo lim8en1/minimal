@@ -1037,6 +1037,47 @@ TEST_CASE("commands-md: a sh: value cannot run as script from a heredoc body or 
     CHECK(fixture.submitted_turns().front().find("note=ok") != std::string::npos);
 }
 
+TEST_CASE("commands-md: a comment inside a heredoc body's substitution parses no quotes",
+          "[commands_md][regression]") {
+    // In `$(...)` inside an unquoted heredoc body a `#` starts a comment as
+    // anywhere in sh: the apostrophe of `don't` opened a quote and the `)`
+    // of `old )` closed the substitution, so the placeholders after them
+    // were emitted in the wrong quoting.
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    (void)WriteAndLoad(files.path(), "probe.md",
+                       "---\nsources:\n"
+                       "  x: {sh: \"x=$(# don't )\\nprintf ok\\n); printf '%s' \\\"$x\\\"\"}\n"
+                       "---\n{x}\n");
+    auto commands = WriteAndLoad(
+        files.path(), "note.md",
+        "---\nsources:\n"
+        "  tick: {sh: \"cat <<EOF\\n$(# don't\\nprintf '%s' {1}\\n)\\nEOF\\n\"}\n"
+        "  paren: {sh: \"cat <<EOF\\n$(# old )\\nprintf '%s' {1}\\n)\\nEOF\\n\"}\n"
+        "---\ntick={tick}|paren={paren}\n");
+    for (auto& command : commands) registry.Register(std::move(command));
+    // bash 3.2 (macOS /bin/sh) reads quotes and parens inside a comment in
+    // `$(...)`, against POSIX; there is nothing to check against it.
+    const auto probe = DispatchOne(registry, fixture, "probe", {});
+    if (probe.status != commands::CommandResult::Status::kOk ||
+        fixture.submitted_turns().size() != 1 || fixture.submitted_turns().front() != "ok\n") {
+        SKIP("this /bin/sh parses quotes inside a comment in $(...)");
+    }
+
+    const std::string value = "a  b * 'c' $HOME";
+    const auto result = DispatchOne(registry, fixture, "note", {value});
+    CAPTURE(result.message);
+    REQUIRE(result.status == commands::CommandResult::Status::kOk);
+    REQUIRE(fixture.submitted_turns().size() == 2);
+    std::string expected = "tick=";
+    expected += value;
+    expected += "|paren=";
+    expected += value;
+    expected += "\n";
+    CHECK(fixture.submitted_turns().back() == expected);
+}
+
 TEST_CASE("commands-md: sh: placeholders read values that shift cannot move",
           "[commands_md]") {
     // A placeholder names its argument, not a position at run time: a script
@@ -1373,6 +1414,22 @@ TEST_CASE("commands-md: {unknown|json} stays literal; a name may not contain '|'
     std::ofstream(files.path() / "bad.md") << "---\nargs: [\"a|json\"]\n---\n{a|json}\n";
     CHECK_THROWS_AS(ParseCommandFile(files.path() / "bad.md", /*trusted=*/true),
                     std::runtime_error);
+}
+
+TEST_CASE("commands-md: an unsupplied {N|json} position renders as an empty JSON string",
+          "[commands_md][json][regression]") {
+    // Binding unsupplied positions read only all-digit names: `{2|json}`
+    // stayed literal while `{2}` rendered empty.
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    auto commands =
+        WriteAndLoad(files.path(), "pos.md", "---\n---\n[{1|json}, {2|json}, {10|json}]\n");
+    for (auto& command : commands) registry.Register(std::move(command));
+    REQUIRE(DispatchOne(registry, fixture, "pos", {"a"}).status ==
+            commands::CommandResult::Status::kOk);
+    REQUIRE(fixture.submitted_turns().size() == 1);
+    CHECK(fixture.submitted_turns().front() == "[\"a\", \"\", \"\"]\n");
 }
 
 TEST_CASE("ParseCommandFile: a malformed declaration is a load error, never silently dropped",
