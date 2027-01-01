@@ -56,7 +56,9 @@ switch to it.
 If the stream fails or ends (server restart, transport loss, or a server
 without the endpoint), the cached figures stay on screen with a ` (stale)`
 suffix. The worker then polls the focused session every 3 s for 30 s and
-tries to subscribe again. A stream that keeps failing doubles that period,
+tries to subscribe again -- at once, when a stream that was live died and a
+poll is answered after one that failed: the server is back (a tab's
+reconnect). A stream that keeps failing doubles that period,
 and failing polls their interval, up to 5 minutes, so a server without
 cost-tracker is not hammered. A server that only offers `cost-tracker.rpc`
 keeps working through the polls. A tab whose one `PluginCall` got no answer
