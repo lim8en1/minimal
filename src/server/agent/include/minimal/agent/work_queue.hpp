@@ -180,23 +180,30 @@ public:
     }
     std::size_t room() const { return full() ? 0 : kMaxQueuedWorkItems - items_.size(); }
 
-    // PAUSE HOLD: while paused only non-turn work may run -- commands, rewinds,
-    // the resume kick -- so /agent, /model and a rewind all execute against a
-    // paused session while its turns wait IN PLACE (not reordered around).
+    // PAUSE HOLD: while paused only non-turn work may run -- commands and
+    // rewinds -- so /agent, /model and a rewind all execute against a paused
+    // session while its turns wait IN PLACE (not reordered around). The
+    // resume kick is a turn too: a pause landing after the unpause that
+    // queued it holds it like any other.
+    static bool HeldWhilePaused(const WorkItem& item) {
+        return std::holds_alternative<QueuedTurn>(item) ||
+               std::holds_alternative<QueuedResume>(item);
+    }
     bool HasRunnable(bool paused) const {
         if (items_.empty()) return false;
         if (!paused) return true;
         for (const auto& item : items_) {
-            if (!std::holds_alternative<QueuedTurn>(item)) return true;
+            if (!HeldWhilePaused(item)) return true;
         }
         return false;
     }
 
     // The next runnable item: the front when not paused, else the first
-    // non-turn item (held turns stay where they are). nullopt when none.
+    // item a pause does not hold (held turns stay where they are). nullopt
+    // when none.
     std::optional<WorkItem> PopRunnable(bool paused) {
         for (auto it = items_.begin(); it != items_.end(); ++it) {
-            if (paused && std::holds_alternative<QueuedTurn>(*it)) continue;
+            if (paused && HeldWhilePaused(*it)) continue;
             WorkItem item = std::move(*it);
             items_.erase(it);
             return item;

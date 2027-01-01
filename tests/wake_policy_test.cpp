@@ -4,6 +4,7 @@
 #include "minimal/agent/work_queue.hpp"
 
 using minimal::agent::QueuedCommand;
+using minimal::agent::QueuedResume;
 using minimal::agent::QueuedRewind;
 using minimal::agent::QueuedTurn;
 using minimal::agent::TurnSender;
@@ -135,6 +136,18 @@ TEST_CASE("WorkQueue pause hold leaves turns in place and runs non-turn work",
     popped = queue.PopRunnable(false);
     REQUIRE(popped);
     CHECK(std::get<QueuedTurn>(*popped).turn_id == 1);
+}
+
+TEST_CASE("WorkQueue pause hold holds the resume kick too", "[session][work_queue]") {
+    // A pause landing after the unpause that queued the kick: the kick is
+    // a turn, and a paused session runs none.
+    WorkQueue queue;
+    queue.TryPush(QueuedResume{});
+    CHECK_FALSE(queue.HasRunnable(true));
+    CHECK_FALSE(queue.PopRunnable(true));
+    auto popped = queue.PopRunnable(false);
+    REQUIRE(popped);
+    CHECK(std::holds_alternative<QueuedResume>(*popped));
 }
 
 TEST_CASE("WorkQueue removes turns by id and in bulk, keeping commands", "[session][work_queue]") {

@@ -15,6 +15,8 @@
 // exist -- before the RPC server listens, i.e. before anything can Find() and
 // call through it. Unwired, every method degrades to nullopt/null/false.
 
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -49,16 +51,21 @@ class SessionSupport final : public SessionSupportService {
 public:
     explicit SessionSupport(common::Logger& logger);
 
-    // Serve-stage wiring. Single-threaded (main, before serving starts); no
-    // lock needed, and none is taken afterwards either -- the targets are
-    // process-wide objects that outlive every session.
+    // Serve-stage wiring, from main before serving starts -- but NOT before
+    // every plugin thread: a plugin's timer (the scheduler's) starts at
+    // load and may already call in. So the wiring is published under mu_,
+    // and every call reads one consistent snapshot of it (Wired). The
+    // targets are process-wide objects that outlive every session.
     void Wire(SessionRegistry& sessions, session::SessionDatabase& db,
               const AgentPresetRegistry& presets, SessionSupportLaunch launch = {});
 
     // Before Wire: what ModelRefProblem resolves with -- the startup report
     // runs the plugins' config checks before any session registry exists.
     // Borrowed; Wire's registry takes over once it is set. Main thread only.
-    void ResolveModelsBeforeWire(const ProviderResolver* resolver) { early_resolver_ = resolver; }
+    void ResolveModelsBeforeWire(const ProviderResolver* resolver) {
+        std::lock_guard<std::mutex> lock(mu_);
+        early_resolver_ = resolver;
+    }
 
     std::optional<SessionLlm> LlmForSession(const std::string& session_id) override;
     std::optional<SessionLlm> ResolveModelRef(const std::string& provider_model) override;
@@ -73,17 +80,31 @@ public:
     SessionReopen ReopenSession(const std::string& session_id) override;
 
 private:
+    // What Wire (and ResolveModelsBeforeWire) published, copied out under
+    // mu_ at the top of each call.
+    struct Wiring {
+        SessionRegistry* sessions = nullptr;
+        const ProviderResolver* early_resolver = nullptr;
+        session::SessionDatabase* db = nullptr;
+        const AgentPresetRegistry* presets = nullptr;
+        SessionSupportLaunch launch;
+        // The DB-backed reader HistoryFor serves when the session is no
+        // longer in the registry (see the fallback comments in the .cpp).
+        std::shared_ptr<const session::SessionReader> db_reader;
+    };
+    Wiring Wired() const;
+
     // ListSessions' body; the public call turns a store error into an empty list.
-    std::vector<SessionListing> ListSessionsUnguarded(const SessionListQuery& query);
+    std::vector<SessionListing> ListSessionsUnguarded(const Wiring& wired,
+                                                      const SessionListQuery& query);
 
     common::Logger& logger_;
+    mutable std::mutex mu_;
     SessionRegistry* sessions_ = nullptr;
     const ProviderResolver* early_resolver_ = nullptr;
     session::SessionDatabase* db_ = nullptr;
     const AgentPresetRegistry* presets_ = nullptr;
     SessionSupportLaunch launch_;
-    // The DB-backed reader HistoryFor serves when the session is no longer in
-    // the registry (see the fallback comments in the .cpp).
     std::shared_ptr<const session::SessionReader> db_reader_;
 };
 

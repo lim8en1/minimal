@@ -348,10 +348,12 @@ std::string Session::owner_session_id() const {
     return owned_.load(std::memory_order_acquire) ? task_owner_ : std::string();
 }
 
-bool Session::BeginTask(std::string owner, std::function<void(const TurnResult&)> on_finished) {
+bool Session::BeginTask(std::string owner, std::function<void(const TurnResult&)> on_finished,
+                        std::uint64_t launch_generation) {
     if (!on_finished) return false;  // a task is what reports its end
     std::lock_guard<std::mutex> lock(task_mu_);
     if (terminated() || task_finished_) return false;
+    launch_generation_.store(launch_generation, std::memory_order_release);
     task_owner_ = std::move(owner);
     task_finished_ = std::move(on_finished);
     owned_.store(!task_owner_.empty(), std::memory_order_release);
@@ -501,7 +503,7 @@ tools::SubjectVerdict Session::CheckPermission(
     if (g_in_tool_execution) {
         return {false, "a permission check cannot run from inside a tool call"};
     }
-    if (worker_.get_id() == std::this_thread::get_id()) return RunGateCheck(check);
+    if (OnWorker()) return RunGateCheck(check);
     auto job = std::make_shared<GateJob>();
     job->check = std::move(check);
     auto answer = job->answer.get_future();
@@ -581,7 +583,18 @@ bool Session::SubmitFenced(QueuedCommand command, bool compaction) {
             // Pause and push in ONE critical section: the worker cannot pop
             // a held turn between the two and run it ahead of the command.
             if (busy) raised = pause_.SetPaused(true);
-            if (raised) command.resume_if_pause_epoch = pause_epoch_;
+            if (raised) {
+                // A fresh pause: no other fenced command holds one.
+                command.resume_if_pause_epoch = pause_epoch_;
+                fence_holders_ = 1;
+            } else if (fence_holders_ > 0 && fence_epoch_ == pause_epoch_) {
+                // The pause an earlier fenced command raised, still its own:
+                // this one holds it too, so the earlier one's lift does not
+                // let queued turns run ahead of this command.
+                command.resume_if_pause_epoch = pause_epoch_;
+                ++fence_holders_;
+            }
+            if (raised) fence_epoch_ = pause_epoch_;
             work_.TryPush(std::move(command));
         }
     }
@@ -1126,11 +1139,13 @@ void Session::RunOneCommand(const QueuedCommand& command) {
     // turn that ended paused left continuation_pending set, and the worker's
     // wake predicate turns that into the continuation once the queue drains
     // (WorkerShouldProceed's last line).
+    // The last fenced command holding the pause lifts it.
     bool lifted = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (fence_holders_ > 0) --fence_holders_;
         if (terminated_.load(std::memory_order_acquire)) return;
-        if (pause_epoch_ != *command.resume_if_pause_epoch) return;
+        if (pause_epoch_ != *command.resume_if_pause_epoch || fence_holders_ > 0) return;
         lifted = pause_.SetPaused(false);
     }
     if (!lifted) return;
@@ -1230,6 +1245,13 @@ void Session::RunOneRewind(const QueuedRewind& request) {
         // provider call nobody asked for (the next prompt does that).
         last_turn_natural_ = false;
         transient_failures_in_a_row_ = 0;
+        // Nor does a paused turn the rewind moved past stay owed: an unpause
+        // must not continue it on the rewound history.
+        paused_borrow_.reset();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            pause_.ClearContinuation();
+        }
         observers_.NotifySessionRewound(InfoSnapshot(), outcome.truncated_to_seq);
         EmitSessionRewound(outcome.truncated_to_seq, outcome.active_last_seq);
     } catch (const std::exception& e) {
@@ -1510,15 +1532,23 @@ void Session::Terminate() {
         if (advisor_cancel_source_) advisor_cancel_source_->Cancel();
     });
     if (terminated_.exchange(true, std::memory_order_acq_rel)) {
-        // Already terminating. Still join, so that a second caller does not
-        // return while the worker is alive -- the destructor relies on it.
-        // A first Terminate that ran on the worker could not drop the staged
-        // injections (see below); with the worker joined, this one does.
-        if (worker_.get_id() != std::this_thread::get_id()) {
+        // Already terminating. Wait out the first caller's teardown and
+        // join, so that a second caller does not return while the first is
+        // still using this object or the worker is alive -- the destructor
+        // relies on it. A first Terminate that ran on the worker could not
+        // drop the staged injections (see below); with the worker joined,
+        // this one does. The worker itself never waits: a first caller on
+        // another thread may be joining it.
+        if (!OnWorker()) {
+            AwaitTeardown();
             JoinWorkerOnce();
             step("dropping the staged injections", [this] { channels_->injections.Clear(); });
         }
         return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(teardown_mu_);
+        terminator_ = std::this_thread::get_id();
     }
 
     // NOT a cancel-generation bump: Terminate ends the SESSION, and IsCancelled
@@ -1609,7 +1639,7 @@ void Session::Terminate() {
         logger_.warn("session {}: closing the transport threw during teardown", params_.session_id);
     }
 
-    if (worker_.get_id() != std::this_thread::get_id()) {
+    if (!OnWorker()) {
         JoinWorkerOnce();
         // The worker is gone, and nothing else drains: what is still staged
         // is freed now, not when the last holder of the channels block (a
@@ -1632,6 +1662,21 @@ void Session::Terminate() {
         logger_.warn("session {}: notifying session-ended observers threw during teardown",
                      params_.session_id);
     }
+
+    // Notified under the lock: a waiting destructor may free this object the
+    // moment it sees the flag, so nothing here may touch a member after the
+    // unlock.
+    std::lock_guard<std::mutex> lock(teardown_mu_);
+    teardown_done_ = true;
+    teardown_cv_.notify_all();
+}
+
+void Session::AwaitTeardown() {
+    std::unique_lock<std::mutex> lock(teardown_mu_);
+    if (terminator_ == std::this_thread::get_id()) return;
+    ++teardown_waiters_;
+    teardown_cv_.wait(lock, [this] { return teardown_done_; });
+    --teardown_waiters_;
 }
 
 void Session::AnswerUnrunWork() {
@@ -1731,12 +1776,17 @@ void Session::set_model_override(std::optional<common::ModelRef> ref) {
 bool Session::RenameSession(const std::string& name) {
     if (name.empty()) return false;
     try {
-        if (!store_->Rename(name)) return false;
+        return RenameWith([&] { return store_->Rename(name); }, name);
     } catch (const std::exception& e) {
         logger_.warn("session {}: renaming failed: {}", params_.session_id, e.what());
         return false;
     }
-    SetName(name);
+}
+
+bool Session::RenameWith(const std::function<bool()>& persist, std::string name) {
+    std::lock_guard<std::mutex> lock(rename_mu_);
+    if (!persist()) return false;
+    SetName(std::move(name));
     return true;
 }
 
@@ -1803,6 +1853,8 @@ void Session::SetName(std::string name) {
 }
 
 void Session::WorkerMain() {
+    // First, so every OnWorker() this thread asks is already true.
+    worker_id_.store(std::this_thread::get_id(), std::memory_order_release);
     // Every process this worker starts -- tool calls, commands, hooks it
     // emits -- is this session's (sidecar/launch_context.hpp).
     const sidecar::ScopedLaunchContext launch_scope({params_.session_id, params_.group_id});

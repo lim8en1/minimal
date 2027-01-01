@@ -1420,6 +1420,65 @@ TEST_CASE("concurrent Terminate calls do not double-join the worker", "[session]
     CHECK(fixture.session->terminated());
 }
 
+TEST_CASE("a second Terminate waits out the first one's whole teardown", "[session][invariant]") {
+    // The first caller is held in the task hook -- after SessionEnded and the
+    // transport's close -- until the second caller is provably waiting. A
+    // second Terminate that returned early used to leave the first still
+    // tearing the session down (the destructor case is below).
+    SessionFixture fixture;
+    std::atomic<bool> hook_entered{false};
+    std::atomic<bool> saw_waiter{false};
+    std::atomic<bool> hook_done{false};
+    fixture.on_turn_finished = [&](const agent::TurnResult&) {
+        hook_entered.store(true);
+        saw_waiter.store(testing::WaitForDeadline(
+            5s, [&] { return fixture.session->TeardownWaitersForTesting() == 1; }));
+        hook_done.store(true);
+    };
+    fixture.Script(testing::TextResponse("never consumed"));
+    fixture.Start();
+
+    std::thread first([&] { fixture.session->Terminate(); });
+    REQUIRE(testing::WaitForDeadline(5s, [&] { return hook_entered.load(); }));
+    fixture.session->Terminate();
+
+    CHECK(saw_waiter.load());
+    CHECK(hook_done.load());
+    const auto events = fixture.DrainQueue();
+    REQUIRE_FALSE(events.empty());
+    CHECK(events.back().has_session_ended());
+    CHECK(testing::Transport(*fixture.session).queue().closed());
+    first.join();
+}
+
+TEST_CASE("a destructor that races a Terminate waits out its teardown", "[session][invariant]") {
+    // The dangerous second caller: ~Session frees the members the first
+    // Terminate is still using unless it waits for that teardown to end.
+    SessionFixture fixture;
+    std::atomic<agent::Session*> raw{nullptr};
+    std::atomic<bool> hook_entered{false};
+    std::atomic<bool> saw_waiter{false};
+    std::atomic<bool> hook_done{false};
+    fixture.on_turn_finished = [&](const agent::TurnResult&) {
+        hook_entered.store(true);
+        saw_waiter.store(testing::WaitForDeadline(
+            5s, [&] { return raw.load()->TeardownWaitersForTesting() == 1; }));
+        hook_done.store(true);
+    };
+    fixture.Script(testing::TextResponse("never consumed"));
+    fixture.Start();
+    raw.store(fixture.session.get());
+    fixture.stream.reset();
+
+    std::thread first([&] { raw.load()->Terminate(); });
+    REQUIRE(testing::WaitForDeadline(5s, [&] { return hook_entered.load(); }));
+    fixture.session.reset();  // the last owner: ~Session is the second caller
+
+    CHECK(saw_waiter.load());
+    CHECK(hook_done.load());
+    first.join();
+}
+
 TEST_CASE("the queue closes on termination so a writer can finish", "[session]") {
     SessionFixture fixture;
     fixture.Script(testing::TextResponse("hi"));
@@ -2364,6 +2423,22 @@ TEST_CASE("the injection queue is bounded; over the limit is a refusal, not a qu
     CHECK(queue.Push(llm::Message{llm::Role::User, {llm::TextBlock{"after drain"}}}));
 }
 
+TEST_CASE("a flush that throws keeps the injections it had not reached",
+          "[session][background][invariant]") {
+    // The sink (a permission check, the steering gate, the store) throwing
+    // on one message must not destroy the rest of the batch with it.
+    agent::InjectionQueue queue;
+    for (const char* text : {"first", "second", "third"}) {
+        REQUIRE(queue.Push(llm::Message{llm::Role::User, {llm::TextBlock{text}}}));
+    }
+    CHECK_THROWS(queue.DrainAll([](llm::Message&& message) {
+        if (llm::TextOf(message.content) == "second") throw std::runtime_error("store down");
+    }));
+    std::vector<std::string> left;
+    queue.DrainAll([&](llm::Message&& message) { left.push_back(llm::TextOf(message.content)); });
+    CHECK(left == std::vector<std::string>{"third"});
+}
+
 TEST_CASE("the injection queue withdraws steered turns by id and leaves out-of-band ones",
           "[session][steering]") {
     agent::InjectionQueue queue;
@@ -3010,6 +3085,49 @@ TEST_CASE("a paused session holds turns and wakes but still runs commands",
     // quiesce the worker, then read the store through its mutexed snapshot.
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
     CHECK(fixture.store->Snapshot().size() == 2);
+}
+
+TEST_CASE("two fenced commands both run before the turns their pause holds",
+          "[session][pause]") {
+    // The second fenced command arrives with the pause already raised by the
+    // first: it shares that pause, so the first one's lift does not let the
+    // held turn run between the two.
+    SessionFixture fixture;
+    fixture.pause_auto_resume_on_submit = false;
+    std::atomic<bool> started{false};
+    auto tool = std::make_unique<testing::GatedTool>("gate", started);
+    auto* tool_ptr = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Script(testing::TextResponse("held turn"));
+    fixture.Script(testing::TextResponse("continuation"));
+    fixture.Start();
+
+    REQUIRE(fixture.session->SubmitTurn("go"));
+    REQUIRE(WaitForToolStarted(started));
+    REQUIRE(fixture.session->SubmitTurn("held"));
+    for (const char* id : {"fence-1", "fence-2"}) {
+        agent::QueuedCommand command;
+        command.request_id = id;
+        command.name = "anything";
+        REQUIRE(fixture.session->SubmitFenced(std::move(command), /*compaction=*/false));
+    }
+    CHECK(fixture.session->paused());
+    tool_ptr->Release();
+
+    // Both commands answered, then the held turn's start: the second
+    // TurnStarted (the first is "go") comes after the second command.
+    std::vector<std::string> order;
+    int turns_started = 0;
+    REQUIRE(testing::WaitForDeadline(5s, [&] {
+        for (const auto& event : fixture.DrainQueue()) {
+            if (event.has_command_result()) order.push_back(event.command_result().request_id());
+            if (event.has_turn_started() && ++turns_started == 2) order.emplace_back("turn");
+        }
+        return order.size() == 3;
+    }));
+    CHECK(order == std::vector<std::string>{"fence-1", "fence-2", "turn"});
+    CHECK_FALSE(fixture.session->paused());
 }
 
 TEST_CASE("cancel beats pause", "[session][pause]") {
