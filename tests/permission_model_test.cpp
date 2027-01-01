@@ -302,6 +302,52 @@ TEST_CASE("PermissionModelRegistry: Bind hands each model its slices", "[permiss
     }
 }
 
+namespace {
+
+// Plugin code that throws where the core calls it: a non-standard exception
+// out of BuildLayer, and one out of DescribeForModel.
+class ThrowingModel final : public tools::PermissionModel {
+public:
+    bool Claims(std::string_view key) const override { return key == "spawn"; }
+    tools::PermissionLayer BuildLayer(const nlohmann::json&, const nlohmann::json& preset_slice,
+                                      bool) const override {
+        if (preset_slice.is_object()) throw 42;
+        return std::make_shared<int>(0);
+    }
+    tools::PermissionAnswer Resolve(const tools::PermissionQuery&) const override { return {}; }
+    tools::ModelRules DescribeForModel(const void*) const override {
+        throw std::runtime_error("describe failed");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("PermissionModelRegistry: a non-standard throw from BuildLayer is named",
+          "[permission_model]") {
+    tools::PermissionModelRegistry registry;
+    registry.SetAttribution("spawner");
+    registry.Register(std::make_shared<const ThrowingModel>());
+    registry.ClearAttribution();
+    try {
+        registry.Bind(nullptr, nlohmann::json{{"spawner", nlohmann::json::object()}}, true);
+        FAIL("expected a throw");
+    } catch (const std::runtime_error& e) {
+        CHECK(std::string(e.what()) == "permissions for 'spawner': unrecognized exception");
+    }
+}
+
+TEST_CASE("RulesForModel: a throwing model loses only its own line", "[permission_model]") {
+    // Its keys stay named (undescribed), and the spec's keys still come back:
+    // the throw used to take the whole brief down with it.
+    const auto throwing = std::make_shared<ThrowingModel>();
+    const tools::PermissionModels models{
+        {"spawner", throwing, throwing->BuildLayer(nullptr, nullptr, true)}};
+    tools::ModelFacingRules rules;
+    REQUIRE_NOTHROW(rules = tools::RulesForModel(models, {"spawn", "read"}));
+    CHECK(rules.spec_keys == std::vector<std::string>{"read"});
+    CHECK(rules.undescribed_keys == std::vector<std::string>{"spawn"});
+}
+
 TEST_CASE("PermissionModelRegistry: a model may only claim its own plugin's tools",
           "[permission_model]") {
     tools::ToolRegistry tools;

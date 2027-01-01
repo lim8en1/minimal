@@ -62,6 +62,31 @@ TEST_CASE("McpServerOf extracts the server segment", "[tool_executor][mcp]") {
     CHECK(mcp::McpServerOf("mcp__malformed").empty());
 }
 
+TEST_CASE("a tool setting both turn_result and turn_failure ends the turn as failed",
+          "[tool_executor]") {
+    // ToolResult allows one at most; a tool breaking that must not hand the
+    // loop a structured result and a failure for the same turn.
+    Fixture f;
+    auto& tool = f.AddTool("finish");
+    tool.set_turn_result({{"answer", 42}});
+    tool.set_turn_failure("cannot");
+    UnreachablePermissionChecker checker;
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry), {},
+                                 PermissionRunMode::Normal);
+    auto ctx = f.Context();
+    const auto prepared = executor.Prepare("tu1", "finish", nlohmann::json::object(), ctx);
+    REQUIRE_FALSE(prepared.denial);
+
+    std::optional<nlohmann::json> turn_result;
+    std::optional<std::string> turn_failure;
+    const auto block = executor.Execute(prepared, ctx, &turn_result, &turn_failure);
+
+    CHECK_FALSE(block.is_error);
+    CHECK_FALSE(turn_result.has_value());
+    REQUIRE(turn_failure.has_value());
+    CHECK(*turn_failure == "cannot");
+}
+
 TEST_CASE("AlwaysAllow executes without consulting the checker", "[tool_executor]") {
     Fixture f;
     f.AddTool("read");

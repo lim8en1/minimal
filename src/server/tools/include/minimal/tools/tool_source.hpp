@@ -27,6 +27,10 @@
 
 namespace minimal::tools {
 
+// Every method is called from concurrent session workers with no lock of
+// core's around it -- the queries (Members, MembersFor, GroupOf,
+// ReconnectHint) at every preset resolve and activation, Activate as its
+// comment says -- so an implementation must be thread-safe throughout.
 class ToolSource {
 public:
     virtual ~ToolSource() = default;

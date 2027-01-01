@@ -229,7 +229,9 @@ void ToolOutputSpill::Finish() {
         std::lock_guard<std::mutex> lock(open_spills.mu);
         open_spills.paths.erase(ToolOutputDir(project_root_, session_id_) / name_);
     }
-    if (started_) Prune(ToolOutputDir(project_root_, session_id_), name_);
+    // No root, no dir of this spill's: ToolOutputDir would be relative, and
+    // the prune would delete the newest-but-N files under the server's cwd.
+    if (started_ && !project_root_.empty()) Prune(ToolOutputDir(project_root_, session_id_), name_);
 }
 
 bool ToolOutputSpill::AdoptExisting() {

@@ -15,11 +15,14 @@ std::string OwnerLabel(const std::string& owner) {
     return owner.empty() || owner == kCorePermissionOwner ? "core" : "plugin '" + owner + "'";
 }
 
-// A slice member, or null when the slices object does not carry one.
-nlohmann::json SliceFor(const nlohmann::json& slices, const std::string& name) {
-    if (!slices.is_object()) return nullptr;
+// A slice member, or null when the slices object does not carry one. By
+// reference: every reader only reads it, and a copy per model per resolve
+// deep-copies the whole slice for nothing.
+const nlohmann::json& SliceFor(const nlohmann::json& slices, const std::string& name) {
+    static const nlohmann::json kAbsent;
+    if (!slices.is_object()) return kAbsent;
     const auto it = slices.find(name);
-    return it == slices.end() ? nlohmann::json() : *it;
+    return it == slices.end() ? kAbsent : *it;
 }
 
 // The spec entry governing `key` -- the tool's bare name, or its qualified
@@ -74,7 +77,15 @@ ModelFacingRules RulesForModel(const PermissionModels& models,
         }
         if (std::find(described.begin(), described.end(), claimant) == described.end()) {
             described.push_back(claimant);
-            ModelRules rules = claimant->model->DescribeForModel(claimant->layer.get());
+            // Plugin code: a throwing model loses its own line (its keys
+            // stay named, undescribed), not every other model's and the
+            // spec's with it.
+            ModelRules rules;
+            try {
+                rules = claimant->model->DescribeForModel(claimant->layer.get());
+            } catch (...) {
+                rules = {};
+            }
             if (!rules.entries.empty()) {
                 out.model_rules.push_back(std::move(rules));
             } else {
@@ -146,6 +157,8 @@ PermissionModels PermissionModelRegistry::Bind(const nlohmann::json& operator_sl
                                   preset_trusted)});
         } catch (const std::exception& e) {
             throw std::runtime_error("permissions for '" + name + "': " + e.what());
+        } catch (...) {
+            throw std::runtime_error("permissions for '" + name + "': unrecognized exception");
         }
     }
     return out;

@@ -24,7 +24,8 @@ const BoundPermissionModel* FindClaimant(const PermissionModels& models,
 // sees), those no bound model claims, which their spec rule (the
 // PermissionPolicy) describes; and once per bound model claiming any of the
 // rest, its DescribeForModel -- a model with no entries left out, its keys
-// in undescribed_keys so the brief can still name them. Nothing here names a
+// in undescribed_keys so the brief can still name them (as is a model whose
+// DescribeForModel throws: it costs its own line only). Nothing here names a
 // plugin or a config key; the wording is the brief's.
 struct ModelFacingRules {
     std::vector<std::string> spec_keys;

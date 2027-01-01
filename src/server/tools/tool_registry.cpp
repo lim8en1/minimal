@@ -318,10 +318,13 @@ std::vector<llm::ToolDefinition> ToolRegistry::DefinitionsFor(
     // One shared acquisition for the whole scan. The permission-key lookup
     // inside the loop goes through the unlocked helper: nesting a second
     // shared_lock on this mutex is undefined (a queued writer between the two
-    // acquisitions deadlocks the reader).
+    // acquisitions deadlocks the reader). Only the selection runs under it:
+    // the definitions are copied and sorted after, from the shared_ptrs --
+    // which keep each tool alive, and specs are immutable -- so a group
+    // replacement waits on a scan, not on a deep copy.
+    std::vector<std::shared_ptr<Tool>> selected;
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    std::vector<llm::ToolDefinition> out;
-    out.reserve(allowed.size());
+    selected.reserve(allowed.size());
 
     for (const auto& [name, tool] : tools_) {
         // Reserved-namespace (tool group) names are NEVER governed by
@@ -338,9 +341,13 @@ std::vector<llm::ToolDefinition> ToolRegistry::DefinitionsFor(
         if (std::find(allowed.begin(), allowed.end(), key) == allowed.end()) {
             continue;
         }
-        out.push_back(tool->spec().definition);
+        selected.push_back(tool);
     }
+    lock.unlock();
 
+    std::vector<llm::ToolDefinition> out;
+    out.reserve(selected.size());
+    for (const auto& tool : selected) out.push_back(tool->spec().definition);
     // Iteration order of an unordered_map is unspecified, so without this the
     // request prefix would differ run to run and defeat prompt caching.
     std::sort(out.begin(), out.end(),
@@ -353,16 +360,20 @@ std::vector<llm::ToolDefinition> ToolRegistry::DefinitionsFor(
 std::vector<llm::ToolDefinition> ToolRegistry::DefinitionsForGroups(
         const std::vector<std::string>& groups) const {
     if (groups.empty()) return {};
+    // Selected under the lock, copied after it, as in DefinitionsFor.
+    std::vector<std::shared_ptr<Tool>> selected;
     std::shared_lock<std::shared_mutex> lock(mutex_);
-    std::vector<llm::ToolDefinition> out;
     // Matched on the RECORDING group, never on a name prefix: group "mcp__a__"
     // must not sweep in "mcp__a___x" of group "mcp__a_".
     for (const auto& [name, group] : group_owners_) {
         if (std::find(groups.begin(), groups.end(), group) == groups.end()) continue;
-        if (const auto it = tools_.find(name); it != tools_.end()) {
-            out.push_back(it->second->spec().definition);
-        }
+        if (const auto it = tools_.find(name); it != tools_.end()) selected.push_back(it->second);
     }
+    lock.unlock();
+
+    std::vector<llm::ToolDefinition> out;
+    out.reserve(selected.size());
+    for (const auto& tool : selected) out.push_back(tool->spec().definition);
     std::sort(out.begin(), out.end(),
               [](const llm::ToolDefinition& a, const llm::ToolDefinition& b) {
                   return a.name < b.name;
@@ -634,7 +645,6 @@ std::vector<ToolRegistry::UnresolvedToolReference> ToolRegistry::UnresolvedToolR
 void ToolRegistry::ReplaceGroupTools(const std::string& group,
                                      std::vector<std::unique_ptr<Tool>> tools) {
     std::unique_lock<std::shared_mutex> lock(mutex_);
-    generation_.fetch_add(1, std::memory_order_acq_rel);  // see generation()
     // A group lives inside a reserved namespace, or it is not a group: an
     // unreserved prefix would let its names collide with Register()ed tools.
     if (group.empty() || ReservedNamespaceOfUnlocked(group) == nullptr) {
@@ -642,6 +652,9 @@ void ToolRegistry::ReplaceGroupTools(const std::string& group,
             "tool group '{}' refused -- it is not inside a reserved tool namespace", group);
         return;
     }
+    // After the refusal: a refused call changes nothing, and a bump would
+    // invalidate every session's cached definitions for it.
+    generation_.fetch_add(1, std::memory_order_acq_rel);  // see generation()
 
     // Retire the group's previous set: out of the map. Matching is on the
     // RECORDING group, not the string prefix: prefix-matching "mcp__a__"
