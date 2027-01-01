@@ -220,8 +220,17 @@ WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
                     std::filesystem::perms::all;
         // Over a link to a private file (a dotfile repo's 0600 config), no
         // wider than that file: the replacement holds what it held.
-        if (struct stat st {}; replaces_link && ::stat(confined_abs_path.c_str(), &st) == 0) {
-            mode &= static_cast<std::filesystem::perms>(st.st_mode) & std::filesystem::perms::all;
+        if (struct stat st {}; replaces_link) {
+            if (::stat(confined_abs_path.c_str(), &st) == 0) {
+                mode &= static_cast<std::filesystem::perms>(st.st_mode) &
+                        std::filesystem::perms::all;
+            } else if (errno != ENOENT) {
+                // A dangling link's target is a new file; an unreadable one
+                // (ELOOP, EACCES) might be private, and guessing wider is
+                // the one wrong answer.
+                outcome.error = "cannot read the link target's mode: " + Errno();
+                return outcome;
+            }
         }
         if (::fchmod(fd, static_cast<mode_t>(mode)) != 0) {
             // Fail the write rather than rename silently-wrong modes in: a

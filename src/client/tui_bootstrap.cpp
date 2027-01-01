@@ -794,8 +794,8 @@ ClientNameResolution ResolveClientNames(const std::vector<NameFeed>& feeds,
     }
     for (const auto& key : routing.ambiguous) {
         resolution.fatal.push_back("client plugin alias '" + key +
-                                   "' names an identity two plugins compose (a plugin name "
-                                   "containing a dot) -- rename one of the plugins");
+                                   "' names an identity two registrations compose (a plugin "
+                                   "name containing a dot) -- rename one of the plugins");
     }
     for (const auto& key : routing.targets_slot) {
         resolution.warnings.push_back(
@@ -819,6 +819,11 @@ ClientNameResolution ResolveClientNames(const std::vector<NameFeed>& feeds,
                      : " -- disable one of the plugins"));
         }
         for (const auto& identity : result.ambiguous_identities) {
+            // Reported once: an alias key naming it already said so above.
+            if (std::find(routing.ambiguous.begin(), routing.ambiguous.end(), identity) !=
+                routing.ambiguous.end()) {
+                continue;
+            }
             resolution.fatal.push_back("client plugin " + std::string(name_space) + " identity '" +
                                        identity + "' is composed ambiguously (a plugin name "
                                        "containing a dot) -- rename one of the plugins");

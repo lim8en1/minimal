@@ -161,6 +161,18 @@ TEST_CASE("Reader: a key with a CR/LF never splits the error line", "[config_rea
     CHECK(entry.find('\r') == std::string::npos);
 }
 
+TEST_CASE("Reader: a value quoted into a failure never splits the error line",
+          "[config_reader][regression]") {
+    // Callers quote the file's own strings (a server name, a selector) into
+    // the message.
+    const auto doc = nlohmann::json::parse(R"({"name": "a\nforged"})");
+    Reader reader(doc, "f.json");
+    const std::string error = ErrorOf(
+        [&] { reader.Fail("name", "bad name '" + doc["name"].get<std::string>() + "'"); });
+    CHECK(error.find('\n') == std::string::npos);
+    CHECK_THAT(error, ContainsSubstring("bad name 'a"));
+}
+
 TEST_CASE("Reader: a string map's type error names the type, never the value",
           "[config_reader][regression]") {
     // env/headers maps hold credentials; the error quoted them into the

@@ -65,6 +65,8 @@ TEST_CASE("Utf8FloorToBoundary and Utf8CeilToBoundary never split a character", 
     CHECK(Utf8CeilToBoundary(text, 5) == 5);
     CHECK(Utf8FloorToBoundary(text, 99) == text.size());
     CHECK(Utf8CeilToBoundary(text, 99) == text.size());
+    // Past the end, even where pos + 4 would wrap: clamped to the size.
+    CHECK(Utf8CeilToBoundary(text, std::string_view::npos - 1) == text.size());
 }
 
 TEST_CASE("the boundary walks are bounded on malformed runs of continuation bytes", "[utf8]") {
