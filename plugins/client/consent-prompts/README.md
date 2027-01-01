@@ -49,10 +49,10 @@ start of its preview.
 | Key (action) | Default | Does |
 |---|---|---|
 | ↑ / ↓ (Tab / shift+Tab) | | moves the cursor; a click on an item moves it there |
-| `approvals.allow` | `a` | allows the item under the cursor |
-| `approvals.deny` | `d` | denies it |
-| `approvals.allow_all` | `shift+a` | allows every item still waiting |
-| `approvals.deny_all` | `shift+d` | denies every item still waiting |
+| `approvals.allow` | `1` | allows the item under the cursor |
+| `approvals.deny` | `2` | denies it |
+| `approvals.allow_all` | `3` | allows every item still waiting |
+| `approvals.deny_all` | `4` | denies every item still waiting |
 | `approvals.grant` | `space` | ticks "allow what it offers · this run" for the item; an allow (its own or allow all) then sends it |
 | `approvals.open` | `enter` | opens the item in its own permission prompt: deny with a message, deny and stop, its whole preview |
 | Esc | | denies every item still waiting |
@@ -61,9 +61,13 @@ The keys are rebindable in `keybindings.json` and act only while the list is
 up. Each answer goes out at once -- a worker waits on it -- and the item
 stays in the list marked ✓, ✗ or ↗ (opened) until core closes the list.
 The list has no text field: a message goes through the item's own prompt.
-As in the permission modal, the first key only arms the list (Escape
-excepted), and after typing that is none of its keys the list waits for an
-arrow or Tab before it takes its keys again.
+As in the permission modal (whose `1` and `2` are allow and deny too), a
+key typed while the user is typing never answers: a character before the
+list is armed, or one that is none of its keys, is typing, and the list
+waits for an arrow or Tab before it takes its keys. So prose that starts
+with an action key answers nothing. When the user is not typing, only an
+arrow, Tab or Enter arms the list (Enter itself answering nothing); Escape
+always answers.
 
 A new request joining the list rebuilds it without undoing the user's work:
 the cursor stays on its item, a list they armed stays armed, and the items

@@ -2289,18 +2289,20 @@ keys (they act only while the list is up):
 
 | Action | Default | Does |
 |---|---|---|
-| `approvals.allow` | `a` | allows the one under the cursor (↑/↓ move it) |
-| `approvals.deny` | `d` | denies it |
-| `approvals.allow_all` | `shift+a` | allows every one still waiting |
-| `approvals.deny_all` | `shift+d` | denies every one still waiting |
+| `approvals.allow` | `1` | allows the one under the cursor (↑/↓ move it) |
+| `approvals.deny` | `2` | denies it |
+| `approvals.allow_all` | `3` | allows every one still waiting |
+| `approvals.deny_all` | `4` | denies every one still waiting |
 | `approvals.grant` | `space` | ticks "allow what it offers · this run" for it: the allow (its own, or allow all) then covers the same ask anywhere in the run |
 | `approvals.open` | `enter` | opens it in its own permission prompt: deny with a message, deny and stop, its whole preview |
 
-Escape denies every one still waiting. As in every prompt, the first key
-only arms the list (Escape excepted), and after typing that is none of its
-keys only an arrow or Tab answers again. A request joining the list keeps
-the cursor, the arming and the ticks of the ones already listed; the new
-one arrives unticked.
+Escape denies every one still waiting. As in every prompt, a key typed
+while you are typing never answers: a character before the list is armed,
+or one that is none of its keys, is typing, and only ↑/↓ or Tab answers
+again -- so a sentence that starts with `1` answers nothing. When you are
+not typing, only ↑/↓, Tab or Enter arms the list, and Enter only arms it. A request joining the
+list keeps the cursor, the arming and the ticks of the ones already listed;
+the new one arrives unticked.
 
 Sibling stepping is a convenience; the jumps, the member tree and its finder
 are how a unit of many runs is crossed. The bundled `session-view` plugin
