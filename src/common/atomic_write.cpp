@@ -168,6 +168,12 @@ WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
     // temp file carries: the previous unconditional 0644 stripped executable
     // bits and widened 0600 private files on their next edit. An existing
     // target keeps its own mode; a new file gets the usual 0644.
+    // A symlink at the path is no existing target: the rename installs a NEW
+    // inode there, and the link's target is another file. Its mode, copied
+    // over, gave an owner-only write the 0644 of whatever the link pointed
+    // at and a plain write the target's 0777, a mode no new file gets; a
+    // target that could not be stat'ed failed the write.
+    const bool replaces_link = std::filesystem::is_symlink(at_path);
     if (rule.forced.has_value()) {
         // Never the target's mode, so never a stat of it either: the target
         // may be a symlink, and nothing here follows it -- the rename below
@@ -176,23 +182,16 @@ WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
             outcome.error = "cannot set the file's mode: " + Errno();
             return outcome;
         }
-    } else if (create_perms.has_value() && std::filesystem::is_symlink(at_path)) {
-        // A caller-given mode over a symlink: the rename installs a NEW inode
-        // at the path, so the link's target -- another file -- has no mode to
-        // pass on. Carrying it over gave an owner-only write the 0644 of
-        // whatever the link pointed at.
-        if (::fchmod(fd, static_cast<mode_t>(*create_perms & std::filesystem::perms::mask)) != 0) {
-            outcome.error = "cannot set requested file mode: " + Errno();
-            return outcome;
-        }
-    } else if (struct stat st {}; !outcome.created && ::stat(confined_abs_path.c_str(), &st) == 0) {
+    } else if (struct stat st {};
+               !outcome.created && !replaces_link && ::stat(confined_abs_path.c_str(), &st) == 0) {
         if (::fchmod(fd, st.st_mode & static_cast<mode_t>(std::filesystem::perms::mask)) != 0) {
             outcome.error = "cannot preserve file mode: " + Errno();
             return outcome;
         }
-    } else if (!outcome.created && errno != ENOENT) {
-        // ENOENT is a dangling symlink: nothing's mode to keep, so a fresh
-        // file's (below). Anything else is a target we cannot read.
+    } else if (!outcome.created && !replaces_link && errno != ENOENT) {
+        // ENOENT: the file went since it was seen, so nothing's mode to
+        // keep -- a fresh file's (below). Anything else is a target we
+        // cannot read.
         outcome.error = "cannot stat target to preserve its mode: " + Errno();
         return outcome;
     } else if (create_perms.has_value()) {
@@ -217,8 +216,13 @@ WriteOutcome WriteAtomically(const std::filesystem::path& confined_abs_path,
                                      std::filesystem::perms::group_write |
                                      std::filesystem::perms::others_read |
                                      std::filesystem::perms::others_write;
-        const auto mode = kCreateMode & ~static_cast<std::filesystem::perms>(ProcessUmask()) &
-                          std::filesystem::perms::all;
+        auto mode = kCreateMode & ~static_cast<std::filesystem::perms>(ProcessUmask()) &
+                    std::filesystem::perms::all;
+        // Over a link to a private file (a dotfile repo's 0600 config), no
+        // wider than that file: the replacement holds what it held.
+        if (struct stat st {}; replaces_link && ::stat(confined_abs_path.c_str(), &st) == 0) {
+            mode &= static_cast<std::filesystem::perms>(st.st_mode) & std::filesystem::perms::all;
+        }
         if (::fchmod(fd, static_cast<mode_t>(mode)) != 0) {
             // Fail the write rather than rename silently-wrong modes in: a
             // chmod failure here would otherwise publish 0600 where 0644 was
