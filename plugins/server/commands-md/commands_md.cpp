@@ -637,7 +637,18 @@ ScriptSubstitution SubstituteScript(const std::string& script,
                             if (ended) {
                                 out += script[at++];
                             } else if (!doc.quoted) {
-                                at = step(body, at, end);
+                                // Inside a substitution a `#` starts a comment
+                                // as at the top: its quotes and parens are
+                                // nothing (the body's own text is no shell).
+                                const Context& inner = body.back();
+                                if (script[at] == '#' && !inner.body &&
+                                    inner.quoting == ShellQuoting::kNone &&
+                                    inner.nest != Nest::kArith && IsShellBreak(script[at - 1])) {
+                                    out.append(script, at, end - at);
+                                    at = end;
+                                } else {
+                                    at = step(body, at, end);
+                                }
                             } else if (placeholder(at, close) && close < end) {
                                 result.error = "a placeholder in a quoted heredoc body "
                                                "('<<\'" + doc.delimiter +
@@ -762,11 +773,20 @@ public:
         // in the prompt as a literal was neither the argument nor nothing.
         // Every all-digit name is a position (the reserved-name check), so
         // every one the file writes is bound.
+        // One pass: each `}` closes the nearest `{` before it, as a token
+        // does. `{N|json}` is position N too.
         const auto bind_positions = [&values](const std::string& text) {
-            for (auto at = text.find('{'); at != std::string::npos; at = text.find('{', at + 1)) {
-                const auto close = text.find('}', at);
-                if (close == std::string::npos) return;
-                const std::string_view token(text.data() + at + 1, close - at - 1);
+            std::size_t open = std::string::npos;
+            for (auto at = text.find_first_of("{}"); at != std::string::npos;
+                 at = text.find_first_of("{}", at + 1)) {
+                if (text[at] == '{') {
+                    open = at;
+                    continue;
+                }
+                if (open == std::string::npos) continue;
+                std::string_view token(text.data() + open + 1, at - open - 1);
+                open = std::string::npos;
+                if (token.ends_with(kJsonSuffix)) token.remove_suffix(kJsonSuffix.size());
                 if (!token.empty() && std::all_of(token.begin(), token.end(), [](char c) {
                         return c >= '0' && c <= '9';
                     })) {
