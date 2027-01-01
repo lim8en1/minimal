@@ -596,6 +596,34 @@ TEST_CASE("The destructor waits for the in-flight title and drops queued ones",
     CHECK(renames[0].second == "Gated title");
 }
 
+TEST_CASE("a stop during the session's title starts no group title call",
+          "[auto_naming][async][groups][regression]") {
+    // Shutdown waits on the one in-flight call only: the group's title, a
+    // second call, used to start once that one returned.
+    Transcript transcript;
+    const auto first = transcript.AddSession("plan the review of main..HEAD");
+    const auto node = transcript.AddSession("check src/a.cpp for leaks");
+    plugins::ServiceRegistry services;
+    FakeSupportService support;
+    support.reader = transcript.reader;
+    support.Group("G1", {first, node});  // node is a later member: a second call
+    auto gated = std::make_shared<GatedProvider>();
+    support.provider_override = gated;
+    services.Provide(agent::kSessionSupportServiceName, &support);
+
+    auto observer = std::make_unique<auto_naming::AutoNamingObserver>(
+        DefaultConfig(), &services, common::DefaultLogger());
+    observer->OnTurnCompleted(Info(node), Summary(0));
+    gated->WaitForCall();
+    REQUIRE(gated->calls() == 1);
+    observer->RequestStopForTesting();
+    gated->Release();
+    observer.reset();
+
+    CHECK(gated->calls() == 1);
+    CHECK(support.GroupTitles().empty());
+}
+
 TEST_CASE("a group's first member titles the group with its own title: one call",
           "[auto_naming][groups]") {
     Transcript transcript;

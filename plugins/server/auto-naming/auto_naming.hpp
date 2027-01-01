@@ -104,6 +104,10 @@ public:
     // default name (and leaves the group untitled).
     void ProcessJob(const std::string& session_id);
 
+    // The destructor's first step alone (no join): a test then releases the
+    // in-flight call knowing the stop was seen first.
+    void RequestStopForTesting() { stopping_.store(true, std::memory_order_release); }
+
     // Call the provider and clean the output: the title, or "" when the model
     // gave nothing usable. `subject` names what is titled in the log
     // ("session <id>"). Provider errors propagate; ProcessJob is the
