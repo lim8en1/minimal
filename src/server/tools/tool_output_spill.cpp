@@ -168,6 +168,7 @@ bool ToolOutputSpill::Open() {
         error_ = "cannot create " + dir.string() + ": " + ec.message();
         return false;
     }
+    dir_trusted_ = true;
     // Scoped to tool-output/ alone: spills never show in git status, and a
     // project that tracks other .minimal/ content keeps tracking it.
     const fs::path ignore = root / ".gitignore";
@@ -211,8 +212,14 @@ bool ToolOutputSpill::Append(std::string_view chunk) {
     const std::size_t room = kSpillMaxBytes - written_;
     if (chunk.size() <= room) return write(chunk);
     // Cut on a character boundary, so the file stays valid UTF-8 for read.
+    // A character the previous chunk began is finished first, up to 3 bytes
+    // past the ceiling, rather than left torn before the note.
     truncated_ = true;
-    return write(chunk.substr(0, common::Utf8FloorToBoundary(chunk, room))) &&
+    std::size_t cut = common::Utf8FloorToBoundary(chunk, room);
+    if (cut == 0) {
+        while (cut < chunk.size() && cut < 3 && common::IsUtf8Continuation(chunk[cut])) ++cut;
+    }
+    return write(chunk.substr(0, cut)) &&
            write("\n[... the rest of the output was not saved: the file stops at " +
                  std::to_string(kSpillMaxBytes) + " bytes ...]\n");
 }
@@ -231,15 +238,20 @@ void ToolOutputSpill::Finish() {
     }
     // No root, no dir of this spill's: ToolOutputDir would be relative, and
     // the prune would delete the newest-but-N files under the server's cwd.
-    if (started_ && !project_root_.empty()) Prune(ToolOutputDir(project_root_, session_id_), name_);
+    if (dir_trusted_) Prune(ToolOutputDir(project_root_, session_id_), name_);
 }
 
 bool ToolOutputSpill::AdoptExisting() {
     if (started_) return false;
     std::error_code ec;
-    if (!fs::is_regular_file(ToolOutputDir(project_root_, session_id_) / name_, ec)) return false;
+    const fs::path path = ToolOutputDir(project_root_, session_id_) / name_;
+    if (!fs::is_regular_file(path, ec)) return false;
     started_ = true;
     finished_ = true;
+    // A file past the ceiling was cut there (its note makes it longer): the
+    // Note must not call it the full output.
+    const auto size = fs::file_size(path, ec);
+    truncated_ = !ec && size > kSpillMaxBytes;
     return true;
 }
 

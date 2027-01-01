@@ -191,6 +191,21 @@ TEST_CASE("a spill never follows a symlink planted on its path", "[tool_output_s
         CHECK(text.find("is a symlink") != std::string::npos);
         CHECK_FALSE(std::filesystem::exists(outside.path() / "tool-output"));
     }
+    SECTION("at the session dir, whose files the prune must not touch") {
+        const auto session_dir = tools::ToolOutputDir(project.path(), "s1");
+        std::filesystem::create_directories(session_dir.parent_path());
+        for (std::size_t i = 0; i < tools::kSpillKeepPerSession + 5; ++i) {
+            std::ofstream(outside.path() / ("f" + std::to_string(i) + ".txt")) << "x";
+        }
+        std::filesystem::create_directory_symlink(outside.path(), session_dir);
+        tools::ToolOutputSpill spill(project.path(), "s1", "call-1.txt");
+        (void)tools::CapWithSpill(std::string(5000, 'y'), 1000, spill);
+        spill.Finish();
+        CHECK_FALSE(spill.ok());
+        for (std::size_t i = 0; i < tools::kSpillKeepPerSession + 5; ++i) {
+            CHECK(std::filesystem::exists(outside.path() / ("f" + std::to_string(i) + ".txt")));
+        }
+    }
     CHECK(Slurp(victim) == "keep");
 }
 
@@ -218,4 +233,26 @@ TEST_CASE("a spill stops at its byte ceiling and says so", "[tool_output_spill]"
     saved_words += std::to_string(tools::kSpillMaxBytes);
     saved_words += " bytes are saved at";
     CHECK(note.find(saved_words) != std::string::npos);
+
+    // Adopted later (a resend names it): still the cut file, not the whole.
+    tools::ToolOutputSpill adopted(dir.path(), "s1", "chatty.txt");
+    REQUIRE(adopted.AdoptExisting());
+    CHECK(adopted.truncated());
+}
+
+TEST_CASE("a spill's ceiling never tears a character the last chunk began",
+          "[tool_output_spill][regression]") {
+    // The cut saw only the new chunk: its leading continuation bytes were
+    // dropped, and the file ended mid-character before the note.
+    TempDir dir;
+    tools::ToolOutputSpill spill(dir.path(), "s1", "euro.txt");
+    std::string head(tools::kSpillMaxBytes - 1, 'a');
+    head += '\xE2';  // U+20AC's lead, exactly at the ceiling
+    REQUIRE(spill.Append(head));
+    REQUIRE(spill.Append("\x82\xAC and more"));
+    spill.Finish();
+    REQUIRE(spill.ok());
+    const std::string saved = Slurp(tools::ToolOutputDir(dir.path(), "s1") / "euro.txt");
+    REQUIRE(saved.size() > tools::kSpillMaxBytes + 2);
+    CHECK(saved.substr(tools::kSpillMaxBytes - 1, 4) == "\xE2\x82\xAC\n");
 }

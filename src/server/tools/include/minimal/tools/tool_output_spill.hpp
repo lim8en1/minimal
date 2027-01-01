@@ -85,6 +85,9 @@ private:
     std::string name_;
     std::FILE* file_ = nullptr;
     bool started_ = false;
+    // Open found no symlink on the spill's dirs: only then may Finish prune
+    // them (a refused link would otherwise be followed by the prune).
+    bool dir_trusted_ = false;
     bool finished_ = false;
     bool truncated_ = false;
     std::size_t written_ = 0;
