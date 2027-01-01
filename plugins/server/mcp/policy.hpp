@@ -52,7 +52,8 @@ inline constexpr std::chrono::milliseconds kVerifiedTtl = std::chrono::seconds(2
 inline constexpr std::size_t kMaxStdioLineBytes = 16 * common::kMiB;
 // One plain-JSON HTTP response: the same message as a stdio line, so the same
 // bound. The SSE-capable streaming POST buffers nothing itself, so the HTTP
-// transport's own body cap does not reach it.
+// transport's own body cap does not reach it. An SSE answer is bounded per
+// event by net's kMaxSsePendingBytes (1 MiB) instead (README.md says so).
 inline constexpr std::size_t kMaxHttpResponseBytes = kMaxStdioLineBytes;
 // A server's whole tools/list, every page's response together: the listing
 // is held for the server process's life, and a real catalog is a small

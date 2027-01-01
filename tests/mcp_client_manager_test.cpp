@@ -120,8 +120,8 @@ TEST_CASE("McpClientManager: a restart does not stall behind the old connection'
           "[mcp_manager]") {
     // "stubborn" ignores SIGTERM: tearing its connection down inline would
     // need the full ~5 s SIGTERM-grace-then-SIGKILL reap (mcp_connection.cpp's ReapChildWithGrace).
-    // A short request timeout means the liveness ping queued behind the
-    // in-flight "hang" call times out quickly, giving EnsureAlive a
+    // A short request timeout means the in-flight "hang" call times out
+    // quickly and marks the connection dead, giving EnsureAlive a
     // deterministic reason to restart without waiting on the hang call itself.
     Fixture fixture(nlohmann::json::array({StdioEntry("fake", "stubborn")}),
                     {std::chrono::seconds(5), std::chrono::milliseconds(500)});
@@ -143,7 +143,7 @@ TEST_CASE("McpClientManager: a restart does not stall behind the old connection'
     std::this_thread::sleep_for(std::chrono::milliseconds(2500));
 
     const auto started = std::chrono::steady_clock::now();
-    REQUIRE(fixture.manager->EnsureAlive("fake", error));  // ping times out -> restart
+    REQUIRE(fixture.manager->EnsureAlive("fake", error));  // marked dead -> restart
     const auto elapsed = std::chrono::steady_clock::now() - started;
     CHECK(fixture.manager->StatusOf("fake").generation == 2);
 
@@ -581,6 +581,35 @@ TEST_CASE("McpClientManager: a call failing on a replaced connection leaves the 
     const auto after = fixture.manager->StatusOf("fake");
     CHECK(after.alive);
     CHECK(after.generation == replaced.generation);
+}
+
+TEST_CASE("McpClientManager: a check on a busy connection does not ping behind its calls",
+          "[mcp_manager][regression]") {
+    // The ping queued on the connection's one worker behind in-flight calls,
+    // each up to a full request timeout: a healthy server under load was
+    // judged dead and respawned, with every other check of it waiting.
+    Fixture fixture(nlohmann::json::array({StdioEntry("fake", "hang")}),
+                    {std::chrono::seconds(10), std::chrono::seconds(20)});
+    std::string error;
+    REQUIRE(fixture.manager->EnsureAlive("fake", error));
+    auto hang_tool = fixture.registry.Find("mcp__fake__hang");
+    REQUIRE(hang_tool != nullptr);
+    auto cancel = std::make_shared<minimal::tools::CancelToken>();
+    minimal::tools::ToolContext ctx(minimal::common::DefaultLogger());
+    ctx.cancel_token = cancel;
+    auto call = minimal::testing::RunInBackground(
+        [hang_tool, ctx]() mutable { return hang_tool->execute(nlohmann::json::object(), ctx); });
+
+    // Past kVerifiedTtl: the check must go beyond the recent verdict.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    CHECK(fixture.manager->EnsureAlive("fake", error));
+    CHECK_FALSE(call.Ready());  // answered while the call still holds the worker
+    const auto status = fixture.manager->StatusOf("fake");
+    CHECK(status.alive);
+    CHECK(status.generation == 1);
+
+    cancel->Cancel();
+    REQUIRE(call.WaitFor(std::chrono::seconds(10)));
 }
 
 TEST_CASE("McpToolSource: shutdown waits out an activation still connecting",

@@ -42,8 +42,6 @@ namespace minimal::mcp {
 namespace {
 
 constexpr const char* kProtocolVersion = "2025-03-26";
-constexpr const char* kClientName = "minimal";
-constexpr const char* kClientVersion = MINIMAL_VERSION;  // the build's, never a copy
 
 // Completion slot for one call. Shared between caller and worker: the caller
 // may give up on deadline or cancellation while the job still runs, so the
@@ -52,9 +50,12 @@ constexpr const char* kClientVersion = MINIMAL_VERSION;  // the build's, never a
 // completion path notifies too.
 template <typename T>
 struct Slot {
-    std::mutex mu;  // guards value/error
+    std::mutex mu;  // guards value/error/skipped_for_cancel
     std::optional<T> value;
     std::string error;
+    // The worker skipped the job because its caller's token had fired: the
+    // caller's cancel, whatever the token says by the time the caller reads.
+    bool skipped_for_cancel = false;
     std::atomic<bool> done{false};  // set LAST, release: publish after value/error
 
     void Complete(std::optional<T> v, std::string e) {
@@ -356,10 +357,29 @@ protected:
                 {"clientInfo", {{"name", client_name}, {"version", client_version}}}};
     }
 
+    // Keeps what the initialize result says about the server, the same for
+    // every transport. Missing and mistyped fields degrade to the defaults.
+    void RecordInitialize(const nlohmann::json& result) {
+        if (result.contains("capabilities") && result.at("capabilities").is_object()) {
+            capabilities_ = result.at("capabilities").dump(-1, ' ', false,
+                                                           nlohmann::json::error_handler_t::replace);
+        }
+        if (result.contains("instructions") && result.at("instructions").is_string()) {
+            instructions_ = result.at("instructions").get<std::string>();
+        }
+    }
+
+public:
+    std::string ServerCapabilitiesJson() const override { return capabilities_; }
+    std::string Instructions() const override { return instructions_; }
+
+protected:
     std::size_t last_response_bytes_ = 0;  // worker thread only
 
 private:
     std::int64_t max_list_pages_;
+    std::string capabilities_ = "{}";  // written by Initialize, read after Open's wait
+    std::string instructions_;
 };
 
 // --- stdio transport: newline-delimited JSON-RPC over a child's stdio ------
@@ -407,13 +427,7 @@ public:
                               error);
             return;
         }
-        if (result.contains("capabilities") && result.at("capabilities").is_object()) {
-            capabilities_ = result.at("capabilities").dump();
-        }
-        // Missing and non-string both degrade to empty.
-        if (result.contains("instructions") && result.at("instructions").is_string()) {
-            instructions_ = result.at("instructions").get<std::string>();
-        }
+        RecordInitialize(result);
         if (!WriteMessage({{"jsonrpc", "2.0"},
                            {"method", "notifications/initialized"},
                            {"params", nlohmann::json::object()}},
@@ -423,9 +437,6 @@ public:
         }
         slot.Complete(true, {});
     }
-
-    std::string ServerCapabilitiesJson() const override { return capabilities_; }
-    std::string Instructions() const override { return instructions_; }
 
     // Asks the child's whole process group to exit and hands the child to the
     // caller (who gives it its grace period and, past that, kills it). The
@@ -629,10 +640,15 @@ private:
         // Server-originated REQUESTS demand a response this client does not
         // model and are ignored.
         if (!has_id && message.contains("method") && sink_) {
+            // The wire line itself, as the sink's contract says: no
+            // re-serialization to pay, or to throw on bad UTF-8.
             try {
-                sink_(message.dump());
+                sink_(line);
             } catch (const std::exception& e) {
                 common::DefaultLogger().warn("MCP notification sink threw: {}", e.what());
+            } catch (...) {
+                common::DefaultLogger().warn("MCP notification sink threw a non-standard "
+                                             "exception");
             }
         }
         return true;
@@ -640,6 +656,9 @@ private:
 
     void ReadLoop() {
         std::string buffer;
+        // Bytes of `buffer` already searched for a newline: a long line is
+        // scanned once as it grows, not from its start at every chunk.
+        std::size_t scanned = 0;
         char chunk[sidecar::kPipeReadChunkBytes];
         while (!stopping_.load(std::memory_order_acquire)) {
             pollfd fd{stdout_.get(), POLLIN, 0};
@@ -658,11 +677,13 @@ private:
             }
             buffer.append(chunk, static_cast<std::size_t>(n));
             std::size_t start = 0;
-            for (std::size_t end; (end = buffer.find('\n', start)) != std::string::npos;
+            for (std::size_t end; (end = buffer.find('\n', std::max(start, scanned))) !=
+                                  std::string::npos;
                  start = end + 1) {
                 if (end > start && !Dispatch(buffer.substr(start, end - start))) return;
             }
             buffer.erase(0, start);
+            scanned = buffer.size();
             if (buffer.size() > kMaxStdioLineBytes) {
                 Close("MCP server sent an unterminated line over " +
                       std::to_string(kMaxStdioLineBytes) + " bytes; connection dropped");
@@ -686,8 +707,6 @@ private:
     std::shared_ptr<sidecar::Child> child_;
     bool aborted_ = false;  // guarded by child_mu_
     std::int64_t next_id_ = 1;  // worker thread only
-    std::string capabilities_ = "{}";
-    std::string instructions_;
 
     std::mutex write_mu_;
     std::mutex mu_;
@@ -702,17 +721,23 @@ private:
 
 class HttpTransport final : public JsonRpcTransport {
 public:
-    HttpTransport(const McpEndpoint& endpoint, std::chrono::milliseconds request_timeout,
+    HttpTransport(const McpEndpoint& endpoint, std::string client_name,
+                  std::string client_version, std::chrono::milliseconds request_timeout,
                   std::int64_t max_list_pages)
-        : JsonRpcTransport(max_list_pages), endpoint_(endpoint), request_timeout_(request_timeout) {}
+        : JsonRpcTransport(max_list_pages),
+          endpoint_(endpoint),
+          client_name_(std::move(client_name)),
+          client_version_(std::move(client_version)),
+          request_timeout_(request_timeout) {}
 
     void Initialize(Slot<bool>& slot) override {
         nlohmann::json result;
         std::string error;
-        if (!Rpc("initialize", InitializeParams(kClientName, kClientVersion), &result, &error)) {
+        if (!Rpc("initialize", InitializeParams(client_name_, client_version_), &result, &error)) {
             slot.Complete(std::nullopt, error);
             return;
         }
+        RecordInitialize(result);
         // The session id rides the initialize response headers and must be
         // echoed on every later request.
         session_id_ = response_session_id_;
@@ -963,6 +988,8 @@ private:
     // TCP+TLS connection instead of re-handshaking per call.
     net::HttpSession session_;
     McpEndpoint endpoint_;
+    std::string client_name_;
+    std::string client_version_;
     std::chrono::milliseconds request_timeout_;
     std::string session_id_;           // worker-thread only
     std::string response_session_id_;  // out-of-band: Rpc records what headers carried
@@ -984,6 +1011,7 @@ struct McpConnection::WorkerState {
     std::condition_variable cv;
     std::deque<Job> jobs;
     bool stopped = false;
+    bool running = false;  // a job is out of the queue and not yet finished
     // Set under mu immediately before Loop returns: Teardown waits on it to
     // JOIN the thread rather than detach (see McpConnection::Teardown).
     bool exited = false;
@@ -1012,6 +1040,7 @@ struct McpConnection::WorkerState {
             Job job = std::move(jobs.front());
             jobs.pop_front();
             const bool run = !stopped;
+            running = true;
             lock.unlock();
             try {
                 job(run);
@@ -1025,6 +1054,7 @@ struct McpConnection::WorkerState {
                     "MCP connection job threw a non-standard exception");
             }
             lock.lock();
+            running = false;
         }
         exited = true;
         cv.notify_all();
@@ -1052,6 +1082,10 @@ void Submit(Worker& worker, const std::shared_ptr<Slot<T>>& slot, const CallerWa
     auto job = [slot, wait, work = std::move(work)](bool run) mutable {
         std::string skipped = run ? wait.Abandoned() : std::string(kShuttingDown);
         if (!skipped.empty()) {
+            if (run && wait.cancel != nullptr && wait.cancel->IsCancelled()) {
+                std::lock_guard<std::mutex> lock(slot->mu);
+                slot->skipped_for_cancel = true;
+            }
             slot->Complete(std::nullopt, std::move(skipped));
         } else {
             try {
@@ -1180,19 +1214,28 @@ std::unique_ptr<McpConnection> McpConnection::Open(const McpEndpoint& endpoint,
             error.message = "MCP http endpoint has no url";
             return nullptr;
         }
-        transport = std::make_shared<HttpTransport>(endpoint, limits.request, limits.max_list_pages);
+        transport = std::make_shared<HttpTransport>(endpoint, client_name, client_version,
+                                                    limits.request, limits.max_list_pages);
     }
 
     auto worker = std::make_shared<WorkerState>();
     // Counted from before it starts to its last act, after its captures --
     // the transport's release can join a reader and log (WaitForThreads).
-    std::thread loop([worker, transport,
-                      hold = common::InFlight::Hold(ConnectionThreads())]() mutable {
-        worker->Loop();
-        worker.reset();
-        transport.reset();
-        hold.Release();
-    });
+    std::thread loop;
+    try {
+        loop = std::thread([worker, transport,
+                            hold = common::InFlight::Hold(ConnectionThreads())]() mutable {
+            worker->Loop();
+            worker.reset();
+            transport.reset();
+            hold.Release();
+        });
+    } catch (const std::system_error& e) {
+        // Nothing started yet: no child, no handshake to tear down.
+        error.message = std::string("MCP connection could not start its worker thread: ") +
+                        e.what();
+        return nullptr;
+    }
 
     auto connection = std::unique_ptr<McpConnection>(new McpConnection(
         std::move(worker), transport, std::move(loop)));
@@ -1222,6 +1265,12 @@ std::string McpConnection::ServerCapabilitiesJson() const {
 }
 
 std::string McpConnection::Instructions() const { return transport_->Instructions(); }
+
+bool McpConnection::Busy() const {
+    if (!worker_) return false;  // torn down
+    std::lock_guard<std::mutex> lock(worker_->mu);
+    return worker_->running || !worker_->jobs.empty();
+}
 
 bool McpConnection::Ping(const tools::CancelTokenPtr& cancel, Failure& error) {
     auto slot = std::make_shared<Slot<bool>>();
@@ -1264,9 +1313,15 @@ McpCallOutcome McpConnection::CallTool(std::string_view tool_name, const nlohman
         // The typed form of the cancel case (was: error == "cancelled"). A
         // job the worker dropped because its caller cancelled while it was
         // queued completes the slot with an error first: still the caller's
-        // cancel, never a sign the connection is dead.
-        outcome.caller_cancelled = waited == WaitResult::kCallerCancelled ||
-                                   (cancel != nullptr && cancel->IsCancelled());
+        // cancel, never a sign the connection is dead. Read from the slot,
+        // not the token: a token that fires after a timeout was decided
+        // would pass a wedged connection off as alive.
+        bool skipped_for_cancel = false;
+        if (waited == WaitResult::kSlotError) {
+            std::lock_guard<std::mutex> lock(slot->mu);
+            skipped_for_cancel = slot->skipped_for_cancel;
+        }
+        outcome.caller_cancelled = waited == WaitResult::kCallerCancelled || skipped_for_cancel;
         return outcome;
     }
     {
