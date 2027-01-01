@@ -55,12 +55,13 @@ struct SessionFixture {
     explicit SessionFixture(std::filesystem::path root = std::filesystem::temp_directory_path())
         : project_root(std::move(root)), observers(common::DefaultLogger()) {
         preset.name = "test";
-        preset.tools = {"*"};
         preset.run_mode = tools::PermissionRunMode::Normal;
     }
 
     // Built last, so callers can script the provider and register tools first.
     void Start(std::string session_id = "sess-1") {
+        // Every tool registered by now, as a resolved preset lists each.
+        if (preset.tools.empty()) preset.tools = tools_registry.PermissionKeys();
         auto owned_provider = std::make_unique<testing::FakeLlmProvider>();
         provider = owned_provider.get();
         for (auto& step : scripted) {
@@ -2563,7 +2564,7 @@ TEST_CASE("a borrowed turn does not revert a SetRunMode switch", "[session][run_
     // the run-mode restore. The fixture's tool/policy fields are re-applied on
     // top, as the default fixture preset would have carried them.
     fixture.preset = registry.Resolve("test");
-    fixture.preset.tools = {"*"};
+    fixture.preset.tools.clear();  // Start offers every registered tool
     fixture.preset.run_mode = tools::PermissionRunMode::Normal;
     fixture.Script(testing::TextResponse("borrowed"));
     fixture.Start();
@@ -2630,7 +2631,7 @@ TEST_CASE("a per-turn provider override keeps the borrowed provider alive throug
     fixture.preset_registry = &registry;
     fixture.provider_resolver = &resolver;
     fixture.preset = registry.Resolve("test");
-    fixture.preset.tools = {"*"};
+    fixture.preset.tools.clear();  // Start offers every registered tool
     fixture.preset.run_mode = tools::PermissionRunMode::Normal;
     fixture.Script(testing::TextResponse("unused"));
     fixture.Start();
@@ -4115,14 +4116,15 @@ TEST_CASE("a borrowed turn that pauses continues under its borrow", "[session][p
     std::ofstream(dir.path() / "agents" / "test.md")
         << "---\nname: test\nmodel: main/test-model\n---\nsession body\n";
     std::ofstream(dir.path() / "agents" / "other.md")
-        << "---\nname: other\nmodel: main/test-model\ntools: [gate]\n---\nborrowed body\n";
+        << "---\nname: other\nmodel: main/test-model\nplugins:\n  test: {enabled_tools: [gate]}\n"
+           "---\nborrowed body\n";
     agent::AgentPresetRegistry registry(
         dir.path(), config::LoadSettingsConfig(dir.path() / "settings.json"));
 
     SessionFixture fixture(dir.path());
     fixture.preset_registry = &registry;
     fixture.preset = registry.Resolve("test");
-    fixture.preset.tools = {"*"};
+    fixture.preset.tools.clear();  // Start offers every registered tool
     fixture.preset.run_mode = tools::PermissionRunMode::Normal;
     // The borrowed preset brings its own rules; an allowing checker answers
     // its ask for the gate tool.
@@ -4276,7 +4278,7 @@ TEST_CASE("a model refresh waits for the turn in flight, which keeps the limits 
     SessionFixture fixture(catalog.dir.path());
     fixture.preset_registry = catalog.registry.get();
     fixture.preset = catalog.registry->Resolve("test");
-    fixture.preset.tools = {"*"};
+    fixture.preset.tools.clear();  // Start offers every registered tool
     fixture.preset.permission_mode = testing::Rules({{"slow", tools::PermissionMode::Ask}});
     fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("slow"));
     fixture.Script(testing::ToolUseResponse("tu1", "slow"));

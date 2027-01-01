@@ -14,9 +14,9 @@ namespace minimal::node {
 
 std::unique_ptr<tools::Tool> MakeReportFailureTool();
 
-// Offered exactly where submit_result is: a preset declaring
-// tool_config.node.output_schema, which gets both whatever its `tools:` says
-// (the plugin implies them). Empty name otherwise (withheld).
+// Offered exactly where submit_result is: a preset whose node options declare
+// an output_schema, which gets both whatever its node entry's enabled_tools
+// says (the plugin implies them). Empty name otherwise (withheld).
 llm::ToolDefinition BuildReportFailureDefinition(const agent::PresetToolContext& context);
 
 }  // namespace minimal::node

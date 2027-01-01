@@ -37,7 +37,7 @@ constexpr const char* kBaseDescription =
 // it submits can fix that, so it says what is left to do. Not "tell the
 // user": a node preset (tool_choice required or final) cannot end its turn in
 // prose, so it would only call submit_result again. report_failure ends it
-// (it reads no tool_config); without it, a turn that stops calling the tool
+// (it reads no options); without it, a turn that stops calling the tool
 // ends at the loop's own bound.
 constexpr const char* kUnavailableText =
     "submit_result cannot take a result in this session, so nothing was submitted, and "
@@ -103,7 +103,6 @@ public:
         : spec_(MakeSpec()), schemas_(std::move(schemas)) {}
 
     const tools::ToolSpec& spec() const override { return spec_; }
-    std::string_view config_namespace() const override { return kNamespace; }
     bool ends_turn() const override { return true; }
 
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
@@ -130,19 +129,19 @@ public:
             result.content_text = ctx.ResolveToolReferences(kUnavailableText);
             return result;
         };
-        if (ctx.tool_config == nullptr) {
-            return unavailable("the active agent declares no tool_config.node.output_schema");
+        if (ctx.options == nullptr) {
+            return unavailable("the active agent declares no plugins: node: options: output_schema");
         }
         NodeConfig config;
         std::shared_ptr<const CompiledSchema> schema;
         try {
-            config = ParseNodeConfig(*ctx.tool_config);
+            config = ParseNodeConfig(*ctx.options);
             if (!config.output_schema) {
-                return unavailable("the active agent declares no tool_config.node.output_schema");
+                return unavailable("the active agent declares no plugins: node: options: output_schema");
             }
             schema = schemas_->Get(*config.output_schema);
         } catch (const std::exception& error) {
-            return unavailable(std::string("the active agent's tool_config.node is invalid: ") +
+            return unavailable(std::string("the active agent's plugins: node: options are invalid: ") +
                                error.what());
         }
 
@@ -188,15 +187,14 @@ std::unique_ptr<tools::Tool> MakeSubmitResultTool(std::shared_ptr<SchemaCache> s
 llm::ToolDefinition BuildSubmitResultDefinition(const agent::PresetToolContext& context,
                                                 SchemaCache& schemas) {
     llm::ToolDefinition withheld;  // empty name: the preset does not get the tool
-    const nlohmann::json* slice = FindNodeSlice(context.preset.tool_config);
-    if (slice == nullptr) return withheld;
+    if (context.options == nullptr) return withheld;
 
     const auto fail = [&](const std::string& what) {
         return std::invalid_argument("agent preset '" + context.preset_key + "': " + what);
     };
     NodeConfig config;
     try {
-        config = ParseNodeConfig(*slice);
+        config = ParseNodeConfig(*context.options);
     } catch (const std::exception& error) {
         throw fail(error.what());
     }
@@ -206,7 +204,7 @@ llm::ToolDefinition BuildSubmitResultDefinition(const agent::PresetToolContext& 
         try {
             schemas.Get(*config.input_schema);
         } catch (const std::exception& error) {
-            throw fail(std::string("tool_config.node.input_schema is not a valid JSON Schema: ") +
+            throw fail(std::string("plugins: node: options.input_schema is not a valid JSON Schema: ") +
                        error.what());
         }
     }
@@ -214,7 +212,7 @@ llm::ToolDefinition BuildSubmitResultDefinition(const agent::PresetToolContext& 
     try {
         schemas.Get(*config.output_schema);
     } catch (const std::exception& error) {
-        throw fail(std::string("tool_config.node.output_schema is not a valid JSON Schema: ") +
+        throw fail(std::string("plugins: node: options.output_schema is not a valid JSON Schema: ") +
                    error.what());
     }
 

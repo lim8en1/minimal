@@ -46,12 +46,12 @@ PythonSettings ParsePythonSettings(const nlohmann::json& config) {
     return settings;
 }
 
-PythonSlice ParseSlice(const nlohmann::json* tool_config) {
+PythonSlice ParseSlice(const nlohmann::json* options) {
     PythonSlice slice;
-    if (tool_config == nullptr || tool_config->is_null()) return slice;
-    // The preset's `tool_config.python` slice: strict like the plugin config,
-    // so a typo'd `package:` is named instead of declaring nothing.
-    config::Reader reader(*tool_config, "agent preset", "tool_config.python");
+    if (options == nullptr || options->is_null()) return slice;
+    // The preset's options: strict like the plugin config, so a typo'd
+    // `package:` is named instead of declaring nothing.
+    config::Reader reader(*options, "agent preset", "plugins: tools-python: options");
     slice.packages = reader.StringList("packages");
     // Specs go to pip/uv argv verbatim, where a leading '-' is an option
     // (--index-url, -e): a spec must not change how the installer runs. A

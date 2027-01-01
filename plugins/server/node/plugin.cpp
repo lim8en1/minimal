@@ -1,7 +1,7 @@
 // node -- an agent preset as a pipeline step with JSON contracts.
 //
-// A preset becomes a node by declaring `tool_config: {node: {input_schema,
-// output_schema}}` (node_config.hpp). The plugin then owns both ends:
+// A preset becomes a node by giving this plugin options: `plugins: {node:
+// {options: {input_schema, output_schema}}}` (node_config.hpp). The plugin then owns both ends:
 //
 //   input   a turn gate parses the prompt as JSON and validates it against
 //           input_schema before anything runs; a violation rejects the turn
@@ -12,7 +12,7 @@
 //           the turn's structured result (ToolResult::turn_result --
 //           `minimal run --output-format result` prints it alone).
 //           `report_failure` ends it as failed instead. A preset with an
-//           output_schema gets both whatever its `tools:` says (implied
+//           output_schema gets both whatever its enabled_tools says (implied
 //           tools): a node missing either has no way to end its task.
 //
 // Pair it with `tool_choice: final` or `required` in the preset so the model
@@ -62,7 +62,7 @@ MINIMAL_PLUGIN_ABI_SYMBOLS(minimal::node::kPluginName)
 
 void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
                                    const minimal::plugins::PluginRegistrationContext& context) {
-    (void)context;  // configured per preset (tool_config.node), not in plugins.d
+    (void)context;  // configured per preset (its options), not in plugins.d
     registry.Register(minimal::node::MakeSubmitResultTool(Schemas()));
     registry.Register(minimal::node::MakeReportFailureTool());
 }
@@ -81,7 +81,7 @@ void minimal_plugin_register_preset_extensions(
                                       return minimal::node::BuildReportFailureDefinition(preset);
                                   });
     registry.AddImpliedTools([](const minimal::agent::PresetToolContext& preset) {
-        return minimal::node::ImpliedTools(preset.preset.tool_config);
+        return minimal::node::ImpliedTools(preset.options);
     });
 }
 

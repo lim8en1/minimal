@@ -253,7 +253,7 @@ struct Harness {
     void Build(agent::AgentPreset preset = {}, agent::LoopConfig config = {},
                agent::Compactor compactor = {}, agent::ResumeSeed seed = {},
                std::string project_context = {}) {
-        if (preset.tools.empty()) preset.tools = {"*"};
+        if (preset.tools.empty()) preset.tools = registry.PermissionKeys();
         if (preset.provider.model_name.empty()) preset.provider.model_name = "test-model";
         preset.permission_mode = AllowAllPolicy(registry);
 
@@ -667,7 +667,7 @@ TEST_CASE("a store failure committing a tool round leaves history_ without an or
     ThrowsOnAppendN store(/*throw_on_call=*/3);
 
     agent::AgentPreset preset;
-    preset.tools = {"*"};
+    preset.tools = registry.PermissionKeys();
     preset.provider.model_name = "test-model";
     preset.permission_mode = testing::AllowAllPolicy(registry);
     agent::SessionContext session{common::DefaultLogger()};
@@ -2295,11 +2295,13 @@ TEST_CASE("the cached system/tools follow registry changes and SetPreset",
     // changes its inputs must be seen by the very next request.
     Harness h;
     h.AddTool("alpha");
-    h.Build();
+    agent::AgentPreset both;
+    both.tools = {"alpha", "beta"};
+    h.Build(both);
     CHECK(h.loop->BuildChatRequest().tools.size() == 1);
 
-    // A registry mutation after the first build -- the shape of an MCP
-    // server's tools arriving on another thread.
+    // A registry mutation after the first build -- the shape of a listed
+    // tool's plugin registering it on another thread.
     h.AddTool("beta");
     CHECK(h.loop->BuildChatRequest().tools.size() == 2);
 
@@ -3955,9 +3957,11 @@ TEST_CASE("a preset-scoped definition follows its tool to an alias", "[agent_loo
     registry.Register(std::make_unique<testing::FakeTool>("wait_tasks"));
     registry.ClearAttribution();
     registry.ApplyAliases({{"node.submit_result", "done"}, {"node.report_failure", "fail"}});
+    // As main's name resolution keys them: an alias answers to the declared name.
+    registry.SetPermissionKeys({{"done", "submit_result"}, {"fail", "report_failure"}});
 
     agent::AgentPreset preset;
-    preset.tools = {"*"};
+    preset.tools = {"submit_result", "report_failure", "wait_tasks"};
     llm::ToolDefinition scoped;
     scoped.name = "submit_result";
     scoped.description = "PRESET-SCOPED";
@@ -4031,11 +4035,11 @@ TEST_CASE("OfferedToolDefinitions is exactly the preset's tools in the request",
     h.registry.Register(std::make_unique<testing::FakeTool>("probe"));
     h.registry.Register(std::make_unique<testing::FakeTool>("kept"));
     agent::AgentPreset preset;
-    preset.tools = {"*"};
+    preset.tools = {"spawn_subagent", "probe", "kept"};
     preset.tool_definition_overrides["probe"] = llm::ToolDefinition{};
     const std::vector<std::string> withheld = {"spawn_subagent"};
 
-    // "*" must not re-admit a withheld tool.
+    // The preset listing a withheld tool does not offer it.
     CHECK(names(agent::OfferedToolDefinitions(preset, h.registry, withheld)) ==
           std::vector<std::string>{"kept"});
 
@@ -5134,135 +5138,164 @@ TEST_CASE("no safe boundary AND nothing worth eliding falls back to the genuine 
     CHECK(std::get<llm::TextBlock>(unchanged.content.at(0)).text == "tiny");
 }
 
-// --- tool_config delivery --------------------------------------------------------
+// --- options delivery --------------------------------------------------------
 
-// Records what ctx.tool_config pointed at during execute() AND during
-// Disclose() (the Ask gate), copying the slice -- the pointer itself is
-// per-invocation and gone by the time the test reads. Disclose sees the slice
-// too: disclosure and grant keys are computed from it inside Prepare.
-class ConfigProbeTool : public tools::Tool {
+// Records what ctx.options pointed at during execute() AND during Disclose()
+// (the Ask gate), copying the options -- the pointer itself is
+// per-invocation and gone by the time the test reads. Disclose sees them
+// too: disclosure and grant keys are computed from them inside Prepare.
+class OptionsProbeTool : public tools::Tool {
 public:
-    ConfigProbeTool(std::string name, std::string ns)
-        : name_(std::move(name)), ns_(std::move(ns)) {
+    explicit OptionsProbeTool(std::string name) : name_(std::move(name)) {
         spec_.name = name_;
         spec_.definition.name = name_;
-        spec_.definition.description = "config probe";
+        spec_.definition.description = "options probe";
         spec_.definition.input_schema = nlohmann::json::object();
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
 
     tools::ToolResult execute(const nlohmann::json&, tools::ToolContext& ctx) override {
-        seen_slices.push_back(ctx.tool_config ? *ctx.tool_config : nlohmann::json());
+        seen.push_back(ctx.options ? *ctx.options : nlohmann::json());
         return {false, name_};
     }
 
     tools::PermissionDisclosure Disclose(const nlohmann::json&,
                                          const tools::ToolContext& ctx) const override {
-        disclosed_slices.push_back(ctx.tool_config ? *ctx.tool_config : nlohmann::json());
+        disclosed.push_back(ctx.options ? *ctx.options : nlohmann::json());
         tools::PermissionDisclosure disclosure;
         disclosure.summary = name_;
         disclosure.complete = true;
         return disclosure;
     }
 
-    std::string_view config_namespace() const override { return ns_; }
-
-    std::vector<nlohmann::json> seen_slices;
-    mutable std::vector<nlohmann::json> disclosed_slices;
+    std::vector<nlohmann::json> seen;
+    mutable std::vector<nlohmann::json> disclosed;
 
 private:
     tools::ToolSpec spec_;
     std::string name_;
-    std::string ns_;
 };
 
-TEST_CASE("a tool receives its tool_config slice from the active preset", "[agent_loop][tool_config]") {
-    Harness h;
-    h.registry.Register(std::make_unique<ConfigProbeTool>("probe", "python"));
-
+// A preset whose `plugins` map holds options for `plugin`, and one other's.
+agent::AgentPreset PresetWithOptions(const std::string& plugin, nlohmann::json options) {
     agent::AgentPreset preset;
-    preset.tool_config = nlohmann::json{{"python", {{"venv", ".venv"}}},
-                                        {"other", {{"key", 1}}}};
+    preset.plugins[plugin].options = std::move(options);
+    preset.plugins["other"].options = nlohmann::json{{"key", 1}};
+    return preset;
+}
+
+OptionsProbeTool& AddProbeOf(Harness& h, const std::string& plugin, const std::string& name) {
+    auto owned = std::make_unique<OptionsProbeTool>(name);
+    OptionsProbeTool& probe = *owned;
+    h.registry.SetAttribution(plugin);
+    h.registry.Register(std::move(owned));
+    h.registry.ClearAttribution();
+    return probe;
+}
+
+TEST_CASE("a tool receives its own plugin's options from the active preset",
+          "[agent_loop][options]") {
+    Harness h;
+    auto& probe = AddProbeOf(h, "tools-python", "probe");
+
     h.provider.PushResponse(ToolUseResponse("tu1", "probe"));
     h.provider.PushResponse(TextResponse("done"));
-    h.Build(preset);
+    h.Build(PresetWithOptions("tools-python", {{"packages", {"numpy"}}}));
 
     h.loop->RunTurn(UserText("go"));
 
-    // The tool saw exactly its OWN namespace's slice -- not the raw map, not
-    // another plugin's keys.
-    const auto* owner = dynamic_cast<ConfigProbeTool*>(h.registry.Find("probe").get());
-    REQUIRE(owner != nullptr);
-    REQUIRE(owner->seen_slices.size() == 1);
-    CHECK(owner->seen_slices[0] == nlohmann::json{{"venv", ".venv"}});
+    // Exactly its OWN plugin's options -- not the map, not another plugin's.
+    REQUIRE(probe.seen.size() == 1);
+    CHECK(probe.seen[0] == nlohmann::json{{"packages", {"numpy"}}});
 }
 
-TEST_CASE("Disclose sees the tool_config slice: disclosure is computed from the same resolution "
-          "execute uses",
-          "[agent_loop][tool_config]") {
+TEST_CASE("Disclose sees the same options execute does", "[agent_loop][options]") {
     Harness h;
     h.checker_override = std::make_unique<GrantingPermissionChecker>();
     // No rule for the probe: it asks, so the gate calls Disclose inside Prepare.
     h.executor_policy = tools::PermissionPolicy{};
-    h.registry.Register(std::make_unique<ConfigProbeTool>("probe", "python"));
+    auto& probe = AddProbeOf(h, "tools-python", "probe");
 
-    agent::AgentPreset preset;
-    preset.tool_config = nlohmann::json{{"python", {{"venv", ".venv"}}}};
     h.provider.PushResponse(ToolUseResponse("tu1", "probe"));
     h.provider.PushResponse(TextResponse("done"));
-    h.Build(preset);
+    h.Build(PresetWithOptions("tools-python", {{"packages", {"numpy"}}}));
 
     h.loop->RunTurn(UserText("go"));
 
-    const auto* owner = dynamic_cast<ConfigProbeTool*>(h.registry.Find("probe").get());
-    REQUIRE(owner != nullptr);
-    // Disclose ran exactly once (the Ask gate) and saw the SAME slice execute
-    // sees -- not a null (the pre-fix behavior: the slice was resolved only
-    // after Prepare returned).
-    REQUIRE(owner->disclosed_slices.size() == 1);
-    REQUIRE(owner->seen_slices.size() == 1);
-    CHECK(owner->disclosed_slices[0] == owner->seen_slices[0]);
-    CHECK(owner->disclosed_slices[0] == nlohmann::json{{"venv", ".venv"}});
+    REQUIRE(probe.disclosed.size() == 1);
+    REQUIRE(probe.seen.size() == 1);
+    CHECK(probe.disclosed[0] == probe.seen[0]);
+    CHECK(probe.disclosed[0] == nlohmann::json{{"packages", {"numpy"}}});
 }
 
-TEST_CASE("a tool whose namespace the preset does not declare gets a null tool_config",
-          "[agent_loop][tool_config]") {
+TEST_CASE("an aliased tool receives its registering plugin's options",
+          "[agent_loop][options]") {
+    // The surface name is the alias; the owner is still the plugin that
+    // registered the tool under its declared name.
     Harness h;
-    h.registry.Register(std::make_unique<ConfigProbeTool>("probe", "python"));
+    auto& probe = AddProbeOf(h, "tools-python", "probe");
+    h.registry.ApplyAliases({{"tools-python.probe", "py_probe"}});
+    // As main's name resolution keys it: the alias answers to the declared name.
+    h.registry.SetPermissionKeys({{"py_probe", "probe"}});
+    REQUIRE(h.registry.OriginalNameFor("py_probe") == "probe");
 
-    agent::AgentPreset preset;
-    preset.tool_config = nlohmann::json{{"other", {{"key", 1}}}};
+    h.provider.PushResponse(ToolUseResponse("tu1", "py_probe"));
+    h.provider.PushResponse(TextResponse("done"));
+    h.Build(PresetWithOptions("tools-python", {{"packages", {"numpy"}}}));
+
+    h.loop->RunTurn(UserText("go"));
+
+    REQUIRE(probe.seen.size() == 1);
+    CHECK(probe.seen[0] == nlohmann::json{{"packages", {"numpy"}}});
+}
+
+TEST_CASE("a tool-source group tool receives the options of the plugin owning its namespace",
+          "[agent_loop][options]") {
+    Harness h;
+    h.registry.SetAttribution("mcp");
+    REQUIRE(h.registry.ReserveNamespace("mcp__"));
+    h.registry.ClearAttribution();
+    auto owned = std::make_unique<OptionsProbeTool>("mcp__gh__probe");
+    OptionsProbeTool& probe = *owned;
+    std::vector<std::unique_ptr<tools::Tool>> batch;
+    batch.push_back(std::move(owned));
+    h.registry.ReplaceGroupTools("mcp__gh__", std::move(batch));
+
+    h.provider.PushResponse(ToolUseResponse("tu1", "mcp__gh__probe"));
+    h.provider.PushResponse(TextResponse("done"));
+    h.Build(PresetWithOptions("mcp", {{"servers", {"gh"}}}));
+    h.loop->SetToolGroups({"mcp__gh__"});
+
+    h.loop->RunTurn(UserText("go"));
+
+    REQUIRE(probe.seen.size() == 1);
+    CHECK(probe.seen[0] == nlohmann::json{{"servers", {"gh"}}});
+}
+
+TEST_CASE("a tool whose plugin has no options in the preset gets none",
+          "[agent_loop][options]") {
+    Harness h;
+    auto& probe = AddProbeOf(h, "tools-python", "probe");
+    auto& unattributed = *[&] {
+        auto owned = std::make_unique<OptionsProbeTool>("loose");
+        auto* raw = owned.get();
+        h.registry.Register(std::move(owned));
+        return raw;
+    }();
+
     h.provider.PushResponse(ToolUseResponse("tu1", "probe"));
+    h.provider.PushResponse(ToolUseResponse("tu2", "loose"));
     h.provider.PushResponse(TextResponse("done"));
-    h.Build(preset);
+    h.Build(PresetWithOptions("tools-fs", {{"key", 2}}));
 
     h.loop->RunTurn(UserText("go"));
 
-    const auto* owner = dynamic_cast<ConfigProbeTool*>(h.registry.Find("probe").get());
-    REQUIRE(owner != nullptr);
-    REQUIRE(owner->seen_slices.size() == 1);
-    CHECK(owner->seen_slices[0].empty());
-}
-
-TEST_CASE("a tool that declares no namespace never sees a slice",
-          "[agent_loop][tool_config]") {
-    Harness h;
-    // FakeTool declares no config_namespace (the Tool default).
-    auto& tool = h.AddTool("read");
-    agent::AgentPreset preset;
-    preset.tool_config = nlohmann::json{{"python", {{"venv", ".venv"}}}};
-    h.provider.PushResponse(ToolUseResponse("tu1", "read"));
-    h.provider.PushResponse(TextResponse("done"));
-    h.Build(preset);
-
-    h.loop->RunTurn(UserText("go"));
-
-    CHECK(tool.calls.size() == 1);
-    // Nothing to assert on the slice itself without a probe; the point is that
-    // the delivery path neither crashes nor serves another namespace's data --
-    // exercised above. This test pins the default-config_namespace() path.
-    SUCCEED("no-namespace tool completed a turn with tool_config present on the preset");
+    REQUIRE(probe.seen.size() == 1);
+    CHECK(probe.seen[0].is_null());
+    // A tool no plugin registered never sees any plugin's options.
+    REQUIRE(unattributed.seen.size() == 1);
+    CHECK(unattributed.seen[0].is_null());
 }
 
 // ---------------------------------------------------------------------------

@@ -14,11 +14,12 @@ class NodeContracts final : public ContractService {
 public:
     explicit NodeContracts(std::shared_ptr<SchemaCache> schemas) : schemas_(std::move(schemas)) {}
 
-    std::optional<NodeContract> ContractOf(const nlohmann::json& tool_config) const override {
-        const nlohmann::json* slice = FindNodeSlice(tool_config);
-        if (slice == nullptr) return std::nullopt;
+    std::optional<NodeContract> ContractOf(const config::PresetPlugins& plugins) const override {
+        // This plugin's own entry only.
+        const nlohmann::json* options = config::PresetOptionsOf(plugins, kPluginName);
+        if (options == nullptr) return std::nullopt;
         try {
-            NodeConfig config = ParseNodeConfig(*slice);
+            NodeConfig config = ParseNodeConfig(*options);
             return NodeContract{std::move(config.input_schema), std::move(config.output_schema)};
         } catch (const std::exception&) {
             return std::nullopt;  // the preset's own resolve reports it

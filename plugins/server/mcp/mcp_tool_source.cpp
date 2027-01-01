@@ -1,6 +1,31 @@
 #include "minimal/mcp/mcp_tool_source.hpp"
 
+#include <algorithm>
+#include <stdexcept>
+
 namespace minimal::mcp {
+
+std::vector<std::string> McpToolSource::MembersFor(const nlohmann::json& options) const {
+    std::vector<std::string> servers;
+    if (options.is_null()) return servers;
+    if (!options.is_object()) throw std::runtime_error("must be a map");
+    for (const auto& [key, value] : options.items()) {
+        if (key != "servers") {
+            throw std::runtime_error("unknown key '" + key + "' (want servers)");
+        }
+        if (!value.is_array()) throw std::runtime_error("servers must be a list of server names");
+        for (const auto& item : value) {
+            if (!item.is_string() || item.get_ref<const std::string&>().empty()) {
+                throw std::runtime_error("servers must contain server names");
+            }
+            const auto& name = item.get_ref<const std::string&>();
+            if (std::find(servers.begin(), servers.end(), name) == servers.end()) {
+                servers.push_back(name);
+            }
+        }
+    }
+    return servers;
+}
 
 bool McpToolSource::Activate(const std::string& member, std::string& error) {
     {

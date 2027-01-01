@@ -1,4 +1,4 @@
-// memory scopes per preset (`tool_config: {memory: {scopes: {...}}}`): the
+// memory scopes per preset (`plugins: {memory: {options: {scopes: {...}}}}`): the
 // strict slice, each tool's `scope` enum and whether it is offered at all,
 // the refusal of a call that names a scope the preset does not allow, the
 // Memory section, and the learned skills the skill tool lists -- each
@@ -74,8 +74,8 @@ struct Fixture {
         return {{"name", name}, {"type", type}, {"scope", scope}};
     }
 
-    // A call as a session on a preset with this memory slice makes it
-    // (ToolContext::tool_config; null: the preset sets none).
+    // A call as a session on a preset with these memory options makes it
+    // (ToolContext::options; null: the preset sets none).
     // `root`: the session's; empty for a session with no project bound.
     minimal::tools::ToolResult Run(minimal::tools::Tool& tool, const json& input,
                                    const json* slice = nullptr,
@@ -83,7 +83,7 @@ struct Fixture {
         minimal::tools::ToolContext ctx{minimal::common::DefaultLogger()};
         ctx.session_id = "s1";
         ctx.project_root = root.value_or(session_root);
-        ctx.tool_config = slice;
+        ctx.options = slice;
         return tool.execute(input, ctx);
     }
 };
@@ -113,7 +113,7 @@ OfferedMemoryTools OfferedUnder(const ScopeRules& rules) {
 // Model-visible text names no config: not the slice, its keys or values.
 void CheckNamesNoConfig(const std::string& text) {
     // ("scopes" alone is plain English in memory_save's description.)
-    for (const char* word : {"tool_config", "\"scopes\"", "read_write", "preset",
+    for (const char* word : {"tool_config", "plugins:", "\"scopes\"", "read_write", "preset",
                              "\"off\"", " off ", "\"read\""}) {
         INFO(word);
         CHECK(text.find(word) == std::string::npos);
@@ -143,7 +143,7 @@ TEST_CASE("a preset's memory slice parses strictly", "[memory][memory_scopes]") 
 
     const json bad_value = Slice("write", "read");
     CHECK_THROWS_WITH(ParseScopeRules(&bad_value),
-                      ContainsSubstring("tool_config.memory.scopes.global must be off, read or "
+                      ContainsSubstring("plugins: memory: options.scopes.global must be off, read or "
                                         "read_write, got \"write\""));
     const json bool_value = {{"scopes", {{"project", true}}}};
     CHECK_THROWS_WITH(ParseScopeRules(&bool_value),
@@ -156,11 +156,14 @@ TEST_CASE("a preset's memory slice parses strictly", "[memory][memory_scopes]") 
     CHECK_THROWS_WITH(ParseScopeRules(&not_map), ContainsSubstring("must be a map"));
     const json scopes_not_map = {{"scopes", "read"}};
     CHECK_THROWS_WITH(ParseScopeRules(&scopes_not_map),
-                      ContainsSubstring("tool_config.memory.scopes must be a map"));
-    // From the whole tool_config map: another namespace is none of memory's.
-    CHECK(ScopeRulesOf({{"python", {{"packages", json::array()}}}}).global ==
-          ScopeAccess::kReadWrite);
-    CHECK(ScopeRulesOf({{"memory", Slice("off", "read_write")}}).global == ScopeAccess::kOff);
+                      ContainsSubstring("plugins: memory: options.scopes must be a map"));
+    // From the preset's plugins map: another plugin's options are none of
+    // memory's.
+    minimal::config::PresetPlugins plugins;
+    plugins["tools-python"].options = {{"packages", json::array()}};
+    CHECK(ScopeRulesOf(plugins).global == ScopeAccess::kReadWrite);
+    plugins["memory"].options = Slice("off", "read_write");
+    CHECK(ScopeRulesOf(plugins).global == ScopeAccess::kOff);
 }
 
 TEST_CASE("each memory tool's scope enum lists only what the preset allows it",
@@ -261,10 +264,7 @@ TEST_CASE("a call naming a scope the preset does not allow is refused",
     auto save = MakeMemorySaveTool(f.rt);
     auto read = MakeMemoryReadTool(f.rt);
     auto forget = MakeMemoryForgetTool(f.rt);
-    // The tools read their own slice at each call.
-    CHECK(save->config_namespace() == kConfigNamespace);
-    CHECK(read->config_namespace() == kConfigNamespace);
-    CHECK(forget->config_namespace() == kConfigNamespace);
+    // The tools read their own options at each call.
 
     SECTION("read-only global") {
         const json slice = Slice("read", "read_write");
@@ -424,13 +424,13 @@ TEST_CASE("the Memory section shows the scopes the preset reads and says what it
         minimal::agent::ContextRequest request;
         request.project_root = f.session_root;
         request.tool_keys = {"memory_read", "memory_save", "skill"};
-        const json tool_config = {{"memory", Slice("off", "read_write")}};
-        request.tool_config = &tool_config;
+        const json options = Slice("off", "read_write");
+        request.options = &options;
         const auto section = contributor->Contribute(request);
         REQUIRE(section.has_value());
         CHECK(section->body.find("user-pref") == std::string::npos);
         CHECK_THAT(section->body, ContainsSubstring("proj-fact"));
-        request.tool_config = nullptr;  // no preset slice: the default
+        request.options = nullptr;  // no preset options: the default
         CHECK_THAT(contributor->Contribute(request)->body, ContainsSubstring("user-pref"));
     }
 }
@@ -444,13 +444,17 @@ TEST_CASE("a learned skill in a scope the preset does not read is not seen",
     REQUIRE(fs::exists(global_skill));
     REQUIRE(fs::exists(project_skill));
 
-    const json none = json::object();
+    // Memory reads its own entry of the preset's plugins map.
+    const minimal::config::PresetPlugins none;
     CHECK(visibility->Sees(none, global_skill));
     CHECK(visibility->Sees(none, project_skill));
-    const json no_global = {{"memory", Slice("off", "read")}};
+    minimal::config::PresetPlugins no_global;
+    no_global["memory"].options = Slice("off", "read");
+    no_global["other"].options = Slice("read", "off");
     CHECK_FALSE(visibility->Sees(no_global, global_skill));
     CHECK(visibility->Sees(no_global, project_skill));
-    const json no_project = {{"memory", Slice("read", "off")}};
+    minimal::config::PresetPlugins no_project;
+    no_project["memory"].options = Slice("read", "off");
     CHECK(visibility->Sees(no_project, global_skill));
     CHECK_FALSE(visibility->Sees(no_project, project_skill));
 }
@@ -492,7 +496,8 @@ struct PresetHarness {
     // default (`@learned: allow`), so only memory's scopes decide them.
     void Preset(const std::string& name, const std::string& extra) {
         Write("agents/" + name + ".md",
-              "---\nname: " + name + "\nmodel: p/m\nplugins:\n  - skills: [curated]\n" + extra +
+              "---\nname: " + name + "\nmodel: p/m\nplugins:\n  skills: {permissions: [curated]}\n" +
+                  extra +
                   "---\nYou are " + name + ".\n");
     }
 
@@ -536,10 +541,9 @@ TEST_CASE("a preset's memory scopes reach its tool definitions and its skill lis
           "[memory][memory_scopes]") {
     PresetHarness h;
     h.Preset("build", "");
-    h.Preset("project-only", "tool_config:\n  memory:\n    scopes:\n      global: off\n");
-    h.Preset("readers", "tool_config:\n  memory:\n    scopes:\n      global: read\n"
-                        "      project: read\n");
-    h.Preset("typo", "tool_config:\n  memory:\n    scopes:\n      global: write\n");
+    h.Preset("project-only", "  memory: {options: {scopes: {global: off}}}\n");
+    h.Preset("readers", "  memory: {options: {scopes: {global: read, project: read}}}\n");
+    h.Preset("typo", "  memory: {options: {scopes: {global: write}}}\n");
     h.Build();
 
     const auto build = h.registry->Resolve("build");
@@ -563,6 +567,6 @@ TEST_CASE("a preset's memory scopes reach its tool definitions and its skill lis
     // A malformed slice: the preset does not resolve, and the error names it.
     CHECK_THROWS_WITH(h.registry->Resolve("typo"),
                       ContainsSubstring("agent preset 'typo'") &&
-                          ContainsSubstring("tool_config.memory.scopes.global must be off, read "
+                          ContainsSubstring("plugins: memory: options.scopes.global must be off, read "
                                             "or read_write"));
 }

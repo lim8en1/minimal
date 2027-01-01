@@ -222,7 +222,7 @@ void minimal_plugin_register_provider_config_extensions(
 // OPTIONAL, additive: preset-resolution extensions -- a per-preset tool
 // definition builder (an empty-named definition withholds the tool from that
 // preset), system-prompt appendices and implied tools (the plugin's own tools
-// a preset gets whatever its `tools:` says), all run once per resolved preset
+// a preset gets whatever its enabled_tools say), all run once per resolved preset
 // with the preset and its project root -- a child's preset resolves as any
 // session's (agent/preset_extensions.hpp).
 void minimal_plugin_register_preset_extensions(minimal::agent::PresetExtensionRegistry&,
@@ -316,8 +316,8 @@ void minimal_plugin_register_permission_advisor(
 // preset_trusted), the network, the workdir -- are its own. Core keeps what
 // surrounds the answer -- the tool's own narrowing, run modes, grants, hooks,
 // the advisor and the human. Its configuration is opaque to core: the
-// "permissions" member of plugins.d/<plugin>.json and the slice on the
-// preset's `plugins: - <plugin>:` entry, handed to BuildLayer. Claiming a tool
+// "permissions" member of plugins.d/<plugin>.json and the `permissions` of
+// the preset's `plugins: {<plugin>: ...}` entry, handed to BuildLayer. Claiming a tool
 // another plugin registered is FATAL at startup; a model that throws at
 // resolve time is answered with Deny.
 void minimal_plugin_register_permission_models(
@@ -328,7 +328,8 @@ void minimal_plugin_register_permission_models(
 // (tools/tool_source.hpp) -- tools that are not a fixed set at registration,
 // published per member into a ToolRegistry namespace the plugin reserved
 // (ReserveNamespace in register_tools, then ReplaceGroupTools). A preset
-// allows members under `tool_sources: {<source>: [members]}`; core activates
+// names members in the options it gives the plugin, which the source reads
+// (ToolSource::MembersFor); core activates
 // them per session and exposes exactly the active groups. Two plugins
 // registering one source name is FATAL at startup.
 void minimal_plugin_register_tool_sources(minimal::tools::ToolSourceRegistry&,

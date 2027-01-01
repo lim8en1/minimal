@@ -26,8 +26,9 @@
 // THE ENVIRONMENT CONTRACT: state is per-session (one interpreter per
 // session), environment is per-project (ONE shared .venv, created on demand
 // when the agent preset declares packages/requirements). The preset's declared
-// package contract rides agents/*.md `tool_config.python` frontmatter -- the
-// generic per-preset tool-config mechanism -- and is diffed against the
+// package contract rides agents/*.md as this plugin's options (`plugins:
+// {tools-python: {options: {packages, requirements}}}`) -- the generic
+// per-preset plugin options -- and is diffed against the
 // interpreter's on every call: additive entries auto-install into the shared
 // venv (immediately importable by the running interpreter), spec conflicts are
 // reported loudly instead of silently re-versioning the shared environment.
@@ -97,7 +98,7 @@ void minimal_plugin_register_tools(
     // The plugin's own config, plugins.d/tools-python.json, verbatim;
     // core imposes no schema, this plugin owns the shape of its own slice.
     // Per-preset DECLARED package contracts arrive separately, per invocation,
-    // on ToolContext::tool_config (the `tool_config.python` frontmatter slice).
+    // on ToolContext::options (the preset's options for this plugin).
     const auto settings = minimal::tools_python::ParsePythonSettings(context.config);
     registry.Register(minimal::tools_python::MakePythonExecTool(settings, Interpreters()));
     registry.Register(minimal::tools_python::MakePythonTasksTool(Interpreters()));

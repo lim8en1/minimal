@@ -20,6 +20,7 @@ public:
     enum class Mode { kOk, kFail, kThrow, kHang };
     explicit FakeSource(Mode mode, std::string hint = {}) : mode_(mode), hint_(std::move(hint)) {}
     std::vector<std::string> Members() const override { return {}; }
+    std::vector<std::string> MembersFor(const nlohmann::json&) const override { return {}; }
     std::string ReconnectHint(const std::string&) const override { return hint_; }
     std::string GroupOf(const std::string& member) const override { return "group-" + member; }
     bool Activate(const std::string& member, std::string& error) override {
@@ -112,6 +113,7 @@ class ThrowingNamesSource : public ToolSource {
 public:
     explicit ThrowingNamesSource(bool group_throws) : group_throws_(group_throws) {}
     std::vector<std::string> Members() const override { return {}; }
+    std::vector<std::string> MembersFor(const nlohmann::json&) const override { return {}; }
     std::string ReconnectHint(const std::string&) const override {
         throw std::runtime_error("no hint");
     }

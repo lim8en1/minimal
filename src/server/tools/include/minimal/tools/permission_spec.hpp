@@ -9,7 +9,7 @@
 // Core turns a spec plus two slices into per-tool rules (PermissionPolicy):
 //
 //   spec default  <  operator: plugins.d/<plugin>.json "permissions"
-//                 <  preset:   `plugins: - <plugin>: {...}` / `tools: - <tool>: {...}`
+//                 <  preset:   `plugins: {<plugin>: {permissions: {...}}}`
 //
 // The more specific layer wins, and a key a layer sets REPLACES the lower
 // layer's value for that key wholesale -- lists are never merged, so what a

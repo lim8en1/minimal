@@ -1,5 +1,7 @@
 #include "minimal/agent/turn_gate.hpp"
 
+#include "minimal/agent/agent_preset.hpp"
+
 #include <algorithm>
 #include <exception>
 #include <utility>
@@ -43,9 +45,11 @@ std::optional<std::string> TurnGateRegistry::Check(const TurnGateRequest& reques
         std::lock_guard<std::mutex> lock(mutex_);
         entries = entries_;
     }
+    TurnGateRequest asked = request;
     for (const auto& entry : entries) {
+        asked.options = config::PresetOptionsOf(request.preset.plugins, entry.plugin);
         try {
-            if (auto rejection = entry.gate->Check(request)) return rejection;
+            if (auto rejection = entry.gate->Check(asked)) return rejection;
         } catch (const std::exception& error) {
             logger_.warn("session {}: turn gate from '{}' threw; rejecting the turn: {}",
                          request.session_id, entry.plugin, error.what());

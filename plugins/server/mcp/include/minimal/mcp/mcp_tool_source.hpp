@@ -24,6 +24,10 @@ public:
 
     std::vector<std::string> Members() const override { return manager_.ToolServerNames(); }
 
+    // A preset's options for this plugin: `servers: [<server>, ...]`, the
+    // ones its sessions bring up. No `servers`: none.
+    std::vector<std::string> MembersFor(const nlohmann::json& options) const override;
+
     std::string GroupOf(const std::string& member) const override { return McpGroup(member); }
 
     bool Activate(const std::string& member, std::string& error) override;

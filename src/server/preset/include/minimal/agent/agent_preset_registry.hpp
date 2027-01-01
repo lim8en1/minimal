@@ -15,6 +15,7 @@
 #include "minimal/config/project_trust.hpp"
 #include "minimal/config/providers_config.hpp"
 #include "minimal/config/settings_config.hpp"
+#include "minimal/tools/tool_source.hpp"
 
 namespace minimal::agent {
 
@@ -24,19 +25,38 @@ namespace minimal::agent {
 // ToolRegistry directly.
 struct ToolPermissionKeys {
     std::vector<std::string> all;  // ToolRegistry::PermissionKeys()
-    // ToolRegistry::PermissionKeysByPlugin(): what a preset's `plugins:` entry expands to.
+    // ToolRegistry::PermissionKeysByPlugin(): what a preset's `plugins:`
+    // entry's tools map to.
     std::map<std::string, std::vector<std::string>> by_plugin;
 };
 
-// The preset's permission slices, plugin name -> slice: its `plugins:`
-// entries' slices, with each `tools:` entry's slice folded into its owning
-// plugin's under the tool's name (`- read: {...}` is tools-fs's `read` key).
-// Throws when a tool entry's slice has no spec-owning plugin to go to.
-// `keys_by_plugin` routes a contested bare name to the plugin holding the
-// bare key (PermissionModelRegistry::OwnerOfTool).
-nlohmann::json PresetPermissionSlices(
-    const tools::PermissionModelRegistry& models, const AgentPresetFrontmatter& raw,
-    const std::map<std::string, std::vector<std::string>>& keys_by_plugin = {});
+// What core makes of a preset's `plugins:` map: the permission keys of the
+// tools it offers, the tool-source members it activates, and its permission
+// slices (plugin name -> the entry's `permissions`, the shape
+// PermissionModelRegistry::BuildPolicy and Bind take).
+struct ResolvedPresetPlugins {
+    std::vector<std::string> tools;
+    std::map<std::string, std::vector<std::string>> tool_sources;
+    nlohmann::json slices = nlohmann::json::object();
+};
+
+// Each entry's enabled_tools become the plugin's permission keys (a name two
+// plugins register is keyed qualified, "plugin.name"); an entry without
+// enabled_tools gives every tool the plugin registers, and a plugin that
+// registers none gives none. A name that another plugin registers and this
+// one does not is an error naming its owner; a name no plugin registers is
+// kept as written and offers nothing until a tool answers to it (a plugin
+// may register a tool only when configured: tools-web's web_search). Each
+// tool source (`sources`, null: none) whose plugin has an entry is asked
+// for its members (ToolSource::MembersFor over that entry's options; it
+// throws on malformed ones), and a source's plugin listing tools in
+// enabled_tools is an error: its tools come from its members. Throws std::runtime_error.
+ResolvedPresetPlugins ResolvePresetPlugins(const config::PresetPlugins& plugins,
+                                           const ToolPermissionKeys& keys,
+                                           const tools::ToolSourceRegistry* sources);
+
+// The permission slices alone (ResolvedPresetPlugins::slices).
+nlohmann::json PresetPermissionSlices(const config::PresetPlugins& plugins);
 
 // Loads providers.json/agents/*.md into fully resolved
 // AgentPresets, plus the settings.json handed to it. providers.json and
@@ -192,6 +212,11 @@ public:
     // registry. Null: none.
     void SetExtensions(const PresetExtensionRegistry* extensions) { extensions_ = extensions; }
 
+    // The plugins' tool sources, asked at every resolve for the members a
+    // preset's options name (ResolvePresetPlugins). Same startup-only rule;
+    // must outlive this registry. Null: no preset activates any.
+    void SetToolSources(const tools::ToolSourceRegistry* sources) { tool_sources_ = sources; }
+
     // The plugins' permission specs and models every resolved preset binds
     // its slices to (AgentPreset::permission_mode / permission_models), and
     // the operator's slices: plugin name -> the "permissions" member of its
@@ -308,6 +333,7 @@ private:
     const tools::PermissionModelRegistry* permission_models_ = nullptr;
     nlohmann::json operator_slices_ = nlohmann::json::object();
     const PresetExtensionRegistry* extensions_ = nullptr;
+    const tools::ToolSourceRegistry* tool_sources_ = nullptr;
     // ListPresets' results by (canonical root, picker visibility), each with
     // the ListingFingerprint it was scanned at: a listing is reused only
     // while nothing it read changed, so a preset added or edited mid-run is

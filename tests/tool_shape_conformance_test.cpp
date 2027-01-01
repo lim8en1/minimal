@@ -85,7 +85,7 @@ const std::vector<ToolDefinition>& BundledDefinitions() {
             RegisteredNames().push_back(attribution.tool_name);
         }
         registry.ApplyAliases({});
-        auto out = registry.DefinitionsFor({"*"});
+        auto out = registry.DefinitionsFor(registry.PermissionKeys());
         registry.ResolveToolReferences(out);
         return out;
     }();

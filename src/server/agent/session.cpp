@@ -2136,7 +2136,7 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
         const bool continues_session =
             !loop_->history().empty() && loop_->preset().key == last_turn_preset_;
         if (auto rejection = turn_gates_->Check(TurnGateRequest{
-                params_.session_id, loop_->preset(), *text, continues_session})) {
+                params_.session_id, loop_->preset(), *text, continues_session, nullptr})) {
             logger_.warn("session {}: turn gate rejected the prompt: {}", params_.session_id,
                          *rejection);
             EmitEvent(SessionEvent{SessionError{"prompt rejected: " + *rejection}});

@@ -496,8 +496,9 @@ static int RunServer(int argc, char** argv) {
     // every resolved preset's slices; the sanity check refuses a model that
     // claims another plugin's tool.
     minimal::tools::PermissionModelRegistry permission_models;
-    // Dynamic tool sources a preset's tool_sources name, keyed by source name
-    // (tools/tool_source.hpp). Sessions activate their preset's members.
+    // Dynamic tool sources, keyed by source name (tools/tool_source.hpp): a
+    // preset names their members in its plugin's options, and sessions
+    // activate its members.
     minimal::tools::ToolSourceRegistry tool_sources;
     // Additive across plugins, keyed by the provider kind string: a backend can
     // be asked to LIST its models ("discover": true in providers.json), fetched
@@ -719,7 +720,8 @@ static int RunServer(int argc, char** argv) {
             config_dir, permission_models, dry_run,
             cwd_error ? std::filesystem::path() : project_root,
             {.plugins_loaded = any_loaded,
-             .bundled_client_plugin_dir = minimal::common::BundledClientPluginDir()});
+             .bundled_client_plugin_dir = minimal::common::BundledClientPluginDir(),
+             .tools_by_plugin = tools.PermissionKeysByPlugin()});
         for (const auto& [path, text] : report.files) {
             std::printf("%s %s\n", dry_run ? "would write" : "wrote", path.c_str());
             if (dry_run) std::printf("%s\n", text.c_str());
@@ -988,6 +990,7 @@ static int RunServer(int argc, char** argv) {
             config_dir, settings, model_catalog, tool_permission_keys);
         presets->SetProjectTrust(&project_trust);
         presets->SetExtensions(&preset_extensions);
+        presets->SetToolSources(&tool_sources);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "\nconfiguration error (%s): %s\n", config_dir.c_str(), e.what());
         return plugin_teardown.Exit(1);

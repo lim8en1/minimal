@@ -10,7 +10,7 @@
 namespace minimal::memory {
 namespace {
 
-constexpr const char* kWhere = "tool_config.memory";
+constexpr const char* kWhere = "plugins: memory: options";
 
 ScopeAccess ParseAccess(const nlohmann::json& value, const std::string& where) {
     if (value.is_string()) {
@@ -28,13 +28,13 @@ public:
     explicit RuntimeLearnedVisibility(std::shared_ptr<MemoryRuntime> runtime)
         : runtime_(std::move(runtime)) {}
 
-    bool Sees(const nlohmann::json& preset_tool_config,
+    bool Sees(const config::PresetPlugins& preset_plugins,
               const std::filesystem::path& skill_md) const override {
         ScopeRules rules;
         try {
-            rules = ScopeRulesOf(preset_tool_config);
+            rules = ScopeRulesOf(preset_plugins);
         } catch (const std::exception&) {
-            // A malformed slice fails the preset's resolve (the memory
+            // Malformed options fail the preset's resolve (the memory
             // tools' builders); this answer is never what a session sees.
             return true;
         }
@@ -60,11 +60,11 @@ private:
 
 }  // namespace
 
-ScopeRules ParseScopeRules(const nlohmann::json* slice) {
+ScopeRules ParseScopeRules(const nlohmann::json* options) {
     ScopeRules rules;
-    if (slice == nullptr || slice->is_null()) return rules;
-    if (!slice->is_object()) throw std::runtime_error(std::string(kWhere) + " must be a map");
-    for (const auto& [key, value] : slice->items()) {
+    if (options == nullptr || options->is_null()) return rules;
+    if (!options->is_object()) throw std::runtime_error(std::string(kWhere) + " must be a map");
+    for (const auto& [key, value] : options->items()) {
         if (key != "scopes") {
             throw std::runtime_error(std::string(kWhere) + ": unknown key '" + key +
                                      "' (known: scopes)");
@@ -85,17 +85,15 @@ ScopeRules ParseScopeRules(const nlohmann::json* slice) {
     return rules;
 }
 
-ScopeRules ScopeRulesOf(const nlohmann::json& tool_config) {
-    if (!tool_config.is_object()) return {};
-    const auto it = tool_config.find(kConfigNamespace);
-    return it == tool_config.end() ? ScopeRules{} : ParseScopeRules(&it.value());
+ScopeRules ScopeRulesOf(const config::PresetPlugins& plugins) {
+    return ParseScopeRules(config::PresetOptionsOf(plugins, kPluginName));
 }
 
 agent::PresetToolDefinitionBuilder MakeScopedDefinitionBuilder(
     llm::ToolDefinition (*definition)(const ScopeRules&)) {
     return [definition](const agent::PresetToolContext& ctx) {
         try {
-            return definition(ScopeRulesOf(ctx.preset.tool_config));
+            return definition(ParseScopeRules(ctx.options));
         } catch (const std::exception& error) {
             throw std::runtime_error("agent preset '" + ctx.preset_key + "': " + error.what());
         }

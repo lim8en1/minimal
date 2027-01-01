@@ -16,6 +16,7 @@
 #include "minimal/llm/context_section.hpp"
 #include "minimal/agent/preset_fwd.hpp"
 #include "minimal/common/model_ref.hpp"
+#include "minimal/config/preset_plugins.hpp"
 #include "minimal/llm/types.hpp"
 
 namespace minimal::config {
@@ -26,16 +27,16 @@ class ProvidersConfig;
 namespace minimal::agent {
 
 // What a listing of presets carries: its key, description and color, and
-// the preset's `tool_config` -- what a definition builder listing child
+// the preset's `plugins:` map -- what a definition builder listing child
 // presets reads of each (the subagents plugin names a node preset's
-// contracts beside it). See ListAvailable() below.
+// contracts beside it, through the node plugin's ContractOf). See
+// ListAvailable() below.
 struct AgentPresetSummary {
     std::string name;  // the preset KEY (file stem), what a spawn or /agent names
     std::string description;
     std::string color;  // "#rrggbb" from frontmatter; empty = theme default
-    // The frontmatter's tool_config map, verbatim (AgentPreset::tool_config);
-    // an empty object when it declares none.
-    nlohmann::json tool_config = nlohmann::json::object();
+    // The frontmatter's plugins map, as written (AgentPreset::plugins).
+    config::PresetPlugins plugins;
     // The frontmatter `name:` (required), for display beside the key; it
     // need not match it.
     std::string display_name;
@@ -60,12 +61,15 @@ struct PresetToolEnv {
 // (see ListAvailable's stem-keying note).
 // `project_root` is the root the preset resolves for (empty: no project
 // scope). A preset resolves the same for a child session as for any other:
-// a child's role is its own preset's, never its parent's.
+// a child's role is its own preset's, never its parent's. `options` are the
+// options the preset gives the plugin that registered the builder, appendix
+// or implied list (its `plugins:` entry's), null when it gives none.
 struct PresetToolContext {
     const AgentPreset& preset;
     const std::string& preset_key;
     const PresetToolEnv& env;
     const std::filesystem::path& project_root;
+    const nlohmann::json* options;
 };
 
 // Returns the definition the named tool advertises TO THIS PRESET: the
@@ -85,8 +89,8 @@ using PresetToolDefinitionBuilder =
 using PresetPromptAppendix =
     std::function<std::vector<llm::ContextSection>(const PresetToolContext&)>;
 
-// The registering plugin's own tools this preset gets whatever its `tools:`
-// says: the node plugin's submit_result and report_failure for a preset that
+// The registering plugin's own tools this preset gets whatever its entry's
+// enabled_tools says: the node plugin's submit_result and report_failure for a preset that
 // declares an output schema, which cannot work without either. Names are the
 // tools' registered names; core maps each to the plugin's permission key
 // (qualified when another plugin registers the name too) and adds it to

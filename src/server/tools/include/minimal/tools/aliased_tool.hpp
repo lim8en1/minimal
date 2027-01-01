@@ -36,7 +36,6 @@ public:
     std::string_view read_rule() const override { return inner_->read_rule(); }
     FileReads ReadsFiles(const nlohmann::json& input, const ToolContext& ctx) const override;
     std::vector<std::string> PatternRestrictSubjects(const nlohmann::json& input) const override;
-    std::string_view config_namespace() const override;
     bool parallel_safe() const override;
     bool backgroundable() const override { return inner_->backgroundable(); }
     bool ends_turn() const override { return inner_->ends_turn(); }

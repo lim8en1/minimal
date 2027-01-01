@@ -5,29 +5,29 @@ description: Read-only review of one bounded scope; JSON brief in, findings out.
 mode: subagent
 steps: 30
 # Every round must call a tool, so the turn ends only through a valid
-# submit_result, a report_failure, or the round ceiling. Both come with
-# tool_config.node.output_schema; `tools:` lists only what the review uses.
+# submit_result, a report_failure, or the round ceiling. Both come with the
+# output_schema in node's options; the other entries list only what the
+# review uses.
 tool_choice: required
-tools:
+plugins:
   # Nothing outside the project but the temp dir (and the skill and memory
   # directories, which those plugins open); the dotenv files never (the
   # tools' default).
-  - read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
-  - grep: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
-  - grep_files: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
-  - glob: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
+  tools-fs:
+    enabled_tools: [read]
+    permissions: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
+  tools-search:
+    enabled_tools: [grep, grep_files, glob]
+    permissions: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
   # A command that moved to the background is waited for before submitting.
-  - wait_tasks
-  - wait_task
-# Its contract is the brief alone: no project instructions, no saved memory,
-# only its own permission rules.
-context_contributors: {enable: [permissions-brief]}
-plugins:
-  - skills:
+  tasks: {}
+  skills:
+    permissions:
       # Loaded when the scope holds a prompt or names prompt quality, not
       # preloaded into every unit's prompt.
       prompt-writing-and-qa: allow
-  - tools-bash:
+  tools-bash:
+    permissions:
       # Read-only programs only; it runs unattended, so nothing asks.
       # Files are read with the read, grep and glob tools, so bash gets no
       # program that takes a path: it runs `pwd`, git on the repository
@@ -62,56 +62,59 @@ plugins:
         "git diff*$*", 'git diff*`*', "git * -O*", "git *--pathspec*",
         "git blame*--con*", "git blame*--ignore-revs*", "git blame*-S*",
         "git ls-files*--exclude-f*", "git ls-files*-X*"]
-tool_config:
   node:
-    # The brief: anything else is rejected before the model runs (exit 65).
-    input_schema:
-      type: object
-      additionalProperties: false
-      required: [paths, range, topics, intent]
-      properties:
-        paths:
-          type: array
-          items: {type: string}
-          description: "Files or directories in scope, repo-relative"
-        range: {type: string, description: "What to diff: a..b, a...b (since the merge base), X^..X (one commit), a single commit to compare the working tree against, or \"\" for the files as they are"}
-        topics:
-          type: array
-          items: {type: string}
-          description: "What to look for: bugs, races, contracts, ..."
-        intent: {type: string, description: "What the change is meant to do"}
-    output_schema:
-      type: object
-      additionalProperties: false
-      required: [scope, checked, not_covered, limits, findings]
-      properties:
-        scope: {type: string, description: "What you reviewed: paths, range, topics"}
-        checked:
-          type: array
-          description: "Specific things you checked and found sound"
-          items: {type: string}
-        not_covered:
-          type: array
-          description: "Repo-relative paths only, never prose: paths in scope you did not reach; empty when you covered them all"
-          items: {type: string}
-        limits:
-          type: array
-          description: "What you could not check and why, one line each (unreadable or external files, claims you verified only for consistency); empty when none"
-          items: {type: string}
-        findings:
-          type: array
-          items:
-            type: object
-            additionalProperties: false
-            required: [severity, file, line, summary, detail, verified]
-            properties:
-              severity: {type: string, enum: [blocking, major, minor]}
-              file: {type: string, description: "Repo-relative path"}
-              line: {type: integer, description: "1-based; 0 when not line-specific"}
-              summary: {type: string, description: "The defect, one line"}
-              detail: {type: string, description: "Which input or state makes it go wrong, and how"}
-              verified: {type: boolean, description: "true if you read or ran it; false if inferred"}
-    description: Submit the review of your scope. No findings is a valid result.
+    options:
+      # The brief: anything else is rejected before the model runs (exit 65).
+      input_schema:
+        type: object
+        additionalProperties: false
+        required: [paths, range, topics, intent]
+        properties:
+          paths:
+            type: array
+            items: {type: string}
+            description: "Files or directories in scope, repo-relative"
+          range: {type: string, description: "What to diff: a..b, a...b (since the merge base), X^..X (one commit), a single commit to compare the working tree against, or \"\" for the files as they are"}
+          topics:
+            type: array
+            items: {type: string}
+            description: "What to look for: bugs, races, contracts, ..."
+          intent: {type: string, description: "What the change is meant to do"}
+      output_schema:
+        type: object
+        additionalProperties: false
+        required: [scope, checked, not_covered, limits, findings]
+        properties:
+          scope: {type: string, description: "What you reviewed: paths, range, topics"}
+          checked:
+            type: array
+            description: "Specific things you checked and found sound"
+            items: {type: string}
+          not_covered:
+            type: array
+            description: "Repo-relative paths only, never prose: paths in scope you did not reach; empty when you covered them all"
+            items: {type: string}
+          limits:
+            type: array
+            description: "What you could not check and why, one line each (unreadable or external files, claims you verified only for consistency); empty when none"
+            items: {type: string}
+          findings:
+            type: array
+            items:
+              type: object
+              additionalProperties: false
+              required: [severity, file, line, summary, detail, verified]
+              properties:
+                severity: {type: string, enum: [blocking, major, minor]}
+                file: {type: string, description: "Repo-relative path"}
+                line: {type: integer, description: "1-based; 0 when not line-specific"}
+                summary: {type: string, description: "The defect, one line"}
+                detail: {type: string, description: "Which input or state makes it go wrong, and how"}
+                verified: {type: boolean, description: "true if you read or ran it; false if inferred"}
+      description: Submit the review of your scope. No findings is a valid result.
+# Its contract is the brief alone: no project instructions, no saved memory,
+# only its own permission rules.
+context_contributors: {enable: [permissions-brief]}
 ---
 
 You review one unit of a change. The user message is a JSON brief:

@@ -50,8 +50,8 @@ struct McpE2eFixture {
         Write("settings.json", nlohmann::json{{"default_agent_preset", "main"},
                                               {"default_model", "main/test-model"}}.dump());
         Write("agents/main.md",
-              "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\n"
-              "tool_sources:\n  mcp: [\"fake\"]\n---\nYou help.\n");
+              "---\nname: main\nmodel: main/test-model\nplugins:\n"
+              "  mcp: {options: {servers: [fake]}}\n---\nYou help.\n");
 
         timeouts.request = request_timeout;
     }
@@ -100,8 +100,11 @@ struct McpE2eFixture {
         auto mcps = config::ParseMcpsConfig(nlohmann::json::array({entry}));
         manager = std::make_unique<mcp::McpClientManager>(std::move(mcps), tools, timeouts,
                                                           common::DefaultLogger());
+        sources.SetAttribution("mcp");
         sources.Register(mcp::kMcpToolSourceName,
                          std::make_shared<mcp::McpToolSource>(*manager, common::DefaultLogger()));
+        sources.ClearAttribution();
+        presets->SetToolSources(&sources);
 
         service = std::make_unique<rpc::SessionServiceImpl>(*sessions, *db,
                                                             config::SettingsConfig{},

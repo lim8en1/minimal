@@ -155,7 +155,7 @@ public:
         // The preset extensions the shipped plugins register, as they do.
         extensions_.SetAttribution("node");
         extensions_.AddImpliedTools([](const agent::PresetToolContext& preset) {
-            return node::ImpliedTools(preset.preset.tool_config);
+            return node::ImpliedTools(preset.options);
         });
         extensions_.ClearAttribution();
         extensions_.SetAttribution("skills");
@@ -202,7 +202,7 @@ public:
                                      preset.permission_models, run_mode);
         tools::ToolContext ctx = ctx_;
         ctx.preset_key = preset.key;
-        const auto verdict = executor.Explain(op.tool, op.input, ctx, nullptr, &preset.tool_config);
+        const auto verdict = executor.Explain(op.tool, op.input, ctx, nullptr, &preset.plugins);
         REQUIRE(verdict.has_value());
         INFO("why: " << verdict->reason);
         return *verdict;
@@ -213,8 +213,7 @@ public:
     static bool Offers(const agent::AgentPreset& preset, const std::string& tool,
                        bool child = false) {
         if (child && tool == subagents::kSpawnToolName) return false;
-        return std::find(preset.tools.begin(), preset.tools.end(), tool) != preset.tools.end() ||
-               std::find(preset.tools.begin(), preset.tools.end(), "*") != preset.tools.end();
+        return std::find(preset.tools.begin(), preset.tools.end(), tool) != preset.tools.end();
     }
 
     // The normal work: offered, and allowed outright.
@@ -653,7 +652,7 @@ TEST_CASE("helper and build: coding, building, git, memory, messages and spawns 
         presets.ExpectRuns(preset, TempWriting());
         presets.ExpectRuns(preset, SkillReading());
         presets.ExpectRuns(preset, {Bash("cat " + BundledSkillFile())});
-        CHECK(preset.tool_config.at("subagents").at("allowed") ==
+        CHECK(preset.plugins.at("subagents").options.at("allowed") ==
               nlohmann::json::array({"explore", "research"}));
 
         // Refused outright: the deny list, the dotenv files, in any spelling.
@@ -934,10 +933,9 @@ TEST_CASE("review-node: its result keeps paths and the review's limits apart",
     // not answer; those are notes, not paths the lead would relaunch.
     CHECK(prompt.find("a checklist question you could not answer goes in `limits`, never in "
                       "`not_covered`") != std::string::npos);
-    const auto& tool_config = preset.tool_config;
-    const nlohmann::json* slice = node::FindNodeSlice(tool_config);
-    REQUIRE(slice != nullptr);
-    const node::NodeConfig config = node::ParseNodeConfig(*slice);
+    const nlohmann::json* options = config::PresetOptionsOf(preset.plugins, node::kPluginName);
+    REQUIRE(options != nullptr);
+    const node::NodeConfig config = node::ParseNodeConfig(*options);
     REQUIRE(config.output_schema);
     const nlohmann::json& schema = *config.output_schema;
     CHECK(node::IsStrictCompatible(schema));

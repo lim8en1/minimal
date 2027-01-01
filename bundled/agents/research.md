@@ -2,19 +2,20 @@
 name: research
 description: Read-only web researcher child; answers one question from web sources, with citations.
 mode: subagent
-# The web, and what its own fetches saved: a page too long for one result is
-# kept under .minimal/tool-output/, and the result points there (read, and
-# grep and grep_files -- the two halves of the search -- reach that alone).
-# No shell, no writes, no memory, and nothing else of the project to read.
-tools:
-  - checklist_set
-  - checklist_update
-  - checklist_view
-  - read: {default: deny, allow: ["**/.minimal/tool-output/**"], out_of_workdir: deny}
-  - grep: {default: deny, allow: ["**/.minimal/tool-output/**"], out_of_workdir: deny}
-  - grep_files: {default: deny, allow: ["**/.minimal/tool-output/**"], out_of_workdir: deny}
 plugins:
-  - tools-web:
+  # The web, and what its own fetches saved: a page too long for one result is
+  # kept under .minimal/tool-output/, and the result points there (read, and
+  # grep and grep_files -- the two halves of the search -- reach that alone).
+  # No shell, no writes, no memory, and nothing else of the project to read.
+  checklist: {}
+  tools-fs:
+    enabled_tools: [read]
+    permissions: {default: deny, allow: ["**/.minimal/tool-output/**"], out_of_workdir: deny}
+  tools-search:
+    enabled_tools: [grep, grep_files]
+    permissions: {default: deny, allow: ["**/.minimal/tool-output/**"], out_of_workdir: deny}
+  tools-web:
+    permissions:
       # Any host, unasked: looking things up is all it does.
       default: allow
 # Its contract is the question it is given: no project instructions, no saved

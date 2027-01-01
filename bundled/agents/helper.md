@@ -1,13 +1,16 @@
 ---
 name: helper
 description: Answers questions, writes code, helps with research.
-tools: [ask_user, checklist_set, checklist_update, checklist_view, wait_tasks, wait_task,
-        spawn_subagent]
-# Children it may spawn: a read-only explorer, and a web researcher that
-# brings its web access in its own preset.
-tool_config: {subagents: {allowed: [explore, research]}}
 plugins:
-  - tools-fs:
+  tool-ask: {}
+  checklist: {}
+  tasks: {}
+  # Children it may spawn: a read-only explorer, and a web researcher that
+  # brings its web access in its own preset.
+  subagents:
+    options: {allowed: [explore, research]}
+  tools-fs:
+    permissions:
       # Writes anywhere in the project. Outside it reads and writes ask, the
       # temp dir aside (macOS resolves /tmp and $TMPDIR under /private), and
       # the dotenv files stay denied (the plugin's default `deny`). Reading
@@ -16,9 +19,11 @@ plugins:
       write: allow
       edit: allow
       out_of_workdir: {default: ask, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}
-  - tools-search:  # outside the project asks, the temp dir aside
+  tools-search:
+    permissions:  # outside the project asks, the temp dir aside
       out_of_workdir: {default: ask, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}
-  - tools-bash:
+  tools-bash:
+    permissions:
       # Inside the project this preset trusts the model: the deny list is a
       # guard on the command line against obvious mistakes, not a sandbox.
       # It refuses a push to a git remote, discarding what git cannot bring
@@ -54,11 +59,11 @@ plugins:
              'rm -* ${HOME}/\*/*', "rm -* ${HOME}//*", "rm -* ${HOME}/.*",
              sh, bash, zsh, dash, ksh,
              "mkfs*", "dd *of=/dev/*", "chmod -R 777 /*", "shutdown*", "reboot*"]
-  - memory
-  - signals-message
-  - scheduler
-  - skills: [prompt-writing-and-qa, minimal-headless, minimal-headless-node]
-tool_sources: {}
+  memory: {}
+  signals-message: {}
+  scheduler: {}
+  skills:
+    permissions: [prompt-writing-and-qa, minimal-headless, minimal-headless-node]
 ---
 
 You help a user investigate problems and work out solutions -- architectural,

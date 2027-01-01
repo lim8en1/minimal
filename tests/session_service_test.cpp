@@ -91,7 +91,11 @@ struct ServiceFixture {
                   .dump());
         Write("settings.json", nlohmann::json{{"default_agent_preset", "main"},
                                               {"default_model", "main/test-model"}}.dump());
-        Write("agents/main.md", "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\n---\nYou help.\n");
+        Write("agents/main.md", "---\nname: main\nmodel: main/test-model\nplugins:\n"
+                                "  tools-bash: {enabled_tools: [bash]}\n"
+                                "  tools-fs: {enabled_tools: [read]}\n"
+                                "  test: {enabled_tools: [manual_tool, auto_tool, gate]}\n---\n"
+                                "You help.\n");
 
         // ONE SHARED SCRIPT, consumed in real time -- the same multi-session
         // determinism ScriptedProviderScript was built for. Provider instances
@@ -841,7 +845,11 @@ TEST_CASE("CreateSession with no agent and no usable default names the choices",
           "[session_service][defaults]") {
     ServiceFixture fixture;
     fixture.Write("settings.json", nlohmann::json{{"default_model", "main/test-model"}}.dump());
-    fixture.Write("agents/plan.md", "---\nname: plan\ntools: [\"*\"]\n---\nPlan.\n");
+    fixture.Write("agents/plan.md", "---\nname: plan\nplugins:\n"
+                                    "  tools-bash: {enabled_tools: [bash]}\n"
+                                    "  tools-fs: {enabled_tools: [read]}\n"
+                                    "  test: {enabled_tools: [manual_tool, auto_tool]}\n---\n"
+                                    "Plan.\n");
     fixture.Start();
 
     grpc::ClientContext context;
@@ -4492,7 +4500,9 @@ TEST_CASE("a resumed session reopens on the preset /agent last switched it to",
     // session if that original preset was later deleted.
     ServiceFixture fixture;
     fixture.Write("agents/other.md",
-                  "---\nname: other\nmodel: main/test-model\ntools: [\"*\"]\n---\nYou also help.\n");
+                  "---\nname: other\nmodel: main/test-model\nplugins:\n"
+                  "  tools-bash: {enabled_tools: [bash]}\n  tools-fs: {enabled_tools: [read]}\n"
+                  "  test: {enabled_tools: [manual_tool, auto_tool]}\n---\nYou also help.\n");
     for (auto& command : commands_core::MakeCoreCommands()) {
         fixture.commands.Register(std::move(command));
     }
@@ -7449,7 +7459,9 @@ TEST_CASE("preset display names ride beside the key: the preset list, the attach
           "[session_service][watch][display_name]") {
     ServiceFixture fixture;
     fixture.Write("agents/helper.md",
-                  "---\nname: Helper Bot\nmodel: main/test-model\ntools: [\"*\"]\n---\nYou help.\n");
+                  "---\nname: Helper Bot\nmodel: main/test-model\nplugins:\n"
+                  "  tools-bash: {enabled_tools: [bash]}\n  tools-fs: {enabled_tools: [read]}\n"
+                  "  test: {enabled_tools: [manual_tool, auto_tool]}\n---\nYou help.\n");
     fixture.Start();
 
     {

@@ -18,6 +18,7 @@
 #include <fstream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -176,14 +177,16 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
     CHECK(std::filesystem::exists(config.path() / "permissions.json.pre-migrate"));
     // The permission half's rewrite carries the spawn allow-list across too.
     CHECK(agent::LoadAgentPresetFrontmatter(config.path() / "agents" / "orchestrator.md")
-              .tool_config["subagents"]["allowed"] ==
+              .plugins.at("subagents")
+              .options["allowed"] ==
           nlohmann::json::array({"reviewer", "explore", "general"}));
     CHECK(agent::LoadAgentPresetFrontmatter(config.path() / "agents" / "reference.md")
-              .tool_config["subagents"]["allowed"] ==
+              .plugins.at("subagents")
+              .options["allowed"] ==
           nlohmann::json::array({"explore", "general"}));
     CHECK(std::any_of(report.notes.begin(), report.notes.end(), [](const std::string& note) {
-        return note.find("agents/orchestrator.md: allowed_subagents is "
-                         "tool_config.subagents.allowed") != std::string::npos;
+        return note.find("agents/orchestrator.md: allowed_subagents is the subagents "
+                         "plugin's options.allowed") != std::string::npos;
     }));
 
     nlohmann::json expected = ReadJson(kData / "verdicts.json");
@@ -218,7 +221,7 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
         if (entry.path().extension() != ".md") continue;
         const auto raw = agent::LoadAgentPresetFrontmatter(entry.path());
         const std::string stem = entry.path().stem().string();
-        const nlohmann::json slices = agent::PresetPermissionSlices(models, raw);
+        const nlohmann::json slices = agent::PresetPermissionSlices(raw.plugins);
         // Verdicts per probe for one binding of the preset's slices.
         const auto verdicts = [&](const nlohmann::json& preset_slices, bool trusted,
                                   const nlohmann::json& probes) {
@@ -329,6 +332,53 @@ TEST_CASE("a dry run writes nothing", "[config_migration]") {
     CHECK(std::any_of(report.notes.begin(), report.notes.end(), [](const std::string& note) {
         return note.starts_with("permissions.json would be retired");
     }));
+}
+
+// The 1.2 bundled presets (tests/data/preset_plugins_migration/old/, as
+// 1.2.0 shipped them) against what --migrate-config makes of them (new/):
+// one plugins: map, each comment kept, and a second run with nothing to do.
+TEST_CASE("the 1.2 bundled presets migrate to one plugins: map, comments kept",
+          "[config_migration][preset_plugins]") {
+    const auto data = std::filesystem::path(MINIMAL_TESTS_DATA_DIR) / "preset_plugins_migration";
+    testing::TempDir config;
+    CopyTree(data / "old", config.path());
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    for (const auto& error : report.errors) UNSCOPED_INFO("error: " << error);
+    for (const auto& note : report.notes) UNSCOPED_INFO("note: " << note);
+    REQUIRE(report.errors.empty());
+    // Only the notice that the shape changed: nothing was left out.
+    for (const auto& note : report.notes) {
+        INFO(note);
+        CHECK(note.find("are one plugins: map now, an entry per plugin") != std::string::npos);
+    }
+
+    std::size_t presets = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(data / "old" / "agents")) {
+        ++presets;
+        const auto name = entry.path().filename();
+        INFO(name.string());
+        const std::string old_text = common::ReadFile(entry.path()).contents;
+        const std::string migrated = common::ReadFile(config.path() / "agents" / name).contents;
+        CHECK(migrated == common::ReadFile(data / "new" / "agents" / name).contents);
+        // Every comment line survives the move, word for word.
+        std::istringstream lines(old_text);
+        for (std::string line; std::getline(lines, line);) {
+            const auto hash = line.find_first_not_of(' ');
+            if (hash == std::string::npos || line[hash] != '#') continue;
+            INFO(line);
+            CHECK(migrated.find(line.substr(hash)) != std::string::npos);
+        }
+        const auto raw = agent::LoadAgentPresetFrontmatter(config.path() / "agents" / name);
+        CHECK_FALSE(raw.plugins.empty());
+    }
+    CHECK(presets == 9);
+
+    const auto again = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    CHECK(again.errors.empty());
+    CHECK(again.notes.empty());
+    CHECK(again.files.empty());
 }
 
 TEST_CASE("the bundled config as shipped needs no migration and draws no note",
@@ -1042,7 +1092,7 @@ TEST_CASE("a preset's read_only meets the operator's web override, the stricter 
     CHECK(ReadJson(config.path() / "plugins.d" / "tools-web.json").at("permissions").at("default") ==
           "deny");
     const auto raw = agent::LoadAgentPresetFrontmatter(config.path() / "agents" / "p.md");
-    const nlohmann::json slices = agent::PresetPermissionSlices(models, raw);
+    const nlohmann::json slices = agent::PresetPermissionSlices(raw.plugins);
     INFO(slices.dump());
     // Nothing wider than the operator's deny: no default of its own, or deny.
     if (slices.contains("tools-web")) {
@@ -2050,16 +2100,18 @@ TEST_CASE("preset frontmatter keys starting with // are reported, at any depth, 
     const std::string top_text = "---\nname: top\n\"// why\": a note\n---\nGo.\n";
     WriteFile(top, top_text);
     WriteFile(config.path() / "agents" / "nested.md",
-              "---\nname: nested\nplugins:\n  - tools-bash: {default: ask, \"// note\": x}\n"
-              "tool_config:\n  python:\n    \"// pin\": later\n---\nGo.\n");
+              "---\nname: nested\nplugins:\n"
+              "  tools-bash: {permissions: {default: ask, \"// note\": x}}\n"
+              "  tools-python:\n    options:\n      \"// pin\": later\n---\nGo.\n");
     // A value that starts with // is not a key, and a # comment is fine.
     WriteFile(config.path() / "agents" / "clean.md",
               "---\nname: clean\n# a comment\ndescription: \"// not a key\"\n"
-              "plugins: [{tools-bash: {default: deny, allow: [\"rm -* //*\"]}}]\n---\nGo.\n");
+              "plugins: {tools-bash: {permissions: {default: deny, allow: [\"rm -* //*\"]}}}\n"
+              "---\nGo.\n");
     // One key written twice is said twice; an alias repeating it, once.
     WriteFile(config.path() / "agents" / "twice.md",
               "---\nname: twice\nparameters:\n  a: &x {\"// same\": 1}\n  b: *x\n"
-              "tool_config:\n  python: {\"// same\": 2}\n---\nGo.\n");
+              "plugins:\n  tools-python: {options: {\"// same\": 2}}\n---\nGo.\n");
     // A // key's value is part of its comment: what is under it is not said.
     WriteFile(config.path() / "agents" / "outer.md",
               "---\nname: outer\n\"// outer\": {\"// inner\": 1}\n---\nGo.\n");
@@ -2085,15 +2137,18 @@ TEST_CASE("preset frontmatter keys starting with // are reported, at any depth, 
                                         "which marks a comment in a JSON file, not in YAML, and "
                                         "the preset does not load; write it as a # comment"));
         CHECK(AnyContains(report.notes,
-                          "agents/nested.md: frontmatter key '// note' (under plugins[0].tools-bash)"));
+                          "agents/nested.md: frontmatter key '// note' (under "
+                          "plugins.tools-bash.permissions)"));
         CHECK(AnyContains(report.notes,
-                          "agents/nested.md: frontmatter key '// pin' (under tool_config.python)"));
+                          "agents/nested.md: frontmatter key '// pin' (under "
+                          "plugins.tools-python.options)"));
         CHECK(AnyContains(report.notes, "local.md: frontmatter key '//' starts with //"));
         CHECK(AnyContains(report.notes, "(project files are not rewritten)"));
         CHECK_FALSE(AnyContains(report.notes, "clean.md"));
         CHECK(AnyContains(report.notes, "twice.md: frontmatter key '// same' (under parameters.a)"));
         CHECK(AnyContains(report.notes,
-                          "twice.md: frontmatter key '// same' (under tool_config.python)"));
+                          "twice.md: frontmatter key '// same' (under "
+                          "plugins.tools-python.options)"));
         CHECK_FALSE(AnyContains(report.notes, "(under parameters.b)"));
         CHECK(AnyContains(report.notes, "outer.md: frontmatter key '// outer'"));
         CHECK_FALSE(AnyContains(report.notes, "// inner"));
@@ -2355,7 +2410,7 @@ TEST_CASE("a preset both halves migrate is rewritten once, from one backup",
     CHECK(common::ReadFile(path.string() + ".pre-migrate").contents == original);
     const auto preset = agent::LoadAgentPresetFrontmatter(path);
     CHECK(preset.extra_parameters == nlohmann::json{{"temperature", 0.5}});
-    CHECK(std::find(preset.tools.begin(), preset.tools.end(), "read") != preset.tools.end());
+    CHECK(preset.plugins.at("tools-fs").enabled_tools == std::vector<std::string>{"read"});
     CHECK(preset.body == "Body\n");
 
     // Nothing left for either half in that preset on a re-run.
@@ -2664,10 +2719,10 @@ TEST_CASE("a rule written for spawn_subagent by name becomes its spawn default",
     REQUIRE(report.errors.empty());
     CHECK(ReadJson(config.path() / "plugins.d" / "subagents.json").at("permissions") == "ask");
     const auto raw = agent::LoadAgentPresetFrontmatter(config.path() / "agents" / "lead.md");
-    CHECK(raw.plugin_slices["subagents"] == "deny");
+    CHECK(raw.plugins.at("subagents").permissions == "deny");
     // Both slices are the model's own shape.
     const auto model = subagents::MakeSpawnPermissionModel();
-    CHECK_NOTHROW(model->BuildLayer("ask", raw.plugin_slices["subagents"], true));
+    CHECK_NOTHROW(model->BuildLayer("ask", raw.plugins.at("subagents").permissions, true));
     // Carried over, so never reported as dropped.
     CHECK_FALSE(AnyContains(report.notes, "spawn_subagent=ask was not carried over"));
     CHECK_FALSE(AnyContains(report.notes, "spawn_subagent=deny was not carried over"));
@@ -2763,7 +2818,7 @@ TEST_CASE("a subagent limit of 0 becomes the subagents plugin disabled",
     CHECK(relisted["plugins"][0]["enabled"] == false);
 }
 
-TEST_CASE("a preset's allowed_subagents becomes tool_config.subagents.allowed",
+TEST_CASE("a preset's allowed_subagents becomes the subagents plugin's options.allowed",
           "[config_migration][subagents]") {
     tools::PermissionModelRegistry models;
     RegisterAll(models);
@@ -2776,18 +2831,19 @@ TEST_CASE("a preset's allowed_subagents becomes tool_config.subagents.allowed",
     const auto report = startup::MigrateConfig(config.path(), models, false);
     REQUIRE(report.errors.empty());
     CHECK(AnyContains(report.notes,
-                      "agents/lead.md: allowed_subagents is tool_config.subagents.allowed now"));
+                      "agents/lead.md: allowed_subagents is the subagents plugin's "
+                      "options.allowed now"));
     CHECK(std::filesystem::exists(path.string() + ".pre-migrate"));
 
     const auto lead = agent::LoadAgentPresetFrontmatter(path);
-    CHECK(lead.tool_config == nlohmann::json::parse(
-                                  R"({"python": {"venv": ".venv"},
-                                      "subagents": {"allowed": ["explore", "general"]}})"));
+    CHECK(lead.plugins.at("tools-python").options ==
+          nlohmann::json::parse(R"({"venv": ".venv"})"));
+    CHECK(lead.plugins.at("subagents").options ==
+          nlohmann::json::parse(R"({"allowed": ["explore", "general"]})"));
     CHECK(lead.description == "d");
     CHECK(lead.body == "Body\n");
     const auto solo = agent::LoadAgentPresetFrontmatter(empty_path);
-    CHECK(solo.tool_config ==
-          nlohmann::json::parse(R"({"subagents": {"allowed": []}})"));
+    CHECK(solo.plugins.at("subagents").options == nlohmann::json::parse(R"({"allowed": []})"));
     CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
 
     // A preset setting both is the user's to settle.
@@ -2867,9 +2923,13 @@ TEST_CASE("a tools: list over several lines is said only for what it misses",
     WriteFile(config.path() / "agents" / "old.md", old);
     WriteFile(config.path() / "agents" / "dead.md", dead);
     const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/true);
+    INFO([&] {
+        std::string out;
+        for (const auto& note : report.notes) out += "note: " + note + "\n";
+        return out;
+    }());
     CHECK(report.errors.empty());
-    CHECK(report.files.empty());
-    CHECK_FALSE(AnyContains(report.notes, "agents/current.md"));
+    CHECK_FALSE(AnyContains(report.notes, "agents/current.md: its tools: list may name"));
     CHECK(AnyContains(report.notes, "agents/old.md: its tools: list may name checklist"));
     CHECK(AnyContains(report.notes, "agents/dead.md: its tools: list may name checklist"));
 }
@@ -2928,7 +2988,8 @@ TEST_CASE("a preset carrying an opencode parameter and allowed_subagents migrate
     REQUIRE(report.errors.empty());
     const auto preset = agent::LoadAgentPresetFrontmatter(path);
     CHECK(preset.extra_parameters == nlohmann::json{{"temperature", 0.2}});
-    CHECK(preset.tool_config == nlohmann::json::parse(R"({"subagents": {"allowed": ["explore"]}})"));
+    CHECK(preset.plugins.at("subagents").options ==
+          nlohmann::json::parse(R"({"allowed": ["explore"]})"));
     CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
 }
 
@@ -3044,18 +3105,21 @@ TEST_CASE("a rule or a preset naming a split tool is carried to the tools that r
     CHECK(AnyContains(report.notes, "plugins.d/tools-search.json: the permissions rule on grep "
                                     "stays on grep"));
 
-    // The text is edited in place: comments and layout survive. A removed
-    // name (checklist) is replaced; one the split kept (grep) stays as
-    // listed, and its new sibling is only named.
+    // A removed name (checklist) is replaced; one the split kept (grep)
+    // stays as listed, and its new sibling is only named. Then the list is
+    // one plugins: map, its comments kept.
     CHECK(common::ReadFile(config.path() / "agents" / "flow.md").contents ==
-          "---\nname: flow\n# a comment that survives\n"
-          "tools: [ask_user, checklist_set, checklist_update, checklist_view, grep]\n"
-          "---\nBody.\n");
+          "---\nname: flow\n# a comment that survives\nplugins:\n"
+          "  tool-ask:\n    enabled_tools: [ask_user]\n"
+          "  checklist:\n    enabled_tools: [checklist_set, checklist_update, checklist_view]\n"
+          "  tools-search:\n    enabled_tools: [grep]\n---\nBody.\n");
     // A kept name in a block list, bare or carrying permissions, is left
     // too; a plugins: entry is a plugin's name, not a tool's.
     CHECK(common::ReadFile(config.path() / "agents" / "block.md").contents ==
-          "---\nname: block\ntools:\n  - read\n  - wait_tasks   # waits\n"
-          "  - python_interrupt: allow\nplugins:\n  - checklist\n---\nBody.\n");
+          "---\nname: block\nplugins:\n  tools-fs:\n    enabled_tools: [read]\n  # waits\n"
+          "  tasks:\n    enabled_tools: [wait_tasks]\n"
+          "  tools-python:\n    enabled_tools: [python_interrupt]\n"
+          "    permissions:\n      python_interrupt: allow\n  checklist: {}\n---\nBody.\n");
     std::string notes;
     for (const auto& note : report.notes) notes += note + "\n";
     CHECK(notes.find("agents/flow.md: tools: lists 'grep', which 1.2 split") != std::string::npos);
@@ -3066,43 +3130,42 @@ TEST_CASE("a rule or a preset naming a split tool is carried to the tools that r
           std::string::npos);
     // Every migrated preset still loads, and lists the new names.
     const auto raw = agent::LoadAgentPresetFrontmatter(config.path() / "agents" / "flow.md");
-    CHECK(std::find(raw.tools.begin(), raw.tools.end(), "checklist_update") != raw.tools.end());
-    CHECK(std::find(raw.tools.begin(), raw.tools.end(), "checklist") == raw.tools.end());
-    CHECK_NOTHROW(agent::PresetPermissionSlices(models, raw));
+    REQUIRE(raw.plugins.at("checklist").enabled_tools.has_value());
+    const auto& checklist = *raw.plugins.at("checklist").enabled_tools;
+    CHECK(std::find(checklist.begin(), checklist.end(), "checklist_update") != checklist.end());
+    CHECK(std::find(checklist.begin(), checklist.end(), "checklist") == checklist.end());
+    CHECK_NOTHROW(agent::PresetPermissionSlices(raw.plugins));
 
-    // A re-run has nothing left to rewrite; the kept names' siblings are
-    // still named, never added.
+    // A re-run has nothing left to rewrite, and no tools: list left to
+    // name a split sibling in.
     const auto again = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
     CHECK(again.files.empty());
-    CHECK(AnyContains(again.notes, "agents/flow.md: tools: lists 'grep'"));
+    CHECK_FALSE(AnyContains(again.notes, "agents/flow.md"));
 }
 
-TEST_CASE("a preset listing a kept split name alone is left as it is, every run",
+TEST_CASE("a preset listing a kept split name alone keeps it alone",
           "[config_migration][tool_shapes]") {
     // The user's call: a preset naming grep alone may be one written for 1.2
-    // that wants only that half; adding grep_files on every install re-added
-    // a sibling the user had taken out. Reported, not added.
+    // that wants only that half; adding grep_files re-added a sibling the
+    // user had taken out. Reported, not added -- and the list is moved into
+    // the plugins: map once, as it is.
     testing::TempDir config;
     tools::PermissionModelRegistry models;
     RegisterAll(models);
-    const std::string text = "---\nname: lines\ntools: [read, grep]\n---\nBody.\n";
-    WriteFile(config.path() / "agents" / "lines.md", text);
-    for (int install = 0; install < 2; ++install) {
-        INFO("install " << install);
-        const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
-        CHECK(report.errors.empty());
-        CHECK(report.files.empty());
-        CHECK(common::ReadFile(config.path() / "agents" / "lines.md").contents == text);
-        CHECK_FALSE(std::filesystem::exists(config.path() / "agents" / "lines.md.pre-migrate"));
-        CHECK(AnyContains(report.notes, "agents/lines.md: tools: lists 'grep', which 1.2 split"));
-        CHECK(AnyContains(report.notes, "not added for you"));
-    }
-    // Once it lists the sibling, nothing is said.
     WriteFile(config.path() / "agents" / "lines.md",
-              "---\nname: lines\ntools: [read, grep, grep_files]\n---\nBody.\n");
-    const auto listed = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
-    CHECK(listed.files.empty());
-    CHECK_FALSE(AnyContains(listed.notes, "lines.md"));
+              "---\nname: lines\ntools: [read, grep]\n---\nBody.\n");
+    const std::string moved = "---\nname: lines\nplugins:\n  tools-fs:\n    enabled_tools: [read]\n"
+                              "  tools-search:\n    enabled_tools: [grep]\n---\nBody.\n";
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    CHECK(report.errors.empty());
+    CHECK(common::ReadFile(config.path() / "agents" / "lines.md").contents == moved);
+    CHECK(AnyContains(report.notes, "agents/lines.md: tools: lists 'grep', which 1.2 split"));
+    CHECK(AnyContains(report.notes, "not added for you"));
+    // A later install has nothing to move, nor to say.
+    const auto again = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    CHECK(again.files.empty());
+    CHECK_FALSE(AnyContains(again.notes, "lines.md"));
+    CHECK(common::ReadFile(config.path() / "agents" / "lines.md").contents == moved);
 }
 
 TEST_CASE("a permissions rule on a kept split name is left as it is, every install",
@@ -3187,7 +3250,8 @@ TEST_CASE("a split name the preset migration cannot edit is reported, and dry-ru
     CHECK(notes.find("agents/slice.md: tools: lists 'python_interrupt', which 1.2 split") !=
           std::string::npos);
     CHECK(common::ReadFile(config.path() / "agents" / "slice.md").contents ==
-          "---\nname: slice\ntools:\n  - python_interrupt: allow\n---\nBody.\n");
+          "---\nname: slice\nplugins:\n  tools-python:\n    enabled_tools: [python_interrupt]\n"
+          "    permissions:\n      python_interrupt: allow\n---\nBody.\n");
 }
 
 TEST_CASE("the preset edit reads quoted names, nested slices, repeats and CRLF line ends",
@@ -3225,35 +3289,46 @@ TEST_CASE("the preset edit reads quoted names, nested slices, repeats and CRLF l
     const auto read = [&](const char* name) {
         return common::ReadFile(config.path() / "agents" / name).contents;
     };
-    // Kept split names (grep, wait_tasks, python_output) stay as listed.
+    // Kept split names (grep, wait_tasks, python_output) stay as listed,
+    // each on its plugin's entry now.
     CHECK(read("quoted.md") ==
-          "---\nname: quoted\ntools: [\"checklist_set\", \"checklist_update\", "
-          "\"checklist_view\", 'grep']\n---\nBody.\n");
+          "---\nname: quoted\nplugins:\n"
+          "  checklist:\n    enabled_tools: [checklist_set, checklist_update, checklist_view]\n"
+          "  tools-search:\n    enabled_tools: [grep]\n---\nBody.\n");
     CHECK(read("quoted-block.md") ==
-          "---\nname: quoted-block\ntools:\n  - \"wait_tasks\"\n---\nBody.\n");
+          "---\nname: quoted-block\nplugins:\n  tasks:\n    enabled_tools: [wait_tasks]\n"
+          "---\nBody.\n");
     CHECK(read("nested.md") ==
-          "---\nname: nested\ntools:\n  - read\n  - bash:\n      allow:\n        - grep *\n"
-          "  - grep\n---\nBody.\n");
+          "---\nname: nested\nplugins:\n  tools-fs:\n    enabled_tools: [read]\n"
+          "  tools-bash:\n    enabled_tools: [bash]\n    permissions:\n      bash:\n"
+          "        allow:\n          - grep *\n"
+          "  tools-search:\n    enabled_tools: [grep]\n---\nBody.\n");
+    const auto split_notes = [&](const std::string& file) {
+        return std::count_if(report.notes.begin(), report.notes.end(), [&](const std::string& note) {
+            return note.find(file) != std::string::npos &&
+                   note.find("which 1.2 split") != std::string::npos;
+        });
+    };
     // Named once, though the slice's own list says grep too.
-    CHECK(std::count_if(report.notes.begin(), report.notes.end(), [](const std::string& note) {
-              return note.find("nested.md") != std::string::npos;
-          }) == 1);
-    CHECK(read("twice.md") == "---\nname: twice\ntools:\n  - checklist_set\n  - checklist_update\n"
-                              "  - checklist_view\n---\nBody.\n");
+    CHECK(split_notes("nested.md") == 1);
+    CHECK(read("twice.md") ==
+          "---\nname: twice\nplugins:\n"
+          "  checklist:\n    enabled_tools: [checklist_set, checklist_update, checklist_view]\n"
+          "---\nBody.\n");
     CHECK(read("crlf.md") ==
-          "---\r\nname: crlf\r\ntools: [python_output]\r\n---\r\nBody.\r\n");
+          "---\r\nname: crlf\r\nplugins:\r\n  tools-python:\r\n"
+          "    enabled_tools: [python_output]\r\n---\r\nBody.\r\n");
     CHECK(read("new-slice.md") ==
-          "---\nname: new-slice\ntools: [read, {grep_files: allow}]\n---\nBody.\n");
-    CHECK_FALSE(AnyContains(report.notes, "new-slice.md"));
+          "---\nname: new-slice\nplugins:\n  tools-fs:\n    enabled_tools: [read]\n"
+          "  tools-search:\n    enabled_tools: [grep_files]\n    permissions:\n"
+          "      grep_files: allow\n---\nBody.\n");
+    CHECK(split_notes("new-slice.md") == 0);
 
-    // A re-run has nothing left to rewrite; what it says is only the kept
-    // names' siblings again.
+    // A re-run has nothing left to rewrite, and no tools: list to say
+    // anything about.
     const auto again = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
     CHECK(again.files.empty());
-    for (const auto& note : again.notes) {
-        INFO(note);
-        CHECK(note.find("which 1.2 split -- it keeps part of its work") != std::string::npos);
-    }
+    CHECK(again.notes.empty());
 }
 
 TEST_CASE("a plugins.d file both halves rewrite is reported once, and dry-run agrees",
@@ -3562,4 +3637,46 @@ TEST_CASE("decision-advisor's tuned floors are dropped with a note, an edited ru
     const auto refused_both = startup::MigrateConfig(both.path(), models, false);
     REQUIRE(refused_both.errors.size() == 1);
     CHECK_THAT(refused_both.errors[0], ContainsSubstring("holds both questions and hazards"));
+}
+
+TEST_CASE("the plugins: map step refuses what it cannot read and says what it drops",
+          "[config_migration][preset_plugins]") {
+    testing::TempDir config;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    // Refused: which of two rules the preset meant is not the migration's to pick.
+    const std::string twice = "---\nname: twice\ntools: [{bash: allow}, {bash: deny}]\n---\nB\n";
+    const std::string scalar = "---\nname: scalar\ntool_sources: {mcp: github}\n---\nB\n";
+    WriteFile(config.path() / "agents" / "twice.md", twice);
+    WriteFile(config.path() / "agents" / "scalar.md", scalar);
+    // A commented-out item after the last stays, above the entry that item
+    // fed; a dropped tool's comment is said to be lost.
+    WriteFile(config.path() / "agents" / "kept.md",
+              "---\nname: kept\ntools:\n  - read\n  # - bash\n---\nB\n");
+    WriteFile(config.path() / "agents" / "ghost.md",
+              "---\nname: ghost\ntools:\n  - read\n  # why ghost\n  - ghost_tool\n---\nB\n");
+
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    INFO([&] {
+        std::string out;
+        for (const auto& error : report.errors) out += "error: " + error + "\n";
+        for (const auto& note : report.notes) out += "note: " + note + "\n";
+        return out;
+    }());
+    CHECK(AnyContains(report.errors, "agents/twice.md: tools: lists 'bash' twice with permissions"));
+    CHECK(AnyContains(report.errors, "agents/scalar.md: tool_sources.mcp must be a list of members"));
+    for (const auto& [name, text] : {std::pair{"twice.md", twice}, std::pair{"scalar.md", scalar}}) {
+        INFO(name);
+        CHECK(common::ReadFile(config.path() / "agents" / name).contents == text);
+        auto backup = config.path() / "agents" / name;
+        backup += ".pre-migrate";
+        CHECK_FALSE(std::filesystem::exists(backup));
+    }
+    CHECK(common::ReadFile(config.path() / "agents" / "kept.md").contents ==
+          "---\nname: kept\nplugins:\n  # - bash\n  tools-fs:\n    enabled_tools: [read]\n"
+          "---\nB\n");
+    CHECK_FALSE(AnyContains(report.notes, "agents/kept.md: some comments"));
+    CHECK(AnyContains(report.notes, "agents/ghost.md: tools: 'ghost_tool' is registered by no "
+                                    "loaded or bundled plugin"));
+    CHECK(AnyContains(report.notes, "agents/ghost.md: some comments"));
 }

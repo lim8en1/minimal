@@ -75,11 +75,15 @@ struct SubagentE2EFixture {
                                               {"default_model", "main/parent-script"}}.dump());
         // model doubles as the script key for the fake provider factory.
         Write("agents/main.md",
-              "---\nname: main\nmodel: main/parent-script\ntools: "
-              "[\"*\"]\ntool_config:\n  subagents:\n    allowed: [\"*\"]\n---\nYou are the main agent.\n");
+              "---\nname: main\nmodel: main/parent-script\nplugins:\n"
+              "  subagents: {enabled_tools: [spawn_subagent], options: {allowed: ['*']}}\n"
+              "  tools-fs: {enabled_tools: [read]}\n  test: {enabled_tools: [slow, gate]}\n---\n"
+              "You are the main agent.\n");
         Write("agents/child.md",
-              "---\nname: child\nmodel: childmain/child-script\ntools: "
-              "[\"*\"]\n---\nYou are the child agent.\n");
+              "---\nname: child\nmodel: childmain/child-script\nplugins:\n"
+              "  tools-fs: {enabled_tools: [read]}\n"
+              "  subagents: {enabled_tools: [spawn_subagent]}\n"
+              "  test: {enabled_tools: [slow, gate]}\n---\nYou are the child agent.\n");
         Write("prompts/subagent.md", "You are running as a subagent.\n");
 
         scripts["parent-script"] = std::make_shared<testing::ScriptedProviderScript>();

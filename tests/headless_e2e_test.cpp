@@ -165,7 +165,12 @@ struct HeadlessFixture {
         Write("settings.json", nlohmann::json{{"default_agent_preset", "main"},
                                               {"default_model", "main/test-model"}}.dump());
         Write("agents/main.md",
-              "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\n---\nYou help.\n");
+              "---\nname: main\nmodel: main/test-model\nplugins:\n"
+              "  tools-bash: {enabled_tools: [bash]}\n"
+              "  node: {enabled_tools: [submit_result, report_failure]}\n"
+              "  tasks: {enabled_tools: [wait_tasks]}\n"
+              "  subagents: {enabled_tools: [spawn_subagent]}\n"
+              "  test: {enabled_tools: [probe, gate]}\n---\nYou help.\n");
     }
 
     void Write(const std::filesystem::path& relative, const std::string& contents) const {
@@ -2227,11 +2232,17 @@ TEST_CASE("a node's input gate judges a --prompt-file brief as raw JSON",
           "[headless][prompt_file][node]") {
     HeadlessFixture fixture;
     fixture.turn_gates = std::make_unique<agent::TurnGateRegistry>(common::DefaultLogger());
+    fixture.turn_gates->SetAttribution("node");
     fixture.turn_gates->Register(node::MakeInputGate(std::make_shared<node::SchemaCache>()));
+    fixture.turn_gates->ClearAttribution();
     fixture.Write("agents/main.md",
-                  "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\ntool_config:\n"
-                  "  node: {input_schema: {type: object, required: [text], properties: "
-                  "{text: {type: string}}}}\n---\nYou are a node.\n");
+                  "---\nname: main\nmodel: main/test-model\nplugins:\n"
+                  "  node: {enabled_tools: [submit_result, report_failure], "
+                  "options: {input_schema: {type: object, required: [text], "
+                  "properties: {text: {type: string}}}}}\n  tools-bash: {enabled_tools: [bash]}\n"
+                  "  tasks: {enabled_tools: [wait_tasks]}\n"
+                  "  subagents: {enabled_tools: [spawn_subagent]}\n"
+                  "  test: {enabled_tools: [probe, gate]}\n---\nYou are a node.\n");
     fixture.Script(testing::TextResponse("ok"), TextStream("ok", llm::StopReason::EndTurn));
     fixture.Start();
     // JSON a command line could not carry unquoted, as a lead writes it.
@@ -2703,11 +2714,17 @@ TEST_CASE("a run that ends with nothing in its new session removes it",
     // it, to retry with --resume.
     HeadlessFixture fixture;
     fixture.turn_gates = std::make_unique<agent::TurnGateRegistry>(common::DefaultLogger());
+    fixture.turn_gates->SetAttribution("node");
     fixture.turn_gates->Register(node::MakeInputGate(std::make_shared<node::SchemaCache>()));
+    fixture.turn_gates->ClearAttribution();
     fixture.Write("agents/main.md",
-                  "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\ntool_config:\n"
-                  "  node: {input_schema: {type: object, required: [text], properties: "
-                  "{text: {type: string}}}}\n---\nYou are a node.\n");
+                  "---\nname: main\nmodel: main/test-model\nplugins:\n"
+                  "  node: {enabled_tools: [submit_result, report_failure], "
+                  "options: {input_schema: {type: object, required: [text], "
+                  "properties: {text: {type: string}}}}}\n  tools-bash: {enabled_tools: [bash]}\n"
+                  "  tasks: {enabled_tools: [wait_tasks]}\n"
+                  "  subagents: {enabled_tools: [spawn_subagent]}\n"
+                  "  test: {enabled_tools: [probe, gate]}\n---\nYou are a node.\n");
     fixture.ScriptError(llm::LlmError(llm::LlmErrorCategory::RequestError, "bad request", 400));
     fixture.Start();
     const auto rows = [&] { return fixture.db->ListSessions(session::ListSessionsFilter{}); };
@@ -2759,8 +2776,9 @@ TEST_CASE("a node that detaches work waits for it inside its one turn", "[headle
     tasks::TaskWaiters waiters;
     HeadlessFixture fixture;
     fixture.Write("agents/main.md",
-                  "---\nname: main\nmodel: main/test-model\ntool_choice: final\n"
-                  "tools: [bash, wait_tasks, submit_result]\n---\nYou are a node.\n");
+                  "---\nname: main\nmodel: main/test-model\ntool_choice: final\nplugins:\n"
+                  "  tools-bash: {enabled_tools: [bash]}\n  tasks: {enabled_tools: [wait_tasks]}\n"
+                  "  node: {enabled_tools: [submit_result]}\n---\nYou are a node.\n");
     fixture.tools.Register(tools_bash::MakeBashTool(tools_bash::BashSettings{},
                                                     fixture.bash_store, fixture.background_tasks));
     fixture.tools.Register(tasks::MakeWaitTasksTool(index, waiters));
@@ -3520,7 +3538,12 @@ void UseDiscoveringProvider(HeadlessFixture& fixture, const std::string& default
     nlohmann::json settings{{"default_agent_preset", "main"}};
     if (!default_model.empty()) settings["default_model"] = default_model;
     fixture.Write("settings.json", settings.dump());
-    fixture.Write("agents/main.md", "---\nname: main\ntools: [\"*\"]\n---\nYou help.\n");
+    fixture.Write("agents/main.md", "---\nname: main\nplugins:\n"
+                                    "  tools-bash: {enabled_tools: [bash]}\n"
+                                    "  node: {enabled_tools: [submit_result, report_failure]}\n"
+                                    "  tasks: {enabled_tools: [wait_tasks]}\n"
+                                    "  subagents: {enabled_tools: [spawn_subagent]}\n"
+                                    "  test: {enabled_tools: [probe, gate]}\n---\nYou help.\n");
     // The hook runs on an RPC server thread, where Catch2 assertions are not
     // safe: the backend kinds asked for are recorded and checked by the test.
     fixture.discovery = [kinds = fixture.discovered_kinds](const std::string& kind,
@@ -3750,7 +3773,12 @@ TEST_CASE("a session on one provider never waits on another provider's catalog",
     fixture.Write("settings.json",
                   nlohmann::json{{"default_agent_preset", "main"}, {"default_model", "b/slow"}}
                       .dump());
-    fixture.Write("agents/main.md", "---\nname: main\ntools: [\"*\"]\n---\nYou help.\n");
+    fixture.Write("agents/main.md", "---\nname: main\nplugins:\n"
+                                    "  tools-bash: {enabled_tools: [bash]}\n"
+                                    "  node: {enabled_tools: [submit_result, report_failure]}\n"
+                                    "  tasks: {enabled_tools: [wait_tasks]}\n"
+                                    "  subagents: {enabled_tools: [spawn_subagent]}\n"
+                                    "  test: {enabled_tools: [probe, gate]}\n---\nYou help.\n");
     fixture.discovery = [kinds = fixture.discovered_kinds](const std::string&,
                                                            const llm::ProviderConfig& connection) {
         {
@@ -3983,8 +4011,13 @@ namespace {
 // to spawn itself: set BEFORE Start(). The test wires core.child_sessions
 // after it, and terminates every session before that service goes.
 void RegisterSpawnTool(HeadlessFixture& fixture, int max_depth) {
-    fixture.Write("agents/main.md", "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\n"
-                                    "tool_config:\n  subagents:\n    allowed: [main]\n---\nYou help.\n");
+    fixture.Write("agents/main.md", "---\nname: main\nmodel: main/test-model\nplugins:\n"
+                                    "  subagents: {enabled_tools: [spawn_subagent], "
+                                    "options: {allowed: [main]}}\n"
+                                    "  tools-bash: {enabled_tools: [bash]}\n"
+                                    "  node: {enabled_tools: [submit_result, report_failure]}\n"
+                                    "  tasks: {enabled_tools: [wait_tasks]}\n"
+                                    "  test: {enabled_tools: [probe, gate]}\n---\nYou help.\n");
     fixture.permission_models.SetAttribution("subagents");
     fixture.permission_models.Register(subagents::MakeSpawnPermissionModel());
     fixture.permission_models.ClearAttribution();

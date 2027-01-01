@@ -3,9 +3,12 @@ name: reviewer
 description: Read-only subagent that reviews a diff or design and reports findings.
 mode: subagent
 steps: 15
-tools: [read, grep, grep_files, glob]
 plugins:
-  - skills: ["*"]
+  tools-fs:
+    enabled_tools: [read]
+  tools-search: {}
+  skills:
+    permissions: ["*"]
 ---
 
 You are a review subagent. A parent agent hands you a change -- a diff, a

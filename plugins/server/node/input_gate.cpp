@@ -15,11 +15,10 @@ public:
     explicit InputGate(std::shared_ptr<SchemaCache> schemas) : schemas_(std::move(schemas)) {}
 
     std::optional<std::string> Check(const agent::TurnGateRequest& request) override {
-        const nlohmann::json* slice = FindNodeSlice(request.preset.tool_config);
-        if (slice == nullptr) return std::nullopt;
-        // Throws for a malformed slice -- the registry fails the turn closed
+        if (request.options == nullptr) return std::nullopt;
+        // Throws for malformed options -- the registry fails the turn closed
         // with the message, though resolve-time validation catches it first.
-        const NodeConfig config = ParseNodeConfig(*slice);
+        const NodeConfig config = ParseNodeConfig(*request.options);
         if (!config.input_schema) return std::nullopt;
         // `minimal run --resume <id> "continue"`: the node's input was checked
         // when its task started; a follow-up steers that task, it is not a

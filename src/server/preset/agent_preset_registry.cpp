@@ -21,36 +21,94 @@
 
 namespace minimal::agent {
 
-nlohmann::json PresetPermissionSlices(
-    const tools::PermissionModelRegistry& models, const AgentPresetFrontmatter& raw,
-    const std::map<std::string, std::vector<std::string>>& keys_by_plugin) {
-    nlohmann::json slices = raw.plugin_slices;
-    for (const auto& [tool, slice] : raw.tool_slices.items()) {
-        const auto owner = models.OwnerOfTool(tool, keys_by_plugin);
-        if (!owner) throw std::runtime_error("tools: '" + tool + "' is governed by no plugin");
-        if (models.FindSpec(*owner) == nullptr) {
-            throw std::runtime_error("tools: '" + tool + "' takes its permissions on the plugin "
-                                     "entry: plugins: [{" + *owner + ": ...}]");
-        }
-        nlohmann::json& plugin_slice = slices[*owner];
-        if (plugin_slice.is_string()) plugin_slice = nlohmann::json{{"default", plugin_slice}};
-        if (plugin_slice.is_null()) plugin_slice = nlohmann::json::object();
-        // A standard slice is a mode or a map; anything else is the plugin
-        // entry's own error to report, and indexing it by name is not ours.
-        if (!plugin_slice.is_object()) {
-            throw std::runtime_error("plugins: the " + *owner + " entry must be a mode or a map, "
-                                     "so tools: '" + tool + "' cannot add to it");
-        }
-        // The spec names the tool bare; a contested one is listed qualified.
-        const std::string prefix = *owner + ".";
-        const std::string name = tool.rfind(prefix, 0) == 0 ? tool.substr(prefix.size()) : tool;
-        if (plugin_slice.contains(name)) {
-            throw std::runtime_error("tools: '" + tool + "' has permissions on both its tools: "
-                                     "entry and its plugins: " + *owner + " entry");
-        }
-        plugin_slice[name] = slice;
+nlohmann::json PresetPermissionSlices(const config::PresetPlugins& plugins) {
+    nlohmann::json slices = nlohmann::json::object();
+    for (const auto& [plugin, entry] : plugins) {
+        if (!entry.permissions.is_null()) slices[plugin] = entry.permissions;
     }
     return slices;
+}
+
+ResolvedPresetPlugins ResolvePresetPlugins(const config::PresetPlugins& plugins,
+                                           const ToolPermissionKeys& keys,
+                                           const tools::ToolSourceRegistry* sources) {
+    ResolvedPresetPlugins out;
+    out.slices = PresetPermissionSlices(plugins);
+    // Which plugin registers a key, and which plugins a bare name: a tool
+    // listed under the wrong entry is named with its owner.
+    std::map<std::string, std::string, std::less<>> owner_of_key;
+    std::map<std::string, std::vector<std::string>, std::less<>> owners_of_name;
+    for (const auto& [plugin, plugin_keys] : keys.by_plugin) {
+        const std::string prefix = plugin + ".";
+        for (const auto& key : plugin_keys) {
+            owner_of_key.emplace(key, plugin);
+            const std::string bare =
+                key.rfind(prefix, 0) == 0 ? key.substr(prefix.size()) : key;
+            owners_of_name[bare].push_back(plugin);
+        }
+    }
+    const auto add_once = [&out](const std::string& key) {
+        if (std::find(out.tools.begin(), out.tools.end(), key) == out.tools.end()) {
+            out.tools.push_back(key);
+        }
+    };
+    for (const auto& [plugin, entry] : plugins) {
+        const auto owned = keys.by_plugin.find(plugin);
+        const std::vector<std::string> no_keys;
+        const std::vector<std::string>& plugin_keys =
+            owned == keys.by_plugin.end() ? no_keys : owned->second;
+        std::vector<std::string> source_names;
+        if (sources != nullptr) source_names = sources->KeysOwnedBy(plugin);
+        if (!entry.enabled_tools) {
+            for (const auto& key : plugin_keys) add_once(key);
+        } else {
+            if (!source_names.empty() && !entry.enabled_tools->empty()) {
+                throw std::runtime_error("plugins: " + plugin +
+                                         ": its tools come from the members its options name, "
+                                         "not from enabled_tools");
+            }
+            const std::string qualified_prefix = plugin + ".";
+            for (const auto& name : *entry.enabled_tools) {
+                const auto key = std::find_if(
+                    plugin_keys.begin(), plugin_keys.end(), [&](const std::string& k) {
+                        return k == name || k == qualified_prefix + name;
+                    });
+                if (key != plugin_keys.end()) {
+                    add_once(*key);
+                    continue;
+                }
+                std::vector<std::string> others;
+                if (const auto it = owner_of_key.find(name); it != owner_of_key.end()) {
+                    others.push_back(it->second);
+                } else if (const auto by_name = owners_of_name.find(name);
+                           by_name != owners_of_name.end()) {
+                    others = by_name->second;
+                }
+                if (!others.empty()) {
+                    std::string list;
+                    for (const auto& other : others) list += (list.empty() ? "" : ", ") + other;
+                    throw std::runtime_error("plugins: " + plugin + ": enabled_tools: '" + name +
+                                             "' belongs to " + list + ", not " + plugin);
+                }
+                // Registered by nobody (yet): kept, offering nothing until a
+                // tool answers to it. The startup check names it.
+                add_once(name);
+            }
+        }
+        for (const auto& source_name : source_names) {
+            const auto source = sources->Find(source_name);
+            if (source == nullptr) continue;
+            static const nlohmann::json kNone;
+            std::vector<std::string> members;
+            try {
+                members = source->MembersFor(entry.options.is_null() ? kNone : entry.options);
+            } catch (const std::exception& e) {
+                throw std::runtime_error("plugins: " + plugin + ": options: " + e.what());
+            }
+            if (!members.empty()) out.tool_sources[source_name] = std::move(members);
+        }
+    }
+    return out;
 }
 
 AgentPresetRegistry::AgentPresetRegistry(std::filesystem::path config_dir,
@@ -279,7 +337,7 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ScanPresets(
                 if (picker_visibility && (raw.hidden || raw.mode == AgentMode::Subagent)) continue;
                 if (skip != nullptr && skip->count(id) != 0) continue;
                 merged.try_emplace(
-                    id, AgentPresetSummary{id, raw.description, raw.color, raw.tool_config,
+                    id, AgentPresetSummary{id, raw.description, raw.color, raw.plugins,
                                            raw.name});
             } catch (const std::exception& error) {
                 // One malformed preset must not hide the rest from a listing.
@@ -626,43 +684,32 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     preset.model_declared = for_child && !model_override && !raw.model.empty();
     preset.preset_parameters = raw.extra_parameters;
     ApplyModel(preset, *resolved_model);
-    preset.tools = raw.tools;
-    // `plugins:` groups expand HERE, into plain permission keys, so every
-    // downstream consumer (the request's tool list, the subagent
-    // intersection, the policy) sees one ordinary allowed list. A plugin that
-    // is not loaded contributes nothing; the sanity check warns about it.
-    for (const auto& plugin : raw.plugins) {
-        const auto group = tool_permission_keys_.by_plugin.find(plugin);
-        if (group == tool_permission_keys_.by_plugin.end()) continue;
-        for (const auto& key : group->second) {
-            if (std::find(preset.tools.begin(), preset.tools.end(), key) ==
-                preset.tools.end()) {
-                preset.tools.push_back(key);
-            }
-        }
-    }
-    preset.tool_sources = raw.tool_sources;
-    // Per-tool plugin config rides verbatim; namespaced slices are delivered
-    // per-invocation by the agent loop (ToolContext::tool_config).
-    preset.tool_config = raw.tool_config;
+    preset.plugins = raw.plugins;
+    // The `plugins:` entries resolve HERE, into plain permission keys and
+    // tool-source members, so every downstream consumer (the request's tool
+    // list, the subagent intersection, the policy, source activation) sees
+    // one ordinary allowed list. A plugin that is not loaded contributes
+    // nothing; the sanity check warns about it.
     // Permissions: every plugin's spec resolved over the operator's slices
-    // (plugins.d) and this preset's own (its `plugins:` / `tools:` entries),
-    // and every plugin model bound to the same slices. A project-local preset
+    // (plugins.d) and this preset's own (its entries' `permissions`), and
+    // every plugin model bound to the same slices. A project-local preset
     // (repo-shipped agents/*.md, discovered ahead of config_dir per the walk
     // above) is untrusted content: it may narrow what the operator allows but
-    // never widen it.
-    if (permission_models_ != nullptr) {
-        try {
-            const nlohmann::json slices =
-                PresetPermissionSlices(*permission_models_, raw, tool_permission_keys_.by_plugin);
+    // never widen it. Its options are not narrowed: they may not grant.
+    try {
+        ResolvedPresetPlugins resolved =
+            ResolvePresetPlugins(raw.plugins, tool_permission_keys_, tool_sources_);
+        preset.tools = std::move(resolved.tools);
+        preset.tool_sources = std::move(resolved.tool_sources);
+        if (permission_models_ != nullptr) {
             preset.permission_mode =
-                permission_models_->BuildPolicy(operator_slices_, slices, !from_project,
+                permission_models_->BuildPolicy(operator_slices_, resolved.slices, !from_project,
                                                 tool_permission_keys_.by_plugin);
             preset.permission_models =
-                permission_models_->Bind(operator_slices_, slices, !from_project);
-        } catch (const std::exception& e) {
-            throw std::runtime_error("agent preset '" + preset_name + "': " + e.what());
+                permission_models_->Bind(operator_slices_, resolved.slices, !from_project);
         }
+    } catch (const std::exception& e) {
+        throw std::runtime_error("agent preset '" + preset_name + "': " + e.what());
     }
     preset.run_mode = settings_.permissions.default_run_mode;  // apply_run_mode() is applied once, downstream, by ToolExecutor
 
@@ -699,9 +746,10 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // builders' per-root inputs come from
     // EnvFor, ListPresets' cached listing, so N presets of one unchanged root
     // scan agents/ once; a deployment with no extension skips it entirely.
-    std::map<std::string, PresetToolDefinitionBuilder> builders;
+    // Tool name -> the builder and the plugin that registered it.
+    std::map<std::string, const PresetExtensionRegistry::Builder*> builders;
     if (extensions_ != nullptr) {
-        for (const auto& entry : extensions_->builders()) builders[entry.tool_name] = entry.build;
+        for (const auto& entry : extensions_->builders()) builders[entry.tool_name] = &entry;
     }
     // Appendices read the same PresetToolContext builders do, env included:
     // an appendix handed an empty env would silently render different text
@@ -716,13 +764,14 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
         // tools, named as registered; the permission key is looked up among
         // the plugin's keys, where a contested name is already qualified.
         if (has_implied) {
-            const PresetToolContext ctx{preset, preset_name, env, project_root};
             const auto add_once = [](std::vector<std::string>& list, const std::string& key) {
                 if (std::find(list.begin(), list.end(), key) == list.end()) list.push_back(key);
             };
             for (const auto& entry : extensions_->implied()) {
                 const auto owned = tool_permission_keys_.by_plugin.find(entry.plugin);
                 if (owned == tool_permission_keys_.by_plugin.end()) continue;
+                const PresetToolContext ctx{preset, preset_name, env, project_root,
+                                            config::PresetOptionsOf(preset.plugins, entry.plugin)};
                 for (const auto& name : entry.list(ctx)) {
                     const std::string qualified = entry.plugin + "." + name;
                     const auto key = std::find_if(
@@ -734,8 +783,10 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
             }
         }
         if (has_appendices) {
-            const PresetToolContext ctx{preset, preset_name, env, project_root};
             for (const auto& appendix : extensions_->appendices()) {
+                const PresetToolContext ctx{
+                    preset, preset_name, env, project_root,
+                    config::PresetOptionsOf(preset.plugins, appendix.plugin)};
                 for (const auto& section : appendix.render(ctx)) {
                     if (section.body.empty()) continue;
                     if (!preset.system_prompt.empty()) preset.system_prompt += "\n\n";
@@ -743,9 +794,10 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
                 }
             }
         }
-        for (auto& [tool_name, builder] : builders) {
-            preset.tool_definition_overrides[tool_name] =
-                builder(PresetToolContext{preset, preset_name, env, project_root});
+        for (const auto& [tool_name, builder] : builders) {
+            preset.tool_definition_overrides[tool_name] = builder->build(
+                PresetToolContext{preset, preset_name, env, project_root,
+                                  config::PresetOptionsOf(preset.plugins, builder->plugin)});
         }
     }
 

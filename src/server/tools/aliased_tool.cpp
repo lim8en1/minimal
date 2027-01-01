@@ -64,8 +64,6 @@ std::vector<std::string> AliasedTool::PatternRestrictSubjects(const nlohmann::js
     return inner_->PatternRestrictSubjects(input);
 }
 
-std::string_view AliasedTool::config_namespace() const { return inner_->config_namespace(); }
-
 bool AliasedTool::parallel_safe() const { return inner_->parallel_safe(); }
 
 std::optional<PermissionMode> AliasedTool::mode_override_for(const nlohmann::json& input,

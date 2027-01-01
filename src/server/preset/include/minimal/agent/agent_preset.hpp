@@ -45,10 +45,14 @@ struct AgentPreset {
     // holds only connection details (base_url/api_key/model_name), so without it
     // a resolved preset cannot actually construct the provider it describes.
     std::string provider_kind;
-    std::vector<std::string> tools;  // permission keys; {"*"} means all registered
-    // Dynamic tool-source members this preset allows, per source name
-    // (tools/tool_source.hpp); the session activates them and exposes the
-    // active groups' tools.
+    // The permission keys of the tools this preset offers, derived at resolve
+    // from its `plugins:` entries (their enabled_tools, else every tool the
+    // plugin registers) and the tools plugins imply (PresetImpliedTools).
+    std::vector<std::string> tools;
+    // Dynamic tool-source members this preset activates, per source name,
+    // derived at resolve: each source's ToolSource::MembersFor over its
+    // plugin's options (tools/tool_source.hpp). The session activates them
+    // and exposes the active groups' tools.
     std::map<std::string, std::vector<std::string>> tool_sources;
     // The request parameters: the resolved providers.json entry's, with
     // preset_parameters merged over them (ApplyModel).
@@ -116,12 +120,13 @@ struct AgentPreset {
     // spec() definition, and MCP definitions are never overridden.
     std::map<std::string, llm::ToolDefinition> tool_definition_overrides;
 
-    // Per-tool/per-plugin configuration from the preset's `tool_config`
-    // frontmatter map, VERBATIM ({namespace: {...}}). Delivered per-invocation
-    // to each tool as ToolContext::tool_config (its own config_namespace()
-    // slice), so a mid-session /agent re-resolve takes effect at the next tool
-    // call. Core interprets nothing; the claiming plugin owns its slice.
-    nlohmann::json tool_config = nlohmann::json::object();
+    // The preset's `plugins:` map as written (config/preset_plugins.hpp).
+    // Each plugin's `options` reach its own code only: core hands a tool
+    // ToolContext::options by the plugin that registered it, so a
+    // mid-session /agent re-resolve takes effect at the next tool call. Core
+    // interprets no options; a contract another plugin reads with this map
+    // (the node plugin's ContractOf) reads only its own entry.
+    config::PresetPlugins plugins;
 
     // --- picker visibility, step ceiling, turn ending (agent_preset_frontmatter.hpp)
     // Visibility-only: a child may run any registered preset whatever the

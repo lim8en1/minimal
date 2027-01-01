@@ -5,7 +5,7 @@
 // A client opens a subscription (`PluginSubscribe sdk-tools serve`) declaring
 // toolsets; each toolset is published as the tool group "sdk__<toolset>__"
 // and is a member of the tool source "sdk", so a preset opts in with
-// `tool_sources: {sdk: [<toolset>]}`. A call to one of those tools is pushed
+// `plugins: {sdk-tools: {options: {toolsets: [<toolset>]}}}`. A call to one of those tools is pushed
 // down the subscription, and the tool blocks until the client answers with
 // `PluginCall sdk-tools result`. See README.md for the wire protocol.
 //
@@ -205,6 +205,9 @@ class SdkToolSource final : public tools::ToolSource {
 public:
     explicit SdkToolSource(std::shared_ptr<Hub> hub) : hub_(std::move(hub)) {}
     std::vector<std::string> Members() const override;
+    // A preset's options for this plugin: `toolsets: [<toolset>, ...]`. No
+    // `toolsets`: none.
+    std::vector<std::string> MembersFor(const nlohmann::json& options) const override;
     std::string GroupOf(const std::string& member) const override;
     bool Activate(const std::string& member, std::string& error) override;
     std::string ReconnectHint(const std::string& member) const override;

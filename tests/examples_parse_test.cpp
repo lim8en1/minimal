@@ -72,7 +72,7 @@ TEST_CASE("every examples/agents preset parses through the production load path"
             // genuinely absent -- a defaulted empty list would weaken the
             // fail-closed story it demonstrates.
             if (preset.name == "writer") {
-                CHECK(preset.tools.empty());
+                CHECK(preset.plugins.empty());
             }
         }
     }
@@ -169,8 +169,8 @@ TEST_CASE("the example prompts say what their consumers need", "[examples][promp
         const auto path = root / "agents" / name;
         const auto preset = agent::LoadAgentPresetFrontmatter(path);
         INFO(name);
-        const auto python = preset.tool_config.find("python");
-        REQUIRE(python != preset.tool_config.end());
+        const nlohmann::json* python = config::PresetOptionsOf(preset.plugins, "tools-python");
+        REQUIRE(python != nullptr);
         REQUIRE(python->contains("packages"));
         for (const auto& package : python->at("packages")) {
             INFO(path.filename().string() << ": " << package.get<std::string>());

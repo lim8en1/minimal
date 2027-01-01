@@ -195,7 +195,7 @@ struct CtxBuilder {
         };
     }
 
-    void SetSlice(const nlohmann::json* slice) { ctx.tool_config = slice; }
+    void SetSlice(const nlohmann::json* slice) { ctx.options = slice; }
 };
 
 }  // namespace

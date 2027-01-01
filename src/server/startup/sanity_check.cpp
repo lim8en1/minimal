@@ -621,19 +621,6 @@ std::vector<CheckResult> StartupSanityCheck::check_name_collisions() {
         }
     }
 
-    // Per-preset tool_config namespaces: the same fatal rule, one level up.
-    // Two plugins claiming one namespace would make which slice a tool read
-    // depend on plugin load order -- the exact outcome collision detection
-    // exists to prevent. There is no alias mechanism for a namespace.
-    const auto namespace_report = inputs_.registries.tools->ConfigNamespaces();
-    for (const auto& collision : namespace_report.collisions) {
-        results.push_back(
-            Fatal("name_collisions",
-                  "tool_config namespace '" + collision.ns + "' is claimed by both " +
-                      PluginLabel(collision.first_plugin) + " and " +
-                      PluginLabel(collision.second_plugin) +
-                      " -- disable one of them; config namespaces cannot be aliased"));
-    }
     return results;
 }
 
@@ -656,47 +643,14 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
                                   "plugins.d and settings.json"));
     }
 
-    // tools entries reference permission keys too -- never aliases.
+    // plugins: entries name a LOADED plugin, and their enabled_tools the
+    // tools it registers: anything else offers nothing, which is a typo, a
+    // disabled plugin, or a tool the plugin registers only when configured.
+    const auto keys_by_plugin = inputs_.registries.tools->PermissionKeysByPlugin();
+    const agent::ToolPermissionKeys tool_keys{
+        std::vector<std::string>(valid_keys.begin(), valid_keys.end()), keys_by_plugin};
     for (const auto& [preset_name, raw] : presets_) {
-        for (const auto& tool : raw.tools) {
-            if (tool == "*") {
-                // Allowed, never advised: an agent rarely needs every tool,
-                // and each one widens what the model can do -- including the
-                // tools a plugin enabled later adds.
-                results.push_back(Warning(
-                    "naming_model",
-                    "agent preset '" + preset_name +
-                        "': tools: [\"*\"] offers every registered tool, now and as plugins are "
-                        "added; list the tools (or plugins) it needs instead"));
-                continue;
-            }
-            if (valid_keys.count(tool)) continue;
-            // A name 1.2 split away (checklist) names the tools that replaced
-            // it: "matches no tool" alone sent the user looking for a typo. A
-            // split that kept the name (grep) is missing for another reason,
-            // its plugin's.
-            const auto successors = SplitToolSuccessors(tool);
-            std::string replaced;
-            if (std::find(successors.begin(), successors.end(), tool) == successors.end()) {
-                for (const auto& successor : successors) {
-                    replaced += (replaced.empty() ? "" : ", ") + successor;
-                }
-            }
-            results.push_back(Warning(
-                "naming_model",
-                "agent preset '" + preset_name + "': tools entry '" + tool +
-                    "' matches no registered tool" +
-                    (replaced.empty() ? std::string()
-                                      : " -- 1.2 split it: list " + replaced +
-                                            " instead (`minimal-server --migrate-config` does "
-                                            "where it can edit the list)")));
-        }
-    }
-
-    // plugins: entries name a LOADED plugin that registers tools; anything
-    // else expands to nothing, which is a typo or a disabled plugin.
-    for (const auto& [preset_name, raw] : presets_) {
-        for (const auto& plugin : raw.plugins) {
+        for (const auto& [plugin, entry] : raw.plugins) {
             const auto record = std::find_if(
                 inputs_.plugin_records.begin(), inputs_.plugin_records.end(),
                 [&](const plugins::PluginRecord& r) {
@@ -705,33 +659,77 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
             if (record == inputs_.plugin_records.end()) {
                 results.push_back(Warning("naming_model", "agent preset '" + preset_name +
                                       "': plugins entry '" + plugin +
-                                      "' names no loaded plugin; it allows no tools"));
-            } else if (record->Registered("tool").empty() &&
-                       !(raw.plugin_slices.contains(plugin) && models != nullptr &&
-                         (models->Has(plugin) || models->FindSpec(plugin) != nullptr))) {
-                // An entry carrying a slice for a plugin whose tools arrive
-                // later (mcp's, through its tool source) is its permissions.
+                                      "' names no loaded plugin; it gives nothing"));
+                continue;
+            }
+            if (record->Registered("tool").empty() && entry.permissions.is_null() &&
+                entry.options.is_null()) {
+                // An entry for a plugin whose tools arrive later (mcp's,
+                // through its tool source) carries its permissions or options.
                 results.push_back(Warning("naming_model", "agent preset '" + preset_name +
                                       "': plugins entry '" + plugin +
-                                      "' registers no tools; it allows none"));
+                                      "' registers no tools; it gives none"));
+                continue;
+            }
+            if (!entry.enabled_tools) continue;
+            const auto owned = keys_by_plugin.find(plugin);
+            for (const auto& tool : *entry.enabled_tools) {
+                const bool registered =
+                    owned != keys_by_plugin.end() &&
+                    std::any_of(owned->second.begin(), owned->second.end(),
+                                [&](const std::string& key) {
+                                    return key == tool || key == plugin + "." + tool;
+                                });
+                if (registered) continue;
+                // Another plugin's tool fails the preset's resolve, which
+                // names its owner (below): one diagnostic, not two.
+                const bool elsewhere = std::any_of(
+                    keys_by_plugin.begin(), keys_by_plugin.end(), [&](const auto& other) {
+                        return std::any_of(other.second.begin(), other.second.end(),
+                                           [&](const std::string& key) {
+                                               return key == tool ||
+                                                      key == other.first + "." + tool;
+                                           });
+                    });
+                if (elsewhere) continue;
+                // A name 1.2 split away (checklist) names the tools that
+                // replaced it: "registers no tool" alone sent the user
+                // looking for a typo. A split that kept the name (grep) is
+                // missing for another reason, its plugin's.
+                const auto successors = SplitToolSuccessors(tool);
+                std::string replaced;
+                if (std::find(successors.begin(), successors.end(), tool) == successors.end()) {
+                    for (const auto& successor : successors) {
+                        replaced += (replaced.empty() ? "" : ", ") + successor;
+                    }
+                }
+                results.push_back(Warning(
+                    "naming_model",
+                    "agent preset '" + preset_name + "': plugins: " + plugin +
+                        ": enabled_tools names '" + tool + "', which the plugin does not "
+                        "register; it offers nothing" +
+                        (replaced.empty() ? std::string()
+                                          : " -- 1.2 split it: list " + replaced + " instead")));
             }
         }
     }
 
-    // tool_sources members must name a member the source knows; the source
-    // must be registered by a loaded plugin.
+    // What each preset's entries resolve to: a tool listed under another
+    // plugin's entry, or tool-source options the source refuses, fail that
+    // preset's resolve -- named here, before the first session. The members
+    // the options name must be ones the source knows.
     for (const auto& [preset_name, raw] : presets_) {
-        for (const auto& [source_name, members] : raw.tool_sources) {
-            const auto source = inputs_.registries.tool_sources != nullptr
-                                    ? inputs_.registries.tool_sources->Find(source_name)
-                                    : nullptr;
-            if (source == nullptr) {
-                results.push_back(Warning("naming_model",
-                                          "agent preset '" + preset_name + "': tool source '" +
-                                              source_name +
-                                              "' is provided by no loaded plugin"));
-                continue;
-            }
+        agent::ResolvedPresetPlugins resolved;
+        try {
+            resolved = agent::ResolvePresetPlugins(raw.plugins, tool_keys,
+                                                   inputs_.registries.tool_sources);
+        } catch (const std::exception& e) {
+            results.push_back(Warning("presets", "agents/" + preset_name + ".md: " + e.what()));
+            continue;
+        }
+        for (const auto& [source_name, members] : resolved.tool_sources) {
+            const auto source = inputs_.registries.tool_sources->Find(source_name);
+            if (source == nullptr) continue;
             const auto known = source->Members();
             for (const auto& member : members) {
                 if (std::find(known.begin(), known.end(), member) == known.end()) {
@@ -745,7 +743,7 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
     }
 
     // Permission slices: the operator's (plugins.d "permissions") and every
-    // preset's (its plugins:/tools: entries) must parse against the owning
+    // preset's (its plugins: entries' permissions) must parse against the owning
     // plugin's spec or model -- a malformed one fails that preset's resolve,
     // so it is named here, before the first session; a slice for a plugin
     // that governs no tools governs nothing. Models then lint what parses
@@ -763,7 +761,6 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
                                                               "tool -- the plugin has none"));
             }
         }
-        const auto keys_by_plugin = inputs_.registries.tools->PermissionKeysByPlugin();
         // The operator's slices alone first: malformed, they fail EVERY
         // session's resolve, which the per-preset check below reported as a
         // warning blaming each preset in turn -- a server that started and
@@ -781,8 +778,7 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
         for (const auto& [preset_name, raw] : presets_) {
             if (!operators_ok) break;  // said once, above
             try {
-                const nlohmann::json slices =
-                    agent::PresetPermissionSlices(*models, raw, keys_by_plugin);
+                const nlohmann::json slices = agent::PresetPermissionSlices(raw.plugins);
                 (void)models->BuildPolicy(operators, slices, /*preset_trusted=*/true,
                                           keys_by_plugin);
                 (void)models->Bind(operators, slices, /*preset_trusted=*/true);
@@ -810,8 +806,9 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
                 }
             }
             for (const auto& [preset_name, raw] : presets_) {
-                if (!raw.plugin_slices.contains(name)) continue;
-                for (const auto& finding : lint(raw.plugin_slices.at(name))) {
+                const auto entry = raw.plugins.find(name);
+                if (entry == raw.plugins.end() || entry->second.permissions.is_null()) continue;
+                for (const auto& finding : lint(entry->second.permissions)) {
                     results.push_back(Warning("naming_model", "agent preset '" + preset_name +
                                                                   "': plugins: " + name + ": " +
                                                                   finding));
@@ -822,22 +819,6 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
             results.push_back(Warning("naming_model",
                                       "tool '" + tool + "' has no permission spec or model in "
                                       "its plugin; every call to it asks"));
-        }
-    }
-
-    // tool_config namespace keys must name a namespace some registered tool
-    // claims: a typo or a slice
-    // stranded by a disabled plugin is silent data -- no tool will ever read
-    // it -- and must be loud at startup.
-    const auto claimed_namespaces = inputs_.registries.tools->ConfigNamespaces();
-    for (const auto& [preset_name, raw] : presets_) {
-        for (const auto& [ns, value] : raw.tool_config.items()) {
-            (void)value;
-            if (!claimed_namespaces.owners.count(ns)) {
-                results.push_back(Warning("naming_model", "agent preset '" + preset_name +
-                                      "': tool_config namespace '" + ns +
-                                      "' matches no registered tool (typo, or the providing plugin is disabled)"));
-            }
         }
     }
 

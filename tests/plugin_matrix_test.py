@@ -273,8 +273,9 @@ def main(argv):
     # while the plugin loads, and the tool is gone with the plugin.
     subagents = next((name for name in plugins if stem(name) == "subagents"), None)
     if subagents is not None and defaults[subagents]:
-        lead = ("lead", "---\nname: lead\ndescription: delegates\ntools: [spawn_subagent]\n"
-                        "tool_config:\n  subagents:\n    allowed: [\"*\"]\n---\nDelegate.\n")
+        lead = ("lead", "---\nname: lead\ndescription: delegates\nplugins:\n  subagents:\n"
+                        "    enabled_tools: [spawn_subagent]\n"
+                        "    options:\n      allowed: [\"*\"]\n---\nDelegate.\n")
         case("a preset naming spawn_subagent", defaults, expect_ok=True, run_turn=True,
              tools_has=("spawn_subagent",), preset=lead)
         case("a preset naming spawn_subagent, without subagents",

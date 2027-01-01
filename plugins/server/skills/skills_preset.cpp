@@ -23,7 +23,7 @@ SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry
             : nullptr;
     if (visibility == nullptr) return resolved;
     for (const auto& meta : merged) {
-        if (meta.learned && !visibility->Sees(ctx.preset.tool_config, meta.body_path)) {
+        if (meta.learned && !visibility->Sees(ctx.preset.plugins, meta.body_path)) {
             resolved.erase(meta.name);
         }
     }

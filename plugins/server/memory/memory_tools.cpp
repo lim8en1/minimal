@@ -215,12 +215,12 @@ std::optional<std::string> ScopeRefused(const std::string& scope, const ScopeRul
            ScopeChoices(allowed);
 }
 
-// The session's rules, from the preset's slice (ToolContext::tool_config).
-// A malformed slice fails the preset's resolve, so this never throws for a
+// The session's rules, from the preset's options (ToolContext::options).
+// Malformed options fail the preset's resolve, so this never throws for a
 // session; if it did, the call is refused rather than run unrestricted.
 std::optional<ScopeRules> RulesOf(const tools::ToolContext& ctx) {
     try {
-        return ParseScopeRules(ctx.tool_config);
+        return ParseScopeRules(ctx.options);
     } catch (const std::exception&) {
         return std::nullopt;
     }
@@ -270,7 +270,6 @@ public:
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
-    std::string_view config_namespace() const override { return kConfigNamespace; }
 
     // The prompt shows what would be remembered, not a JSON blob.
     tools::PermissionDisclosure Disclose(const nlohmann::json& input,
@@ -437,7 +436,6 @@ public:
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
-    std::string_view config_namespace() const override { return kConfigNamespace; }
 
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         const std::string name = StringField(input, "name");
@@ -479,7 +477,6 @@ public:
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
-    std::string_view config_namespace() const override { return kConfigNamespace; }
 
     tools::PermissionDisclosure Disclose(const nlohmann::json& input,
                                          const tools::ToolContext& ctx) const override {

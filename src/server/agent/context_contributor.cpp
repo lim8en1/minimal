@@ -51,7 +51,8 @@ void ContextContributorRegistry::Configure(ContextContributorSettings settings) 
 }
 
 std::vector<RenderedContextSection> ContextContributorRegistry::RenderSections(
-    const ContextRequest& request, const ContextContributorSelection& selection) const {
+    const ContextRequest& request, const ContextContributorSelection& selection,
+    const config::PresetPlugins* plugins) const {
     // Snapshot under the lock, call outside it: a contributor is plugin code
     // and may take its own locks; holding ours across it would serialize every
     // session creation behind the slowest contributor for no benefit.
@@ -91,6 +92,8 @@ std::vector<RenderedContextSection> ContextContributorRegistry::RenderSections(
         try {
             cap = entry.contributor->max_bytes().value_or(settings.max_bytes_per_section);
             asked.section_max_bytes = cap;
+            asked.options =
+                plugins != nullptr ? config::PresetOptionsOf(*plugins, entry.plugin) : nullptr;
             section = entry.contributor->Contribute(asked);
             if (!section || section->body.empty()) continue;
             priority = entry.contributor->priority();
@@ -132,8 +135,9 @@ void ContextContributorRegistry::CapBody(ContextSection& section, std::int64_t c
 }
 
 std::string ContextContributorRegistry::Render(const ContextRequest& request,
-                                              const ContextContributorSelection& selection) const {
-    return JoinContextSections(RenderSections(request, selection));
+                                              const ContextContributorSelection& selection,
+                                              const config::PresetPlugins* plugins) const {
+    return JoinContextSections(RenderSections(request, selection, plugins));
 }
 
 std::string JoinContextSections(std::vector<RenderedContextSection> sections) {

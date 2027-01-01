@@ -2,8 +2,8 @@
 
 // The permission of the subagents plugin's tool, spawn_subagent: one per
 // TARGET preset (spawn_permission_model.hpp), set by an operator
-// (plugins.d/subagents.json "permissions") or a preset (`plugins: -
-// subagents: {...}`):
+// (plugins.d/subagents.json "permissions") or a preset (`plugins:
+// {subagents: {permissions: ...}}`):
 //
 //   "allow"|"ask"|"deny"                         the default alone, or
 //   {"default": "allow"|"ask"|"deny",            a target no rule names
@@ -11,7 +11,7 @@
 //
 // Until a slice says something, a spawn from a TRUSTED preset (the operator's
 // or a bundled one) of a target its EXPLICIT allow-list
-// (tool_config.subagents.allowed, ["*"] included) names is allowed -- the
+// (the preset's options for this plugin: `allowed`, ["*"] included) names is allowed -- the
 // list is the operator's own word on what it may start. A trusted preset
 // with no list vouches for nothing: each start asks, naming the target. One
 // from a project-local preset asks too: a repository's file may name

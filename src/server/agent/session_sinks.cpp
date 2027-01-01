@@ -242,7 +242,7 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
         }
         if (turn_gates != nullptr && effective_preset) {
             if (auto rejection = turn_gates->Check(
-                    TurnGateRequest{session_id, effective_preset(), prompt, true})) {
+                    TurnGateRequest{session_id, effective_preset(), prompt, true, nullptr})) {
                 logger.warn("session {}: turn gate rejected a steered message: {}", session_id,
                             *rejection);
                 sink(SessionEvent{SessionError{"steered message rejected: " + *rejection}});

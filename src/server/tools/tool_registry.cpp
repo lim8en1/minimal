@@ -183,38 +183,9 @@ bool InReadRoot(const std::filesystem::path& absolute,
                        [&](const std::filesystem::path& root) { return IsWithin(absolute, root); });
 }
 
-ToolRegistry::ConfigNamespaceReport ToolRegistry::ConfigNamespaces() const {
-    // Startup-only consumption (the sanity check, before serving), but the
-    // uniform locking rule stands: every access to the attribution parallel
-    // arrays goes through mutex_.
-    std::shared_lock<std::shared_mutex> lock(mutex_);
-    ConfigNamespaceReport report;
-    std::set<std::pair<std::string, std::string>> seen_collisions;  // {ns, second_plugin}
-    for (std::size_t i = 0; i < attributions_.size(); ++i) {
-        const Tool* owner = owners_[i];
-        if (!owner) continue;
-        const std::string_view ns = owner->config_namespace();
-        if (ns.empty()) continue;
-        const auto inserted =
-            report.owners.emplace(std::string(ns), attributions_[i].plugin_name);
-        if (!inserted.second && inserted.first->second != attributions_[i].plugin_name) {
-            // Same-plugin duplicates are normal (one plugin, several tools, one
-            // namespace); only a CROSS-plugin claim is a collision, and the
-            // first two claimants name the diagnostic. Several tools of the
-            // second plugin claiming the same namespace must not produce
-            // duplicate findings.
-            if (seen_collisions.emplace(std::string(ns), attributions_[i].plugin_name).second) {
-                report.collisions.push_back(
-                    {std::string(ns), inserted.first->second, attributions_[i].plugin_name});
-            }
-        }
-    }
-    return report;
-}
-
 std::vector<std::string> ToolRegistry::PermissionKeys() const {
     // Iterates tools_, not owners_/attributions_: those two parallel arrays
-    // also carry shadowed duplicates (see ConfigNamespaces above), which never
+    // also carry shadowed duplicates, which never
     // serve and would misrepresent the live, addressable tool set. tools_ is
     // keyed by SURFACE name (post-ApplyAliases), so PermissionKeyForUnlocked
     // resolves exactly the vocabulary PermissionPolicy::mode_for() matches.
@@ -344,30 +315,27 @@ std::shared_ptr<Tool> ToolRegistry::Find(std::string_view name) const {
 
 std::vector<llm::ToolDefinition> ToolRegistry::DefinitionsFor(
         const std::vector<std::string>& allowed) const {
-    const bool allow_all =
-        std::find(allowed.begin(), allowed.end(), "*") != allowed.end();
-
     // One shared acquisition for the whole scan. The permission-key lookup
     // inside the loop goes through the unlocked helper: nesting a second
     // shared_lock on this mutex is undefined (a queued writer between the two
     // acquisitions deadlocks the reader).
     std::shared_lock<std::shared_mutex> lock(mutex_);
     std::vector<llm::ToolDefinition> out;
-    out.reserve(allow_all ? tools_.size() : allowed.size());
+    out.reserve(allowed.size());
 
     for (const auto& [name, tool] : tools_) {
         // Reserved-namespace (tool group) names are NEVER governed by
-        // the preset's tools -- they belong to the preset's tool_sources and the
-        // source's live set, and are added by DefinitionsForGroups(). Letting
-        // "*" sweep them in here would advertise a dead or de-scoped group's
-        // tools to the model.
+        // the preset's tools -- they come from the members a source's
+        // options name and the source's live set, and are added by
+        // DefinitionsForGroups(). Matching one here would advertise a dead or
+        // de-scoped group's tools to the model.
         if (ReservedNamespaceOfUnlocked(name) != nullptr) continue;
         // Filter on the PERMISSION key, not the map key: preset tools never
         // references an alias (ARCHITECTURE.md, "Name collisions and aliases"),
         // so an aliased tool is addressed by its original/qualified name while
         // the model sees the surface name.
         const std::string_view key = PermissionKeyForUnlocked(name);
-        if (!allow_all && std::find(allowed.begin(), allowed.end(), key) == allowed.end()) {
+        if (std::find(allowed.begin(), allowed.end(), key) == allowed.end()) {
             continue;
         }
         out.push_back(tool->spec().definition);

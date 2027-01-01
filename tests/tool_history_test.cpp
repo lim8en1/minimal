@@ -241,12 +241,12 @@ TEST_CASE("sessions on non-SQLite stores see history == nullptr and tools degrad
     // the natural "unavailable" case, not an error path.
     agent::AgentPreset preset;
     preset.name = "test";
-    preset.tools = {"*"};
 
     tools::ToolRegistry registry;
     auto probe = std::make_unique<HistoryProbeTool>();
     auto* probe_ptr = probe.get();
     registry.Register(std::move(probe));
+    preset.tools = {"history_probe"};
     preset.permission_mode = testing::AllowAllPolicy(registry);
 
     agent::SessionObserverRegistry observers{common::DefaultLogger()};

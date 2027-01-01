@@ -30,11 +30,12 @@ namespace {
 struct RouterSessionFixture {
     RouterSessionFixture() : observers(common::DefaultLogger()) {
         preset.name = "test";
-        preset.tools = {"*"};
         preset.run_mode = tools::PermissionRunMode::Normal;
     }
 
     void Start(std::string session_id) {
+        // Every tool registered by now, as a resolved preset lists each.
+        if (preset.tools.empty()) preset.tools = tools_registry.PermissionKeys();
         auto owned_provider = std::make_unique<testing::FakeLlmProvider>();
         provider = owned_provider.get();
         for (auto& step : scripted) owned_provider->PushResponse(step.first, step.second);

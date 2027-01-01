@@ -1,4 +1,5 @@
 #include "minimal/startup/config_migration.hpp"
+#include "minimal/startup/preset_plugins_migration.hpp"
 
 #include <algorithm>
 #include <array>
@@ -47,6 +48,18 @@ using tools::PermissionMode;
 using Json = nlohmann::ordered_json;
 
 constexpr const char* kBackupSuffix = ".pre-migrate";
+
+// A preset an earlier half rewrote, as it loads: those halves write the
+// shape before the one plugins map, which the last step converts -- so the
+// check converts it first (in memory), then parses. `owners` places its
+// tools; the bundled table when the half has no loaded plugins to ask.
+agent::AgentPresetFrontmatter LoadsAsMigrated(const std::string& text,
+                                              const PresetPluginOwners& owners = PresetPluginOwners()) {
+    std::vector<std::string> ignored;
+    const auto converted = MigratePresetPluginsText(text, "", owners, ignored);
+    return agent::ParseAgentPresetFrontmatter(
+        config::parse_frontmatter_markdown(converted ? *converted : text));
+}
 // The plugin spawn_subagent belongs to (it was core's own tool before).
 constexpr const char* kSubagentsPlugin = "subagents";
 constexpr const char* kSpawnTool = "spawn_subagent";
@@ -1506,7 +1519,7 @@ std::optional<std::string> MigratePresetText(const std::string& text, const std:
     if (!folded) return std::nullopt;
     MoveAllowedSubagents(node, file, notes);
     std::string migrated = EmitFrontmatterFile(node, parsed.body, text, parsed.body, file, original_at, notes);
-    (void)agent::ParseAgentPresetFrontmatter(config::parse_frontmatter_markdown(migrated));
+    (void)LoadsAsMigrated(migrated);
     return migrated;
 }
 
@@ -2007,7 +2020,7 @@ bool MoveAllowedSubagents(YAML::Node& node, const std::string& file,
     if (allowed.IsNull()) {
         node.remove("allowed_subagents");
         notes.push_back(file + ": allowed_subagents was empty and is dropped -- with no "
-                               "tool_config.subagents.allowed, each start asks");
+                               "allowed list in the subagents plugin's options, each start asks");
         return true;
     }
     if (!allowed.IsSequence()) {
@@ -2050,7 +2063,7 @@ bool MoveAllowedSubagents(YAML::Node& node, const std::string& file,
     }
     if (!placed) throw std::runtime_error(file + ": allowed_subagents was not moved");
     node = rebuilt;
-    notes.push_back(file + ": allowed_subagents is tool_config.subagents.allowed now");
+    notes.push_back(file + ": allowed_subagents is the subagents plugin's options.allowed now");
     return true;
 }
 
@@ -2067,7 +2080,7 @@ std::optional<std::string> MigrateAllowedSubagents(const std::string& text,
     YAML::Node node = YAML::Clone(parsed.frontmatter);
     if (!MoveAllowedSubagents(node, file, notes)) return std::nullopt;
     std::string migrated = EmitFrontmatterFile(node, parsed.body, text, parsed.body, file, original_at, notes);
-    (void)agent::ParseAgentPresetFrontmatter(config::parse_frontmatter_markdown(migrated));
+    (void)LoadsAsMigrated(migrated);
     return migrated;
 }
 
@@ -2328,8 +2341,8 @@ void MigrateSubagents(const std::filesystem::path& config_dir,
                     parsed.frontmatter["allowed_subagents"]) {
                     report.notes.push_back(path.string() +
                                            ": allowed_subagents no longer loads; write it as "
-                                           "tool_config: {subagents: {allowed: [...]}} (project "
-                                           "files are not rewritten)");
+                                           "plugins: {subagents: {options: {allowed: [...]}}} "
+                                           "(project files are not rewritten)");
                 }
             } catch (const std::exception&) {
                 // Unreadable here is the preset registry's to report at load.
@@ -2671,7 +2684,8 @@ std::optional<std::string> MigrateToolsWebJson(const Json& original) {
 // any half of this run wrote a backup -- or a preset this run rewrites
 // (HoldsPermissionEraPreset).
 void MigratePermissions(const std::filesystem::path& config_dir,
-                        const tools::PermissionModelRegistry& models, bool dry_run,
+                        const tools::PermissionModelRegistry& models,
+                        const PresetPluginOwners& owners, bool dry_run,
                         bool migrated_before, MigrationReport& report) {
     std::error_code ec;
     // Only this half's errors keep permissions.json: the providers.json
@@ -3227,9 +3241,8 @@ void MigratePermissions(const std::filesystem::path& config_dir,
                 "---\n" + std::string(emitter.c_str()) + "\n---\n" + parsed.body;
 
             // The result must load and resolve, or the file stays as it was.
-            const auto raw = agent::ParseAgentPresetFrontmatter(
-                config::parse_frontmatter_markdown(migrated));
-            const nlohmann::json slices = agent::PresetPermissionSlices(models, raw);
+            const auto raw = LoadsAsMigrated(migrated, owners);
+            const nlohmann::json slices = agent::PresetPermissionSlices(raw.plugins);
             (void)models.BuildPolicy(operator_json, slices, true);
             (void)models.Bind(operator_json, slices, true);
 
@@ -3901,6 +3914,63 @@ void MigrateToolShapePresets(const std::filesystem::path& config_dir,
                 return migrated;
             },
             dry_run, report);
+    }
+}
+
+// --- Presets: one plugins map ----------------------------------------------------
+
+// A project's presets still in the old shape: said, never rewritten (see
+// NoteProjectSplitTools for why).
+void NoteProjectPluginsMaps(const std::filesystem::path& project_root,
+                            std::vector<std::string>& notes) {
+    if (project_root.empty()) return;
+    const config::ProjectDirs project(project_root);
+    for (const auto& dir : project.dirs()) {
+        for (const auto& path : MarkdownFiles(common::ProjectLocalDir(dir) / "agents")) {
+            try {
+                const auto parsed = config::parse_frontmatter_markdown(ReadText(path));
+                if (!HasPresetPluginsEraKey(parsed.frontmatter)) continue;
+            } catch (const std::exception&) {
+                continue;  // unreadable here is the preset registry's to report at load
+            }
+            notes.push_back(path.string() +
+                            ": its tools:, plugins: list, tool_config: or tool_sources: no "
+                            "longer load -- write them as one plugins: map, an entry per plugin "
+                            "{enabled_tools, permissions, options} (project files are not "
+                            "rewritten)");
+        }
+    }
+}
+
+void MigratePresetPluginsMaps(const std::filesystem::path& config_dir,
+                              const std::filesystem::path& project_root,
+                              const PresetPluginOwners& owners, bool dry_run,
+                              MigrationReport& report) {
+    NoteProjectPluginsMaps(project_root, report.notes);
+    for (const auto& path : MarkdownFiles(config_dir / "agents")) {
+        const std::string file = "agents/" + path.filename().string();
+        // A preset an earlier half refused stays as that half left it.
+        const std::string refused = file + ": ";
+        if (std::any_of(report.errors.begin(), report.errors.end(),
+                        [&](const std::string& error) { return error.starts_with(refused); })) {
+            continue;
+        }
+        RewriteAfterPermissions(
+            path, file,
+            [&](const std::string& text, std::vector<std::string>& notes) {
+                try {
+                    // The permission half skipped (no plugin loaded) left its
+                    // keys: it rewrites this preset's lists on a later run,
+                    // and would not read a map there.
+                    if (HasPermissionEraKey(config::parse_frontmatter_markdown(text).frontmatter)) {
+                        return std::optional<std::string>();
+                    }
+                    return MigratePresetPluginsText(text, file, owners, notes);
+                } catch (const std::exception& e) {
+                    throw std::runtime_error(file + ": " + e.what());
+                }
+            },
+            dry_run, report, "the earlier conversions' rewrite, still in the old shape");
     }
 }
 
@@ -4846,6 +4916,7 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                               const MigrationHost& host) {
     MigrationReport report;
     std::error_code ec;
+    const PresetPluginOwners owners(host.tools_by_plugin);
 
     // --- providers.json: platform keys -> "dialect" / "options" ------------
     // Independent of the permission migration below, and first: that one
@@ -4891,7 +4962,7 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     MigrateToolShapeSettings(config_dir, dry_run, report);
 
     if (host.plugins_loaded) {
-        MigratePermissions(config_dir, models, dry_run, migrated_before, report);
+        MigratePermissions(config_dir, models, owners, dry_run, migrated_before, report);
     } else {
         report.notes.push_back(
             "the permission migration was skipped: no plugin loaded, and it carries each rule "
@@ -5045,6 +5116,12 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
     // --- 1.2's tool shapes: presets naming a split tool --------------------
     // Last: any half above may have rewritten a preset.
     MigrateToolShapePresets(config_dir, project_root, dry_run, report);
+
+    // --- presets: one plugins map ------------------------------------------
+    // After every half that writes the old shape (the permission half's
+    // tools:/plugins: lists, the subagents half's tool_config), and the
+    // tool-shape half's edits of tools: lists.
+    MigratePresetPluginsMaps(config_dir, project_root, owners, dry_run, report);
 
     // --- presets: "//" keys, reported --------------------------------------
     // After every rewrite: the notes describe the files as they are left.
