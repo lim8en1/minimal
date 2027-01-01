@@ -169,6 +169,27 @@ TEST_CASE("timeout_ms 0 means no deadline", "[sidecar][process]") {
     CHECK(outcome.sinks[0].text == "late\n");
 }
 
+TEST_CASE("An oversized argv is reported as too long, not a generic exec failure",
+          "[sidecar][process]") {
+    // execve's E2BIG had no message of its own, so a command line past the
+    // kernel's limit read as "failed to exec program". 4 MiB in one argument
+    // is past it everywhere: Linux caps one string at 128 KiB, macOS the
+    // whole block at 1 MiB.
+    LaunchSpec spec = SimpleSpec("true");
+    spec.argv.push_back(std::string(std::size_t{4} << 20, 'x'));
+    auto launched = Launch(spec);
+    REQUIRE(launched.ok);
+    std::vector<PipeSink> sinks(1);
+    sinks[0].mode = PipeSink::Mode::kCapped;
+    sinks[0].cap = 64 * 1024;
+    DrainOptions options;
+    options.timeout_ms = 10000;
+    const auto outcome = DrainAndReap(std::move(launched), std::move(sinks), options, {});
+    REQUIRE(WIFEXITED(outcome.wait_status));
+    CHECK(WEXITSTATUS(outcome.wait_status) == 127);
+    CHECK(outcome.sinks[0].text.find("too long") != std::string::npos);
+}
+
 TEST_CASE("A passthrough child fd (CLOEXEC cleared) survives exec", "[sidecar][process]") {
     // fd 3 is the pattern the python interpreter rides on: a pipe end that
     // must survive exec, kept distinct from the real stdout/stderr. Without
@@ -529,6 +550,30 @@ TEST_CASE("idle_after_reap_ms returns at reap+idle when a grandchild holds the p
     // The reaped status is the SHELL's: exited 0 (not signal-killed, not -1).
     CHECK(WIFEXITED(outcome.wait_status));
     CHECK(WEXITSTATUS(outcome.wait_status) == 0);
+}
+
+TEST_CASE("data on an exempt pipe does not reset the idle countdown",
+          "[sidecar][drain][regression]") {
+    // Review: every read set the "got data" flag, so a grandchild streaming
+    // only to an exempt pipe (bash's fd-9 channel) while holding the watched
+    // one quiet postponed idle_after_reap_ms until the deadline.
+    LaunchSpec spec = SimpleSpec("(while :; do echo x >&3; sleep 0.05; done) &");
+    spec.pipes.push_back(PipePlan{PipePlan::ChildEnd::kWrite, {{3, true}}});
+    auto launched = Launch(spec);
+    REQUIRE(launched.ok);
+    std::vector<PipeSink> sinks(2);
+    sinks[0].mode = PipeSink::Mode::kCapped;
+    sinks[0].cap = 64 * 1024;
+    sinks[1].mode = PipeSink::Mode::kCapped;
+    sinks[1].cap = 64 * 1024;
+    sinks[1].detect_detached_grandchild = false;
+    DrainOptions options;
+    options.timeout_ms = 30000;
+    options.idle_after_reap_ms = 300;
+    const auto outcome = DrainAndReap(std::move(launched), std::move(sinks), options, {});
+    CHECK(outcome.detached_grandchild);
+    CHECK_FALSE(outcome.timed_out);
+    CHECK_FALSE(outcome.io_error);
 }
 
 TEST_CASE("data inside the idle window resets the countdown",

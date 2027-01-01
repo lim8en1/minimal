@@ -659,12 +659,13 @@ Launched Launch(const LaunchSpec& spec) {
     common::PrepareForFork();   // see there: a child SIGKILLed inside fork() on macOS
     pthread_sigmask(SIG_SETMASK, &all_signals, &parent_mask);
     const pid_t pid = fork();
+    const int fork_errno = errno;  // before the calls below, which may change it
     if (pid != 0) {
         pthread_sigmask(SIG_SETMASK, &parent_mask, nullptr);
         spawn_lock.unlock();
     }
     if (pid < 0) {
-        proc.spawn_error = std::string("fork: ") + std::strerror(errno);
+        proc.spawn_error = std::string("fork: ") + std::strerror(fork_errno);
         return proc;
     }
 
@@ -749,6 +750,7 @@ Launched Launch(const LaunchSpec& spec) {
         // execve returns only on failure.
         if (errno == ENOENT) _exit(child_die("program not found"));
         if (errno == EACCES) _exit(child_die("program not executable"));
+        if (errno == E2BIG) _exit(child_die("argument list and environment too long"));
         _exit(child_die("failed to exec program"));
     }
 

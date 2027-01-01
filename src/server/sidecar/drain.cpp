@@ -260,11 +260,14 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
         if (rc < 0) {
             if (errno == EINTR) continue;
             outcome.io_error = true;
-            outcome.io_error_message = std::strerror(errno);
+            outcome.io_error_message = std::string("poll: ") + std::strerror(errno);
             break;
         }
 
-        bool got_data = false;
+        // Data on a WATCHED pipe only: an exempt one (bash's fd-9 state
+        // channel) is never a kill reason, so it must not be a reason to
+        // keep waiting either -- it would postpone the idle rule forever.
+        bool got_watched_data = false;
         if (rc > 0) {
             char chunk[kPipeReadChunkBytes];
             for (std::size_t slot = 0; slot < poll_fds.size(); ++slot) {
@@ -287,10 +290,18 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
                 if (!(poll_fds[slot].revents & (POLLIN | POLLHUP | POLLERR))) continue;
                 const ssize_t n = read(proc.parent_fds[i].get(), chunk, sizeof(chunk));
                 if (n > 0) {
-                    got_data = true;
+                    if (outcome.sinks[i].detect_detached_grandchild) got_watched_data = true;
                     feed(i, std::string_view(chunk, static_cast<std::size_t>(n)));
-                } else if (n == 0 || errno != EINTR) {
-                    open[i] = false;  // EOF (or a persistent error): this pipe is done
+                } else if (n == 0) {
+                    open[i] = false;  // EOF: this pipe is done
+                } else if (errno != EINTR) {
+                    // A real read error loses this pipe's remaining output, so
+                    // the outcome says so rather than passing it off as EOF.
+                    if (!outcome.io_error) {
+                        outcome.io_error = true;
+                        outcome.io_error_message = std::string("read: ") + std::strerror(errno);
+                    }
+                    open[i] = false;
                 }
             }
         }
@@ -323,7 +334,7 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
                 }
             }
             if (any_pipe_open) {
-                if (got_data || idle_deadline.time_since_epoch().count() == 0) {
+                if (got_watched_data || idle_deadline.time_since_epoch().count() == 0) {
                     idle_deadline = std::chrono::steady_clock::now() +
                                     std::chrono::milliseconds(options.idle_after_reap_ms);
                 }

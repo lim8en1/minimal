@@ -100,6 +100,8 @@ struct DrainOptions {
 struct DrainOutcome {
     bool cancelled = false;  // `stop` returned true
     bool timed_out = false;
+    // poll() failed, or a read() on an output pipe did (that pipe's rest is
+    // lost). The message names which: "poll: <cause>" or "read: <cause>".
     bool io_error = false;
     std::string io_error_message;
     // waitpid returned -1 (ECHILD): the pid was reaped out from under us, so
