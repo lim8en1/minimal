@@ -6,8 +6,8 @@
 // unit, owned while its task runs -- so this class is about deriving what it
 // runs under from the live parent and wiring the two sessions together.
 // Core applies the model rule child_session_service.hpp documents (model >
-// the preset's model: > fallback_model > the parent's); its caller supplies
-// the inputs (model, fallback_model). Every other policy about children
+// the preset's model: > default_model > the parent's); its caller supplies
+// the inputs (model, default_model). Every other policy about children
 // (whether one may start, what its result reads as) is the caller's.
 //
 // Provided by main before plugin load (so the startup collision scan sees the

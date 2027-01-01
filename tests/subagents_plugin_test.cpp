@@ -143,7 +143,7 @@ public:
         last_task = spec.task;
         last_withheld = spec.withheld_tools;
         last_model = spec.model;
-        last_fallback = spec.fallback_model;
+        last_default_model = spec.default_model;
         last_preset = spec.agent_preset;
         last_parent = spec.parent_session_id;
         last_max_turns = spec.max_turns;
@@ -195,7 +195,7 @@ public:
     std::string seeded_task;
     std::vector<std::string> last_withheld;
     std::optional<common::ModelRef> last_model;
-    std::optional<common::ModelRef> last_fallback;
+    std::optional<common::ModelRef> last_default_model;
     std::string last_preset;
     std::string last_parent;
     std::optional<int> last_max_turns;
@@ -844,8 +844,8 @@ TEST_CASE("spawn_subagent hands core the child it means, and words the answer",
     // as the fallback core applies only when the preset declares none.
     REQUIRE(fx.children.last_model.has_value());
     CHECK(fx.children.last_model->str() == "main/chosen");
-    REQUIRE(fx.children.last_fallback.has_value());
-    CHECK(fx.children.last_fallback->str() == "main/def");
+    REQUIRE(fx.children.last_default_model.has_value());
+    CHECK(fx.children.last_default_model->str() == "main/def");
     // max_depth 1: the child is never offered the tool.
     CHECK(fx.children.last_withheld == std::vector<std::string>{"spawn_subagent"});
     // Finished: no longer counted.
