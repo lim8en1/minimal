@@ -2533,7 +2533,9 @@ void AppState::DispatchToSlot(const std::shared_ptr<SessionState>& target,
         // error the user keeps re-sending.
         target->OnServerError(ErrorEventText(event.error()));
     } else if (event.has_notice()) {
-        if (event.notice().has_retry()) {
+        // A fallback model's attempt supersedes the failed one's output the
+        // same way a retry's does.
+        if (event.notice().has_retry() || event.notice().has_fallback()) {
             target->OnRetryNotice(event.notice().message());
         } else {
             target->OnNotice(event.notice().message());

@@ -247,7 +247,9 @@ void PrintTurnEvent(const minimal::v1::ServerEvent& event, bool jsonl, bool resu
                              .c_str());
         }
     } else if (event.has_notice()) {
-        if (event.notice().has_retry()) text.Discard();
+        // A retry or a fallback model supersedes what the failed attempt
+        // streamed.
+        if (event.notice().has_retry() || event.notice().has_fallback()) text.Discard();
         // Diagnostics, like an error -- but it fails nothing (TurnOutcome
         // does not count it).
         std::fprintf(stderr, "notice: %s\n", event.notice().message().c_str());

@@ -270,16 +270,19 @@ struct HeadlessFixture {
         presets->SetPermissionModels(&permission_models);
         presets->SetExtensions(&preset_extensions);
         auto scripted = std::make_shared<decltype(steps)>(steps);
+        auto per_model = std::make_shared<decltype(model_steps)>(model_steps);
         auto attempts = provider_attempts;
         auto built = provider_models;
         auto sent = sent_parameters;
-        providers.Register("fake", [scripted, attempts, built, sent](const llm::ProviderConfig& config) {
+        providers.Register("fake", [scripted, per_model, attempts, built,
+                                    sent](const llm::ProviderConfig& config) {
             {
                 std::lock_guard<std::mutex> lock(built->mtx);
                 built->names.push_back(config.model_name);
             }
             auto provider = std::make_unique<CountingFakeProvider>(attempts, sent);
-            for (const auto& step : *scripted) {
+            const auto own = per_model->find(config.model_name);
+            for (const auto& step : own != per_model->end() ? own->second : *scripted) {
                 if (step.error && !step.events.empty()) {
                     provider->PushErrorAfter(*step.error, step.events);
                 } else if (step.error) {
@@ -433,6 +436,9 @@ struct HeadlessFixture {
     // Optional turn gates (the node plugin's input gate). Set BEFORE Start().
     std::unique_ptr<agent::TurnGateRegistry> turn_gates;
     std::vector<Step> steps;
+    // A model's own script, by its wire id, in place of `steps` (a fallback
+    // model answering what the main one failed).
+    std::map<std::string, std::vector<Step>> model_steps;
     // Set BEFORE Start() to serve providers.json through a discovering
     // catalog (no warm-up: every resolve is a fresh server's first).
     config::DiscoveryHook discovery;
@@ -2347,6 +2353,61 @@ TEST_CASE("minimal run exits 3 when its turn fails", "[headless][failed_turn]") 
     const auto run = RunClient(fixture, {"run", "hi"});
     CHECK(run.exit_code == 3);
     CHECK(run.err.find("error: bad request") != std::string::npos);
+}
+
+TEST_CASE("minimal run whose model is unavailable finishes on a fallback and exits 0",
+          "[headless][fallback][exit_code]") {
+    // The turn is served, so the run succeeded; the notice on stderr and the
+    // turn's fallback_model in jsonl are how a script tells it was degraded.
+    HeadlessFixture fixture;
+    fixture.Write("providers.json",
+                  nlohmann::json{{"providers",
+                                  {{"main",
+                                    {{"backend", "fake"},
+                                     {"url", "http://localhost/v1"},
+                                     {"models", {{"test-model", nlohmann::json::object()}}}}},
+                                   // Its own entry: one instance serves an
+                                   // entry's every model.
+                                   {"backup",
+                                    {{"backend", "fake"},
+                                     {"url", "http://localhost:2/v1"},
+                                     {"models", {{"spare", nlohmann::json::object()}}}}}}}}
+                      .dump());
+    fixture.Write("settings.json", nlohmann::json{{"default_agent_preset", "main"},
+                                                  {"default_model", "main/test-model"}}
+                                       .dump());
+    fixture.ScriptError(
+        llm::LlmError(llm::LlmErrorCategory::ModelUnavailable, "no such model", 404));
+    fixture.ScriptError(
+        llm::LlmError(llm::LlmErrorCategory::ModelUnavailable, "no such model", 404));
+    fixture.ScriptError(
+        llm::LlmError(llm::LlmErrorCategory::ModelUnavailable, "no such model", 404));
+    fixture.model_steps["spare"].push_back(
+        {testing::TextResponse("from the spare"),
+         TextStream("from the spare", llm::StopReason::EndTurn), std::nullopt});
+    fixture.model_steps["spare"].push_back(
+        {testing::TextResponse("again"), TextStream("again", llm::StopReason::EndTurn),
+         std::nullopt});
+    fixture.Start();
+
+    // No list: the turn fails on its model's error.
+    const auto none = RunClient(fixture, {"run", "hi"});
+    CHECK(none.exit_code == 3);
+    CHECK(none.err.find("error: no such model") != std::string::npos);
+
+    // /config's live edit (main.cpp's settings slot): the next turn falls back.
+    fixture.presets->SetFallbackModels({"backup/spare"});
+    const auto text = RunClient(fixture, {"run", "hi"});
+    CHECK(text.exit_code == 0);
+    CHECK(text.out.find("from the spare") != std::string::npos);
+    CHECK(text.err.find("notice: model main/test-model unavailable") != std::string::npos);
+    CHECK(text.err.find("this turn continues on backup/spare") != std::string::npos);
+    CHECK(text.err.find("error:") == std::string::npos);
+
+    const auto jsonl = RunClient(fixture, {"run", "hi", "--output-format", "jsonl"});
+    CHECK(jsonl.exit_code == 0);
+    CHECK(jsonl.out.find(R"("to_model":"backup/spare")") != std::string::npos);
+    CHECK(jsonl.out.find(R"("fallback_model":"backup/spare")") != std::string::npos);
 }
 
 TEST_CASE("minimal run whose wake turn fails and then recovers exits 0 with the answer",

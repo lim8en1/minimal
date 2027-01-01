@@ -181,6 +181,39 @@ TEST_CASE("a retry notice carries the retry in band", "[headless_jsonl]") {
     v1::ServerEvent plain;
     plain.mutable_notice()->set_message("content ignored");
     CHECK_FALSE(ServerEventToJsonLine(plain).contains("retry"));
+    CHECK_FALSE(ServerEventToJsonLine(plain).contains("fallback"));
+}
+
+TEST_CASE("a fallback notice and the turn it served carry the models in band",
+          "[headless_jsonl][fallback]") {
+    v1::ServerEvent event;
+    auto* notice = event.mutable_notice();
+    notice->set_message("model main/m unavailable -- this turn continues on fb/one");
+    auto* fallback = notice->mutable_fallback();
+    fallback->set_from_model("main/m");
+    fallback->set_to_model("fb/one");
+    fallback->set_index(1);
+    fallback->set_count(2);
+    fallback->mutable_error()->set_category(v1::LLM_ERROR_CATEGORY_SERVER_ERROR);
+    fallback->mutable_error()->set_message("overloaded");
+    fallback->mutable_error()->set_http_status(529);
+    const auto line = ServerEventToJsonLine(event);
+    CHECK(line.at("type") == "notice");
+    CHECK_FALSE(line.contains("retry"));
+    const auto& fields = line.at("fallback");
+    CHECK(fields.at("from_model") == "main/m");
+    CHECK(fields.at("to_model") == "fb/one");
+    CHECK(fields.at("index") == 1);
+    CHECK(fields.at("count") == 2);
+    CHECK(fields.at("category") == "LLM_ERROR_CATEGORY_SERVER_ERROR");
+    CHECK(fields.at("error") == "overloaded");
+    CHECK(fields.at("http_status") == 529);
+
+    v1::ServerEvent done;
+    done.mutable_turn_completed()->set_stop_reason(v1::STOP_REASON_END_TURN);
+    CHECK_FALSE(ServerEventToJsonLine(done).contains("fallback_model"));
+    done.mutable_turn_completed()->set_fallback_model("fb/one");
+    CHECK(ServerEventToJsonLine(done).at("fallback_model") == "fb/one");
 }
 
 TEST_CASE("error says whether it is retryable and what kind it is", "[headless_jsonl]") {

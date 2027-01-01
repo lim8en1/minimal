@@ -661,6 +661,10 @@ message TurnCompletedEvent {
   // one). Empty otherwise.
   string stop_plugin = 7;
   string stop_code = 8;
+  // "<provider>/<model>" of the fallback model that served the turn (settings
+  // fallback_models); empty when the session's own model did. A degraded run
+  // still succeeds: a script tells it apart here.
+  string fallback_model = 9;
 }
 
 // Lifecycle of a BACKGROUND task -- work (background bash) whose process
@@ -804,6 +808,11 @@ message NoticeEvent {
   // retryably, and another attempt starts after delay_ms. Whatever the failed
   // attempt streamed since its message_start is superseded by that attempt.
   ProviderRetry retry = 2;
+  // Set when the notice announces a per-turn model fallback: the turn's model
+  // failed past its retries, or is unavailable, and the turn continues on
+  // another model (settings.json fallback_models). Whatever the failed
+  // attempt streamed is superseded, as for a retry.
+  ProviderFallback fallback = 3;
 }
 
 message ProviderRetry {
@@ -811,6 +820,14 @@ message ProviderRetry {
   int32 attempt = 2;      // 1-based: this is retry `attempt` of `max_retries`
   int32 max_retries = 3;
   int64 delay_ms = 4;
+}
+
+message ProviderFallback {
+  ErrorEvent error = 1;   // why from_model failed
+  string from_model = 2;  // "<provider>/<model>"
+  string to_model = 3;    // the model the turn continues on
+  int32 index = 4;        // 1-based: fallback `index` of `count`
+  int32 count = 5;
 }
 
 message ServerEvent {

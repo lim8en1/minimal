@@ -960,7 +960,8 @@ private:
     void EmitTurnCompleted(llm::StopReason stop_reason, const llm::Usage& usage,
                            bool hit_max_turns, bool usage_estimated = false,
                            std::string result_json = {}, std::string result_failure = {},
-                           std::string stop_plugin = {}, std::string stop_code = {});
+                           std::string stop_plugin = {}, std::string stop_code = {},
+                           std::string fallback_model = {});
     // A brand-new session is unnamed until its first user turn's text names it:
     // `candidate` (agent::DefaultSessionName of the turn's raw text, computed
     // by RunOneTurn before the turn runs) is stored via

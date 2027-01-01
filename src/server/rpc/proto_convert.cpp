@@ -365,6 +365,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 completed->set_result_failure(Clean(value.result_failure));
                 completed->set_stop_plugin(Clean(value.stop_plugin));
                 completed->set_stop_code(value.stop_code);
+                completed->set_fallback_model(Clean(value.fallback_model));
             } else if constexpr (std::is_same_v<T, agent::SessionNotice>) {
                 auto* notice = out.mutable_notice();
                 notice->set_message(Clean(value.message));
@@ -378,6 +379,21 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                     retry->set_attempt(value.retry->attempt);
                     retry->set_max_retries(value.retry->max_retries);
                     retry->set_delay_ms(value.retry->delay.count());
+                }
+                if (value.fallback) {
+                    auto* fallback = notice->mutable_fallback();
+                    auto* error = fallback->mutable_error();
+                    error->set_category(ToProto(value.fallback->category));
+                    error->set_message(Clean(value.fallback->message));
+                    if (value.fallback->http_status) {
+                        error->set_http_status(*value.fallback->http_status);
+                    }
+                    error->set_is_retryable(
+                        llm::LlmError(value.fallback->category, "").is_retryable());
+                    fallback->set_from_model(Clean(value.fallback->from_model));
+                    fallback->set_to_model(Clean(value.fallback->to_model));
+                    fallback->set_index(value.fallback->index);
+                    fallback->set_count(value.fallback->count);
                 }
             } else if constexpr (std::is_same_v<T, agent::SessionError>) {
                 auto* error = out.mutable_error();

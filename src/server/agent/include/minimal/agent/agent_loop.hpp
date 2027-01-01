@@ -288,9 +288,37 @@ private:
     // The round gates' verdict on the turn's `round`-th request (1-based).
     std::optional<RoundGateRegistry::Refusal> CheckRoundGates(
         int round, const std::vector<RoundUsage>& turn_rounds);
-    // One provider request with retry, backoff and context-overflow recovery.
+    // One provider request with retry, backoff and context-overflow recovery,
+    // and the per-turn model fallback when its model is unavailable past
+    // them (StreamWithFallback). `round` and `turn_rounds` are the round
+    // gates' inputs: a fallback is asked about again before it is sent.
     std::optional<llm::ChatResponse> StreamWithRetry(llm::ChatRequest& chat_request,
-                                                     TurnResult& result);
+                                                     TurnResult& result, int round,
+                                                     const std::vector<RoundUsage>& turn_rounds);
+    // The same request on the model the loop is on now: retries, backoff and
+    // the overflow recovery; throws once they are spent.
+    std::optional<llm::ChatResponse> StreamOnModel(llm::ChatRequest& chat_request,
+                                                   TurnResult& result);
+    // THE PER-TURN MODEL FALLBACK. `failure` ended the model the turn is on
+    // (a retryable error past its retries, or ModelUnavailable). Tries the
+    // fallback list -- the preset's `fallback_models`, else the settings list
+    // -- from where the turn left it, each entry with the full retry policy;
+    // the first to answer serves the rest of the turn, and the next turn
+    // starts on the session's own model again (EndFallback). An entry that
+    // does not resolve, is the same model, cannot hold the context or is
+    // refused by a round gate is skipped. When none answers, `failure` is
+    // rethrown, naming the models tried.
+    std::optional<llm::ChatResponse> StreamWithFallback(llm::ChatRequest& chat_request,
+                                                        TurnResult& result, int round,
+                                                        const std::vector<RoundUsage>& turn_rounds,
+                                                        const llm::LlmError& failure);
+    // `sent` rebuilt from the preset and history as they are now, keeping
+    // its tool subset and tool_choice: after an overflow compaction, and
+    // for a fallback model.
+    llm::ChatRequest RebuiltLike(const llm::ChatRequest& sent) const;
+    // Back on the turn's own preset and provider, at every turn's end (the
+    // throwing ones included); a no-op when the turn never fell back.
+    void EndFallback();
     bool Cancelled() const;
     // The pause probe. Same call-shape as Cancelled(): an injected predicate,
     // nullopt-safe. Checked at the loop top, and by AwaitTurnWork's wait.
@@ -322,6 +350,25 @@ private:
     void RunTurnLoopKeepingBilling(TurnResult& result, bool flush_first);
     LoopConfig config_;
     SessionContext session_;
+
+    // --- the per-turn model fallback (StreamWithFallback). Worker-only. ----
+    // The preset and provider the turn started on, stashed at its first
+    // switch and restored by EndFallback, so a fallback never outlives its
+    // turn. A per-turn borrow's preset is what is stashed: the borrow's own
+    // restore runs after this one.
+    std::optional<AgentPreset> fallback_base_preset_;
+    llm::LlmProvider* fallback_base_provider_ = nullptr;
+    // The instance serving the fallback, held for the turn.
+    std::shared_ptr<llm::LlmProvider> fallback_provider_;
+    // The turn's list, read at its first fallback, and the next entry to
+    // try: a later round that fails on a fallback moves on down the list,
+    // never back to the model that already failed.
+    std::optional<std::vector<common::ModelRef>> fallback_candidates_;
+    std::size_t fallback_next_ = 0;
+    // The connections and wire models the turn has been on (ModelIdentity),
+    // so no entry is tried twice and an effort variant of a failed model is
+    // skipped: same backend, same outage.
+    std::vector<std::string> fallback_tried_;
     std::function<bool()> is_cancelled_;
     std::function<bool()> is_paused_;
     llm::StreamEventSink event_sink_;

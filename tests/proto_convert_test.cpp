@@ -592,6 +592,37 @@ TEST_CASE("every SessionEvent alternative lands on its ServerEvent oneof", "[pro
     CHECK(retry.error().message() == "overloaded");
     CHECK(retry.error().http_status() == 529);
     CHECK(retry.error().is_retryable());
+
+    // A fallback notice carries the switch, and supersedes the same way.
+    agent::ProviderFallback fallback;
+    fallback.category = llm::LlmErrorCategory::ModelUnavailable;
+    fallback.message = "gone";
+    fallback.http_status = 404;
+    fallback.from_model = "main/m";
+    fallback.to_model = "fb/one";
+    fallback.session_model = "main/m";
+    fallback.index = 1;
+    fallback.count = 2;
+    const auto fallback_out =
+        trip(agent::SessionNotice{"falling back", std::nullopt, fallback});
+    CHECK_FALSE(fallback_out.notice().has_retry());
+    REQUIRE(fallback_out.notice().has_fallback());
+    const auto& moved = fallback_out.notice().fallback();
+    CHECK(moved.from_model() == "main/m");
+    CHECK(moved.to_model() == "fb/one");
+    CHECK(moved.index() == 1);
+    CHECK(moved.count() == 2);
+    CHECK(moved.error().category() == v1::LLM_ERROR_CATEGORY_MODEL_UNAVAILABLE);
+    CHECK(moved.error().message() == "gone");
+    CHECK(moved.error().http_status() == 404);
+    CHECK_FALSE(moved.error().is_retryable());
+
+    // A turn a fallback served says which.
+    agent::TurnCompleted completed;
+    completed.stop_reason = llm::StopReason::EndTurn;
+    completed.fallback_model = "fb/one";
+    CHECK(trip(completed).turn_completed().fallback_model() == "fb/one");
+    CHECK(trip(agent::TurnCompleted{}).turn_completed().fallback_model().empty());
 }
 
 // --- Permission round-trip ---------------------------------------------------
