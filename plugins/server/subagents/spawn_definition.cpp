@@ -51,8 +51,7 @@ tools::ToolSpec SpawnSpec() {
           {"session_id",
            {{"type", "string"},
             {"description",
-             "The id of a child to continue instead of starting one. Omitted: a new "
-             "child."}}},
+             "The id of the child to continue. Omitted: a new child."}}},
           {"blocking",
            {{"type", "boolean"},
             {"description",
@@ -65,9 +64,7 @@ tools::ToolSpec SpawnSpec() {
            {{"type", "integer"},
             {"description",
              "Bound on the child's rounds for this task. It can lower the preset's own "
-             "bound, never raise it; 0 (default) keeps the preset's bound, or none. On its "
-             "last round the child is told to answer from what it has; an answer cut short "
-             "by the bound is labelled as possibly incomplete."}}},
+             "bound, never raise it; 0 (default) keeps the preset's bound, or none."}}},
           {"model",
            {{"type", "string"},
             {"description",

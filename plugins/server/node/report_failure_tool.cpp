@@ -25,7 +25,7 @@ nlohmann::json Schema() {
            {{"type", "string"},
             {"description",
              "What is missing or wrong, specifically enough to act on (e.g. \"the text "
-             "has line items but no grand total\"). Must contain text, not only whitespace."}}}}}};
+             "has line items but no grand total\")."}}}}}};
 }
 
 tools::ToolSpec MakeSpec() {
