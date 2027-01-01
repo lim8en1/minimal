@@ -1,6 +1,9 @@
 #include "minimal/client/command_catalog.hpp"
 
+#include <algorithm>
 #include <utility>
+
+#include "minimal/client/ui_policy.hpp"
 
 namespace minimal::client {
 
@@ -23,13 +26,37 @@ std::string CommandCatalogCache::ScopeKey(const std::string& session_id,
 namespace {
 // A server list plus the client's own entries -- the one merge rule, shared by
 // Seed and the fetch completion (which cannot use MergeLocked: it holds only a
-// weak reference to the state).
+// weak reference to the state). A client entry replaces a server one of the
+// same name: the client intercepts that name before any dispatch
+// (CommandRouter), so listing the server's would offer a command the line
+// can never reach.
 CommandCatalogCache::Snapshot Merge(CommandCatalogCache::Entries server,
                                     const CommandCatalogCache::Entries& client_side) {
+    std::erase_if(server, [&](const CommandCatalogEntry& entry) {
+        return std::any_of(client_side.begin(), client_side.end(),
+                           [&](const CommandCatalogEntry& own) { return own.name == entry.name; });
+    });
     server.insert(server.end(), client_side.begin(), client_side.end());
     return std::make_shared<const CommandCatalogCache::Entries>(std::move(server));
 }
 }  // namespace
+
+CommandCatalogCache::Slot& CommandCatalogCache::TouchLocked(const std::string& key) {
+    Slot& slot = state_->slots[key];
+    slot.last_read = ++state_->reads;
+    if (state_->slots.size() <= kCommandCatalogScopesKept) return slot;
+    // Drop the least recently read scope other than this one; an in-flight
+    // fetch's completion finds its slot gone and publishes nothing.
+    auto oldest = state_->slots.end();
+    for (auto it = state_->slots.begin(); it != state_->slots.end(); ++it) {
+        if (it->first == key) continue;
+        if (oldest == state_->slots.end() || it->second.last_read < oldest->second.last_read) {
+            oldest = it;
+        }
+    }
+    if (oldest != state_->slots.end()) state_->slots.erase(oldest);
+    return slot;
+}
 
 CommandCatalogCache::Snapshot CommandCatalogCache::MergeLocked(Entries server) const {
     return Merge(std::move(server), state_->client_side);
@@ -47,7 +74,7 @@ void CommandCatalogCache::Seed(const std::string& session_id, const std::string&
                                Entries server) {
     std::lock_guard<std::mutex> lock(state_->mutex);
     Snapshot merged = MergeLocked(std::move(server));
-    Slot& slot = state_->slots[ScopeKey(session_id, project_root)];
+    Slot& slot = TouchLocked(ScopeKey(session_id, project_root));
     slot.snapshot = merged;
     slot.started = true;
     slot.last_start = now_();
@@ -61,7 +88,7 @@ CommandCatalogCache::Snapshot CommandCatalogCache::Get(const std::string& sessio
     bool start = false;
     {
         std::lock_guard<std::mutex> lock(state_->mutex);
-        Slot& slot = state_->slots[key];
+        Slot& slot = TouchLocked(key);
         const auto now = now_();
         if (fetch_ && !slot.in_flight &&
             (!slot.started || now - slot.last_start >= min_refresh_)) {
@@ -81,7 +108,9 @@ CommandCatalogCache::Snapshot CommandCatalogCache::Get(const std::string& sessio
             const auto state = weak.lock();
             if (!state) return;   // the cache is gone; nothing to publish into
             std::lock_guard<std::mutex> lock(state->mutex);
-            Slot& slot = state->slots[key];
+            const auto found = state->slots.find(key);
+            if (found == state->slots.end()) return;   // the scope was dropped meanwhile
+            Slot& slot = found->second;
             slot.in_flight = false;
             // A failure keeps the last known list; the next Get past
             // min_refresh retries.

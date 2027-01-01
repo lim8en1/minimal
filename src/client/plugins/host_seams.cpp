@@ -105,7 +105,13 @@ public:
                                           const std::string& json_payload) override {
         if (client_ == nullptr) return std::nullopt;
         const auto result = client_->PluginCall(plugin_name, method, json_payload);
-        if (!result.status.ok()) return std::nullopt;
+        if (!result.status.ok()) {
+            // The seam answers nullopt alone: the reason goes to the log,
+            // or a slow or refused call failed with nothing to say why.
+            minimal::common::DefaultLogger().warn("plugin call {}.{} failed: {}", plugin_name,
+                                                  method, result.status.error_message());
+            return std::nullopt;
+        }
         return result.payload;
     }
 

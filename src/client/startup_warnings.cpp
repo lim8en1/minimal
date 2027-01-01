@@ -43,7 +43,8 @@ void StartupWarningSink::Release(std::FILE* out) {
     for (const auto& line : lines) std::fprintf(out, "%s\n", line.c_str());
     if (dropped > 0) {
         std::fprintf(out,
-                     "minimal: %zu more startup warnings not shown (the client log has them)\n",
+                     "minimal: %zu more startup warnings or errors not shown (the client log "
+                     "has them)\n",
                      dropped);
     }
     std::fflush(out);

@@ -525,6 +525,11 @@ std::string UnmappedKeyHint(const std::string& spec) {
     if (alt && base.size() == 1 && OpensEscapeSequence(base[0])) {
         return "after ESC, '" + base + "' starts a terminal escape sequence -- pick another key";
     }
+    // A key that maps alone but not with these modifiers (ctrl+1, alt+tab,
+    // ctrl+alt+left): the terminal sends nothing that tells the chord apart.
+    if (parts.size() > 1 && ParseKeySpec(spec).empty() && !ParseKeySpec(parts.back()).empty()) {
+        return "terminals send no code of its own for this combination -- pick another key";
+    }
     return "";
 }
 

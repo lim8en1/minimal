@@ -86,8 +86,11 @@ LastSelection LastSelectionStore::For(const std::string& project_root) const {
     // Per field: the project's own pick when it made one (an explicit ""
     // model included -- "the default" is a pick), else the global one.
     const auto pick = [&](const char* key) {
-        if (project != nullptr && project->is_object() && project->contains(key)) {
-            return Field(*project, key);
+        // A field of the wrong type is no pick: the global one stands.
+        if (project != nullptr && project->is_object()) {
+            if (const auto it = project->find(key); it != project->end() && it->is_string()) {
+                return it->get<std::string>();
+            }
         }
         return global != nullptr ? Field(*global, key) : std::string();
     };

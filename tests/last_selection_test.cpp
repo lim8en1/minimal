@@ -64,6 +64,15 @@ TEST_CASE("last selection: Forget with nothing to forget leaves the file as it w
     CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == R"({"other": 1})");
 }
 
+TEST_CASE("last selection: a project field of the wrong type falls back to the global pick",
+          "[last_selection]") {
+    minimal::testing::TempDir dir;
+    const auto path = dir.path() / "last_selection.json";
+    std::ofstream(path) << R"({"global": {"model": "local/a"}, "projects": {"/repo": {"model": 5}}})";
+    const LastSelectionStore store(path);
+    CHECK(store.For("/repo").model == "local/a");
+}
+
 TEST_CASE("last selection: a broken file reads as empty and is replaced", "[last_selection]") {
     minimal::testing::TempDir dir;
     const auto path = dir.path() / "last_selection.json";

@@ -31,7 +31,7 @@ std::optional<TrustQuestion> TrustQuestionFrom(std::string_view status_json) {
     // (the "found" list), and the commands that change the answer later are
     // a plugin's too -- core names neither.
     question.detail =
-        "Trusted, the project content it carries loads in every session under this "
+        "If trusted, the project's content loads in every session under this "
         "directory (found now: " +
         StringField(status, "found", "nothing") +
         "). Repository content can steer the model; trust only code you would run.\n"

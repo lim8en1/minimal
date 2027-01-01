@@ -26,6 +26,7 @@
 // is gone is dropped.
 
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -35,6 +36,7 @@
 #include <vector>
 
 #include "minimal/client/sdk/command_catalog_entry.hpp"
+#include "minimal/client/ui_policy.hpp"
 
 
 namespace minimal::client {
@@ -79,9 +81,10 @@ public:
                                      std::function<void(std::optional<Entries>)> done)>;
 
     // `client_side`: entries the client intercepts itself (/new, /theme, ...)
-    // and appends to every server list.
+    // and appends to every server list, in place of a server entry of the
+    // same name (the client's wins dispatch).
     CommandCatalogCache(Entries client_side, Fetch fetch,
-                        std::chrono::milliseconds min_refresh = std::chrono::seconds(2),
+                        std::chrono::milliseconds min_refresh = kCommandCatalogMinRefresh,
                         std::function<Clock::time_point()> now = &Clock::now);
 
     // Records an already-fetched server list for a scope (the synchronous
@@ -108,16 +111,21 @@ private:
         bool in_flight = false;
         bool started = false;
         Clock::time_point last_start{};
+        std::uint64_t last_read = 0;   // State::reads at the scope's last Seed/Get
     };
     struct State {
         std::mutex mutex;
-        std::map<std::string, Slot> slots;  // by ScopeKey
+        std::map<std::string, Slot> slots;  // by ScopeKey, kCommandCatalogScopesKept at most
+        std::uint64_t reads = 0;
         Snapshot seed;                      // null until Seed
         Snapshot client_only;
         Entries client_side;
     };
     static std::string ScopeKey(const std::string& session_id, const std::string& project_root);
     Snapshot MergeLocked(Entries server) const;
+    // The scope's slot, marked most recently read; drops the least recently
+    // read other scope past kCommandCatalogScopesKept.
+    Slot& TouchLocked(const std::string& key);
 
     std::shared_ptr<State> state_;
     Fetch fetch_;

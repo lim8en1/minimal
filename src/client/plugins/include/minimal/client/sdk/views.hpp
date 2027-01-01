@@ -210,7 +210,9 @@ class ClientCommand {
 public:
     virtual ~ClientCommand() = default;
     virtual std::string_view name() const = 0;      // without the leading '/'
-    virtual std::string_view summary() const = 0;   // the autocomplete line
+    // The autocomplete and /help line. A listed command with an empty one
+    // is left out of the catalog (it still dispatches).
+    virtual std::string_view summary() const = 0;
     virtual bool requires_session() const { return false; }
     // Answers at once even while a turn is in flight (it opens a view,
     // switches the theme): the catalog marks it "(runs during a turn)".

@@ -17,8 +17,8 @@ namespace minimal::client {
 
 // A live tool's one-line summary (the tab activity, the tools panel).
 inline constexpr std::size_t kLiveToolSummaryBytes = 200;
-// An attachment longer than this starts collapsed.
-inline constexpr std::size_t kAttachmentCollapseThresholdChars = 2000;
+// An attachment longer than this many bytes starts collapsed.
+inline constexpr std::size_t kAttachmentCollapseThresholdBytes = 2000;
 // Slot ids for compaction rows start here, far past any real message index,
 // so the two id spaces never meet.
 inline constexpr int kCompactionSlotBase = 1 << 20;
@@ -55,12 +55,21 @@ inline constexpr std::size_t kHighlightTreeCacheCap = 16;
 
 // --- prompt editor -------------------------------------------------------------------
 
+// /-command catalog scopes kept (CommandCatalogCache, least recently read
+// dropped): a scope is a tab's session or project, so a long TUI session that
+// opened and closed many tabs does not keep every one's list. More than the
+// tabs one works across; a dropped scope just refetches when next read.
+inline constexpr std::size_t kCommandCatalogScopesKept = 32;
+
 // @-mention suggestions: this many per query.
 inline constexpr int kMentionSuggestionCount = 20;
 // An @-mention query with no answer this long is asked again: its job is
 // droppable, and an evicted one never answers. Past any queue wait a live
 // worker gives the RPC's own deadline (kSuggestPathsDeadline, rpc_policy.hpp).
 inline constexpr std::chrono::seconds kMentionQueryRetryAfter{2};
+// A scope's slash-command list is refetched by a read at most this often
+// (CommandCatalogCache).
+inline constexpr std::chrono::seconds kCommandCatalogMinRefresh{2};
 // Prompt history: entries kept (far past what arrow-up recall is used for),
 // and the persisted file's cap (a pasted log must not make every submit
 // rewrite megabytes).

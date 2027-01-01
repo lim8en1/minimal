@@ -60,7 +60,7 @@ TEST_CASE("the startup sink counts the lines past its cap", "[startup_warnings]"
     }
     const std::string text = Released(*sink);
     CHECK(text.find("minimal: warning: warning 0\n") != std::string::npos);
-    CHECK(text.find("minimal: 3 more startup warnings not shown (the client log has them)\n") != std::string::npos);
+    CHECK(text.find("minimal: 3 more startup warnings or errors not shown (the client log has them)\n") != std::string::npos);
 }
 
 TEST_CASE("a theme's section warning reaches the startup sink", "[startup_warnings][theme]") {

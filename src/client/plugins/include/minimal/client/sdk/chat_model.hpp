@@ -193,8 +193,8 @@ std::string CompactionTokenFigures(int64_t estimated_before, int64_t estimated_a
 // Parallel to `rows`: true for an AgentMarkdown row that should NOT repeat the
 // speaker label, because an earlier assistant text row of the same turn
 // already carried it. A turn boundary -- a user row, a harness (System) row, a
-// delivered Signal or a Switch divider -- resets it; thinking and tool rows belong to the turn and
-// neither label nor reset. Every other kind is false.
+// delivered Signal, a Switch divider or a Compaction row -- resets it; thinking and
+// tool rows belong to the turn and neither label nor reset. Every other kind is false.
 std::vector<bool> LabelContinuations(const std::vector<ChatRow>& rows);
 
 // A bounded one-line dump of a tool's raw input JSON (truncated at kToolInputSummaryBytes
