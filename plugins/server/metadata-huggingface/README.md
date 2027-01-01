@@ -86,9 +86,10 @@ comments -- and it is never run:
 An attribute of the same name (`message.reasoning_effort`) and a `{% raw %}`
 section are not the variable. Neither is `enable_thinking` where the
 template binds it -- a `for` variable, a macro or call parameter, a `with`
-name, an import, a `set` target -- nor a read of it inside that `for`,
-macro, call or `with` block (or a `block` or `filter` it is set in), or after a `set` or an import of it (to the end
-of the block it is in). The values such a tag reads (a loop's iterable or
+name, an import under its own name (`import enable_thinking as x` binds
+`x`), a `set` target -- nor a read of it inside that `for`, macro, call or
+`with` block (or a `block` or `filter` it is set in), or after a `set` or
+such an import of it (to the end of the block it is in). The values such a tag reads (a loop's iterable or
 filter, a parameter's default, a `with` value) still count. A word
 outside the effort vocabulary (`none`, `minimal`, `low`,
 `medium`, `high`, `xhigh`, `max`) is dropped. A named list, dict or alias

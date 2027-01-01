@@ -549,8 +549,9 @@ TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
     std::vector<std::string> defaults;
     // Where `enable_thinking` no longer names the caller's switch: each open
     // for, macro, call, with, block or filter block, true when it (or a set inside it)
-    // binds the name; `thinking_set` for a set outside them all. Jinja
-    // scopes a set to its loop or macro; an if is no scope.
+    // binds the name; `thinking_set` for a set or an un-aliased import of it
+    // outside them all. Jinja scopes a set to its loop or macro; an if is no
+    // scope.
     std::vector<bool> scopes;
     bool thinking_set = false;
     const auto thinking_shadowed = [&] {
