@@ -424,8 +424,32 @@ TEST_CASE("repetition: the tail period matches the per-period walk on every shap
         CAPTURE(text);
         CHECK(minimal::repetition_guard::RepeatingTailPeriod(text, config) ==
               NaiveTailPeriod(text, config));
+    }
+    // At the defaults, texts past min_bytes: runs just short of and at it,
+    // and loops of many periods around the default repeat count.
+    std::vector<std::string> long_texts = {
+        Repeat("=", minimal::repetition_guard::kDefaultMinBytes - 1),
+        Repeat("=", minimal::repetition_guard::kDefaultMinBytes),
+        then(Repeat("ab", 700), Repeat("=", minimal::repetition_guard::kDefaultMinBytes - 1)),
+        Repeat(kLoop, 40),
+    };
+    for (std::size_t period : {1u, 7u, 64u, 300u, 1024u, 1025u}) {
+        for (std::size_t repeats : {7u, 8u, 9u}) {
+            std::string text;
+            for (std::size_t i = 0; i < 2500; ++i) {
+                state = state * 1103515245u + 12345u;
+                text += static_cast<char>('a' + (state >> 16) % 26);
+            }
+            long_texts.push_back(then(text, Repeat(text.substr(0, period), repeats)));
+        }
+    }
+    for (const auto& text : long_texts) {
+        CAPTURE(text.size());
         CHECK(RepeatingTailPeriod(text) == NaiveTailPeriod(text, RepetitionConfig{}));
     }
+    // Not vacuous: some of them trip at the defaults.
+    CHECK(RepeatingTailPeriod(long_texts[1]) == 1u);
+    CHECK(RepeatingTailPeriod(Repeat(kLoop, 40)).has_value());
 }
 
 TEST_CASE("repetition: only the spill file name is masked, not the bare id",

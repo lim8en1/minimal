@@ -240,6 +240,18 @@ TEST_CASE("models.dev: substring matching catches dated and prefixed ids",
 
 // --- the stored form ------------------------------------------------------------
 
+TEST_CASE("models.dev: a name of unencodable code points is noted as U+FFFD, bounded",
+          "[metadata_modelsdev]") {
+    // Regression: an encoded surrogate decodes to a code point AppendUtf8
+    // refuses, so nothing was appended and the size bound never came.
+    std::string pin;
+    for (int i = 0; i < 4096; ++i) pin.append("\xED\xA0\x80");
+    const auto noted = Fixture().Lookup(Query("m", "", pin), llm::MetadataMatch::Full);
+    REQUIRE_FALSE(noted.answer.has_value());
+    CHECK_THAT(noted.note, ContainsSubstring("\xEF\xBF\xBD"));
+    CHECK(noted.note.size() < 2 * kMaxNotedNameBytes + 256);
+}
+
 TEST_CASE("models.dev: a note names remote ids bounded and without control characters",
           "[metadata_modelsdev]") {
     // Two tables disagree on one id; each candidate's name is the document's,
