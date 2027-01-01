@@ -1147,9 +1147,9 @@ void minimal_plugin_register_token_counters(minimal::llm::TokenCounterRegistry& 
   next request as that report plus the counter's count of what was added
   since, so a counter's error touches only the new part. A whole-request
   counter is then asked only near a decision (the trigger, the window), or
-  when nothing anchors the figure (a resume, after a fold or rewind, a
-  backend that reports nothing) or no additive counter can count what was
-  added since.
+  when nothing anchors the figure (a resume; after a fold, an elision or a
+  rewind; another model; until a backend that reports nothing does) or no
+  additive counter can count what was added since.
 - **What the figure feeds**: the compaction trigger, the compaction's cut,
   the output cap clamped to the window, the room a tool round's results get,
   round gates' input estimate, `/reload`'s figure, the status bar after a

@@ -120,16 +120,17 @@ private:
     // free; how many it elided. After a provider overflow the count is taken
     // at kOverflowCountPercent. With nothing to count by, one after an
     // overflow, else none. One count of the request, then each elision
-    // subtracts what the additive counter says it freed (counted again only
-    // when no additive counter answers). In memory only, and never moves a
-    // message.
+    // subtracts what the additive counter says it freed (counted again when
+    // no additive counter answers, or another one than before). In memory
+    // only, and never moves a message.
     std::size_t ElideToFit(const ContextMeter& meter, std::optional<std::int64_t> window,
                            bool overflowed);
-    // The context the summarizer request carries, as `meter` counts it: the
-    // larger of the count and the last report, the report alone with no
-    // count, nullopt with neither. After an overflow the count is taken at
-    // kOverflowCountPercent. `limit`: what the figure is compared to
-    // (ContextMeter::RequestTokens).
+    // The context the summarizer request carries, as `meter` sizes it: the
+    // anchored figure alone (it starts from the last report already);
+    // otherwise the larger of the count and the last report, the report
+    // alone with no count, nullopt with neither. After an overflow the count
+    // is taken at kOverflowCountPercent. `limit`: what the figure is compared
+    // to, where a whole-request counter is asked (ContextMeter::Measure).
     std::optional<std::int64_t> SummarizerContext(
         const ContextMeter& meter, bool overflowed,
         std::optional<std::int64_t> limit = std::nullopt) const;

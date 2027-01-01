@@ -425,6 +425,7 @@ std::size_t CompactionController::ElideToFit(const ContextMeter& meter,
     auto tokens = SummarizerContext(meter, overflowed, limit);
     while (tokens && *tokens > limit) {
         const auto before = meter.HistoryTokens();
+        const std::string before_by = meter.HistoryCounter();
         if (!working_.MutateInPlace([](std::vector<llm::Message>& messages) {
                 return ElideLargestToolResult(messages);
             })) {
@@ -434,11 +435,12 @@ std::size_t CompactionController::ElideToFit(const ContextMeter& meter,
         // The report described the context before this elision.
         working_.tokens().ForgetLast();
         const auto after = meter.HistoryTokens();
-        if (before && after) {
+        // Both readings by one counter (one backed off in between makes them
+        // two tokenizers' totals, which do not subtract).
+        if (before && after && meter.HistoryCounter() == before_by) {
             // The additive counter's measure of what went, taken off a figure
-            // that may be another counter's: a guess of the difference, as
-            // the design accepts, never one that adds (a counter that changed
-            // between the two readings).
+            // that may be a whole-request counter's: a guess of the
+            // difference, as the design accepts.
             const std::int64_t freed = std::max<std::int64_t>(*before - *after, 0);
             *tokens -= overflowed ? common::PercentOf(freed, kOverflowCountPercent) : freed;
         } else {
@@ -693,7 +695,8 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     // appended since (a fold could show as "10.7k -> 10.3k" while the history
     // actually halved), and the after-figure can only be counted. Not the
     // compactor's number either: a plugin compactor may report anything.
-    event.tokens_before = request_.ContextTokens().value_or(0);
+    // Counted whole, the anchor left out, like the after-figure.
+    event.tokens_before = meter_.CountWhole(request_.Fixed()).value_or(0);
     // Beside the estimate, not instead of it (read before any elision).
     event.reported_tokens_before = reported_tokens_before;
     event.summary_text = llm::TextOf(result->summary_message.content);

@@ -182,7 +182,12 @@ FixedPart RequestBuilder::Fixed() const {
 // allowed-tools change invalidate the one cache both read, and its version
 // tells the meter its count of the old one is stale.
 std::optional<std::int64_t> RequestBuilder::ContextTokens(std::optional<std::int64_t> limit) const {
-    return meter_.RequestTokens(Fixed(), limit);
+    return meter_.RequestTokens(Fixed(), LimitOr(limit));
+}
+
+// A decision that names no limit of its own is judged against the window.
+std::optional<std::int64_t> RequestBuilder::LimitOr(std::optional<std::int64_t> limit) const {
+    return limit ? limit : preset_.context_window_tokens;
 }
 
 // Anchored to the last report, the count already starts from it: the
@@ -193,7 +198,7 @@ std::optional<std::int64_t> RequestBuilder::ContextTokens(std::optional<std::int
 std::optional<std::int64_t> RequestBuilder::NextRequestInputTokens(
     std::optional<std::int64_t> limit) const {
     const std::int64_t reported = tokens_.last_occupancy();
-    if (const auto measured = meter_.Measure(Fixed(), limit)) {
+    if (const auto measured = meter_.Measure(Fixed(), LimitOr(limit))) {
         return measured->calibrated ? measured->tokens : std::max(measured->tokens, reported);
     }
     if (reported > 0) return reported;
