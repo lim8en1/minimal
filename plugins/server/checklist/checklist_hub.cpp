@@ -119,7 +119,12 @@ SweepResult SweepOrphanedLists(ChecklistStore& store, agent::SessionSupportServi
         query.live_only = false;  // every stored session, subagents included
         std::set<std::string> known;
         for (auto& row : sessions->ListSessions(query)) known.insert(std::move(row.session_id));
-        if (known.empty()) return result;
+        // No session listed while one is being created: no answer, not
+        // "every list is an orphan" -- asked again with the next session.
+        if (known.empty()) {
+            result.retry = true;
+            return result;
+        }
         for (const auto& id : stored) {
             if (!known.contains(id)) orphans.push_back(id);
         }

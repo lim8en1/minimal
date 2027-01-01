@@ -13,7 +13,7 @@ namespace minimal::checklist {
 plugins::PluginRpcHandler::Reply ChecklistRpcService::Handle(const std::string& method,
                                                              std::string_view json_payload) {
     if (!store_.available()) {
-        return Reply{false, "", "checklist: plugin storage is not available in this host"};
+        return Reply{false, "", kUnavailable};
     }
     if (method != "get" && method != "list") {
         return Reply{false, "", "checklist: unknown method \"" + method +

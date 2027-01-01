@@ -2,6 +2,7 @@
 #include "policy.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -11,6 +12,9 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+
+#include "minimal/common/utf8.hpp"
+#include "minimal/tools/arguments.hpp"
 
 namespace minimal::checklist {
 namespace {
@@ -194,6 +198,15 @@ private:
             if (!entry.is_object() || !entry.contains("text") || !entry.at("text").is_string()) {
                 return Error("checklist_set: every item needs a string 'text'");
             }
+            // An `id` echoed from checklist_view would be dropped silently
+            // while the list renumbers: said, so the model knows.
+            for (const auto& [key, unused] : entry.items()) {
+                if (key != "text" && key != "status") {
+                    return Error("checklist_set: an item has only 'text' and 'status' (ids are "
+                                 "assigned by position), not '" +
+                                 common::FoldControls(key) + "'");
+                }
+            }
             Item item;
             item.id = next_id++;
             item.text = entry.at("text").get<std::string>();
@@ -245,10 +258,16 @@ public:
 
 private:
     tools::ToolResult Run(const nlohmann::json& body, const tools::ToolContext& ctx) override {
-        if (!body.contains("id") || !body.at("id").is_number_integer()) {
-            return Error("checklist_update: 'id' must be an integer item number");
-        }
-        const auto id = body.at("id").get<std::int64_t>();
+        // JSON Schema's integer: 1.0 is one. Saturated, so a huge id is
+        // "no item", not an exception.
+        const auto* raw = body.contains("id") ? &body.at("id") : nullptr;
+        const bool integral =
+            raw != nullptr &&
+            (raw->is_number_integer() ||
+             (raw->is_number_float() && std::isfinite(raw->get<double>()) &&
+              std::trunc(raw->get<double>()) == raw->get<double>()));
+        if (!integral) return Error("checklist_update: 'id' must be an integer item number");
+        const auto id = tools::IntegerArgument(*raw);
         const auto status = ReadStatus(spec_.name, body);
         if (!status.error.empty()) return Error(status.error);
         if (!status.status) return Error("checklist_update: 'status' is required");
