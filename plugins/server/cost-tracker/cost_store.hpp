@@ -70,6 +70,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -107,6 +108,10 @@ public:
     // surfaces on Load.
     void AppendTurn(const std::string& session_id, const std::string& parent_session_id,
                     const std::string& project_root, const TurnRecord& turn);
+    // Several records in one write, all or none: one turn's records, one per
+    // model that served it (CostSessionObserver). Throws like AppendTurn.
+    void AppendTurns(const std::string& session_id, const std::string& parent_session_id,
+                     const std::string& project_root, std::span<const TurnRecord> turns);
 
     // Empty turns (and empty parent and project) when the session has none
     // recorded.

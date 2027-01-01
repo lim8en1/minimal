@@ -67,10 +67,10 @@ public:
     // rate. Reported and partial are the TURN's, by its record's rule: a
     // turn with any reported round prices its reported slices, all partial
     // when any round went unreported, and leaves out a slice that reported
-    // nothing; only a turn with none reported is unpriced. The record itself
-    // is ONE row under the turn's last model (TurnSummary::model): after a
-    // mid-turn switch it prices every slice at that model's rate -- unpriced
-    // when that model has none -- so the two agree only without a switch.
+    // nothing; only a turn with none reported is unpriced. The turn's
+    // records follow the same rule, one per model that served it
+    // (TurnSummary::usage_by_model, CostSessionObserver), so the live view
+    // and the ledger agree after a mid-turn switch too.
     // Seq bounds carry the -1 sentinel (this state is never stored, so the
     // rewind classifier never sees it).
     std::vector<TurnRecord> Records(const std::string& session_id,

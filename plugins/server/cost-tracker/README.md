@@ -9,7 +9,10 @@ only writer).
 
 - **SessionObserver**: records every completed turn that sent a request
   (model, the provider that served it, usage) per session -- one a gate refused before its first request
-  billed nothing and is not recorded --
+  billed nothing and is not recorded; a turn a fallback model took over
+  mid-turn (settings.json `fallback_models`) is one record per model that
+  served it, each priced at its own rate and counted as a turn of that model,
+  so an unpriced fallback leaves the priced share priced --
   and each compaction's summarizer call as its own record (`OnBilledCall`) at
   its model's rate -- `compaction.compaction_model`'s when one serves compaction. A rewind
   keeps compaction records: the call happened.
@@ -324,8 +327,9 @@ model request -- its round gate (`agent/round_gate.hpp`):
   bound (`partial_turns`: a failed turn that billed rounds, or one with
   only some rounds reported, running or recorded) is not one of these: it
   counts at its floor. A failed turn with nothing reported is unpriced. A
-  recorded turn is priced at its last model's rate, so one that switched
-  to a model with no price mid-turn is unpriced once it completes.
+  turn that switched models mid-turn (a fallback model took over) is priced
+  per model: a model with no price leaves its own share unpriced, and the
+  rest priced.
 
 ### A group's budget
 

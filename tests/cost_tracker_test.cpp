@@ -3012,3 +3012,81 @@ TEST_CASE("totals: an unreadable history is read and logged again only once it i
     REQUIRE(after.front().has_value());
     CHECK(after.front()->at("turns") == 1);
 }
+
+TEST_CASE("a turn a fallback model took over is recorded and priced per model",
+          "[cost_tracker][fallback]") {
+    // TurnSummary::model names only the last model: priced at its rate, a
+    // turn that fell back from a priced model to one with no price lost the
+    // priced share too.
+    Harness harness;
+    CostSessionObserver observer(harness.store, harness.in_flight);
+    agent::SessionInfo info;
+    info.session_id = "s1";
+
+    agent::TurnSummary turn;
+    turn.first_seq = 3;
+    turn.last_seq = 9;
+    turn.model = "local-fallback";
+    turn.turn_usage = llm::Usage{3000, 300, 0, 0};
+    agent::ModelUsage main;
+    main.model = "claude";
+    main.provider.name = "anthropic";
+    main.usage = llm::Usage{1'000'000, 100, 0, 0};
+    agent::ModelUsage fallback;
+    fallback.model = "local-fallback";
+    fallback.provider.name = "local";
+    fallback.usage = llm::Usage{2000, 200, 0, 0};
+    turn.usage_by_model = {main, fallback};
+    observer.OnTurnCompleted(info, turn);
+
+    const auto history = harness.store.Load("s1");
+    REQUIRE(history.turns.size() == 2);
+    CHECK(history.turns[0].model == "claude");
+    CHECK(history.turns[0].provider.name == "anthropic");
+    CHECK(history.turns[0].usage.input_tokens == 1'000'000);
+    CHECK(history.turns[1].model == "local-fallback");
+    CHECK(history.turns[1].usage.input_tokens == 2000);
+    // One turn's records: the same seq range, so a rewind drops both.
+    CHECK(history.turns[0].first_seq == 3);
+    CHECK(history.turns[1].last_seq == 9);
+
+    // The priced model's share is priced; only the fallback's is unknown.
+    const auto totals = Aggregate("s1", "", history.turns,
+                                  [](const PricedProvider&, const std::string& model) {
+                                      return model == "claude" ? std::optional<Rate>{Rate{2.0, 8.0}}
+                                                               : std::nullopt;
+                                  });
+    CHECK(totals.total_cost == Catch::Approx(2.0008));
+    CHECK(totals.unpriced_turns == 1);
+
+    observer.OnSessionRewound(info, 3);
+    CHECK(harness.store.Load("s1").turns.empty());
+}
+
+TEST_CASE("a fallback turn's record agrees with its live rounds", "[cost_tracker][fallback]") {
+    // A model that reported nothing beside one that did is left out, and
+    // partial is the turn's -- InFlightUsage::Records' rule.
+    Harness harness;
+    CostSessionObserver observer(harness.store, harness.in_flight);
+    agent::SessionInfo info;
+    info.session_id = "s1";
+
+    agent::TurnSummary turn;
+    turn.model = "m2";
+    turn.turn_usage = llm::Usage{500, 5, 0, 0};
+    turn.turn_usage_fully_reported = false;
+    agent::ModelUsage reported;
+    reported.model = "m1";
+    reported.usage = llm::Usage{500, 5, 0, 0};
+    agent::ModelUsage silent;
+    silent.model = "m2";
+    silent.fully_reported = false;
+    turn.usage_by_model = {reported, silent};
+    observer.OnTurnCompleted(info, turn);
+
+    const auto history = harness.store.Load("s1");
+    REQUIRE(history.turns.size() == 1);
+    CHECK(history.turns[0].model == "m1");
+    CHECK(history.turns[0].usage.usage_reported);
+    CHECK(history.turns[0].usage.usage_partial);
+}
