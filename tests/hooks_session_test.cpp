@@ -32,7 +32,6 @@ namespace {
 struct HookSessionFixture {
     explicit HookSessionFixture(const std::filesystem::path& dir) : observers(common::DefaultLogger()) {
         preset.name = "test";
-        preset.tools = {"*"};
         preset.run_mode = tools::PermissionRunMode::Normal;
         block_script = dir / "block_prompt.sh";
         std::ofstream out(block_script);
@@ -73,6 +72,8 @@ struct HookSessionFixture {
     }
 
     void Start(std::string launched_by_session_id = "") {
+        // Every tool registered by now, as a resolved preset lists each.
+        if (preset.tools.empty()) preset.tools = tools_registry.PermissionKeys();
         auto owned_provider = std::make_unique<testing::FakeLlmProvider>();
         provider = owned_provider.get();
         for (auto& step : scripted) {

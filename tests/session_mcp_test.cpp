@@ -53,12 +53,13 @@ struct Fixture {
     explicit Fixture(const nlohmann::json& entries, const std::vector<std::string>& allowed)
         : mcp_config_path(WriteMcpsConfig(entries)) {
         preset.name = "test";
-        preset.tools = {"*"};
         preset.tool_sources["mcp"] = allowed;
         preset.run_mode = tools::PermissionRunMode::Normal;
     }
 
     void Start() {
+        // Every tool registered by now, as a resolved preset lists each.
+        if (preset.tools.empty()) preset.tools = registry.PermissionKeys();
         auto owned_provider = std::make_unique<testing::FakeLlmProvider>();
         provider = owned_provider.get();
         for (auto& step : scripted) owned_provider->PushResponse(step.first, step.second);
@@ -329,10 +330,9 @@ TEST_CASE("a subagent whose preset requires a dead server does not start; a disa
     testing::TempDir dir;
     fs::create_directories(dir.path() / "agents");
     std::ofstream(dir.path() / "agents/main.md")
-        << "---\nname: main\ntools: [\"*\"]\n"
-           "tool_sources:\n  mcp: [\"broken\"]\n---\nmain\n";
+        << "---\nname: main\nplugins:\n  mcp: {options: {servers: [broken]}}\n---\nmain\n";
     std::ofstream(dir.path() / "agents/child.md")
-        << "---\nname: child\ntools: [\"*\"]\ntool_sources:\n  mcp: [\"broken\"]\n---\nchild\n";
+        << "---\nname: child\nplugins:\n  mcp: {options: {servers: [broken]}}\n---\nchild\n";
     std::ofstream(dir.path() / "settings.json")
         << nlohmann::json{{"default_agent_preset", "main"},
                           {"default_model", "main/fake-model"}}.dump();
@@ -379,8 +379,11 @@ TEST_CASE("a subagent whose preset requires a dead server does not start; a disa
         minimal::common::DefaultLogger());
 
     tools::ToolSourceRegistry sources;
+    sources.SetAttribution("mcp");
     sources.Register(mcp::kMcpToolSourceName,
                      std::make_shared<mcp::McpToolSource>(manager, minimal::common::DefaultLogger()));
+    sources.ClearAttribution();
+    presets.SetToolSources(&sources);
     agent::ChildSessions children(minimal::common::DefaultLogger());
     children.Wire(sessions, db, presets, agent::ChildSessions::Options{.tool_sources = &sources});
 

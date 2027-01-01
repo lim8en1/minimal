@@ -2,7 +2,7 @@
 //
 // Operator slice (plugins.d/sdk-tools.json "permissions"):
 //   {"default": mode, "toolsets": {<toolset>: mode}, "tools": {sdk__<t>__<tool>: mode}}
-// Preset slice (a preset's `plugins: - sdk-tools: {...}` entry):
+// Preset slice (a preset's `plugins: {sdk-tools: {permissions: {...}}}`):
 //   {"toolsets": {<toolset>: mode}, "tools": {sdk__<t>__<tool>: mode}}
 // Each side answers on its own -- the operator's most specific rule (tool,
 // then toolset, then default), and the preset's (tool, then toolset) when it
@@ -307,7 +307,7 @@ public:
             {"default", {{"default", std::string(tools::mode_name(kDefaultToolsetMode))}}},
             {"doc", "SDK tools: \"default\" for a toolset no rule names, \"toolsets\": "
                     "{<toolset>: mode}, \"tools\": {sdk__<toolset>__<tool>: mode}. A preset's "
-                    "`plugins:` entry sets \"toolsets\" and \"tools\"."},
+                    "sdk-tools entry sets \"toolsets\" and \"tools\" in its permissions."},
             {"apply", "restart"}};
     }
 

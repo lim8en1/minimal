@@ -159,7 +159,7 @@ if(EXISTS "${CONFIG}/agents/review-lead.md.pre-migrate" OR
    EXISTS "${CONFIG}/agents/review-lead.md.bundled-new")
     message(FATAL_ERROR "review-lead.md was migrated, not refreshed:\n${INSTALL_OUTPUT}")
 endif()
-expect_contains("${CONFIG}/agents/mine.md" "tool_config")
+expect_contains("${CONFIG}/agents/mine.md" "    options:\n      allowed: [explore]")
 expect_contains("${CONFIG}/agents/mine.md.pre-migrate" "allowed_subagents")
 file(SHA256 "${_new}/agents/review-lead.md" _new_hash)
 expect_contains("${CONFIG}/.bundled.sha256" "${_new_hash}  agents/review-lead.md")
@@ -184,7 +184,7 @@ set(_case_names subagents_preset hooks providers memory tools_web settings keybi
 set(_case_subagents_preset_file "agents/mine.md")
 set(_case_subagents_preset_text
     "---\nname: mine\ndescription: Mine.\nallowed_subagents: [explore]\n---\nMine.\n")
-set(_case_subagents_preset_after "tool_config")
+set(_case_subagents_preset_after "    options:\n      allowed: [explore]")
 set(_case_hooks_file "hooks.json")
 set(_case_hooks_text "{\"hooks\": [{\"on\": \"core.subagent_started\", \"command\": \"true\"}]}\n")
 set(_case_hooks_after "subagents.started")

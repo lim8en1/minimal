@@ -89,7 +89,8 @@ struct ClientFixture {
                   .dump());
         Write("settings.json", nlohmann::json{{"default_agent_preset", "main"},
                                               {"default_model", "main/test-model"}}.dump());
-        Write("agents/main.md", "---\nname: main\nmodel: main/test-model\ntools: [\"*\"]\n---\nYou help.\n");
+        Write("agents/main.md", "---\nname: main\nmodel: main/test-model\nplugins:\n"
+                                "  tools-bash: {enabled_tools: [bash]}\n---\nYou help.\n");
 
     }
 
@@ -292,7 +293,8 @@ struct PickerFixture {
     PickerFixture() {
         fixture.Write("settings.json", nlohmann::json{{"default_model", "main/test-model"}}.dump());
         fixture.Write("agents/other.md",
-                      "---\nname: other\nmodel: main/test-model\ntools: [\"*\"]\n---\nYou help.\n");
+                      "---\nname: other\nmodel: main/test-model\nplugins:\n"
+                      "  tools-bash: {enabled_tools: [bash]}\n---\nYou help.\n");
         fixture.Script("hi");
         fixture.Start();
         app = std::make_unique<AppState>(fixture.client);
@@ -633,9 +635,11 @@ TEST_CASE("the default agent: a tab follows default_agent_preset as it is at the
     // default again, nor a default changed from /config.
     ClientFixture fixture;
     fixture.Write("agents/other.md",
-                  "---\nname: other\nmodel: main/test-model\ntools: [\"*\"]\n---\nOther.\n");
+                  "---\nname: other\nmodel: main/test-model\nplugins:\n"
+                  "  tools-bash: {enabled_tools: [bash]}\n---\nOther.\n");
     fixture.Write("agents/third.md",
-                  "---\nname: third\nmodel: main/test-model\ntools: [\"*\"]\n---\nThird.\n");
+                  "---\nname: third\nmodel: main/test-model\nplugins:\n"
+                  "  tools-bash: {enabled_tools: [bash]}\n---\nThird.\n");
     fixture.Script("hi");
     fixture.Start();
     AppState app(fixture.client);
@@ -757,7 +761,8 @@ TEST_CASE("/agent default on a sessionless tab drops a remembered pick for the d
           "[app_state][picker]") {
     ClientFixture fixture;
     fixture.Write("agents/other.md",
-                  "---\nname: other\nmodel: main/test-model\ntools: [\"*\"]\n---\nOther.\n");
+                  "---\nname: other\nmodel: main/test-model\nplugins:\n"
+                  "  tools-bash: {enabled_tools: [bash]}\n---\nOther.\n");
     fixture.Script("hi");
     fixture.Start();
     AppState app(fixture.client);
@@ -3767,7 +3772,8 @@ TEST_CASE("staged /agent rides the eventual CreateSession", "[app_state][session
     // the session" is provable from the metadata event (the server default is
     // also "main", which would make the assertion vacuous).
     fixture.Write("agents/alt.md",
-                  "---\nname: alt\nmodel: main/test-model\ntools: [\"*\"]\n---\nAlt.\n");
+                  "---\nname: alt\nmodel: main/test-model\nplugins:\n"
+                  "  tools-bash: {enabled_tools: [bash]}\n---\nAlt.\n");
     fixture.Script("hi");
     fixture.Start();
 
@@ -3840,7 +3846,8 @@ TEST_CASE("a sessioned /agent selection converges at the next turn start, not be
     // A SECOND preset distinct from the default ("main"), so the switch is
     // provable from the metadata event.
     fixture.Write("agents/alt.md",
-                  "---\nname: alt\nmodel: main/test-model\ntools: [\"*\"]\n---\nAlt.\n");
+                  "---\nname: alt\nmodel: main/test-model\nplugins:\n"
+                  "  tools-bash: {enabled_tools: [bash]}\n---\nAlt.\n");
     fixture.ScriptTwo("first reply", "second reply");
     fixture.Start();
 
@@ -3878,7 +3885,8 @@ TEST_CASE("a staged agent and model converge with commands-core disabled",
     ClientFixture fixture;
     fixture.with_core_commands = false;
     fixture.Write("agents/alt.md",
-                  "---\nname: alt\nmodel: main/test-model\ntools: [\"*\"]\n---\nAlt.\n");
+                  "---\nname: alt\nmodel: main/test-model\nplugins:\n"
+                  "  tools-bash: {enabled_tools: [bash]}\n---\nAlt.\n");
     fixture.ScriptTwo("first reply", "second reply");
     fixture.Start();
     REQUIRE(fixture.commands.Find("agent") == nullptr);
@@ -3959,7 +3967,8 @@ TEST_CASE("agent and model staged on the first tab both reach the created sessio
           "[app_state][desired]") {
     ClientFixture fixture;
     fixture.Write("agents/alt.md",
-                  "---\nname: alt\nmodel: main/test-model\ntools: [\"*\"]\n---\nAlt.\n");
+                  "---\nname: alt\nmodel: main/test-model\nplugins:\n"
+                  "  tools-bash: {enabled_tools: [bash]}\n---\nAlt.\n");
     fixture.Script("hi");
     fixture.Start();
 

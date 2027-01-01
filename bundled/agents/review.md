@@ -1,18 +1,25 @@
 ---
 name: review
 description: Investigates and QAs code.
-tools: [ask_user, checklist_set, checklist_update, checklist_view, memory_read, wait_tasks, wait_task]
 plugins:
-  - tools-fs:
+  tool-ask: {}
+  checklist: {}
+  memory:
+    enabled_tools: [memory_read]
+  tasks: {}
+  tools-fs:
+    permissions:
       # Writes only under .minimal/code-reviews/, never a dotenv file.
       write: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
       edit: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
       # Nothing outside the project but the temp dir (and the skill and
       # memory directories, which those plugins open).
       read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
-  - tools-search: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
-  - signals-message
-  - tools-bash:
+  tools-search:
+    permissions: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
+  signals-message: {}
+  tools-bash:
+    permissions:
       # The read-only programs run without asking; anything else -- a
       # build, a test run -- asks, except what the deny list refuses.
       # Files are read with the read, grep and glob tools, so bash gets no
@@ -53,8 +60,8 @@ plugins:
         "git diff*$*", 'git diff*`*', "git * -O*", "git *--pathspec*",
         "git blame*--con*", "git blame*--ignore-revs*", "git blame*-S*",
         "git ls-files*--exclude-f*", "git ls-files*-X*"]
-  - skills: [prompt-writing-and-qa]
-tool_sources: {}
+  skills:
+    permissions: [prompt-writing-and-qa]
 # A project-local copy of this preset can only narrow what the defaults
 # give, so there the .minimal/code-reviews/ carve-out asks instead of
 # allowing. (Kept out of the prompt body, which the model reads.)

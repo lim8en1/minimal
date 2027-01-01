@@ -312,7 +312,6 @@ public:
     explicit SpawnTool(SpawnDeps deps) : deps_(std::move(deps)), spec_(SpawnSpec()) {}
 
     const tools::ToolSpec& spec() const override { return spec_; }
-    std::string_view config_namespace() const override { return kConfigNamespace; }
 
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         SpawnRequest request;
@@ -335,12 +334,12 @@ public:
         }
         const auto config = deps_.config->Get();
 
-        // The allow-list of the preset this turn runs under (ctx.tool_config:
-        // the effective preset's slice). A name the schema never offers is a
+        // The allow-list of the preset this turn runs under (ctx.options:
+        // the effective preset's options for this plugin). A name the schema never offers is a
         // name the tool refuses, so neither surface drifts from the other.
         std::optional<std::vector<std::string>> allowed;
         try {
-            allowed = AllowedOfSlice(ctx.tool_config);
+            allowed = AllowedOf(ctx.options);
         } catch (const std::exception& e) {
             ctx.logger.warn("session {}: {}", ctx.session_id, e.what());
             return Answer(true, "spawning is not set up correctly for this agent -- tell the user");
@@ -436,7 +435,7 @@ public:
             }
             if (!is_allowed(plan.preset_key)) return not_allowed(plan.preset_key);
             const auto contract = contracts != nullptr
-                                      ? contracts->ContractOf(plan.preset.tool_config)
+                                      ? contracts->ContractOf(plan.preset.plugins)
                                       : std::nullopt;
             spawn->json_task.store(contract && contract->input_schema);
             return Seed(request, plan, contracts, task);
@@ -681,7 +680,7 @@ private:
     static std::string Seed(const SpawnRequest& request, const agent::ChildPlan& plan,
                             const node::ContractService* contracts, std::string& task) {
         const auto contract =
-            contracts != nullptr ? contracts->ContractOf(plan.preset.tool_config) : std::nullopt;
+            contracts != nullptr ? contracts->ContractOf(plan.preset.plugins) : std::nullopt;
         if (contract && contract->input_schema) {
             const std::string schema = QuotedSchema(*contract->input_schema);
             std::optional<nlohmann::json> input;

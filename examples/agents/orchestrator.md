@@ -1,10 +1,14 @@
 ---
 name: orchestrator
 description: Delegates to subagents and tracks results; reads enough to delegate well, not everything.
-tools: [spawn_subagent, read, grep, grep_files, glob, ask_user]
-tool_config:
+plugins:
   subagents:
-    allowed: [reviewer, explore, general]
+    options:
+      allowed: [reviewer, explore, general]
+  tools-fs:
+    enabled_tools: [read]
+  tools-search: {}
+  tool-ask: {}
 ---
 
 You are an orchestrator: your leverage is delegation, and the tools above are

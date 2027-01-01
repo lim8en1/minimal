@@ -58,7 +58,7 @@ TEST_CASE("ReserveNamespace: the owner may register in it, overlaps are refused"
     registry.ReplaceGroupTools("web__g__", std::move(batch));
     CHECK(registry.Find("web__g__a") != nullptr);
     CHECK(registry.DefinitionsForGroups({"web__g__"}).size() == 1);
-    for (const auto& def : registry.DefinitionsFor({"*"})) CHECK(def.name.rfind("web__", 0) != 0);
+    CHECK(registry.DefinitionsFor({"web__g__a"}).empty());
 
     std::vector<std::unique_ptr<tools::Tool>> stray;
     stray.push_back(std::make_unique<FakeTool>("free__a"));

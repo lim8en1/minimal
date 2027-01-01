@@ -47,6 +47,7 @@
 #include "minimal/common/logger.hpp"
 #include "minimal/llm/context_section.hpp"
 #include "minimal/config/context_contributor_settings.hpp"
+#include "minimal/config/preset_plugins.hpp"
 #include "minimal/agent/context_policy.hpp"
 #include "minimal/tools/fwd.hpp"
 #include "minimal/tools/permission_types.hpp"
@@ -76,11 +77,12 @@ struct ContextRequest {
     const tools::PermissionModels* permission_models = nullptr;
     std::vector<std::string> tool_keys;
     bool permissions_narrowed = false;
-    // The preset's `tool_config` map (AgentPreset::tool_config), verbatim:
-    // a plugin whose tools read their slice at each call (ToolContext::
-    // tool_config) describes them by the same slice here. Borrowed for the
-    // call; null when the caller has no preset.
-    const nlohmann::json* tool_config = nullptr;
+    // The options the session's preset gives THIS contributor's plugin (its
+    // `plugins:` entry's `options`), set by the registry per contributor: a
+    // plugin whose tools read their options at each call (ToolContext::
+    // options) describes them by the same options here. Borrowed for the
+    // call; null when the preset gives none.
+    const nlohmann::json* options = nullptr;
 
     // The byte cap core applies to THIS contributor's body (its max_bytes()
     // or the operator's max_bytes_per_section; 0 or less = uncapped), set by
@@ -159,11 +161,15 @@ public:
     // with its priority (the caller merges in core sections and orders).
     // Enabled = allowed by the session's preset `selection`; a name the selection lists that no registered
     // contributor carries is logged (a typo, or the plugin is not running).
+    // `plugins` is the preset's plugins map, each contributor handed its own
+    // plugin's options from it (ContextRequest::options); null: none.
     std::vector<RenderedContextSection> RenderSections(
-        const ContextRequest& request, const ContextContributorSelection& selection = {}) const;
+        const ContextRequest& request, const ContextContributorSelection& selection = {},
+        const config::PresetPlugins* plugins = nullptr) const;
     // RenderSections, ordered and joined; "" when none contributed.
     std::string Render(const ContextRequest& request,
-                       const ContextContributorSelection& selection = {}) const;
+                       const ContextContributorSelection& selection = {},
+                       const config::PresetPlugins* plugins = nullptr) const;
     // Core's own section (the signal-channel instructions), capped by the
     // operator's max_bytes_per_section and framed like a contributor's: its
     // text can come from outside too (an MCP channel's instructions).

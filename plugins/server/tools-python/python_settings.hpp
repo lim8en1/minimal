@@ -75,12 +75,13 @@ struct PythonSettings {
 // config::ConfigError naming it -- the plugin then fails to load, loudly.
 PythonSettings ParsePythonSettings(const nlohmann::json& config);
 
-// The preset's `tool_config.python` slice -- the per-preset DECLARED package
-// contract. Merged per-key over the plugin config would conflate two different
-// things: the slice carries the DECLARED SET (packages/requirements) and the
-// plugin config carries operator knobs (timeouts, binaries). They do not share
-// keys, so there is nothing to merge -- the slice is read per invocation from
-// ToolContext::tool_config, the knobs are parsed once at registration.
+// The preset's options for this plugin (its `plugins: {tools-python:
+// {options: ...}}`) -- the per-preset DECLARED package contract. Merged
+// per-key over the plugin config would conflate two different things: the
+// options carry the DECLARED SET (packages/requirements) and the plugin
+// config carries operator knobs (timeouts, binaries). They do not share keys,
+// so there is nothing to merge -- the options are read per invocation from
+// ToolContext::options, the knobs are parsed once at registration.
 struct PythonSlice {
     // pip requirement specs, verbatim ("impacket", "pefile==2023.2.7", or a
     // URL, a path, `name @ url`); none starts with '-'.
@@ -91,7 +92,7 @@ struct PythonSlice {
     bool empty() const { return packages.empty() && requirements.empty(); }
 };
 
-// Null-safe: a preset that declares no slice yields an empty contract.
-PythonSlice ParseSlice(const nlohmann::json* tool_config);
+// Null-safe: a preset that gives no options yields an empty contract.
+PythonSlice ParseSlice(const nlohmann::json* options);
 
 }  // namespace minimal::tools_python

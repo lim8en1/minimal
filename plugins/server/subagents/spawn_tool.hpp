@@ -6,7 +6,7 @@
 // its task runs; this plugin decides everything else:
 //
 //   - whether this session may spawn it: its preset's allow-list
-//     (tool_config.subagents.allowed), the spawn permission per target
+//     (its options' `allowed`), the spawn permission per target
 //     preset (spawn_permission_model.hpp), and the limits (max_concurrent,
 //     max_depth, max_per_run: SpawnTree);
 //   - the child's model when the call names none: the session's

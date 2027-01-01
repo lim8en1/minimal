@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,7 @@
 #include "minimal/startup/sanity_check.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
+#include "sdk_tools.hpp"
 #include "skill_registry.hpp"
 #include "skills_model.hpp"
 #include "minimal/plugins/name_resolution.hpp"
@@ -69,28 +71,6 @@ void WriteFile(const std::filesystem::path& path, const std::string& content) {
     out << content;
 }
 
-// A tool that claims a tool_config namespace -- the declarative opt-in the
-// per-preset plugin-config mechanism keys on.
-class NsTool : public tools::Tool {
-public:
-    NsTool(std::string name, std::string ns) : ns_(std::move(ns)) {
-        spec_.name = std::move(name);
-        spec_.definition.name = spec_.name;
-        spec_.definition.description = "namespace-claiming fake";
-        spec_.definition.input_schema = nlohmann::json::object();
-    }
-
-    const tools::ToolSpec& spec() const override { return spec_; }
-    tools::ToolResult execute(const nlohmann::json&, tools::ToolContext&) override {
-        return {false, "ok"};
-    }
-    std::string_view config_namespace() const override { return ns_; }
-
-private:
-    tools::ToolSpec spec_;
-    std::string ns_;
-};
-
 // A configuration that passes every check: the baseline each broken fixture is
 // one mutation away from.
 void WriteGoodConfig(const std::filesystem::path& dir) {
@@ -100,8 +80,8 @@ void WriteGoodConfig(const std::filesystem::path& dir) {
               R"({"providers":{"fixture-main":{"backend":"fixture",)"
               R"("url":"http://localhost:1/v1","models":{"test-model":{}}}}})");
     WriteFile(dir / "agents/build.md",
-              "---\nname: build\nmodel: fixture-main/test-model\ntools:\n  - bash\n---\n"
-              "You are a test preset.\n");
+              "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+              "  tools-bash: {enabled_tools: [bash]}\n---\nYou are a test preset.\n");
     WriteFile(dir / "prompts/compression.md", "# compression\nSummarize the earlier messages.\n");
     WriteFile(dir / "prompts/compression-structured.md", "Call record_summary.\n");
 }
@@ -130,6 +110,8 @@ struct Fixture {
     // however many tools it registers.
     std::map<std::string, tools::PermissionSpec> specs;
     bool specs_registered = false;
+    // The plugins the registrations above came from (Loaded).
+    std::vector<plugins::PluginRecord> records;
 
     Fixture() {
         std::filesystem::create_directories(config_dir);
@@ -150,6 +132,7 @@ struct Fixture {
         tool_registry.SetAttribution(plugin);
         tool_registry.Register(std::make_unique<FakeTool>(name));
         tool_registry.ClearAttribution();
+        Loaded(plugin).registered["tool"].push_back(name);
         if (governed) Govern(plugin, name);
     }
 
@@ -157,15 +140,27 @@ struct Fixture {
         specs[plugin].tools.push_back({name, tools::PermissionMode::Ask});
     }
 
-    // Same, for a tool that claims a tool_config namespace via its
-    // config_namespace() -- the shape a plugin declaring per-preset config
-    // produces.
-    void RegisterNsTool(const std::string& plugin, const std::string& name,
-                        const std::string& ns) {
-        tool_registry.SetAttribution(plugin);
-        tool_registry.Register(std::make_unique<NsTool>(name, ns));
-        tool_registry.ClearAttribution();
-        Govern(plugin, name);
+    // A loaded plugin's record, as the loader leaves it: RunChecks passes
+    // these when a test gives no records of its own.
+    plugins::PluginRecord& Loaded(const std::string& plugin) {
+        for (auto& record : records) {
+            if (record.name == plugin) return record;
+        }
+        plugins::PluginRecord record;
+        record.file = plugin + ".so";
+        record.name = plugin;
+        record.status = plugins::LoadStatus::Loaded;
+        records.push_back(std::move(record));
+        return records.back();
+    }
+
+    // A tool source registered by `plugin`, as its loader window attributes it.
+    void AddSource(const std::string& plugin, const std::string& name,
+                   std::shared_ptr<tools::ToolSource> source) {
+        tool_sources.SetAttribution(plugin);
+        tool_sources.Register(name, std::move(source));
+        tool_sources.ClearAttribution();
+        (void)Loaded(plugin);
     }
 
     // One service registration under a plugin attribution -- the shape the
@@ -227,7 +222,8 @@ std::vector<CheckResult> RunChecks(Fixture& f,
     const config::ConfigBundle bundle =
         config::LoadConfigBundle(f.config_dir, config::MakeVariantParamsHook(nullptr), extensions);
     std::vector<CheckResult> results = bundle.problems;
-    auto validation = StartupSanityCheck(bundle, f.Inputs(records, aliases, commands, advisors,
+    auto validation = StartupSanityCheck(bundle, f.Inputs(records.empty() ? f.records : records,
+                                                          aliases, commands, advisors,
                                                           &f.service_registry))
                           .RunAll();
     results.insert(results.end(), validation.begin(), validation.end());
@@ -513,8 +509,8 @@ void WriteDiscoverConfig(const std::filesystem::path& dir, const char* backend =
               std::string(R"({"providers":{"disc":{"backend":")") + backend +
                           R"(","url":"http://localhost:1/v1","discover":true}}})");
     WriteFile(dir / "agents/build.md",
-              "---\nname: build\nmodel: disc/some-model\ntools:\n  - bash\n---\n"
-              "You are a test preset.\n");
+              "---\nname: build\nmodel: disc/some-model\nplugins:\n"
+              "  tools-bash: {enabled_tools: [bash]}\n---\nYou are a test preset.\n");
     WriteFile(dir / "prompts/compression.md", "# compression\nSummarize the earlier messages.\n");
     WriteFile(dir / "prompts/compression-structured.md", "Call record_summary.\n");
 }
@@ -947,20 +943,23 @@ TEST_CASE("an alias into a reserved tool namespace is fatal", "[sanity_check][na
 
 // --- naming model ------------------------------------------------------------------------
 
-TEST_CASE("a preset tools entry that matches no registered tool warns",
+TEST_CASE("an enabled_tools name its plugin does not register warns",
           "[sanity_check][naming_model]") {
     Fixture f;
     WriteGoodConfig(f.config_dir);
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
     f.RegisterTool("tools-bash", "bash");
     f.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\ntools: [bash, edti]\n---\nBody.\n");
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  tools-bash: {enabled_tools: [bash, edti]}\n---\nBody.\n");
 
     const auto results = RunChecks(f);
     const auto hits = ByCheck(results, "naming_model");
     REQUIRE(hits.size() == 1);
     CHECK(hits[0]->severity == CheckSeverity::Warning);
-    CHECK(hits[0]->message.find("tools entry 'edti'") != std::string::npos);
+    CHECK(hits[0]->message ==
+          "agent preset 'build': plugins: tools-bash: enabled_tools names 'edti', which the "
+          "plugin does not register; it offers nothing");
     CHECK(hits[0]->message.find("split") == std::string::npos);
 }
 
@@ -984,20 +983,22 @@ TEST_CASE("a malformed plugins.d permissions slice is one fatal finding, not one
     CHECK(ByCheck(results, "presets").empty());
 }
 
-TEST_CASE("a preset tools entry naming a split tool warns with the tools that replaced it",
+TEST_CASE("an enabled_tools name 1.2 split warns with the tools that replaced it",
           "[sanity_check][naming_model]") {
     Fixture f;
     WriteGoodConfig(f.config_dir);
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
     f.RegisterTool("tools-bash", "bash");
+    f.RegisterTool("checklist", "checklist_set");
     f.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\ntools: [bash, checklist]\n---\n"
-            "Body.\n");
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  tools-bash: {enabled_tools: [bash]}\n  checklist: {enabled_tools: [checklist]}\n"
+            "---\nBody.\n");
 
     const auto results = RunChecks(f);
     const auto hits = ByCheck(results, "naming_model");
     REQUIRE(hits.size() == 1);
-    CHECK(hits[0]->message.find("tools entry 'checklist'") != std::string::npos);
+    CHECK(hits[0]->message.find("enabled_tools names 'checklist'") != std::string::npos);
     CHECK(hits[0]->message.find("list checklist_set, checklist_update, checklist_view instead") !=
           std::string::npos);
 
@@ -1006,55 +1007,44 @@ TEST_CASE("a preset tools entry naming a split tool warns with the tools that re
     Fixture g;
     WriteGoodConfig(g.config_dir);
     g.RegisterTool("tools-bash", "bash");
+    g.RegisterTool("tasks", "wait_task");
     g.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\ntools: [bash, wait_tasks]\n---\n"
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  tools-bash: {enabled_tools: [bash]}\n  tasks: {enabled_tools: [wait_tasks]}\n---\n"
             "Body.\n");
     const auto kept_results = RunChecks(g);
     const auto kept = ByCheck(kept_results, "naming_model");
     REQUIRE(kept.size() == 1);
     INFO(kept[0]->message);
-    CHECK(kept[0]->message.find("tools entry 'wait_tasks' matches no registered tool") !=
-          std::string::npos);
+    CHECK(kept[0]->message.find("enabled_tools names 'wait_tasks', which the plugin does not "
+                                "register") != std::string::npos);
     CHECK(kept[0]->message.find("split") == std::string::npos);
 }
 
-TEST_CASE("a preset offering every tool warns, naming the preset",
-          "[sanity_check][naming_model]") {
-    // `tools: ["*"]` stays allowed -- the operator's to choose -- but it is
-    // never advised: the warning names the preset and what to do instead.
-    Fixture f;
-    WriteGoodConfig(f.config_dir);
-    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
-    f.RegisterTool("tools-bash", "bash");
-    f.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\ntools: [\"*\"]\n---\nBody.\n");
-
-    const auto results = RunChecks(f);
-    const auto hits = ByCheck(results, "naming_model");
-    REQUIRE(hits.size() == 1);
-    CHECK(hits[0]->severity == CheckSeverity::Warning);
-    CHECK(hits[0]->message.find("agent preset 'build'") != std::string::npos);
-    CHECK(hits[0]->message.find("list the tools") != std::string::npos);
-}
-
-TEST_CASE("a preset permission slice on a tool no plugin governs fails that preset",
+TEST_CASE("a tool listed under another plugin's entry fails that preset, naming the owner",
           "[sanity_check][presets]") {
-    // The slice would resolve against nothing: the preset's resolve throws,
-    // so the check names it before the first session does.
+    // The preset's resolve throws, so the check names it before the first
+    // session does.
     Fixture f;
     WriteGoodConfig(f.config_dir);
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
     f.RegisterTool("tools-bash", "bash");
+    f.RegisterTool("tools-fs", "read");
     f.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\n"
-            "tools:\n  - bash\n  - edti: deny\n---\nBody.\n");
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  tools-fs: {enabled_tools: [read, bash]}\n---\nBody.\n");
 
     const auto results = RunChecks(f);
     const auto presets = ByCheck(results, "presets");
     REQUIRE(presets.size() == 1);
     CHECK(presets[0]->severity == CheckSeverity::Warning);
     CHECK(presets[0]->message.find("agents/build.md") != std::string::npos);
-    CHECK(presets[0]->message.find("'edti' is governed by no plugin") != std::string::npos);
+    CHECK(presets[0]->message.find("'bash' belongs to tools-bash, not tools-fs") !=
+          std::string::npos);
+    // Said once: not also as a name the entry's plugin does not register.
+    for (const auto* naming : ByCheck(results, "naming_model")) {
+        CHECK(naming->message.find("'bash'") == std::string::npos);
+    }
 }
 
 TEST_CASE("a malformed preset permission slice is named against its plugin's spec",
@@ -1064,8 +1054,8 @@ TEST_CASE("a malformed preset permission slice is named against its plugin's spe
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
     f.RegisterTool("tools-bash", "bash");
     f.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\n"
-            "tools:\n  - bash: sometimes\n---\nBody.\n");
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  tools-bash: {enabled_tools: [bash], permissions: {bash: sometimes}}\n---\nBody.\n");
 
     const auto results = RunChecks(f);
     const auto presets = ByCheck(results, "presets");
@@ -1090,8 +1080,8 @@ TEST_CASE("an operator permissions slice for a plugin that governs no tools warn
     // A preset slice for a plugin that is not loaded expands to nothing --
     // the plugins-entry check names it.
     f.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\ntools: [bash]\n"
-            "plugins:\n  - ghost: deny\n---\nBody.\n");
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  tools-bash: {enabled_tools: [bash]}\n  ghost: {permissions: deny}\n---\nBody.\n");
 
     const auto results = RunChecks(f);
     const auto hits = ByCheck(results, "naming_model");
@@ -1100,6 +1090,28 @@ TEST_CASE("an operator permissions slice for a plugin that governs no tools warn
     CHECK(hits[1]->message ==
           "plugins.d/tools-webb.json: permissions governs no tool -- the plugin has none");
     CHECK(ByCheck(results, "presets").empty());
+}
+
+TEST_CASE("a preset's sdk-tools permissions are linted for toolsets never served",
+          "[sanity_check][naming_model]") {
+    // The model lints the entry's permissions, whatever else the entry says.
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.Loaded("sdk-tools");
+    f.permission_models.SetAttribution("sdk-tools");
+    f.permission_models.Register(sdk_tools::MakePermissionModel(
+        [] { return std::optional<std::vector<std::string>>(std::vector<std::string>{"calc"}); }));
+    f.permission_models.ClearAttribution();
+    f.Write("agents/build.md",
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  sdk-tools: {permissions: {toolsets: {calc: allow, clac: ask}}}\n---\nBody.\n");
+
+    const auto results = RunChecks(f);
+    const auto hits = ByCheck(results, "naming_model");
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0]->message.find("agent preset 'build': plugins: sdk-tools: toolset rule 'clac'") !=
+          std::string::npos);
 }
 
 TEST_CASE("a registered tool no permission spec or model governs warns that it asks",
@@ -1167,13 +1179,10 @@ TEST_CASE("a plugin model lints its own slices: unknown skill names warn",
     f.permission_models.ClearAttribution();
     f.operator_slices = {{"skills", {{"*", "allow"}, {"gone", "ask"}}}};
     f.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\ntools: [bash]\n"
-            "plugins:\n  - skills: [real, ghost-skill]\n---\nBody.\n");
-    auto record =
-        Record("skills.so", "skills", plugins::Provenance::Bundled, plugins::LoadStatus::Loaded);
-    record.registered["tool"] = {"skill"};
-
-    const auto results = RunChecks(f, {record});
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  tools-bash: {enabled_tools: [bash]}\n  skills: {permissions: [real, ghost-skill]}\n"
+            "---\nBody.\n");
+    const auto results = RunChecks(f);
     const auto hits = ByCheck(results, "naming_model");
     REQUIRE(hits.size() == 2);
     CHECK(hits[0]->message ==
@@ -1184,23 +1193,21 @@ TEST_CASE("a plugin model lints its own slices: unknown skill names warn",
           "project's skills are found per session)");
 }
 
-TEST_CASE("an ambiguous bare tool name in a preset's tools matches nothing",
+TEST_CASE("a contested tool name is its entry's plugin's copy",
           "[sanity_check][naming_model]") {
     Fixture f;
     WriteGoodConfig(f.config_dir);
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
-    // Two plugins provide "bash", so its permission key is qualified and the
-    // good-config preset's bare `tools: [bash]` names no key.
+    // Two plugins provide "bash", so its permission key is qualified; the
+    // good-config preset lists it under tools-bash, which names that copy.
     f.RegisterTool("tools-bash", "bash", /*governed=*/false);
     f.RegisterTool("bash_over_ssh", "bash", /*governed=*/false);
 
     const auto results = RunChecks(f);
-    std::vector<std::string> entries;
     for (const auto* hit : ByCheck(results, "naming_model")) {
-        if (hit->message.find("tools entry") != std::string::npos) entries.push_back(hit->message);
+        CHECK(hit->message.find("enabled_tools") == std::string::npos);
     }
-    REQUIRE(entries.size() == 1);
-    CHECK(entries[0].find("'bash'") != std::string::npos);
+    CHECK(ByCheck(results, "presets").empty());
 }
 
 namespace {
@@ -1210,6 +1217,10 @@ class FixedToolSource final : public tools::ToolSource {
 public:
     explicit FixedToolSource(std::vector<std::string> members) : members_(std::move(members)) {}
     std::vector<std::string> Members() const override { return members_; }
+    std::vector<std::string> MembersFor(const nlohmann::json& options) const override {
+        if (options.is_null()) return {};
+        return options.at("servers").get<std::vector<std::string>>();
+    }
     std::string GroupOf(const std::string& member) const override { return member; }
     bool Activate(const std::string&, std::string&) override { return false; }
 
@@ -1219,15 +1230,15 @@ private:
 
 }  // namespace
 
-TEST_CASE("a preset tool_sources member the source does not know warns",
+TEST_CASE("a tool-source member a preset's options name that the source does not know warns",
           "[sanity_check][naming_model]") {
     Fixture f;
     WriteGoodConfig(f.config_dir);
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
-    f.tool_sources.Register("mcp", std::make_shared<FixedToolSource>(
-                                       std::vector<std::string>{"off"}));
+    f.AddSource("mcp", "mcp", std::make_shared<FixedToolSource>(std::vector<std::string>{"off"}));
     f.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\ntool_sources:\n  mcp: [ghost-mcp]\n---\nBody.\n");
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  mcp: {options: {servers: [ghost-mcp]}}\n---\nBody.\n");
 
     const auto results = RunChecks(f);
     const auto hits = ByCheck(results, "naming_model");
@@ -1238,93 +1249,69 @@ TEST_CASE("a preset tool_sources member the source does not know warns",
 // A configured member is fine whatever its enabled state -- a disabled MCP
 // server is not a config error (the user may enable it later), and
 // Members() lists it.
-TEST_CASE("a preset tool_sources member the source knows warns nothing",
+TEST_CASE("a tool-source member the source knows warns nothing",
           "[sanity_check][naming_model]") {
     Fixture f;
     WriteGoodConfig(f.config_dir);
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
-    f.tool_sources.Register("mcp", std::make_shared<FixedToolSource>(
-                                       std::vector<std::string>{"off"}));
+    f.AddSource("mcp", "mcp", std::make_shared<FixedToolSource>(std::vector<std::string>{"off"}));
     f.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\ntool_sources:\n  mcp: [off]\n---\nBody.\n");
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  mcp: {options: {servers: [off]}}\n---\nBody.\n");
 
     CHECK(ByCheck(RunChecks(f), "naming_model").empty());
 }
 
-TEST_CASE("a preset naming a tool source no plugin provides warns",
+TEST_CASE("a preset naming a tool-source plugin that is not loaded warns",
           "[sanity_check][naming_model]") {
     Fixture f;
     WriteGoodConfig(f.config_dir);
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
     f.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\ntool_sources:\n  mcp: [x]\n---\nBody.\n");
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  mcp: {options: {servers: [x]}}\n---\nBody.\n");
 
     const auto results = RunChecks(f);
     const auto hits = ByCheck(results, "naming_model");
     REQUIRE(hits.size() == 1);
-    CHECK(hits[0]->message.find("provided by no loaded plugin") != std::string::npos);
+    CHECK(hits[0]->message.find("plugins entry 'mcp' names no loaded plugin") !=
+          std::string::npos);
 }
 
-// --- tool_config namespaces --------------------------------------------------------------
+// --- plugin options ------------------------------------------------------------------------
 
-TEST_CASE("a tool_config namespace a registered tool claims produces no finding",
-          "[sanity_check][tool_config]") {
+TEST_CASE("options for a loaded plugin produce no finding", "[sanity_check][plugins]") {
     Fixture f;
     WriteGoodConfig(f.config_dir);
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
-    f.RegisterNsTool("tools-python", "python_exec", "python");
-    f.RegisterNsTool("tools-python", "python_interrupt", "python");  // one plugin, two tools: normal
+    f.RegisterTool("tools-bash", "bash");
+    f.RegisterTool("tools-python", "python_exec");
     f.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\ntool_config:\n  python:\n    packages: [impacket]\n---\nBody.\n");
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  tools-bash: {enabled_tools: [bash]}\n"
+            "  tools-python: {enabled_tools: [], options: {packages: [impacket]}}\n---\nBody.\n");
 
     const auto results = RunChecks(f);
     CHECK(ByCheck(results, "naming_model").empty());
-    CHECK(ByCheck(results, "name_collisions").empty());
+    CHECK(ByCheck(results, "presets").empty());
 }
 
-TEST_CASE("a tool_config namespace no tool claims warns", "[sanity_check][tool_config]") {
+TEST_CASE("options for a plugin that is not loaded warn", "[sanity_check][plugins]") {
     Fixture f;
     WriteGoodConfig(f.config_dir);
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.RegisterTool("tools-bash", "bash");
     f.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\ntool_config:\n  ghost-ns:\n    key: 1\n---\nBody.\n");
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  tools-bash: {enabled_tools: [bash]}\n"
+            "  ghost-ns: {enabled_tools: [], options: {key: 1}}\n---\nBody.\n");
 
     const auto results = RunChecks(f);
     const auto hits = ByCheck(results, "naming_model");
     REQUIRE(hits.size() == 1);
     CHECK(hits[0]->severity == CheckSeverity::Warning);
-    CHECK(hits[0]->message.find("ghost-ns") != std::string::npos);
-}
-
-TEST_CASE("two plugins claiming one tool_config namespace is fatal", "[sanity_check][tool_config]") {
-    Fixture f;
-    WriteGoodConfig(f.config_dir);
-    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
-    f.RegisterNsTool("tools-python", "python_exec", "python");
-    f.RegisterNsTool("other-plugin", "other_tool", "python");
-
-    const auto results = RunChecks(f);
-    const auto hits = ByCheck(results, "name_collisions");
-    REQUIRE(hits.size() == 1);
-    CHECK(hits[0]->severity == CheckSeverity::Fatal);
-    CHECK(hits[0]->message.find("tool_config namespace 'python'") != std::string::npos);
-    CHECK(hits[0]->message.find("tools-python") != std::string::npos);
-    CHECK(hits[0]->message.find("other-plugin") != std::string::npos);
-}
-
-TEST_CASE("several tools of the second plugin claiming the namespace yield ONE fatal finding",
-          "[sanity_check][tool_config]") {
-    Fixture f;
-    WriteGoodConfig(f.config_dir);
-    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
-    f.RegisterNsTool("tools-python", "python_exec", "python");
-    f.RegisterNsTool("other-plugin", "other_tool", "python");
-    f.RegisterNsTool("other-plugin", "other_tool_2", "python");  // duplicate claim, same plugin
-
-    const auto results = RunChecks(f);
-    const auto hits = ByCheck(results, "name_collisions");
-    REQUIRE(hits.size() == 1);
-    CHECK(hits[0]->message.find("other_tool_2") == std::string::npos);
+    CHECK(hits[0]->message.find("plugins entry 'ghost-ns' names no loaded plugin") !=
+          std::string::npos);
 }
 
 // --- subagent limit ------------------------------------------------------------------------
@@ -1618,8 +1605,8 @@ TEST_CASE("a preset plugins: entry naming no loaded plugin, or one without tools
     WriteGoodConfig(f.config_dir);
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
     f.Write("agents/grouped.md",
-            "---\nname: grouped\nmodel: fixture-main/test-model\n"
-            "plugins: [memory, quiet, disabled-one, typo]\n---\nGrouped.\n");
+            "---\nname: grouped\nmodel: fixture-main/test-model\nplugins:\n  memory: {}\n"
+            "  quiet: {}\n  disabled-one: {}\n  typo: {}\n---\nGrouped.\n");
     f.RegisterTool("memory", "memory_search");
 
     std::vector<plugins::PluginRecord> records = {
@@ -1628,6 +1615,9 @@ TEST_CASE("a preset plugins: entry naming no loaded plugin, or one without tools
         Record("disabled.so", "disabled-one", plugins::Provenance::Bundled,
                plugins::LoadStatus::Disabled)};
     records[0].registered["tool"] = {"memory_search"};
+    // The good config's build preset lists bash.
+    f.RegisterTool("tools-bash", "bash");
+    records.push_back(f.Loaded("tools-bash"));
 
     const auto results = RunChecks(f, records);
     std::vector<std::string> messages;
@@ -1658,8 +1648,8 @@ TEST_CASE("a preset set to disable: true is not an available preset",
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
     f.RegisterTool("tools-bash", "bash");
     f.Write("agents/build.md",
-            "---\nname: build\nmodel: fixture-main/test-model\ndisable: true\ntools:\n"
-            "  - nosuchtool\n---\nBody.\n");
+            "---\nname: build\nmodel: fixture-main/test-model\ndisable: true\nplugins:\n"
+            "  test: {enabled_tools: [nosuchtool]}\n---\nBody.\n");
 
     const auto results = RunChecks(f);
     const auto presets = ByCheck(results, "presets");

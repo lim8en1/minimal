@@ -633,15 +633,9 @@ TEST_CASE("AgentPresetRegistry: spec rules layer preset over operator over defau
     TempConfigDir config;
     config.WriteDefaults();
     config.Write("agents/build.md",
-                 "---\n"
-                 "name: build\n"
-                 "model: openai-main/gpt-4o-mini\n"
-                 "tools:\n"
-                 "  - read: deny\n"
-                 "plugins:\n"
-                 "  - tools-bash: ask\n"
-                 "---\n"
-                 "body\n");
+                 "---\nname: build\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  tools-fs: {enabled_tools: [read], permissions: {read: deny}}\n"
+                 "  tools-bash: {permissions: ask}\n---\nbody\n");
     AgentPresetRegistry registry(config.dir,
                                  config::LoadSettingsConfig(config.dir / "settings.json"));
     const auto models = BundledSpecs();
@@ -685,15 +679,8 @@ TEST_CASE("AgentPresetRegistry: a malformed permission slice is the preset's loa
     TempConfigDir config;
     config.WriteDefaults();
     config.Write("agents/typo.md",
-                 "---\nname: typo\nmodel: openai-main/gpt-4o-mini\n"
-                 "plugins:\n  - tools-fs: {wirte: deny}\n---\nbody\n");
-    config.Write("agents/orphan.md",
-                 "---\nname: orphan\nmodel: openai-main/gpt-4o-mini\n"
-                 "tools:\n  - nobody_owns_me: deny\n---\nbody\n");
-    config.Write("agents/twice.md",
-                 "---\nname: twice\nmodel: openai-main/gpt-4o-mini\n"
-                 "tools:\n  - read: deny\n"
-                 "plugins:\n  - tools-fs: {read: allow}\n---\nbody\n");
+                 "---\nname: typo\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  tools-fs: {permissions: {wirte: deny}}\n---\nbody\n");
     AgentPresetRegistry registry(config.dir,
                                  config::LoadSettingsConfig(config.dir / "settings.json"));
     const auto models = BundledSpecs();
@@ -702,61 +689,6 @@ TEST_CASE("AgentPresetRegistry: a malformed permission slice is the preset's loa
     CHECK_THROWS_WITH(registry.Resolve("typo"),
                       ContainsSubstring("agent preset 'typo'") &&
                           ContainsSubstring("plugins: tools-fs.wirte: unknown key"));
-    CHECK_THROWS_WITH(registry.Resolve("orphan"),
-                      ContainsSubstring("tools: 'nobody_owns_me' is governed by no plugin"));
-    // One tool's rule written in two places: neither may silently win.
-    CHECK_THROWS_WITH(registry.Resolve("twice"),
-                      ContainsSubstring("has permissions on both its tools: entry and its "
-                                        "plugins: tools-fs entry"));
-}
-
-TEST_CASE("PresetPermissionSlices folds tool entries into the owning plugin's slice",
-          "[agent_preset_registry][permissions]") {
-    const auto models = BundledSpecs();
-    AgentPresetFrontmatter raw;
-    raw.plugin_slices = {{"tools-fs", "ask"}};
-    raw.tool_slices = {{"read", "allow"}, {"bash", {{"deny", {"rm *"}}}}};
-    // A bare-mode plugin slice is the `default` shorthand: the tool entry
-    // joins it without changing what it meant.
-    CHECK(PresetPermissionSlices(*models, raw) ==
-          nlohmann::json::parse(R"({"tools-fs": {"default": "ask", "read": "allow"},
-                                     "tools-bash": {"bash": {"deny": ["rm *"]}}})"));
-}
-
-
-TEST_CASE("PresetPermissionSlices routes a contested bare name to the plugin holding it",
-          "[agent_preset_registry][permissions]") {
-    // a and b both register `foo`; a's copy was aliased away and answers to
-    // "a.foo", b's keeps the bare key. A preset's `foo` entry is b's rule:
-    // routed to a (whose spec names foo too) it landed on "a.foo" and left
-    // b's tool at its default.
-    tools::PermissionModelRegistry models;
-    for (const std::string plugin : {"a", "b"}) {
-        models.SetAttribution(plugin);
-        REQUIRE(models.RegisterSpec({.tools = {{"foo", tools::PermissionMode::Ask}}}));
-        models.ClearAttribution();
-    }
-    const std::map<std::string, std::vector<std::string>> keys = {{"a", {"a.foo"}},
-                                                                   {"b", {"foo"}}};
-    AgentPresetFrontmatter raw;
-    raw.tool_slices = {{"foo", "deny"}, {"a.foo", "allow"}};
-    const nlohmann::json slices = PresetPermissionSlices(models, raw, keys);
-    CHECK(slices == nlohmann::json::parse(R"({"a": {"foo": "allow"}, "b": {"foo": "deny"}})"));
-    const auto policy = models.BuildPolicy(nullptr, slices, true, keys);
-    CHECK(policy.mode_for("foo", {}, false) == tools::PermissionMode::AlwaysDeny);
-    CHECK(policy.mode_for("a.foo", {}, false) == tools::PermissionMode::AlwaysAllow);
-}
-
-TEST_CASE("a tool entry cannot join a plugin entry that is not a mode or a map",
-          "[agent_preset_registry][permissions]") {
-    // Indexing a list by name was undefined behaviour; it is the plugin
-    // entry's shape error now, named.
-    const auto models = BundledSpecs();
-    AgentPresetFrontmatter raw;
-    raw.plugin_slices = {{"tools-fs", nlohmann::json::array({"read"})}};
-    raw.tool_slices = {{"read", "allow"}};
-    CHECK_THROWS_WITH(PresetPermissionSlices(*models, raw),
-                      Catch::Matchers::ContainsSubstring("the tools-fs entry must be a mode or a map"));
 }
 
 TEST_CASE("AgentPresetRegistry: MCP slices bind through the mcp plugin's model",
@@ -764,15 +696,8 @@ TEST_CASE("AgentPresetRegistry: MCP slices bind through the mcp plugin's model",
     TempConfigDir config;
     config.WriteDefaults();
     config.Write("agents/build.md",
-                  "---\n"
-                  "name: build\n"
-                  "model: openai-main/gpt-4o-mini\n"
-                  "plugins:\n"
-                  "  - mcp:\n"
-                  "      servers:\n"
-                  "        search: allow\n"
-                  "---\n"
-                  "body\n");
+                  "---\nname: build\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                  "  mcp: {permissions: {servers: {search: allow}}}\n---\nbody\n");
     AgentPresetRegistry registry(config.dir,
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
     tools::PermissionModelRegistry models;
@@ -796,15 +721,8 @@ TEST_CASE("AgentPresetRegistry: plugin permission models bind both slices",
     TempConfigDir config;
     config.WriteDefaults();
     config.Write("agents/build.md",
-                  "---\n"
-                  "name: build\n"
-                  "model: openai-main/gpt-4o-mini\n"
-                  "plugins:\n"
-                  "  - mcp-client:\n"
-                  "      servers:\n"
-                  "        search: allow\n"
-                  "---\n"
-                  "body\n");
+                  "---\nname: build\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                  "  mcp-client: {permissions: {servers: {search: allow}}}\n---\nbody\n");
     AgentPresetRegistry registry(config.dir,
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
     // Any registered model binds; the MCP model is a real one whose slices
@@ -1229,8 +1147,9 @@ TEST_CASE("AgentPresetRegistry: a project preset can narrow permissions but neve
     config.Write("proj/.minimal/agents/build.md",
                  "---\nname: build\nmodel: openai-main/gpt-4o-mini\n"
                  "plugins:\n"
-                 "  - tools-bash: allow\n"
-                 "  - tools-fs:\n"
+                 "  tools-bash: {permissions: allow}\n"
+                 "  tools-fs:\n"
+                 "    permissions:\n"
                  "      edit: allow\n"
                  "      out_of_workdir: allow\n"
                  "      read: deny\n"  // AlwaysDeny -- narrowing, must survive the clamp
@@ -1238,8 +1157,8 @@ TEST_CASE("AgentPresetRegistry: a project preset can narrow permissions but neve
     // The operator's OWN global preset, with the identical widening: fully
     // trusted, must resolve exactly as written (contrast case).
     config.Write("agents/trusted.md",
-                 "---\nname: trusted\nmodel: openai-main/gpt-4o-mini\n"
-                 "plugins:\n  - tools-bash: allow\n---\nGlobal preset.\n");
+                 "---\nname: trusted\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  tools-bash: {permissions: allow}\n---\nGlobal preset.\n");
 
     AgentPresetRegistry registry(config.dir,
                                   config::LoadSettingsConfig(config.dir / "settings.json"));
@@ -1264,6 +1183,37 @@ TEST_CASE("AgentPresetRegistry: a project preset can narrow permissions but neve
     CHECK(trusted_preset.permission_mode.operator_only == nullptr);
     CHECK(trusted_preset.permission_mode.mode_for("bash", {}, false) ==
           PermissionMode::AlwaysAllow);
+}
+
+TEST_CASE("AgentPresetRegistry: a project preset's plugins entry is narrowed key by key",
+          "[agent_preset_registry][project][plugins]") {
+    // enabled_tools is exposure, not authority: kept as written. permissions
+    // are clamped to the operator's floor. options are the plugin's own and
+    // reach it as written (a project preset loads only in a trusted
+    // directory).
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+    config.Write("proj/.minimal/agents/local.md",
+                 "---\nname: local\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  tools-fs: {enabled_tools: [read, write], permissions: {write: allow}}\n"
+                 "  tools-python: {enabled_tools: [], options: {packages: [numpy]}}\n"
+                 "---\nProject preset.\n");
+    ToolPermissionKeys tools;
+    tools.all = {"edit", "python_exec", "read", "write"};
+    tools.by_plugin = {{"tools-fs", {"edit", "read", "write"}}, {"tools-python", {"python_exec"}}};
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"), tools);
+    const auto models = BundledSpecs();
+    registry.SetPermissionModels(models.get());
+
+    const auto local = registry.Resolve("local", config.dir / "proj");
+    CHECK(local.tools == std::vector<std::string>{"read", "write"});
+    REQUIRE(local.permission_mode.operator_only != nullptr);
+    CHECK(local.permission_mode.mode_for("write", {}, true) == PermissionMode::Ask);
+    const nlohmann::json* options = config::PresetOptionsOf(local.plugins, "tools-python");
+    REQUIRE(options != nullptr);
+    CHECK(*options == nlohmann::json::parse(R"({"packages": ["numpy"]})"));
 }
 
 TEST_CASE("AgentPresetRegistry: a project-only preset resolves; a project root cannot "
@@ -1583,30 +1533,123 @@ TEST_CASE("AgentPresetRegistry: mode all loads project presets without a grant; 
     CHECK_THROWS_AS(registry.Resolve("local", project_root), std::runtime_error);
 }
 
-TEST_CASE("AgentPresetRegistry: plugins: expands to the plugins' tools beside tools",
+TEST_CASE("AgentPresetRegistry: each plugins entry gives its own tools",
           "[agent_preset_registry][plugins]") {
     TempConfigDir config;
     config.WriteDefaults();
     config.Write("agents/grouped.md",
-                 "---\nname: grouped\nmodel: openai-main/gpt-4o-mini\n"
-                 "tools: [ask_user, memory_get]\n"
-                 "plugins: [memory, tools-fs, not-loaded]\n---\nGrouped.\n");
+                 "---\nname: grouped\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  tool-ask: {enabled_tools: [ask_user]}\n"
+                 "  memory: {}\n"
+                 "  tools-fs: {enabled_tools: [read]}\n"
+                 "  shared: {enabled_tools: [fail]}\n"
+                 "  tools-python: {enabled_tools: [], options: {packages: [numpy]}}\n"
+                 "  not-loaded: {}\n---\nGrouped.\n");
 
     ToolPermissionKeys tools;
-    tools.all = {"ask_user", "edit", "memory_get", "memory_search", "memory_store", "read"};
-    tools.by_plugin = {{"memory", {"memory_get", "memory_search", "memory_store"}},
+    tools.all = {"ask_user", "edit", "memory_get", "memory_search", "read", "shared.fail"};
+    tools.by_plugin = {{"memory", {"memory_get", "memory_search"}},
                        {"tools-fs", {"edit", "read"}},
-                       {"tool-ask", {"ask_user"}}};
+                       {"tool-ask", {"ask_user"}},
+                       // "fail" is contested by another plugin: its key is qualified.
+                       {"shared", {"shared.fail"}},
+                       {"tools-python", {"python_exec"}}};
     AgentPresetRegistry registry(config.dir,
                                  config::LoadSettingsConfig(config.dir / "settings.json"), tools);
 
-    // tools first, verbatim; each group's keys after, deduped (memory_get
-    // is named both ways); a plugin that is not loaded contributes nothing.
-    CHECK(registry.Resolve("grouped").tools ==
-          std::vector<std::string>{"ask_user", "memory_get", "memory_search", "memory_store",
-                                   "edit", "read"});
-    // A preset without plugins: is untouched.
+    // In entry order (the map's): an entry without enabled_tools gives every
+    // key its plugin has, a listed name its plugin's key (qualified when
+    // contested), [] nothing, and a plugin that is not loaded nothing.
+    const auto grouped = registry.Resolve("grouped");
+    CHECK(grouped.tools == std::vector<std::string>{"memory_get", "memory_search", "shared.fail",
+                                                    "ask_user", "read"});
+    CHECK(config::PresetOptionsOf(grouped.plugins, "tools-python") != nullptr);
+    // A preset without plugins: has no tools.
     CHECK(registry.Resolve("build").tools.empty());
+}
+
+TEST_CASE("AgentPresetRegistry: a tool listed under another plugin's entry names its owner",
+          "[agent_preset_registry][plugins]") {
+    using Catch::Matchers::ContainsSubstring;
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("agents/wrong.md",
+                 "---\nname: wrong\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  tools-search: {enabled_tools: [read]}\n---\nWrong.\n");
+    config.Write("agents/ghost.md",
+                 "---\nname: ghost\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  tools-fs: {enabled_tools: [read, web_search]}\n---\nGhost.\n");
+
+    ToolPermissionKeys tools;
+    tools.all = {"glob", "read"};
+    tools.by_plugin = {{"tools-fs", {"read"}}, {"tools-search", {"glob"}}};
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"), tools);
+
+    CHECK_THROWS_WITH(registry.Resolve("wrong"),
+                      ContainsSubstring("agent preset 'wrong'") &&
+                          ContainsSubstring("plugins: tools-search: enabled_tools: 'read' "
+                                            "belongs to tools-fs, not tools-search"));
+    // A name no plugin registers (a tool its plugin registers only when
+    // configured) is kept: it offers nothing until a tool answers to it, and
+    // the startup check names it.
+    CHECK(registry.Resolve("ghost").tools == std::vector<std::string>{"read", "web_search"});
+}
+
+namespace {
+
+// A tool source reading its members from `options.members`.
+class MembersSource : public tools::ToolSource {
+public:
+    std::vector<std::string> Members() const override { return {"a", "b"}; }
+    std::vector<std::string> MembersFor(const nlohmann::json& options) const override {
+        if (options.is_null()) return {};
+        if (!options.contains("members")) throw std::runtime_error("members is missing");
+        return options.at("members").get<std::vector<std::string>>();
+    }
+    std::string GroupOf(const std::string& member) const override { return "src__" + member; }
+    bool Activate(const std::string&, std::string&) override { return true; }
+};
+
+}  // namespace
+
+TEST_CASE("AgentPresetRegistry: a tool source's members come from its plugin's options",
+          "[agent_preset_registry][plugins][tool_sources]") {
+    using Catch::Matchers::ContainsSubstring;
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("agents/linked.md",
+                 "---\nname: linked\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  src-plugin: {options: {members: [a]}}\n---\nLinked.\n");
+    config.Write("agents/none.md",
+                 "---\nname: none\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  src-plugin: {}\n---\nNone.\n");
+    config.Write("agents/listed.md",
+                 "---\nname: listed\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  src-plugin: {enabled_tools: [a]}\n---\nListed.\n");
+    config.Write("agents/broken.md",
+                 "---\nname: broken\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  src-plugin: {options: {other: 1}}\n---\nBroken.\n");
+
+    tools::ToolSourceRegistry sources;
+    sources.SetAttribution("src-plugin");
+    REQUIRE(sources.Register("src", std::make_shared<MembersSource>()));
+    sources.ClearAttribution();
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"));
+    registry.SetToolSources(&sources);
+
+    CHECK(registry.Resolve("linked").tool_sources ==
+          std::map<std::string, std::vector<std::string>>{{"src", {"a"}}});
+    // No options: no members.
+    CHECK(registry.Resolve("none").tool_sources.empty());
+    // A source's tools are its members, not names under enabled_tools.
+    CHECK_THROWS_WITH(registry.Resolve("listed"),
+                      ContainsSubstring("plugins: src-plugin: its tools come from the members "
+                                        "its options name"));
+    // Malformed options fail the preset's resolve, named.
+    CHECK_THROWS_WITH(registry.Resolve("broken"),
+                      ContainsSubstring("plugins: src-plugin: options: members is missing"));
 }
 
 TEST_CASE("AgentPresetRegistry: a plugin's implied tools join the allowed list by permission key",
@@ -1614,8 +1657,9 @@ TEST_CASE("AgentPresetRegistry: a plugin's implied tools join the allowed list b
     TempConfigDir config;
     config.WriteDefaults();
     config.Write("agents/finisher.md",
-                 "---\nname: finisher\nmodel: openai-main/gpt-4o-mini\n"
-                 "tools: [read, done]\n---\nFinish.\n");
+                 "---\nname: finisher\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  tools-fs: {enabled_tools: [read]}\n  shared: {enabled_tools: [done]}\n---\n"
+                 "Finish.\n");
 
     ToolPermissionKeys tools;
     tools.all = {"done", "finish", "read", "shared.fail"};
@@ -1636,7 +1680,7 @@ TEST_CASE("AgentPresetRegistry: a plugin's implied tools join the allowed list b
 
     const auto finisher = registry.Resolve("finisher");
     // Appended after the preset's own list, without repeating what it names.
-    CHECK(finisher.tools == std::vector<std::string>{"read", "done", "finish", "shared.fail"});
+    CHECK(finisher.tools == std::vector<std::string>{"done", "read", "finish", "shared.fail"});
     // Another preset gets nothing implied.
     CHECK(registry.Resolve("build").tools.empty());
 

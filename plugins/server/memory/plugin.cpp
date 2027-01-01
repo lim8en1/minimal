@@ -8,7 +8,7 @@
 //   register_commands             /memory (opens the memory view)
 //   register_context_contributors the Memory section
 //   register_preset_extensions    each tool's definition for a preset's scopes
-//                                 (tool_config.memory, memory_scopes.hpp)
+//                                 (its options, memory_scopes.hpp)
 //   register_services             "memory.endpoint" for the memory-view client plugin,
 //                                 and "memory.learned_visibility" for the skills plugin
 //   describe_project_content      a project's saved facts, for the trust prompt
@@ -85,7 +85,7 @@ MINIMAL_PLUGIN_CONFIG_SCHEMA(
 
 extern "C" {
 
-MINIMAL_PLUGIN_ABI_SYMBOLS("memory")
+MINIMAL_PLUGIN_ABI_SYMBOLS(minimal::memory::kPluginName)
 
 // Every field is read per use, so swapping the parsed struct is enough.
 bool minimal_plugin_reconfigure(const nlohmann::json& config, std::string& error) {
@@ -141,8 +141,9 @@ void minimal_plugin_register_context_contributors(
     registry.Register(minimal::memory::MakeMemorySectionContributor(runtime));
 }
 
-// A preset's scopes (tool_config.memory) shape each tool's `scope` enum, and
-// withhold a tool no scope is left for. A malformed slice fails the preset.
+// A preset's scopes (its options for this plugin) shape each tool's `scope`
+// enum, and withhold a tool no scope is left for. Malformed options fail the
+// preset.
 void minimal_plugin_register_preset_extensions(
     minimal::agent::PresetExtensionRegistry& extensions,
     const minimal::plugins::PluginRegistrationContext& context) {

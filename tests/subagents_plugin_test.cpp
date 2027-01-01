@@ -91,8 +91,12 @@ struct BuilderFixture {
 
     void Build(bool with_node = true) {
         if (with_node) services.Provide(std::string(node::kContractServiceName), contracts.get());
+        // Attributed as the loader does: the builder is handed the subagents
+        // plugin's own options.
+        extensions.SetAttribution("subagents");
         extensions.AddDefinitionBuilder(subagents::kSpawnToolName,
                                         subagents::MakeSpawnDefinitionBuilder(&services));
+        extensions.ClearAttribution();
         registry = std::make_unique<agent::AgentPresetRegistry>(
             config.dir, config::LoadSettingsConfig(config.dir / "settings.json"));
         registry->SetExtensions(&extensions);
@@ -266,22 +270,25 @@ TEST_CASE("subagents config: refuses what cannot be meant", "[subagents][config]
 
 TEST_CASE("a preset's allow-list: absent and '*' are every preset, a list is exact",
           "[subagents][config]") {
-    CHECK_FALSE(subagents::AllowedOf(nlohmann::json::object()).has_value());
-    CHECK_FALSE(subagents::AllowedOf({{"subagents", nlohmann::json::object()}}).has_value());
-    CHECK_FALSE(subagents::AllowedOf({{"subagents", {{"allowed", {"*"}}}}}).has_value());
-    CHECK(*subagents::AllowedOf({{"subagents", {{"allowed", {"plan", "build"}}}}}) ==
+    // The subagents plugin's own options, as the preset's entry gives them.
+    const auto allowed_of = [](const nlohmann::json& options) {
+        return subagents::AllowedOf(&options);
+    };
+    CHECK_FALSE(subagents::AllowedOf(nullptr).has_value());
+    CHECK_FALSE(allowed_of(nlohmann::json::object()).has_value());
+    CHECK_FALSE(allowed_of({{"allowed", {"*"}}}).has_value());
+    CHECK(*allowed_of({{"allowed", {"plan", "build"}}}) ==
           std::vector<std::string>{"plan", "build"});
-    const auto none = subagents::AllowedOf({{"subagents", {{"allowed", nlohmann::json::array()}}}});
+    const auto none = allowed_of({{"allowed", nlohmann::json::array()}});
     REQUIRE(none.has_value());
     CHECK(none->empty());
 
-    CHECK_THROWS(subagents::AllowedOf({{"subagents", "build"}}));
-    CHECK_THROWS(subagents::AllowedOf({{"subagents", {{"allowed", "build"}}}}));
-    CHECK_THROWS(subagents::AllowedOf({{"subagents", {{"allowed", {""}}}}}));
-    CHECK_THROWS(subagents::AllowedOf({{"subagents", {{"allow", {"x"}}}}}));
+    CHECK_THROWS(allowed_of("build"));
+    CHECK_THROWS(allowed_of({{"allowed", "build"}}));
+    CHECK_THROWS(allowed_of({{"allowed", {""}}}));
+    CHECK_THROWS(allowed_of({{"allow", {"x"}}}));
     // A "//" note is a comment, as in every config.
-    CHECK(*subagents::AllowedOf(
-              {{"subagents", {{"//", "who may run"}, {"allowed", {"plan"}}}}}) ==
+    CHECK(*allowed_of({{"//", "who may run"}, {"allowed", {"plan"}}}) ==
           std::vector<std::string>{"plan"});
 }
 
@@ -307,7 +314,7 @@ tools::PermissionAnswer SpawnVerdict(const nlohmann::json& operator_slice,
             subagents::SubagentsConfig{})});
     tools::ToolContext ctx{common::DefaultLogger()};
     ctx.preset_key = caller_preset;
-    ctx.tool_config = allow_list;  // the caller's tool_config.subagents slice
+    ctx.options = allow_list;  // the caller's subagents options
     return model->Resolve(tools::PermissionQuery{*tool, "spawn_subagent", input, ctx, layer.get()});
 }
 
@@ -447,6 +454,7 @@ TEST_CASE("a target the caller's allow-list does not name is denied, whatever a 
                                      &allowed);
     CHECK(denied.mode == tools::PermissionMode::AlwaysDeny);
     CHECK(denied.model_why.find("tool_config") == std::string::npos);
+    CHECK(denied.model_why.find("options") == std::string::npos);
     CHECK(denied.model_why.find("'general' is not one this agent may spawn") != std::string::npos);
     // A named target keeps the layering: the operator's default asks.
     CHECK(SpawnVerdict({{"default", "ask"}}, nullptr, true, {{"agent_preset", "explore"}}, "lead",
@@ -576,7 +584,7 @@ TEST_CASE("the spawn builder lists spawnable presets (hidden included), enums th
               "Omitted: the default model for subagents.") != std::string::npos);
 }
 
-TEST_CASE("the spawn builder filters by tool_config.subagents.allowed", "[subagents][builder]") {
+TEST_CASE("the spawn builder filters by its options' allowed list", "[subagents][builder]") {
     BuilderFixture fx;
     fx.config.Write("agents/researcher.md",
                     "---\nname: researcher\ndescription: Deep research.\nmodel: "
@@ -584,9 +592,9 @@ TEST_CASE("the spawn builder filters by tool_config.subagents.allowed", "[subage
 
     SECTION("the allow-list filters both the listing and the enum") {
         fx.config.Write("agents/build.md",
-                        "---\nname: build\nmodel: openai-main/gpt-4o-mini\n"
-                        "tool_config: {subagents: {allowed: [researcher]}}\n---\nYou are a "
-                        "build agent.\n");
+                        "---\nname: build\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                        "  subagents: {enabled_tools: [], options: {allowed: [researcher]}}\n---\n"
+                        "You are a build agent.\n");
         fx.Build();
         const auto def = fx.Definition("build");
         CHECK(def.description.find("- `researcher`: Deep research.") != std::string::npos);
@@ -597,19 +605,20 @@ TEST_CASE("the spawn builder filters by tool_config.subagents.allowed", "[subage
 
     SECTION("an empty allow-list withholds the tool") {
         fx.config.Write("agents/build.md",
-                        "---\nname: build\nmodel: openai-main/gpt-4o-mini\n"
-                        "tool_config: {subagents: {allowed: []}}\n---\nbody\n");
+                        "---\nname: build\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                        "  subagents: {enabled_tools: [], options: {allowed: []}}\n---\nbody\n");
         fx.Build();
         CHECK(fx.Definition("build").name.empty());
     }
 
     SECTION("a malformed slice fails the preset's resolve, named") {
         fx.config.Write("agents/build.md",
-                        "---\nname: build\nmodel: openai-main/gpt-4o-mini\n"
-                        "tool_config: {subagents: {allowed: researcher}}\n---\nbody\n");
+                        "---\nname: build\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                        "  subagents: {enabled_tools: [], options: {allowed: researcher}}\n---\n"
+                        "body\n");
         fx.Build();
         CHECK_THROWS_WITH(fx.registry->Resolve("build"),
-                          ContainsSubstring("tool_config.subagents.allowed"));
+                          ContainsSubstring("plugins: subagents: options.allowed"));
     }
 }
 
@@ -617,10 +626,12 @@ TEST_CASE("the spawn builder makes a node preset's input schema a form of `task`
           "[subagents][builder][node]") {
     BuilderFixture fx;
     fx.config.Write("agents/review-node.md",
-                    "---\nname: review-node\ndescription: Reviews one file.\nmodel: "
-                    "openai-main/gpt-4.1\ntool_config:\n  node:\n    input_schema: {type: object, "
-                    "required: [path], properties: {path: {type: string}}}\n    output_schema: "
-                    "{type: object, properties: {ok: {type: boolean}}}\n---\nbody\n");
+                    "---\nname: review-node\ndescription: Reviews one file.\n"
+                    "model: openai-main/gpt-4.1\nplugins:\n"
+                    "  node: {enabled_tools: [], options: {input_schema: {type: object, "
+                    "required: [path], properties: {path: {type: string}}}, "
+                    "output_schema: {type: object, properties: {ok: {type: boolean}}}}}\n---\n"
+                    "body\n");
 
     SECTION("with the node plugin loaded") {
         fx.Build();
@@ -665,7 +676,7 @@ TEST_CASE("the spawn builder's task forms stop at their budget, and say how to g
     }
     REQUIRE(big.dump().size() > subagents::kSchemaListingBytes);
     fx.config.Write("agents/big-node.md", "---\nname: big-node\nmodel: openai-main/gpt-4.1\n"
-                                          "tool_config:\n  node:\n    input_schema: " +
+                                          "plugins:\n  node:\n    options:\n      input_schema: " +
                                               big.dump() + "\n---\nbody\n");
     fx.Build();
     const auto def = fx.Definition("build");
@@ -683,17 +694,18 @@ TEST_CASE("the spawn builder inlines only object schemas without references as t
           "[subagents][builder][node]") {
     BuilderFixture fx;
     fx.config.Write("agents/list-node.md", "---\nname: list-node\nmodel: openai-main/gpt-4.1\n"
-                                           "tool_config:\n  node:\n    input_schema: "
-                                           "{type: array, items: {type: string}}\n---\nbody\n");
+                                           "plugins:\n  node: {enabled_tools: [], "
+                                           "options: {input_schema: {type: array, "
+                                           "items: {type: string}}}}\n---\nbody\n");
     fx.config.Write("agents/ref-node.md",
-                    "---\nname: ref-node\nmodel: openai-main/gpt-4.1\n"
-                    "tool_config:\n  node:\n    input_schema: {type: object, properties: {a: "
-                    "{$ref: '#/definitions/A'}}, definitions: {A: {type: string}}}\n"
-                    "---\nbody\n");
+                    "---\nname: ref-node\nmodel: openai-main/gpt-4.1\nplugins:\n"
+                    "  node: {enabled_tools: [], options: {input_schema: {type: object, "
+                    "properties: {a: {$ref: '#/definitions/A'}}, "
+                    "definitions: {A: {type: string}}}}}\n---\nbody\n");
     fx.config.Write("agents/obj-node.md", "---\nname: obj-node\nmodel: openai-main/gpt-4.1\n"
-                                          "tool_config:\n  node:\n    input_schema: "
-                                          "{type: object, properties: {a: {type: string}}}\n"
-                                          "---\nbody\n");
+                                          "plugins:\n  node: {enabled_tools: [], "
+                                          "options: {input_schema: {type: object, "
+                                          "properties: {a: {type: string}}}}}\n---\nbody\n");
     fx.Build();
     const auto def = fx.Definition("build");
     const auto& task = def.input_schema["properties"]["task"];
@@ -966,7 +978,7 @@ TEST_CASE("spawn_subagent's allow-list refuses a preset the schema never offers"
           "[subagents][tool]") {
     ToolFixture fx;
     const nlohmann::json slice = {{"allowed", {"reader"}}};
-    fx.ctx.tool_config = &slice;
+    fx.ctx.options = &slice;
 
     auto result = fx.Run({{"task", "x"}, {"agent_preset", "writer"}});
     CHECK(result.is_error);
@@ -983,12 +995,11 @@ TEST_CASE("spawn_subagent's allow-list refuses a preset the schema never offers"
 TEST_CASE("spawn_subagent's task: a JSON object for a node preset, checked; a brief otherwise",
           "[subagents][tool][node]") {
     ToolFixture fx;
-    fx.children.plan_preset.tool_config = {
-        {"node",
-         {{"input_schema",
-           {{"type", "object"},
-            {"required", {"path"}},
-            {"properties", {{"path", {{"type", "string"}}}}}}}}}};
+    fx.children.plan_preset.plugins["node"].options = {
+        {"input_schema",
+         {{"type", "object"},
+          {"required", {"path"}},
+          {"properties", {{"path", {{"type", "string"}}}}}}}};
     const auto run = [&fx](nlohmann::json task) {
         return fx.Run({{"agent_preset", "review-node"}, {"task", std::move(task)}});
     };

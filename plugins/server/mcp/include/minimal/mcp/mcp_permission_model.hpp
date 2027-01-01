@@ -10,7 +10,7 @@
 //                                      "transport": {"local": "<mode>", "remote": "<mode>"},
 //                                      "tools": {"mcp__<server>__<tool>": "<mode>"},
 //                                      "signals": {"<channel>/<signal>|<channel>|*": "<mode>"}}
-//   preset `plugins: - mcp: {...}`    {"servers": {"<server>": "<mode>"},
+//   preset `mcp: {permissions: ...}`  {"servers": {"<server>": "<mode>"},
 //                                      "tools": {...}, "signals": {...}}
 // A tool's mode: the preset's rule on its full name, else the preset's rule
 // on its server; else the operator's rule on its full name, else its

@@ -2,14 +2,19 @@
 name: general
 description: General-purpose child for multi-step research and tasks that may change files.
 mode: subagent
-# Named, not "*": every enabled plugin's tools would include ones that ask
-# by default (python, web, ...), and a child prompting its user mid-task
-# is a stalled child.
-tools: [checklist_set, checklist_update, checklist_view, wait_tasks, wait_task, memory_read]
 plugins:
-  - tools-search:  # outside the project asks, the temp dir aside
+  # Named, plugin by plugin: every enabled plugin's tools would include ones
+  # that ask by default (python, web, ...), and a child prompting its user
+  # mid-task is a stalled child.
+  checklist: {}
+  tasks: {}
+  memory:
+    enabled_tools: [memory_read]
+  tools-search:
+    permissions:  # outside the project asks, the temp dir aside
       out_of_workdir: {default: ask, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}
-  - tools-fs:
+  tools-fs:
+    permissions:
       # Writes anywhere in the project. Outside it reads and writes ask, the
       # temp dir aside (macOS resolves /tmp and $TMPDIR under /private), and
       # the dotenv files stay denied (the plugin's default `deny`). Reading
@@ -18,7 +23,8 @@ plugins:
       write: allow
       edit: allow
       out_of_workdir: {default: ask, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}
-  - tools-bash:
+  tools-bash:
+    permissions:
       # Inside the project this preset trusts the model: the deny list is a
       # guard on the command line against obvious mistakes, not a sandbox.
       # It refuses a push to a git remote, discarding what git cannot bring
@@ -54,10 +60,11 @@ plugins:
              'rm -* ${HOME}/\*/*', "rm -* ${HOME}//*", "rm -* ${HOME}/.*",
              sh, bash, zsh, dash, ksh,
              "mkfs*", "dd *of=/dev/*", "chmod -R 777 /*", "shutdown*", "reboot*"]
-  # Named, not "*": a "*" here would replace the default for every skill
+  # Named, not ["*"]: a "*" here would replace the default for every skill
   # it does not name. A name listed here wins over the default for that
   # name, as in helper and build.
-  - skills: [prompt-writing-and-qa, minimal-headless, minimal-headless-node]
+  skills:
+    permissions: [prompt-writing-and-qa, minimal-headless, minimal-headless-node]
 steps: 25
 ---
 

@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <chrono>
 #include <cstdio>
@@ -619,4 +620,23 @@ TEST_CASE("McpToolSource: shutdown waits out an activation still connecting",
     std::string error;
     CHECK_FALSE(source->Activate("slow", error));
     CHECK(error.find("shutting down") != std::string::npos);
+}
+
+TEST_CASE("McpToolSource: a preset's options name its servers", "[mcp_manager][preset_plugins]") {
+    // No servers named, none on: an mcp entry alone does not hand the preset
+    // every configured server.
+    Fixture fixture(nlohmann::json::array());
+    const minimal::mcp::McpToolSource source(*fixture.manager, minimal::common::DefaultLogger());
+    CHECK(source.MembersFor(nullptr).empty());
+    CHECK(source.MembersFor(nlohmann::json::object()).empty());
+    // Listed order, each once.
+    CHECK(source.MembersFor({{"servers", {"gh", "fs", "gh"}}}) ==
+          std::vector<std::string>{"gh", "fs"});
+    CHECK_THROWS_WITH(source.MembersFor(nlohmann::json::array()), "must be a map");
+    CHECK_THROWS_WITH(source.MembersFor({{"server", nlohmann::json::array({"gh"})}}),
+                      "unknown key 'server' (want servers)");
+    CHECK_THROWS_WITH(source.MembersFor({{"servers", "gh"}}),
+                      "servers must be a list of server names");
+    CHECK_THROWS_WITH(source.MembersFor({{"servers", nlohmann::json::array({""})}}),
+                      "servers must contain server names");
 }

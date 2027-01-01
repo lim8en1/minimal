@@ -33,7 +33,7 @@ FakeTool& Add(tools::ToolRegistry& registry, const std::string& plugin, const st
 llm::ToolDefinition Offered(const tools::ToolRegistry& registry, const std::string& surface,
                             const agent::AgentPreset& preset = {}) {
     agent::AgentPreset all = preset;
-    if (all.tools.empty()) all.tools = {"*"};
+    if (all.tools.empty()) all.tools = registry.PermissionKeys();
     for (const auto& def : agent::OfferedToolDefinitions(all, registry)) {
         if (def.name == surface) return def;
     }

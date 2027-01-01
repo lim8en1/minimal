@@ -41,7 +41,6 @@ TEST_CASE("cost of assembling a ChatRequest at 512k-token scale", "[.bench]") {
                                  tools::PermissionRunMode::Normal);
 
     agent::AgentPreset preset;
-    preset.tools = {"*"};
     preset.provider.model_name = "m";
     agent::SessionContext session{common::DefaultLogger()};
     session.session_id = "bench";

@@ -29,11 +29,7 @@ TEST_CASE("ParseAgentPresetFrontmatter: minimal valid preset", "[agent_preset_fr
     CHECK(preset.name == "build");
     CHECK(preset.description.empty());
     CHECK(preset.model.empty());
-    CHECK(preset.tools.empty());
     CHECK(preset.plugins.empty());
-    CHECK(preset.tool_slices == json::object());
-    CHECK(preset.plugin_slices == json::object());
-    CHECK(preset.tool_sources.empty());
     CHECK(preset.compression_prompt.empty());
     CHECK(preset.body == "You are a build agent.\n");
 }
@@ -70,22 +66,17 @@ TEST_CASE("ParseAgentPresetFrontmatter: a discovered model id may itself contain
     CHECK(preset.model == "openrouter/anthropic/claude-opus-5");
 }
 
-TEST_CASE("ParseAgentPresetFrontmatter: tools and tool_sources lists decode", "[agent_preset_frontmatter]") {
+TEST_CASE("ParseAgentPresetFrontmatter: description and model decode", "[agent_preset_frontmatter]") {
     auto preset = Parse(
         "---\n"
         "name: build\n"
         "description: Builds things\n"
         "model: openai-main/gpt-4.1\n"
-        "tools: [read, write, bash]\n"
-        "tool_sources:\n"
-        "  mcp: [search]\n"
         "---\n"
         "body\n");
 
     CHECK(preset.description == "Builds things");
     CHECK(preset.model == "openai-main/gpt-4.1");
-    CHECK(preset.tools == std::vector<std::string>{"read", "write", "bash"});
-    CHECK(preset.tool_sources.at("mcp") == std::vector<std::string>{"search"});
 }
 
 TEST_CASE("ParseAgentPresetFrontmatter: allowed_subagents is gone, with the migration named",
@@ -96,73 +87,134 @@ TEST_CASE("ParseAgentPresetFrontmatter: allowed_subagents is gone, with the migr
     CHECK_THROWS_WITH(
         Parse("---\nname: build\nallowed_subagents: [researcher]\n---\nbody\n"),
         ContainsSubstring("'allowed_subagents' was removed") &&
-            ContainsSubstring("tool_config: {subagents: {allowed: [...]}}") &&
+            ContainsSubstring("plugins: {subagents: {options: {allowed: [...]}}}") &&
             ContainsSubstring("--migrate-config"));
 }
 
 
-// --- tools: / plugins: entries ------------------------------------------------------
+// --- plugins: entries -----------------------------------------------------------
 
-TEST_CASE("ParseAgentPresetFrontmatter: an entry is a name or {name: permissions}",
-          "[agent_preset_frontmatter][permissions]") {
+TEST_CASE("ParseAgentPresetFrontmatter: plugins is a map of enabled_tools, permissions, options",
+          "[agent_preset_frontmatter][plugins]") {
     auto preset = Parse(
         "---\n"
         "name: build\n"
-        "tools:\n"
-        "  - read\n"
-        "  - bash: {default: deny, allow: [\"git *\"]}\n"
         "plugins:\n"
-        "  - tools-search\n"
-        "  - tools-fs:\n"
-        "      write: deny\n"
-        "  - tools-web: ask\n"
-        "  - skills: [review, \"@learned\"]\n"
+        "  tools-search:\n"
+        "  tools-fs: {enabled_tools: [read, write], permissions: {write: deny}}\n"
+        "  tools-bash:\n"
+        "    permissions: {default: deny, allow: [\"git *\"]}\n"
+        "  tools-web: {permissions: ask}\n"
+        "  skills: {permissions: [review, \"@learned\"]}\n"
+        "  memory: {enabled_tools: [], options: {scopes: {global: read}}}\n"
         "---\n"
         "body\n");
 
-    CHECK(preset.tools == std::vector<std::string>{"read", "bash"});
-    CHECK(preset.plugins ==
-          std::vector<std::string>{"tools-search", "tools-fs", "tools-web", "skills"});
-    // Slices are carried verbatim -- the owning plugin's spec or model
-    // validates them when the preset resolves, not this layer -- and only
-    // for the entries that wrote one.
-    CHECK(preset.tool_slices == json::parse(R"({"bash": {"default": "deny", "allow": ["git *"]}})"));
-    CHECK(preset.plugin_slices == json::parse(R"({"tools-fs": {"write": "deny"},
-                                                  "tools-web": "ask",
-                                                  "skills": ["review", "@learned"]})"));
+    REQUIRE(preset.plugins.size() == 6);
+    // An empty entry: every tool the plugin registers, no permissions, no
+    // options.
+    const auto& search = preset.plugins.at("tools-search");
+    CHECK_FALSE(search.enabled_tools.has_value());
+    CHECK(search.permissions.is_null());
+    CHECK(search.options.is_null());
+    const auto& fs = preset.plugins.at("tools-fs");
+    REQUIRE(fs.enabled_tools.has_value());
+    CHECK(*fs.enabled_tools == std::vector<std::string>{"read", "write"});
+    // Permissions and options are carried verbatim -- the owning plugin's
+    // spec or model validates the first when the preset resolves, the plugin
+    // the second when it reads them.
+    CHECK(fs.permissions == json{{"write", "deny"}});
+    CHECK(preset.plugins.at("tools-bash").permissions ==
+          json::parse(R"({"default": "deny", "allow": ["git *"]})"));
+    CHECK(preset.plugins.at("tools-web").permissions == "ask");
+    CHECK(preset.plugins.at("skills").permissions == json::parse(R"(["review", "@learned"])"));
+    // enabled_tools: [] configures without exposing.
+    const auto& memory = preset.plugins.at("memory");
+    REQUIRE(memory.enabled_tools.has_value());
+    CHECK(memory.enabled_tools->empty());
+    CHECK(memory.options == json::parse(R"({"scopes": {"global": "read"}})"));
+    CHECK(config::PresetOptionsOf(preset.plugins, "memory") == &memory.options);
+    CHECK(config::PresetOptionsOf(preset.plugins, "tools-fs") == nullptr);
+    CHECK(config::PresetOptionsOf(preset.plugins, "absent") == nullptr);
     // Structural: none of it rides to the provider.
     CHECK(preset.extra_parameters.empty());
 }
 
-TEST_CASE("ParseAgentPresetFrontmatter: \"*\" and repeated names in tools",
-          "[agent_preset_frontmatter][permissions]") {
-    CHECK(Parse("---\nname: a\ntools: [\"*\"]\n---\nb\n").tools ==
-          std::vector<std::string>{"*"});
-    // A name listed twice is one entry; a slice on one of them is kept.
-    const auto preset = Parse("---\nname: a\ntools: [read, {read: deny}, read]\n---\nb\n");
-    CHECK(preset.tools == std::vector<std::string>{"read"});
-    CHECK(preset.tool_slices == json{{"read", "deny"}});
+TEST_CASE("ParseAgentPresetFrontmatter: plugins entry errors name the plugin and the field",
+          "[agent_preset_frontmatter][plugins]") {
+    using Catch::Matchers::ContainsSubstring;
+    // The old list shape points at the migration.
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins:\n  - tools-fs\n---\nb\n"),
+                      ContainsSubstring("plugins is a map of <plugin>") &&
+                          ContainsSubstring("--migrate-config"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins: tools-fs\n---\nb\n"),
+                      ContainsSubstring("plugins must be a map"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins: {tools-fs: [read]}\n---\nb\n"),
+                      ContainsSubstring("plugins: tools-fs must be a map of enabled_tools, "
+                                        "permissions, options"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins: {tools-fs: {tools: [read]}}\n---\nb\n"),
+                      ContainsSubstring("plugins: tools-fs: unknown field 'tools'"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins: {tools-fs: {enabled_tools: read}}\n---\nb\n"),
+                      ContainsSubstring("plugins: tools-fs: enabled_tools must be a list"));
+    CHECK_THROWS_WITH(
+        Parse("---\nname: a\nplugins: {tools-fs: {enabled_tools: [\"\"]}}\n---\nb\n"),
+        ContainsSubstring("plugins: tools-fs: enabled_tools must contain tool names"));
+    CHECK_THROWS_WITH(
+        Parse("---\nname: a\nplugins: {tools-fs: {enabled_tools: [read, read]}}\n---\nb\n"),
+        ContainsSubstring("enabled_tools lists 'read' twice"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins: {tools-python: {options: [x]}}\n---\nb\n"),
+                      ContainsSubstring("plugins: tools-python: options must be a map"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins:\n  tools-fs: {}\n  tools-fs: {}\n---\nb\n"),
+                      ContainsSubstring("plugins lists 'tools-fs' twice"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins: {\"\": {}}\n---\nb\n"),
+                      ContainsSubstring("plugins has an empty plugin name"));
+    // A key written twice keeps only one of its values: which one is not a
+    // rule the operator wrote, so it is refused wherever it is.
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins:\n  tools-fs:\n    permissions: {write: deny}\n"
+                            "    permissions: {write: allow}\n---\nb\n"),
+                      ContainsSubstring("plugins: tools-fs has permissions twice"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins:\n  tools-bash:\n    permissions:\n"
+                            "      deny: [\"rm *\"]\n      deny: []\n---\nb\n"),
+                      ContainsSubstring("plugins: tools-bash: permissions has the key 'deny' twice"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins: {tool-ask: {}}\nplugins: {}\n---\nb\n"),
+                      ContainsSubstring("'plugins' is written twice"));
 }
 
-TEST_CASE("ParseAgentPresetFrontmatter: entry shape errors name the field",
-          "[agent_preset_frontmatter][permissions]") {
+TEST_CASE("ParseAgentPresetFrontmatter: \"*\" is not a tool name",
+          "[agent_preset_frontmatter][plugins]") {
+    // Every tool of a plugin is its entry without enabled_tools; there is no
+    // every-tool-of-every-plugin spelling.
     using Catch::Matchers::ContainsSubstring;
-    // A single value where a list belongs is refused, not read as "no tools".
-    CHECK_THROWS_WITH(Parse("---\nname: a\ntools: \"*\"\n---\nb\n"),
-                      ContainsSubstring("field 'tools' must be a list"));
-    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins: {tools-fs: {write: deny}}\n---\nb\n"),
-                      ContainsSubstring("field 'plugins' must be a list"));
-    // A map entry names exactly one entry.
-    CHECK_THROWS_WITH(Parse("---\nname: a\ntools:\n  - {read: allow, write: deny}\n---\nb\n"),
-                      ContainsSubstring("each tools entry is a name or {name: permissions}"));
-    CHECK_THROWS_WITH(Parse("---\nname: a\nplugins:\n  - [tools-fs]\n---\nb\n"),
-                      ContainsSubstring("each plugins entry is a name or {name: permissions}"));
-    CHECK_THROWS_WITH(Parse("---\nname: a\ntools: [\"\"]\n---\nb\n"),
-                      ContainsSubstring("field 'tools' must contain non-empty names"));
-    // Two slices for one entry: neither can silently win.
     CHECK_THROWS_WITH(
-        Parse("---\nname: a\nplugins:\n  - tools-bash: ask\n  - tools-bash: deny\n---\nb\n"),
-        ContainsSubstring("plugins lists 'tools-bash' twice with permissions"));
+        Parse("---\nname: a\nplugins: {tools-fs: {enabled_tools: [\"*\"]}}\n---\nb\n"),
+        ContainsSubstring("'*' is not a tool name") &&
+            ContainsSubstring("leave enabled_tools out"));
+}
+
+TEST_CASE("ParseAgentPresetFrontmatter: core is no plugin; the error names the owners",
+          "[agent_preset_frontmatter][plugins]") {
+    using Catch::Matchers::ContainsSubstring;
+    CHECK_THROWS_WITH(
+        Parse("---\nname: a\nplugins: {core: {enabled_tools: [ask_user]}}\n---\nb\n"),
+        ContainsSubstring("core registers no tools") && ContainsSubstring("ask_user to tool-ask") &&
+            ContainsSubstring("to checklist") && ContainsSubstring("to tasks"));
+}
+
+TEST_CASE("ParseAgentPresetFrontmatter: the old tool keys name their new home",
+          "[agent_preset_frontmatter][plugins]") {
+    using Catch::Matchers::ContainsSubstring;
+    CHECK_THROWS_WITH(Parse("---\nname: a\ntools: [read]\n---\nb\n"),
+                      ContainsSubstring("'tools' was removed") &&
+                          ContainsSubstring("plugins: {<plugin>: {enabled_tools: [...]}}") &&
+                          ContainsSubstring("--migrate-config"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\ntool_config: {python: {packages: [x]}}\n---\nb\n"),
+                      ContainsSubstring("'tool_config' was removed") &&
+                          ContainsSubstring("plugins: {<plugin>: {options: {...}}}") &&
+                          ContainsSubstring("--migrate-config"));
+    CHECK_THROWS_WITH(Parse("---\nname: a\ntool_sources: {mcp: [gh]}\n---\nb\n"),
+                      ContainsSubstring("'tool_sources' was removed") &&
+                          ContainsSubstring("plugins: {mcp: {options: {servers: [...]}}}") &&
+                          ContainsSubstring("--migrate-config"));
 }
 
 TEST_CASE("ParseAgentPresetFrontmatter: mode decodes and validates",
@@ -200,15 +252,6 @@ TEST_CASE("ParseAgentPresetFrontmatter: disable, hidden, color and steps decode"
                       Catch::Matchers::ContainsSubstring("steps is out of range"));
 }
 
-TEST_CASE("ParseAgentPresetFrontmatter: a tool_sources member is a name",
-          "[agent_preset_frontmatter]") {
-    using Catch::Matchers::ContainsSubstring;
-    CHECK_THROWS_WITH(Parse("---\nname: a\ntool_sources:\n  mcp: [{x: 1}]\n---\nb\n"),
-                      ContainsSubstring("tool_sources.mcp: members must be tool names"));
-    CHECK_THROWS_WITH(Parse("---\nname: a\ntool_sources:\n  mcp: ['']\n---\nb\n"),
-                      ContainsSubstring("tool_sources.mcp: members must be tool names"));
-}
-
 TEST_CASE("ParseAgentPresetFrontmatter: provider parameters go under parameters:",
           "[agent_preset_frontmatter]") {
     auto preset = Parse(
@@ -242,59 +285,23 @@ TEST_CASE("ParseAgentPresetFrontmatter: provider parameters go under parameters:
                       ContainsSubstring("parameters.stream is a request field the harness owns"));
 }
 
-// --- tool_config -----------------------------------------------------------------
-
-TEST_CASE("ParseAgentPresetFrontmatter: tool_config is a structural namespace map",
-          "[agent_preset_frontmatter][tool_config]") {
+TEST_CASE("ParseAgentPresetFrontmatter: options never leak into extra_parameters",
+          "[agent_preset_frontmatter][plugins]") {
     auto preset = Parse(
         "---\n"
         "name: a\n"
-        "tool_config:\n"
-        "  python:\n"
-        "    venv: .venv\n"
-        "    packages: [impacket, pefile]\n"
-        "  other-plugin:\n"
-        "    nested:\n"
-        "      deep: true\n"
-        "---\n"
-        "body\n");
-    REQUIRE(preset.tool_config.contains("python"));
-    CHECK(preset.tool_config["python"]["venv"] == ".venv");
-    REQUIRE(preset.tool_config["python"]["packages"].is_array());
-    CHECK(preset.tool_config["python"]["packages"][0] == "impacket");
-    CHECK(preset.tool_config["other-plugin"]["nested"]["deep"] == true);
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: absent tool_config is an empty object",
-          "[agent_preset_frontmatter][tool_config]") {
-    auto preset = Parse("---\nname: a\n---\nbody\n");
-    CHECK(preset.tool_config.is_object());
-    CHECK(preset.tool_config.empty());
-}
-
-TEST_CASE("ParseAgentPresetFrontmatter: tool_config never leaks into extra_parameters",
-          "[agent_preset_frontmatter][tool_config]") {
-    auto preset = Parse(
-        "---\n"
-        "name: a\n"
-        "tool_config:\n"
-        "  python:\n"
-        "    venv: .venv\n"
+        "plugins:\n"
+        "  tools-python:\n"
+        "    options:\n"
+        "      packages: [impacket, pefile]\n"
+        "      nested: {deep: true}\n"
         "---\n"
         "body\n");
     CHECK(preset.extra_parameters.empty());
+    const auto& options = preset.plugins.at("tools-python").options;
+    CHECK(options["packages"][0] == "impacket");
+    CHECK(options["nested"]["deep"] == true);
 }
-
-TEST_CASE("ParseAgentPresetFrontmatter: malformed tool_config throws",
-          "[agent_preset_frontmatter][tool_config]") {
-    // A scalar is not a namespace map.
-    CHECK_THROWS_AS(Parse("---\nname: a\ntool_config: .venv\n---\nb\n"), std::runtime_error);
-    // A sequence is not a namespace map either.
-    CHECK_THROWS_AS(Parse("---\nname: a\ntool_config: [a, b]\n---\nb\n"), std::runtime_error);
-    // An empty-string namespace key would be unreachable by any tool.
-    CHECK_THROWS_AS(Parse("---\nname: a\ntool_config:\n  \"\": {}\n---\nb\n"), std::runtime_error);
-}
-
 
 TEST_CASE("LoadAgentPresetFrontmatter: an oversized file is refused before the read runs",
           "[agent_preset_frontmatter][invariant]") {
@@ -338,11 +345,11 @@ TEST_CASE("ParseAgentPresetFrontmatter: removed fields name their replacement, a
         "allowed_skills: {x: allow}\n"
         "---\nb\n";
     CHECK_THROWS_WITH(Parse(preset), ContainsSubstring("'allowed_mcp_servers' was removed -- use "
-                                                       "tool_sources: {mcp:"));
+                                                       "plugins: {mcp: {options: {servers:"));
     CHECK_THROWS_WITH(Parse(preset), ContainsSubstring("'mcp_permissions' was removed -- use "
-                                                       "plugins: [{mcp: {servers:"));
+                                                       "plugins: {mcp: {permissions: {servers:"));
     CHECK_THROWS_WITH(Parse(preset), ContainsSubstring("'allowed_skills' was removed -- use "
-                                                       "plugins: [{skills:"));
+                                                       "plugins: {skills: {permissions:"));
     // Only removed fields: no hint about provider parameters.
     CHECK_THROWS_WITH(Parse(preset), !ContainsSubstring("parameters:"));
     // A plain unknown key still gets it.
@@ -361,7 +368,8 @@ TEST_CASE("ParseAgentPresetFrontmatter: the old permission fields point at the m
                       ContainsSubstring("'provider' was removed -- name the model with its "
                                         "provider: model: <provider>/<model>"));
     CHECK_THROWS_WITH(Parse("---\nname: a\nallowed_tools: [read]\n---\nb\n"),
-                      ContainsSubstring("'allowed_tools' was removed -- list the tools in tools:") &&
+                      ContainsSubstring("'allowed_tools' was removed -- list the tools on their "
+                                        "plugin's entry") &&
                           ContainsSubstring("--migrate-config"));
     CHECK_THROWS_WITH(Parse("---\nname: a\npermission_mode:\n  execute: deny\n---\nb\n"),
                       ContainsSubstring("'permission_mode' was removed -- permissions live on the "
@@ -481,11 +489,11 @@ TEST_CASE("ParseAgentPresetFrontmatter: aliases and nesting cannot grow a value 
     wide += "]\n---\nb\n";
     CHECK_THROWS_WITH(Parse(wide), ContainsSubstring("bytes (an alias repeated?)"));
 
-    // The same in a list another decoder copies out.
+    // The same in a plugin's options.
     std::string listed = "---\nname: a\ndescription: &b \"" + std::string(200000, 'x') +
-                         "\"\ntool_sources:\n  src: [";
+                         "\"\nplugins:\n  src: {options: {copies: [";
     for (int i = 0; i < 40; ++i) listed += (i == 0 ? "*b" : ", *b");
-    listed += "]\n---\nb\n";
+    listed += "]}}\n---\nb\n";
     CHECK_THROWS_WITH(Parse(listed), ContainsSubstring("bytes (an alias repeated?)"));
 
     // An alias used a few times is fine.
@@ -513,21 +521,23 @@ TEST_CASE("ParseAgentPresetFrontmatter: a key starting with // is refused, at an
                       ContainsSubstring("unknown field '//'") &&
                           ContainsSubstring("unknown field 'temprature'"));
     // Inside the values the parser lowers, and the keys it decodes itself.
-    refused("plugins:\n  - tools-bash: {default: ask, \"// note\": x}\n",
-            "plugins entry 'tools-bash': key '// note'");
-    refused("tools:\n  - bash: {deep: [{\"//\": x}]}\n", "tools entry 'bash': key '//'");
-    refused("tools:\n  - \"// bash\": allow\n", "tools: key '// bash'");
+    refused("plugins:\n  tools-bash: {permissions: {default: ask, \"// note\": x}}\n",
+            "plugins: tools-bash: permissions: key '// note'");
+    refused("plugins:\n  tools-bash: {permissions: {deep: [{\"//\": x}]}}\n",
+            "plugins: tools-bash: permissions: key '//'");
+    refused("plugins:\n  \"// bash\": {}\n", "plugins: key '// bash'");
+    refused("plugins:\n  tools-bash: {\"// why\": x}\n", "plugins: tools-bash: key '// why'");
     refused("parameters:\n  \"// temp\": 1\n", "parameters: key '// temp'");
     refused("parameters:\n  response_format: {\"// x\": 1}\n",
             "parameters.response_format: key '// x'");
-    refused("tool_config:\n  \"// python\": {}\n", "tool_config: key '// python'");
-    refused("tool_config:\n  python:\n    \"// pin\": later\n", "tool_config.python: key '// pin'");
-    refused("tool_sources:\n  \"// mcp\": [a]\n", "tool_sources: key '// mcp'");
+    refused("plugins:\n  tools-python: {options: {\"// pin\": later}}\n",
+            "plugins: tools-python: options: key '// pin'");
     refused("context_contributors:\n  \"// why\": x\n", "context_contributors: key '// why'");
 
     // A VALUE starting with // is no key, and a # comment is a comment.
     const auto ok = Parse("---\nname: a\n# a comment\ndescription: \"// not a key\"\n"
-                          "plugins:\n  - tools-bash: {allow: [\"rm -* //*\"]}\n---\nb\n");
+                          "plugins:\n  tools-bash: {permissions: {allow: [\"rm -* //*\"]}}\n"
+                          "---\nb\n");
     CHECK(ok.description == "// not a key");
-    CHECK(ok.plugin_slices.at("tools-bash").at("allow") == json::array({"rm -* //*"}));
+    CHECK(ok.plugins.at("tools-bash").permissions.at("allow") == json::array({"rm -* //*"}));
 }

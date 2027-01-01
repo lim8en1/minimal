@@ -103,6 +103,7 @@ struct RegistryFixture {
     void Build(bool register_provider_kind = true) {
         presets = std::make_unique<agent::AgentPresetRegistry>(
             config.dir, config::LoadSettingsConfig(config.dir / "settings.json"));
+        presets->SetToolSources(tool_sources);
         if (register_provider_kind) {
             providers.Register("fake", [](const llm::ProviderConfig&) {
                 return std::make_unique<testing::FakeLlmProvider>();
@@ -1166,7 +1167,8 @@ TEST_CASE("a session's context states its permission rules",
     RegistryFixture fixture;
     fixture.config.WriteDefaults();
     fixture.config.Write("agents/build.md",
-                         "---\nname: build\nmodel: main/test-model\ntools: [read, write]\n---\n"
+                         "---\nname: build\nmodel: main/test-model\nplugins:\n"
+                         "  tools-fs: {enabled_tools: [read, write]}\n---\n"
                          "You are a build agent.\n");
     fixture.tools_registry.SetAttribution("tools-fs");
     fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("read"));
@@ -1215,8 +1217,9 @@ TEST_CASE("without the permissions-brief contributor a session's context states 
     RegistryFixture fixture;
     fixture.config.WriteDefaults();
     fixture.config.Write("agents/build.md",
-                         "---\nname: build\nmodel: main/test-model\ntools: [bash]\n"
-                         "plugins:\n  - tools-bash:\n      deny: [\"git push *\"]\n---\nbody\n");
+                         "---\nname: build\nmodel: main/test-model\nplugins:\n"
+                         "  tools-bash: {enabled_tools: [bash], permissions: {deny: [git push *]}}\n"
+                         "---\nbody\n");
     fixture.tools_registry.SetAttribution("tools-bash");
     fixture.tools_registry.Register(std::make_unique<testing::FakeTool>("bash"));
     fixture.tools_registry.ClearAttribution();
@@ -1252,10 +1255,9 @@ TEST_CASE("the permissions brief describes a tool's write rule beside it",
     RegistryFixture fixture;
     fixture.config.WriteDefaults();
     fixture.config.Write("agents/build.md",
-                         "---\nname: build\nmodel: main/test-model\ntools: [bash]\n"
-                         "plugins:\n  - tools-bash:\n      default: deny\n"
-                         "      allow: [\"jq *\"]\n"
-                         "      bash_redirect: {allow: [\"**/out/**\"]}\n---\nbody\n");
+                         "---\nname: build\nmodel: main/test-model\nplugins:\n"
+                         "  tools-bash: {enabled_tools: [bash], permissions: {default: deny, allow: [jq *], "
+                         "bash_redirect: {allow: ['**/out/**']}}}\n---\nbody\n");
     fixture.tools_registry.SetAttribution("tools-bash");
     fixture.tools_registry.Register(std::make_unique<RedirectingBash>());
     fixture.tools_registry.ClearAttribution();
@@ -1484,6 +1486,10 @@ TEST_CASE("context contributors are told the tool-source groups a bound model go
     class Source final : public tools::ToolSource {
     public:
         std::vector<std::string> Members() const override { return {"gh", "docs"}; }
+        std::vector<std::string> MembersFor(const nlohmann::json& options) const override {
+            if (options.is_null()) return {};
+            return options.at("servers").get<std::vector<std::string>>();
+        }
         std::string GroupOf(const std::string& member) const override {
             return "mcp__" + member + "__";
         }
@@ -1497,11 +1503,14 @@ TEST_CASE("context contributors are told the tool-source groups a bound model go
     RegistryFixture fixture;
     fixture.config.WriteDefaults();
     fixture.config.Write("agents/linked.md",
-                         "---\nname: linked\ntool_sources: {mcp: [gh], other: [x]}\n---\nBody.\n");
+                         "---\nname: linked\nplugins:\n  mcp: {options: {servers: [gh]}}\n"
+                         "  other: {options: {servers: [x]}}\n---\nBody.\n");
     auto contributor = std::make_shared<Contributor>();
     contributors.Register(contributor);
     fixture.context_contributors = &contributors;
+    sources.SetAttribution("mcp");
     sources.Register("mcp", std::make_shared<Source>());
+    sources.ClearAttribution();
     fixture.tool_sources = &sources;
     models.SetAttribution("mcp");
     REQUIRE(models.Register(mcp::MakeMcpPermissionModel()));
@@ -1518,32 +1527,42 @@ TEST_CASE("context contributors are told the tool-source groups a bound model go
     CHECK(std::count(contributor->keys.begin(), contributor->keys.end(), "x") == 0);
 }
 
-TEST_CASE("context contributors are given the preset's tool_config",
+TEST_CASE("context contributors are given their own plugin's options",
           "[session_registry][context]") {
-    // A contributor describing a plugin's tools reads the slice those tools
-    // read at each call (memory's scopes): the request carries the map.
+    // A contributor describing a plugin's tools reads the options those tools
+    // read at each call (memory's scopes): each is handed its own plugin's.
     struct Contributor final : agent::ContextContributor {
         std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
-            if (request.tool_config != nullptr) seen = *request.tool_config;
+            asked = true;
+            if (request.options != nullptr) seen = *request.options;
             return std::nullopt;
         }
+        bool asked = false;
         nlohmann::json seen;
     };
     agent::ContextContributorRegistry contributors(common::DefaultLogger());
     RegistryFixture fixture;
     fixture.config.WriteDefaults();
     fixture.config.Write("agents/scoped.md",
-                         "---\nname: scoped\ntool_config: {memory: {scopes: {global: read}}}\n"
-                         "---\nBody.\n");
+                         "---\nname: scoped\nplugins:\n"
+                         "  memory: {enabled_tools: [], options: {scopes: {global: read}}}\n---\n"
+                         "Body.\n");
     auto contributor = std::make_shared<Contributor>();
+    contributors.SetAttribution("memory");
     contributors.Register(contributor);
+    auto other = std::make_shared<Contributor>();
+    contributors.SetAttribution("other");
+    contributors.Register(other);
+    contributors.ClearAttribution();
     fixture.context_contributors = &contributors;
     fixture.Build();
 
     auto session = fixture.registry->Create(Params("s1", "scoped"));
     REQUIRE(session != nullptr);
-    CHECK(contributor->seen ==
-          nlohmann::json({{"memory", {{"scopes", {{"global", "read"}}}}}}));
+    CHECK(contributor->seen == nlohmann::json({{"scopes", {{"global", "read"}}}}));
+    // Another plugin's contributor never sees memory's options.
+    CHECK(other->asked);
+    CHECK(other->seen.is_null());
 }
 
 TEST_CASE("a preset's context_contributors narrows the sections its session gets",
@@ -1850,7 +1869,7 @@ TEST_CASE("/reload over a broken edit leaves the session as it was, and says why
     REQUIRE(f.providers.last != nullptr);
     const std::string before = NextSystem(*session, *f.providers.last);
 
-    f.fixture.config.Write("agents/build.md", "---\nname: build\ntools: [\n---\nbroken\n");
+    f.fixture.config.Write("agents/build.md", "---\nname: build\nplugins: {\n---\nbroken\n");
     const auto reload = Reload(*session, *f.probe);
     CHECK(reload.error.find("build") != std::string::npos);
     CHECK(NextSystem(*session, *f.providers.last) == before);

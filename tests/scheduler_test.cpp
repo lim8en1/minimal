@@ -1314,7 +1314,7 @@ TEST_CASE("a fire into a busy session waits for its next boundary", "[scheduler]
     agent::SessionObserverRegistry observers(common::DefaultLogger());
     agent::AgentPreset preset;
     preset.name = "test";
-    preset.tools = {"*"};
+    preset.tools = {"gate"};
     preset.run_mode = tools::PermissionRunMode::Normal;
     preset.permission_mode = testing::AllowAllPolicy(tools);
     auto provider = std::make_unique<testing::FakeLlmProvider>();

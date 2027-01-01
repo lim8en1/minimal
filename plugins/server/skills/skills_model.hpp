@@ -3,7 +3,7 @@
 // The skills plugin's permission model: it governs the `skill` tool, per skill
 // name. Slices (opaque to core):
 //   plugins.d/skills.json  "permissions"         {"<skill>|*|@learned": allow|ask|deny|preload}
-//   preset frontmatter     plugins: - skills: ... (same shape, or a list = allow)
+//   preset frontmatter     plugins: {skills: {permissions: ...}} (same shape, or a list = allow)
 // over the defaults in permission.hpp. The preset's entry for a name replaces
 // the operator's, which replaces the default's -- except that a project-local
 // (untrusted) preset's entry is clamped to the operator's first: it may only

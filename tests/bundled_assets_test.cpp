@@ -262,26 +262,6 @@ TEST_CASE("every bundled/agents preset parses through the production load path",
     CHECK(checked >= 2);
 }
 
-TEST_CASE("no shipped preset offers every tool", "[bundled_assets][agent_preset]") {
-    // `tools: ["*"]` is allowed for an operator who wants it, and warned
-    // about at startup; a preset this project ships names what it needs.
-    std::size_t checked = 0;
-    for (const char* dir : {MINIMAL_BUNDLED_DIR "/agents", MINIMAL_EXAMPLES_DIR "/agents"}) {
-        if (!std::filesystem::exists(dir)) continue;
-        for (const auto& entry : std::filesystem::directory_iterator(dir)) {
-            if (!entry.is_regular_file() || entry.path().extension() != ".md" ||
-                entry.path().filename() == "README.md") {
-                continue;
-            }
-            ++checked;
-            INFO(entry.path().string());
-            const auto preset = agent::LoadAgentPresetFrontmatter(entry.path());
-            CHECK(std::find(preset.tools.begin(), preset.tools.end(), "*") == preset.tools.end());
-        }
-    }
-    CHECK(checked >= 9);
-}
-
 TEST_CASE("no shipped preset installs python packages from a URL or a path",
           "[bundled_assets][agent_preset][tools_python]") {
     // tools-python accepts any pip requirement a preset declares, a URL, a
@@ -315,9 +295,9 @@ TEST_CASE("no shipped preset installs python packages from a URL or a path",
             ++checked;
             INFO(entry.path().string());
             const auto preset = agent::LoadAgentPresetFrontmatter(entry.path());
-            const auto python = preset.tool_config.find("python");
-            if (python == preset.tool_config.end()) continue;
-            for (const auto& spec : tools_python::ParseSlice(&*python).packages) {
+            const nlohmann::json* options = config::PresetOptionsOf(preset.plugins, "tools-python");
+            if (options == nullptr) continue;
+            for (const auto& spec : tools_python::ParseSlice(options).packages) {
                 CAPTURE(spec);
                 ++declared;
                 CHECK(IsRegistrySpec(spec));

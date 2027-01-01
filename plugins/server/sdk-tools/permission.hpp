@@ -2,7 +2,7 @@
 
 // sdk-tools' permission defaults (docs/PLUGINS.md "Permissions"): the one
 // place they live. The tools are the connected SDK client's own code, opted
-// into by a preset's `tool_sources: {sdk: [...]}`, so a call runs without
+// into by a preset's `plugins: {sdk-tools: {options: {toolsets: [...]}}}`, so a call runs without
 // asking unless the operator or a preset says otherwise.
 
 #include "minimal/tools/permission.hpp"

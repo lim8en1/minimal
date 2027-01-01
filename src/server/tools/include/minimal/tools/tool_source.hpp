@@ -3,11 +3,12 @@
 // Plugin-owned DYNAMIC tool sources: a plugin whose tools are not a fixed set
 // known at registration (the MCP plugin: one tool group per configured
 // server, discovered when the server comes up) offers its members here, and a
-// preset allows them by name:
+// preset names them in its plugin's options, in the plugin's own words:
 //
-//   tool_sources:
-//     mcp: [github, search]
+//   plugins:
+//     mcp: {options: {servers: [github, search]}}
 //
+// The source reads those options (MembersFor) when the preset resolves.
 // Core owns the per-session mechanics -- which members a preset allows (a
 // child's are its own preset's, as for any other session, never narrowed to
 // its parent's), activating them at session start and on every /agent
@@ -20,6 +21,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "minimal/plugins/attributed_registry.hpp"
 
 namespace minimal::tools {
@@ -31,6 +34,14 @@ public:
     // Every member the operator configured (enabled or not). The startup
     // sanity check warns about a preset naming anything else.
     virtual std::vector<std::string> Members() const = 0;
+
+    // The members a preset activates, read from the options its entry for
+    // this source's plugin gives (`options`, a null value when it gives
+    // none -- then none). Called at every resolve of such a preset; throws
+    // std::runtime_error naming the problem for malformed options, which
+    // fails that preset's resolve. A member the source does not know is
+    // returned as written: the startup check names it.
+    virtual std::vector<std::string> MembersFor(const nlohmann::json& options) const = 0;
 
     // The ToolRegistry group `member`'s tools are published under. A session
     // whose preset allows the member keeps this group active whether or not
@@ -63,9 +74,10 @@ public:
     }
 };
 
-// Keyed by source name -- the key a preset's tool_sources map uses. One
-// implementation per name; a second registration is a collision the sanity
-// check reports as fatal.
+// Keyed by source name (AgentPreset::tool_sources uses it), attributed to
+// the registering plugin, whose preset entry the source reads its members
+// from. One implementation per name; a second registration is a collision
+// the sanity check reports as fatal.
 class ToolSourceRegistry : public plugins::AttributedRegistry<std::shared_ptr<ToolSource>> {
 public:
     std::shared_ptr<ToolSource> Find(std::string_view name) const {

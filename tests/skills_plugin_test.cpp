@@ -1,5 +1,5 @@
 // The skills plugin's preset seams, end to end through AgentPresetRegistry:
-// its permission model bound to the slice on each preset's `plugins: -
+// its permission model bound to the slice on each preset's `plugins:
 // skills:` entry, the per-preset `skill` tool definition, and preloaded bodies in the
 // system prompt -- the same for a child session as for any other.
 
@@ -90,7 +90,7 @@ TEST_CASE("allowed skills render into the skill tool's per-preset definition, so
           "[skills_plugin]") {
     SkillsHarness h;
     // beta FIRST on purpose: the listing comes out sorted (cached prefix).
-    h.Preset("build", "plugins:\n  - skills: [beta, alpha]\n");
+    h.Preset("build", "plugins:\n  skills: {permissions: [beta, alpha]}\n");
     h.Build();
     const auto preset = h.registry->Resolve("build");
     CHECK(h.Listing(preset) == skills::MakeSkillToolDefinition().description +
@@ -104,9 +104,9 @@ TEST_CASE("a preset that may load no skill, listed or saved, gets no skill tool"
     SkillsHarness h;
     // Unknown and not-loaded names resolve out; nothing usable remains, and
     // a skill saved during the session would be denied too.
-    h.Preset("build", "plugins:\n  - skills:\n      broken: allow\n      typo: allow\n"
+    h.Preset("build", "plugins:\n  skills:\n    permissions:\n      broken: allow\n      typo: allow\n"
                       "      \"@learned\": deny\n");
-    h.Preset("preloads", "plugins:\n  - skills:\n      \"@learned\": preload\n");
+    h.Preset("preloads", "plugins:\n  skills:\n    permissions:\n      \"@learned\": preload\n");
     h.Build();
     CHECK(h.Listing(h.registry->Resolve("build")).empty());  // withheld (empty-named)
     CHECK(h.Listing(h.registry->Resolve("preloads")).empty());
@@ -117,9 +117,9 @@ TEST_CASE("with learned skills allowed, an empty listing still gets the skill to
     // A session that starts with no skill may save one (memory), and has
     // nothing to load it with unless the tool is there.
     SkillsHarness h;
-    h.Preset("build", "plugins:\n  - skills: [broken, typo]\n");  // @learned: allow by default
+    h.Preset("build", "plugins:\n  skills: {permissions: [broken, typo]}\n");  // @learned: allow by default
     h.Preset("plain", "");
-    h.Preset("asks", "plugins:\n  - skills:\n      \"@learned\": ask\n");
+    h.Preset("asks", "plugins:\n  skills:\n    permissions:\n      \"@learned\": ask\n");
     h.Build();
     for (const char* name : {"build", "plain", "asks"}) {
         INFO(name);
@@ -134,7 +134,7 @@ TEST_CASE("the wildcard lists every loaded skill; specific beats it; deny resolv
           "[skills_plugin]") {
     SkillsHarness h;
     h.Preset("build",
-             "plugins:\n  - skills:\n      \"*\": ask\n      alpha: allow\n      beta: deny\n");
+             "plugins:\n  skills:\n    permissions:\n      \"*\": ask\n      alpha: allow\n      beta: deny\n");
     h.Build();
     const std::string listing = h.Listing(h.registry->Resolve("build"));
     CHECK(listing.find("- alpha: First skill.\n") != std::string::npos);
@@ -146,7 +146,7 @@ TEST_CASE("the wildcard lists every loaded skill; specific beats it; deny resolv
 TEST_CASE("a preloaded skill ships its body in the system prompt and is not listed",
           "[skills_plugin]") {
     SkillsHarness h;
-    h.Preset("build", "plugins:\n  - skills:\n      style: preload\n      alpha: allow\n");
+    h.Preset("build", "plugins:\n  skills:\n    permissions:\n      style: preload\n      alpha: allow\n");
     h.Build();
     const auto preset = h.registry->Resolve("build");
     CHECK(preset.system_prompt.find("<context-section title=\"Preloaded skill: style\" source=\"") !=
@@ -160,7 +160,7 @@ TEST_CASE("a subagent's skills are its own preset's", "[skills_plugin]") {
     // Role is not inherited: resolved for a child session, a preset preloads
     // what it says, whatever the session that starts it has.
     SkillsHarness h;
-    h.Preset("child", "plugins:\n  - skills:\n      \"*\": preload\n");
+    h.Preset("child", "plugins:\n  skills:\n    permissions:\n      \"*\": preload\n");
     h.Build();
     const auto child = h.registry->Resolve("child", {}, /*for_child=*/true);
     for (const char* body : {"Alpha body.", "Beta body.", "ALWAYS USE TABS."}) {
@@ -171,7 +171,7 @@ TEST_CASE("a subagent's skills are its own preset's", "[skills_plugin]") {
 TEST_CASE("a preset resolved for a trusted project advertises that project's skills",
           "[skills_plugin][project]") {
     SkillsHarness h;
-    h.Preset("build", "plugins:\n  - skills: [\"*\"]\n");
+    h.Preset("build", "plugins:\n  skills: {permissions: [\"*\"]}\n");
     h.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
     h.Write("proj/.minimal/skills/gamma/SKILL.md", "---\nname: gamma\ndescription: Project.\n---\nG.\n");
     h.Build();
@@ -188,11 +188,11 @@ TEST_CASE("the name parameter offers skills saved mid-session only where the gat
     // parameter is where the model learns it may still load one by name --
     // and a promise the gate refuses sends it calling into a denial.
     SkillsHarness h;
-    h.Preset("build", "plugins:\n  - skills: [alpha]\n");  // @learned: allow by default
-    h.Preset("asks", "plugins:\n  - skills:\n      alpha: allow\n      \"@learned\": ask\n");
-    h.Preset("denies", "plugins:\n  - skills:\n      alpha: allow\n      \"@learned\": deny\n");
+    h.Preset("build", "plugins:\n  skills: {permissions: [alpha]}\n");  // @learned: allow by default
+    h.Preset("asks", "plugins:\n  skills:\n    permissions:\n      alpha: allow\n      \"@learned\": ask\n");
+    h.Preset("denies", "plugins:\n  skills:\n    permissions:\n      alpha: allow\n      \"@learned\": deny\n");
     h.Preset("preloads",
-             "plugins:\n  - skills:\n      alpha: allow\n      \"@learned\": preload\n");
+             "plugins:\n  skills:\n    permissions:\n      alpha: allow\n      \"@learned\": preload\n");
     h.Build();
     const std::string saved = "a skill saved during this session";
 

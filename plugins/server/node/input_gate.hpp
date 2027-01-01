@@ -1,7 +1,7 @@
 #pragma once
 
 // The node's input contract: a turn gate that rejects a prompt which is not
-// JSON, or does not satisfy the preset's tool_config.node.input_schema,
+// JSON, or does not satisfy the input_schema in the preset's node options,
 // before anything runs (StopReason::Rejected; headless exit 65).
 
 #include <memory>

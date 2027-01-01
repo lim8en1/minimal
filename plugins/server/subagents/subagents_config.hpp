@@ -1,7 +1,7 @@
 #pragma once
 
 // The subagents plugin's settings: plugins.d/subagents.json, and a preset's
-// `tool_config: {subagents: {...}}` slice.
+// options for it (`plugins: {subagents: {options: {...}}}`).
 //
 // plugins.d/subagents.json (all live):
 //   max_concurrent  children of one session running at once (4)
@@ -11,7 +11,7 @@
 //   default_model   "<provider>/<model>" for a child whose preset declares no
 //                   model and whose spawn names none; "" = the parent's model
 //
-// tool_config.subagents (per preset):
+// options (per preset):
 //   allowed         preset keys this preset may spawn; ["*"] or absent =
 //                   every preset, [] = none (the tool is not offered)
 
@@ -32,8 +32,6 @@ inline constexpr const char* kSpawnToolName = "spawn_subagent";
 // The prompt every child's system prompt starts with: prompts/subagent.md
 // under the config dir, read by core whenever the child's prompt is built.
 inline constexpr const char* kSystemPrefixPrompt = "subagent";
-// The tool's slice of a preset's tool_config (Tool::config_namespace).
-inline constexpr const char* kConfigNamespace = "subagents";
 // This plugin's hook points (observe-only).
 inline constexpr const char* kStartedPoint = "subagents.started";
 inline constexpr const char* kCompletedPoint = "subagents.completed";
@@ -48,13 +46,11 @@ struct SubagentsConfig {
 // Throws config::ConfigError naming the field (the plugin's own file label).
 SubagentsConfig ParseSubagentsConfig(const nlohmann::json& config);
 
-// A preset's spawn allow-list from its tool_config map: nullopt = every
-// preset (no slice, no `allowed`, or "*" among it); a list -- possibly
-// empty -- is exactly the keys it may spawn. Throws std::invalid_argument
-// naming the problem for a malformed slice.
-std::optional<std::vector<std::string>> AllowedOf(const nlohmann::json& tool_config);
-
-// The same for the slice alone (ToolContext::tool_config); null = no slice.
-std::optional<std::vector<std::string>> AllowedOfSlice(const nlohmann::json* slice);
+// A preset's spawn allow-list from the options it gives this plugin
+// (ToolContext::options, PresetToolContext::options; null: none): nullopt =
+// every preset (no options, no `allowed`, or "*" among it); a list --
+// possibly empty -- is exactly the keys it may spawn. Throws
+// std::invalid_argument naming the problem for malformed options.
+std::optional<std::vector<std::string>> AllowedOf(const nlohmann::json* options);
 
 }  // namespace minimal::subagents

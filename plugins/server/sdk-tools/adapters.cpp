@@ -1,6 +1,9 @@
 // The core-facing adapters over the hub: the tool source, the generic plugin
 // channel endpoint, and the session observer.
 
+#include <algorithm>
+#include <stdexcept>
+
 #include "minimal/plugins/plugin_refusal.hpp"
 #include "sdk_tools.hpp"
 
@@ -14,6 +17,28 @@ std::vector<std::string> SdkToolSource::Members() const {
     // Every toolset served now or ever (remembered across restarts), so a
     // preset naming one is not flagged at startup, before any client connects.
     return hub_->KnownToolsets();
+}
+
+std::vector<std::string> SdkToolSource::MembersFor(const json& options) const {
+    std::vector<std::string> toolsets;
+    if (options.is_null()) return toolsets;
+    if (!options.is_object()) throw std::runtime_error("must be a map");
+    for (const auto& [key, value] : options.items()) {
+        if (key != "toolsets") {
+            throw std::runtime_error("unknown key '" + key + "' (want toolsets)");
+        }
+        if (!value.is_array()) throw std::runtime_error("toolsets must be a list of toolset names");
+        for (const auto& item : value) {
+            if (!item.is_string() || item.get_ref<const std::string&>().empty()) {
+                throw std::runtime_error("toolsets must contain toolset names");
+            }
+            const auto& name = item.get_ref<const std::string&>();
+            if (std::find(toolsets.begin(), toolsets.end(), name) == toolsets.end()) {
+                toolsets.push_back(name);
+            }
+        }
+    }
+    return toolsets;
 }
 
 std::string SdkToolSource::GroupOf(const std::string& member) const { return Group(member); }

@@ -414,6 +414,23 @@ TEST_CASE("sdk-tools endpoint and tool source", "[sdk-tools]") {
     CHECK(status["toolsets"]["calc"]["tools"] == json{"sdk__calc__add"});
 }
 
+TEST_CASE("sdk-tools: a preset's options name its toolsets", "[sdk-tools][preset_plugins]") {
+    Fixture f;
+    const sdk_tools::SdkToolSource source(f.hub);
+    // No toolsets named, none on.
+    CHECK(source.MembersFor(nullptr).empty());
+    CHECK(source.MembersFor(json::object()).empty());
+    CHECK(source.MembersFor({{"toolsets", {"calc", "docs", "calc"}}}) ==
+          std::vector<std::string>{"calc", "docs"});
+    CHECK_THROWS_WITH(source.MembersFor(json::array()), "must be a map");
+    CHECK_THROWS_WITH(source.MembersFor({{"servers", json::array({"calc"})}}),
+                      "unknown key 'servers' (want toolsets)");
+    CHECK_THROWS_WITH(source.MembersFor({{"toolsets", "calc"}}),
+                      "toolsets must be a list of toolset names");
+    CHECK_THROWS_WITH(source.MembersFor({{"toolsets", json::array({1})}}),
+                      "toolsets must contain toolset names");
+}
+
 TEST_CASE("sdk-tools permission model", "[sdk-tools]") {
     const auto model = sdk_tools::MakePermissionModel();
     CHECK(model->Claims("sdk__calc__add"));

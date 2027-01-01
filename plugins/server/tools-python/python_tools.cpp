@@ -55,7 +55,7 @@ RequestHandles BuildHandles(const std::string& tool_use_id, const std::string& c
 // only; the model is told the environment cannot be set up.
 std::optional<PythonSlice> SliceFor(const tools::ToolContext& ctx) {
     try {
-        return ParseSlice(ctx.tool_config);
+        return ParseSlice(ctx.options);
     } catch (const std::exception& e) {
         ctx.logger.warn("python_exec refused: {}", e.what());
         return std::nullopt;
@@ -228,7 +228,6 @@ public:
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
-    std::string_view config_namespace() const override { return "python"; }
     bool parallel_safe() const override { return false; }
 
     // alt+b: a sync wait demotes to async delivery, exactly like its deadline.
@@ -616,7 +615,6 @@ public:
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
-    std::string_view config_namespace() const override { return "python"; }
     bool parallel_safe() const override { return false; }
 
     // The base disclosure is the bare tool name; this one says the
@@ -697,7 +695,6 @@ public:
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
-    std::string_view config_namespace() const override { return "python"; }
     bool parallel_safe() const override { return false; }
 
     // Names what is lost: the prompt is the operator's one chance to keep it.
@@ -798,7 +795,6 @@ public:
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
-    std::string_view config_namespace() const override { return "python"; }
     bool parallel_safe() const override { return false; }
 
     ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
@@ -876,7 +872,6 @@ public:
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
-    std::string_view config_namespace() const override { return "python"; }
     bool parallel_safe() const override { return false; }
 
     ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
@@ -1021,7 +1016,6 @@ public:
     }
 
     const tools::ToolSpec& spec() const override { return spec_; }
-    std::string_view config_namespace() const override { return "python"; }
     bool parallel_safe() const override { return false; }
 
     // The text is what the running code reads as input -- an answer to its

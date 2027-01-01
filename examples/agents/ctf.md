@@ -1,27 +1,30 @@
 ---
 name: ctf
 description: Full toolkit for capture-the-flag challenges -- binary exploitation, reversing, forensics, crypto.
-# A tool entry may carry its permissions: these run without asking.
+# An entry's permissions may name single tools: these run without asking.
 # write/edit still never touch a dotenv file (tools-fs's default deny), nor
 # do bash's redirects and readers; what bash or python_exec writes by itself
 # (`cp x .env`, `tee`, `open('.env', 'w')`) is not judged.
-tools:
-  - read
-  - grep
-  - grep_files
-  - glob
-  - ask_user
-  - bash: allow
-  - write: allow
-  - edit: allow
-  - python_exec: allow
-  - python_interrupt: allow
-  - python_restart: allow
 plugins:
-  - skills: ["*"]
-tool_config:
-  python:
-    packages: [pwntools]
+  tools-fs:
+    permissions:
+      write: allow
+      edit: allow
+  tools-search: {}
+  tool-ask: {}
+  tools-bash:
+    permissions:
+      bash: allow
+  tools-python:
+    enabled_tools: [python_exec, python_interrupt, python_restart]
+    permissions:
+      python_exec: allow
+      python_interrupt: allow
+      python_restart: allow
+    options:
+      packages: [pwntools]
+  skills:
+    permissions: ["*"]
 ---
 
 You are a CTF teammate. The flag is the deliverable; everything else is

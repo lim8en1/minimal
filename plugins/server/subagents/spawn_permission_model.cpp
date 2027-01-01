@@ -159,14 +159,15 @@ public:
                     tools::model_rule_text("a call naming no preset, which the tool refuses",
                                            tools::PermissionMode::AlwaysAllow)};
         }
-        const nlohmann::json* slice = query.ctx.tool_config;
+        const nlohmann::json* options = query.ctx.options;
         // Explicit: the preset wrote `allowed` (["*"] included). Absent, it
         // vouches for no target, and every start asks.
-        const bool explicit_list = slice != nullptr && slice->is_object() && slice->contains("allowed");
-        const auto allowed = AllowedOfSlice(slice);
+        const bool explicit_list =
+            options != nullptr && options->is_object() && options->contains("allowed");
+        const auto allowed = AllowedOf(options);
         if (allowed && std::find(allowed->begin(), allowed->end(), target) == allowed->end()) {
             return {kUnlistedSpawnMode,
-                    "`" + target + "` is not on the preset's tool_config.subagents.allowed",
+                    "`" + target + "` is not on the preset's subagents allow-list (options.allowed)",
                     // The tool's own refusal, word for word.
                     "agent preset '" + target +
                         "' is not one this agent may spawn -- use one this tool's description "
@@ -186,10 +187,10 @@ public:
             {"doc", "Whether spawn_subagent may start a preset, per target preset key: "
                     "{\"default\": allow|ask|deny, \"targets\": {\"<preset>\": allow|ask|deny}}, "
                     "or a mode alone. Unset: allow for a target a trusted preset's "
-                    "tool_config.subagents.allowed names explicitly, ask from a preset with no "
+                    "subagents options.allowed names explicitly, ask from a preset with no "
                     "allow-list and from a project-local preset; a target an allow-list does "
                     "not name is denied whatever this says. A "
-                    "trusted preset's `plugins:` entry overrides it per target; a "
+                    "trusted preset's `plugins:` entry's permissions override it per target; a "
                     "project-local one's only narrows."},
             {"apply", "restart"}};
     }

@@ -828,22 +828,16 @@ llm::ToolResultBlock ToolExecutor::Execute(const PreparedInvocation& prepared,
 
 std::optional<ToolExecutor::Verdict> ToolExecutor::Explain(
     const std::string& tool_name, const nlohmann::json& input, const ToolContext& ctx,
-    bool* grants_satisfy, const nlohmann::json* preset_tool_config) const {
+    bool* grants_satisfy, const config::PresetPlugins* preset_plugins) const {
     const std::shared_ptr<Tool> tool = registry_.Find(tool_name);
     if (tool == nullptr) return std::nullopt;
-    // The slice the live gate hands this tool (the agent loop picks it by the
-    // tool's config namespace): a rule that reads it -- the subagents
-    // allow-list -- must see it in a dry run too.
+    // The options the live gate hands this tool (the agent loop picks them
+    // by the tool's plugin): a rule that reads them -- the subagents
+    // allow-list -- must see them in a dry run too.
     ToolContext local = ctx;
-    if (local.tool_config == nullptr && preset_tool_config != nullptr &&
-        preset_tool_config->is_object()) {
-        const std::string_view ns = tool->config_namespace();
-        if (!ns.empty()) {
-            if (const auto it = preset_tool_config->find(std::string(ns));
-                it != preset_tool_config->end()) {
-                local.tool_config = &it.value();
-            }
-        }
+    if (local.options == nullptr && preset_plugins != nullptr) {
+        local.options = config::PresetOptionsOf(
+            *preset_plugins, registry_.PluginOf(registry_.PermissionKeyFor(tool_name)));
     }
     Verdict verdict = Explain(*tool, input, local);
     if (grants_satisfy != nullptr) {

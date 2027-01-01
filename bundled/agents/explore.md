@@ -2,23 +2,23 @@
 name: explore
 description: Fast, read-only child for finding files, searching code and answering questions about the codebase.
 mode: subagent
-tools:
+plugins:
   # Nothing outside the project but the temp dir (and the skill and
   # memory directories, which those plugins open). read, grep and grep_files keep their
   # dotenv denies (the tools' default); glob lists names only.
-  - read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
-  - grep: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
-  - grep_files: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
-  - glob: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
-  - wait_tasks
-  - wait_task
-  - checklist_set
-  - checklist_update
-  - checklist_view
-  - memory_read
-  - skill
-plugins:
-  - tools-bash:
+  tools-fs:
+    enabled_tools: [read]
+    permissions: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
+  tools-search:
+    enabled_tools: [grep, grep_files, glob]
+    permissions: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
+  tasks: {}
+  checklist: {}
+  memory:
+    enabled_tools: [memory_read]
+  skills: {}
+  tools-bash:
+    permissions:
       # Read-only: `default: deny`, one allow per program.
       # Files are read with the read, grep and glob tools, so bash gets no
       # program that takes a path: it runs `pwd`, git on the repository

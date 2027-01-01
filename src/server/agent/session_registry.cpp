@@ -688,7 +688,6 @@ std::string SessionRegistry::RenderContextTail(const ContextTailInputs& inputs,
         request.permission_models = &PermissionModelsFor(preset);
         request.permissions_narrowed =
             preset.permission_mode.operator_only != nullptr;
-        request.tool_config = &preset.tool_config;
         if (registries_.tools != nullptr) {
             // Exactly what the request's tools array will carry
             // (RequestBuilder builds it from the same function).
@@ -734,7 +733,8 @@ std::string SessionRegistry::RenderContextTail(const ContextTailInputs& inputs,
             }
         }
         sections =
-            registries_.context_contributors->RenderSections(request, preset.context_contributors);
+            registries_.context_contributors->RenderSections(request, preset.context_contributors,
+                                                             &preset.plugins);
     }
     if (inputs.signal_section) sections.push_back(*inputs.signal_section);
     return JoinContextSections(std::move(sections));

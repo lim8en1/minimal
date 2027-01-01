@@ -45,7 +45,7 @@
 // max_concurrent_subagents and default_subagent_model become
 // plugins.d/subagents.json's max_concurrent and default_model (a limit of 0,
 // which turned spawning off, becomes the plugin disabled in plugins.json); a
-// preset's allowed_subagents becomes tool_config.subagents.allowed;
+// preset's allowed_subagents becomes the subagents entry's options.allowed;
 // hooks.json's core.subagent_started / core.subagent_completed become
 // subagents.started / subagents.completed; a permissions.json or preset rule
 // on spawn_subagent by name becomes the subagents plugin's spawn default. A
@@ -82,11 +82,17 @@
 // client-plugins.d/<module stem>.json is renamed for the plugin's name
 // (MigrationHost::bundled_client_plugin_dir), never over an existing file.
 //
+// And presets' one plugins map (preset_plugins_migration.hpp): a preset's
+// `tools:`, `plugins:` list, `tool_config:` and `tool_sources:` become one
+// `plugins:` entry per plugin, edited in the text so comments survive; a
+// project's presets are reported.
+//
 // And, last, a preset frontmatter key starting with "//" (a comment in a JSON
 // file, an error in the YAML): each one, in the config dir's presets and the
 // project's, is reported, never rewritten.
 
 #include <filesystem>
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -120,6 +126,10 @@ struct MigrationHost {
     // client-plugins.d/<module stem>.json named for one of their modules is
     // renamed to its plugin's name. Empty: not looked for.
     std::filesystem::path bundled_client_plugin_dir{};
+    // The loaded plugins' tools (plugin -> tool names), for placing a
+    // preset's `tools:` names on their plugins' entries. Empty: the bundled
+    // plugins' tools as they were when presets moved to one plugins map.
+    std::map<std::string, std::vector<std::string>> tools_by_plugin{};
 };
 
 // Migrates `config_dir` in place. Every rewritten file is first copied to

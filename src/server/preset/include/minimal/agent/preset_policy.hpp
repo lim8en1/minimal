@@ -10,8 +10,8 @@
 
 namespace minimal::agent {
 
-// The values a preset's frontmatter lowers to JSON (parameters:, tool_config:,
-// a tools:/plugins: entry's slice), counted across the whole file. The file
+// The values a preset's frontmatter lowers to JSON (parameters:, a plugins:
+// entry's permissions and options), counted across the whole file. The file
 // is capped in bytes, but a YAML alias is a reference: a few anchors that each
 // repeat the last expand a sub-kilobyte file into billions of values. A real
 // preset lowers a few dozen.

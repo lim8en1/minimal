@@ -6,7 +6,7 @@
 //                               publish as groups "sdk__<toolset>__" when a
 //                               client serves them
 //   register_tool_sources       toolsets as tool source "sdk": presets allow
-//                               them under tool_sources.sdk
+//                               them in their options (toolsets: [...])
 //   register_permission_models  the sdk__ permission model (default: allow);
 //                               lints rules naming a toolset never served
 //   register_session_observer   subagent parent links, binding cleanup

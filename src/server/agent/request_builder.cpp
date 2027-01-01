@@ -17,8 +17,7 @@ std::vector<llm::ToolDefinition> OfferedToolDefinitions(const AgentPreset& prese
     // The session's withheld tools, whatever the preset lists: a session
     // property (a child that may start no children of its own), so a preset
     // -- or a later /agent -- cannot buy them back. Stripped from the
-    // definitions, not from the allowed list, which "*" would re-admit them
-    // past; by declared name, so an alias is withheld with its tool.
+    // definitions by declared name, so an alias is withheld with its tool.
     if (!withheld.empty()) {
         std::erase_if(out, [&](const llm::ToolDefinition& def) {
             return std::find(withheld.begin(), withheld.end(), registry.OriginalNameFor(def.name)) !=

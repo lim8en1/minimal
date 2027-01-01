@@ -66,7 +66,7 @@ struct LoopHarness {
 
     void Build(agent::LoopConfig config = {}, agent::Compactor compactor = {}) {
         agent::AgentPreset preset;
-        preset.tools = {"*"};
+        preset.tools = registry.PermissionKeys();
         preset.provider.model_name = "test-model";
         // Built after the test registered its tools: every one is allowed.
         preset.permission_mode = testing::AllowAllPolicy(registry);
@@ -138,7 +138,7 @@ struct SqliteLoopHarness {
 
     void Build(agent::Compactor compactor = {}) {
         agent::AgentPreset preset;
-        preset.tools = {"*"};
+        preset.tools = registry.PermissionKeys();
         preset.provider.model_name = "test-model";
         preset.permission_mode = testing::AllowAllPolicy(registry);
         executor = std::make_unique<tools::ToolExecutor>(registry, checker,
@@ -222,7 +222,7 @@ struct SqliteSessionFixture {
 
         agent::AgentPreset preset;
         preset.name = "test";
-        preset.tools = {"*"};
+        preset.tools = registry.PermissionKeys();
         preset.permission_mode = testing::AllowAllPolicy(registry);
         preset.run_mode = tools::PermissionRunMode::Normal;
 

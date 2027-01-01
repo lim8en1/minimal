@@ -1,7 +1,7 @@
 #pragma once
 
 // Per-preset skill access: what the operator's slice (plugins.d/skills.json
-// "permissions") and a preset's `plugins: - skills:` entry say about each
+// "permissions") and a preset's `skills` entry's permissions say about each
 // skill, over the defaults in permission.hpp.
 //
 //   {"*": "allow", "@learned": "allow", "style": "preload", "secret": "deny"}

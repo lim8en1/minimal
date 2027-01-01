@@ -113,9 +113,9 @@ agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRe
     // the schema accept a name the tool refuses.
     return [services](const agent::PresetToolContext& ctx) {
         llm::ToolDefinition def = SpawnSpec().definition;
-        // Throws for a malformed slice: the preset then fails to resolve,
+        // Throws for malformed options: the preset then fails to resolve,
         // with the problem named.
-        const auto allowed = AllowedOf(ctx.preset.tool_config);
+        const auto allowed = AllowedOf(ctx.options);
         if (allowed.has_value() && allowed->empty()) {
             def.name.clear();  // spawns nothing: not offered at all
             return def;
@@ -136,7 +136,7 @@ agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRe
                     });
                 if (!known) {
                     common::DefaultLogger().warn(
-                        "agent preset '{}': tool_config.subagents.allowed entry '{}' matches "
+                        "agent preset '{}': subagents options.allowed entry '{}' matches "
                         "no agent preset",
                         ctx.preset_key, entry);
                 }
@@ -168,7 +168,7 @@ agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRe
             description += "\n- `" + summary->name + "`";
             if (!summary->description.empty()) description += ": " + summary->description;
             const auto contract =
-                contracts != nullptr ? contracts->ContractOf(summary->tool_config) : std::nullopt;
+                contracts != nullptr ? contracts->ContractOf(summary->plugins) : std::nullopt;
             if (contract && contract->input_schema) {
                 nlohmann::json form = *contract->input_schema;
                 // Only an object schema is a form: the task is text or an

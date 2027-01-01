@@ -37,7 +37,7 @@
 namespace minimal::agent {
 
 // The registered tools a session of `preset` is offered, in registry order:
-// preset.tools (permission keys, "*" = all), minus the session's `withheld`
+// preset.tools (permission keys), minus the session's `withheld`
 // tools (declared names: LoopConfig::withheld_tools), with its
 // preset-scoped definitions swapped in and the ones they withhold (an empty
 // name) dropped, and the {tool:<name>} references in every description

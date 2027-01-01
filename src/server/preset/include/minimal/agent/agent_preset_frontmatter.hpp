@@ -12,6 +12,7 @@
 
 #include "minimal/config/context_contributor_settings.hpp"
 #include "minimal/config/frontmatter.hpp"
+#include "minimal/config/preset_plugins.hpp"
 #include "minimal/tools/permission.hpp"
 
 namespace minimal::agent {
@@ -59,21 +60,12 @@ struct AgentPresetFrontmatter {
     // said `provider: local` + `model: qwen4` while /model and --model said
     // `local/qwen4`. Empty means "use settings.default_model".
     std::string model;
-    // tools: [<tool> | {<tool>: <permissions>}] -- the tools this preset is
-    // offered. Default empty (fail closed; "*" must be explicit).
-    std::vector<std::string> tools;
-    // plugins: [<plugin> | {<plugin>: <permissions>}] -- every tool those
-    // plugins register, added to `tools` at resolve (AgentPresetRegistry).
-    std::vector<std::string> plugins;
-    // The permission slices written on those entries, verbatim: plugin ->
-    // slice, tool -> slice. Validated against the owning plugin's spec or
-    // model when the preset resolves (permission_spec.hpp). Empty objects
-    // when none.
-    nlohmann::json plugin_slices = nlohmann::json::object();
-    nlohmann::json tool_slices = nlohmann::json::object();
-    // tool_sources: {<source>: [members]} -- the dynamic tool-source members
-    // (tools/tool_source.hpp) this preset allows.
-    std::map<std::string, std::vector<std::string>> tool_sources;
+    // plugins: {<plugin>: {enabled_tools, permissions, options}} -- the
+    // plugins this preset uses, each with the tools it offers, its permission
+    // slice and its options (config/preset_plugins.hpp). Default empty: no
+    // tools (fail closed). The slices are validated against the owning
+    // plugin's spec or model when the preset resolves (permission_spec.hpp).
+    config::PresetPlugins plugins;
     std::string compression_prompt;                 // filename under prompts/, "" = use default
     // Optional override of compaction.compaction_strategy for THIS agent: the name
     // of a registered CompactionStrategy kind ("summarize" = free-text head,
@@ -85,7 +77,7 @@ struct AgentPresetFrontmatter {
     std::string compaction_strategy;
     std::string body;                               // system prompt text, unresolved (no prompts/subagent.md prefix)
 
-    // --- visibility, step ceiling, turn ending, parameters, tool config ---------
+    // --- visibility, step ceiling, turn ending, parameters ----------------------
     AgentMode mode = AgentMode::All;
     bool disable = false;   // preset refuses to load (Resolve throws; listing skips)
     bool hidden = false;    // excluded from the agent picker listing, still spawnable
@@ -108,13 +100,6 @@ struct AgentPresetFrontmatter {
     // resolved model's parameters at registry resolve time (a preset's value
     // beats the model's default).
     nlohmann::json extra_parameters = nlohmann::json::object();
-    // Per-tool/per-plugin configuration, keyed by the namespace a tool's
-    // config_namespace() claims: `tool_config: {python: {packages: [numpy]}}`.
-    // Carried VERBATIM -- core never interprets a slice's contents; the plugin
-    // that claims the namespace owns its schema. A structural (non-passthrough)
-    // key, so it can never leak into extra_parameters and reach the provider
-    // as a request parameter.
-    nlohmann::json tool_config = nlohmann::json::object();
     // `context_contributors: {enable: [...]} | {disable: [...]}`: which
     // plugins' context sections this preset's sessions get (narrowing only;
     // see config::ContextContributorSelection). Absent = the operator's set.
@@ -123,8 +108,7 @@ struct AgentPresetFrontmatter {
 
 // Pure. Throws std::runtime_error on a missing `name`, a `model` that is not
 // <provider>/<model> (validated here so a typo fails at load rather than at the
-// first turn), a malformed `tools:`/`plugins:` entry, or any removed or
-// unknown field.
+// first turn), a malformed `plugins:` entry, or any removed or unknown field.
 AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatter& parsed);
 
 // Thin: reads the file, splits frontmatter/body, then parses. Throws if the

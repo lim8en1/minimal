@@ -7,7 +7,7 @@
 //
 // Reachable from the plugin ABI: minimal_plugin_register_turn_gates
 // (plugin_abi.h). The node plugin -- a preset's input contract, checked
-// against tool_config.node.input_schema -- is the first consumer; nothing
+// against the input_schema in its options -- is the first consumer; nothing
 // here knows about it.
 //
 // WHERE: on the session worker at turn start, AFTER the per-turn preset
@@ -42,6 +42,8 @@
 #include <string>
 #include <vector>
 
+#include <nlohmann/json.hpp>
+
 #include "minimal/agent/preset_fwd.hpp"
 #include "minimal/common/logger.hpp"
 
@@ -60,6 +62,9 @@ struct TurnGateRequest {
     // guarding a task's INPUT can pass a continuation: its input was checked
     // when the task started.
     bool continues_session = false;
+    // The options the preset gives THIS gate's plugin (its `plugins:`
+    // entry's), set by the registry per gate; null when it gives none.
+    const nlohmann::json* options = nullptr;
 };
 
 class TurnGate {

@@ -105,7 +105,7 @@ struct SessionEnvironment {
     // (tests) skips the preset-name step of the resolution; the settings-level
     // strategy and the built-in remain.
     const agent::CompactionStrategyRegistry* compaction_strategies = nullptr;
-    // The dynamic tool sources a preset's tool_sources name (MCP servers are
+    // The dynamic tool sources a preset's members come from (MCP servers are
     // the first). Borrowed, process-wide, read-only after plugin load. Null:
     // a preset naming any source gets an error event per member instead of
     // its tools.

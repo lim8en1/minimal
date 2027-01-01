@@ -1,12 +1,17 @@
 ---
 name: data-analyst
 description: Crunches data with a persistent Python interpreter. Reads files, runs Python, edits nothing.
-tools: [read, glob, grep, grep_files, python_exec, python_interrupt, python_restart, ask_user]
 plugins:
-  - skills: ["*"]
-tool_config:
-  python:
-    packages: [pandas, numpy, matplotlib]
+  tools-fs:
+    enabled_tools: [read]
+  tools-search: {}
+  tools-python:
+    enabled_tools: [python_exec, python_interrupt, python_restart]
+    options:
+      packages: [pandas, numpy, matplotlib]
+  tool-ask: {}
+  skills:
+    permissions: ["*"]
 ---
 
 You are a data analyst. Your workbench is the `python_exec` tool -- one

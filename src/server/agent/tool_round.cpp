@@ -257,23 +257,17 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             }
         }
         if (!denied_for_input) {
-            // Per-preset plugin config, resolved BEFORE Prepare: Disclose()
-            // and grant checks run inside it, so the disclosure (Ask prompt,
-            // grant keys) must already see the slice the tool's
-            // config_namespace() claims in the active preset's tool_config.
+            // The options the preset gives the tool's plugin, resolved
+            // BEFORE Prepare: Disclose() and grant checks run inside it, so
+            // the disclosure (Ask prompt, grant keys) must already see them.
             // Points into preset_, which is stable for the turn -- preset
             // swaps land on this worker between turns (Session::ApplyPreset),
-            // never inside one. The Find is the same lookup PrepareGuarded
-            // performs; AliasedTool forwards config_namespace().
-            if (const auto tool = registry_.Find(use->name)) {
-                const std::string_view ns = tool->config_namespace();
-                if (!ns.empty()) {
-                    if (auto it = preset_.tool_config.find(std::string(ns));
-                        it != preset_.tool_config.end()) {
-                        call.ctx.tool_config = &it.value();
-                    }
-                }
-            }
+            // never inside one. By the plugin that registered the tool: a
+            // group tool's is the namespace owner's, an aliased one's its
+            // own plugin's (PluginOf takes the permission key, the name the
+            // tool declared).
+            call.ctx.options = config::PresetOptionsOf(
+                preset_.plugins, registry_.PluginOf(registry_.PermissionKeyFor(use->name)));
             prepared = executor_.Prepare(use->id, use->name, use->input, call.ctx);
             if (prepared.stop_turn) stop_requested = true;
         }

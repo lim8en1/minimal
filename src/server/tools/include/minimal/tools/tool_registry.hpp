@@ -74,8 +74,6 @@ public:
     // and /agent can change the set), so unstable ordering would silently
     // destroy prompt-cache hits on every turn -- visible only as cost and
     // latency, never as an error.
-    //
-    // `allowed` containing a single "*" means every registered tool.
     std::vector<llm::ToolDefinition> DefinitionsFor(const std::vector<std::string>& allowed) const;
 
     // Definitions for the tools of exactly these groups, sorted like
@@ -151,26 +149,6 @@ public:
     };
     const std::vector<Attribution>& attributions() const { return attributions_; }
 
-    // --- Per-preset tool_config namespaces ----------------------------------
-    //
-    // What config_namespace() each registered (non-MCP) tool claims, with the
-    // plugin that claimed it. The sanity check consumes both halves: owners for
-    // the "unclaimed tool_config key" warning, collisions for the fatal
-    // "two plugins claim one namespace" -- the name resolution discipline one
-    // level up. Multiple tools of ONE plugin sharing a namespace is normal
-    // (deduped here); a namespace claimed by a core built-in (empty plugin
-    // attribution) is likewise folded under "".
-    struct ConfigNamespaceCollision {
-        std::string ns;
-        std::string first_plugin;
-        std::string second_plugin;
-    };
-    struct ConfigNamespaceReport {
-        std::map<std::string, std::string> owners;  // namespace -> first claiming plugin
-        std::vector<ConfigNamespaceCollision> collisions;
-    };
-    ConfigNamespaceReport ConfigNamespaces() const;
-
     // --- Structural tool-name queries ---------------------------------------
     //
     // Every LIVE (non-shadowed, non-MCP) tool's permission key, sorted and
@@ -180,7 +158,7 @@ public:
     std::vector<std::string> PermissionKeys() const;
 
     // plugin name -> the permission keys of its live tools, for presets'
-    // `plugins:` groups. Every plugin that registered a tool appears (an
+    // `plugins:` entries. Every plugin that registered a tool appears (an
     // empty list when none is live); group (MCP) tools and core built-ins
     // never do.
     std::map<std::string, std::vector<std::string>> PermissionKeysByPlugin() const;

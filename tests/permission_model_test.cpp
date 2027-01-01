@@ -668,16 +668,12 @@ TEST_CASE("the mcp model's transport default splits local and remote servers",
     CHECK_THROWS(model->BuildLayer({{"transport", {{"lan", "allow"}}}}, nullptr, true));
 }
 
-TEST_CASE("PermissionModel: a by-name dry run hands the model the tool's preset slice",
+TEST_CASE("PermissionModel: a by-name dry run hands the model the tool's plugin options",
           "[permission_model]") {
-    // /permissions check explains by name, outside a turn: the slice the live
-    // gate passes (the tool's config namespace in the preset's tool_config)
-    // must reach the model there too, or a rule that reads it -- the
+    // /permissions check explains by name, outside a turn: the options the
+    // live gate passes (the preset's entry for the plugin that registered the
+    // tool) must reach the model there too, or a rule that reads them -- the
     // subagents allow-list -- answers differently from the real gate.
-    struct NamespacedTool final : FakeTool {
-        using FakeTool::FakeTool;
-        std::string_view config_namespace() const override { return "fake"; }
-    };
     class SliceModel final : public tools::PermissionModel {
     public:
         bool Claims(std::string_view key) const override { return key == "fetch"; }
@@ -686,13 +682,15 @@ TEST_CASE("PermissionModel: a by-name dry run hands the model the tool's preset 
             return nullptr;
         }
         tools::PermissionAnswer Resolve(const tools::PermissionQuery& query) const override {
-            const bool open = query.ctx.tool_config != nullptr &&
-                              query.ctx.tool_config->value("open", false);
+            const bool open = query.ctx.options != nullptr &&
+                              query.ctx.options->value("open", false);
             return {open ? PermissionMode::AlwaysAllow : PermissionMode::AlwaysDeny, "slice", {}};
         }
     };
     tools::ToolRegistry registry;
-    registry.Register(std::make_unique<NamespacedTool>("fetch"));
+    registry.SetAttribution("fake");
+    registry.Register(std::make_unique<FakeTool>("fetch"));
+    registry.ClearAttribution();
     auto model = std::make_shared<const SliceModel>();
     UnreachablePermissionChecker checker;
     tools::ToolExecutor executor(registry, checker, AskAll(),
@@ -700,9 +698,11 @@ TEST_CASE("PermissionModel: a by-name dry run hands the model the tool's preset 
                                  PermissionRunMode::Normal);
     tools::ToolContext ctx{common::DefaultLogger()};
     ctx.session_id = "s1";
-    const nlohmann::json preset_config = {{"fake", {{"open", true}}}};
+    config::PresetPlugins plugins;
+    plugins["fake"].options = {{"open", true}};
+    plugins["other"].options = {{"open", false}};
     const auto with_slice = executor.Explain(std::string("fetch"), nlohmann::json::object(), ctx,
-                                             nullptr, &preset_config);
+                                             nullptr, &plugins);
     REQUIRE(with_slice.has_value());
     CHECK(with_slice->mode == PermissionMode::AlwaysAllow);
     const auto without = executor.Explain(std::string("fetch"), nlohmann::json::object(), ctx);

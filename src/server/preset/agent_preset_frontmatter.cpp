@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <set>
 #include <stdexcept>
 #include <system_error>
 #include <unordered_map>
@@ -80,10 +81,10 @@ AgentMode DecodeMode(const YAML::Node& node) {
 bool IsKnownKey(const std::string& key) {
     static const std::unordered_map<std::string, char> kKnown{
         {"name", 0},          {"description", 0},   {"model", 0},
-        {"tools", 0},         {"tool_sources", 0},  {"plugins", 0},
+        {"plugins", 0},
         {"compression_prompt", 0}, {"compaction_strategy", 0},
         {"mode", 0},          {"disable", 0},       {"hidden", 0},
-        {"color", 0},         {"steps", 0},         {"tool_config", 0},
+        {"color", 0},         {"steps", 0},
         {"retention", 0},
         {"parameters", 0},    {"tool_choice", 0},
         {"context_contributors", 0},
@@ -148,6 +149,12 @@ private:
                 std::string key = entry.first.as<std::string>();
                 if (IsJsonCommentKey(key)) RefuseJsonCommentKey(where, key);
                 Spend(key.size());
+                // yaml-cpp keeps both of a repeated key; which one wins is
+                // not a rule the operator wrote (two `deny:` lists).
+                if (object.contains(key)) {
+                    throw std::runtime_error("agent preset: " + where + " has the key '" + key +
+                                             "' twice");
+                }
                 object[std::move(key)] = Lower(entry.second, depth + 1, where);
             }
             return object;
@@ -188,26 +195,41 @@ private:
 // that format gets the migration in the error, not a hint about parameters:.
 const char* ReplacementFor(const std::string& key) {
     static const std::unordered_map<std::string, const char*> kReplaced{
-        {"allowed_tools", "list the tools in tools: [...] (run `minimal-server --migrate-config`)"},
+        {"allowed_tools",
+         "list the tools on their plugin's entry: plugins: {<plugin>: {enabled_tools: [...]}} "
+         "(run `minimal-server --migrate-config`)"},
+        {"tools",
+         "list the tools on their plugin's entry: plugins: {<plugin>: {enabled_tools: [...]}}, "
+         "a tool's permissions under that entry's permissions (run `minimal-server "
+         "--migrate-config`)"},
+        {"tool_config",
+         "a plugin's settings are its entry's options: plugins: {<plugin>: {options: {...}}} "
+         "(run `minimal-server --migrate-config`)"},
+        {"tool_sources",
+         "a tool source's members are its plugin's options: plugins: {mcp: {options: "
+         "{servers: [...]}}}, plugins: {sdk-tools: {options: {toolsets: [...]}}} (run "
+         "`minimal-server --migrate-config`)"},
         {"provider", "name the model with its provider: model: <provider>/<model>"},
         {"allowed_subagents",
-         "the subagents plugin reads its own slice: tool_config: {subagents: {allowed: [...]}} "
-         "(`minimal-server --migrate-config` rewrites the operator's presets; edit a "
-         "project's own by hand)"},
+         "the subagents plugin reads its own options: plugins: {subagents: {options: "
+         "{allowed: [...]}}} (`minimal-server --migrate-config` rewrites the operator's "
+         "presets; edit a project's own by hand)"},
         {"permission_mode",
-         "permissions live on the plugin entries: plugins: [{tools-bash: {default: deny, allow: "
-         "[...]}}] (run `minimal-server --migrate-config`)"},
+         "permissions live on the plugin entries: plugins: {tools-bash: {permissions: "
+         "{default: deny, allow: [...]}}} (run `minimal-server --migrate-config`)"},
         {"permission",
-         "permissions live on the plugin entries: plugins: [{tools-fs: {write: deny}}] (run "
-         "`minimal-server --migrate-config`)"},
+         "permissions live on the plugin entries: plugins: {tools-fs: {permissions: {write: "
+         "deny}}} (run `minimal-server --migrate-config`)"},
         {"plugin_permissions",
-         "a plugin's slice is its entry: plugins: [{skills: [...]}] (run `minimal-server "
-         "--migrate-config`)"},
-        {"allowed_mcp_servers", "use tool_sources: {mcp: [<server>, ...]}"},
-        {"mcp_servers", "use tool_sources: {mcp: [<server>, ...]}"},
-        {"mcp_permissions", "use plugins: [{mcp: {servers: {<server>: <mode>}}}]"},
-        {"allowed_skills", "use plugins: [{skills: [...] or {<skill>: <mode>}}]"},
-        {"skills", "use plugins: [{skills: [...] or {<skill>: <mode>}}]"},
+         "a plugin's slice is its entry's permissions: plugins: {skills: {permissions: "
+         "[...]}} (run `minimal-server --migrate-config`)"},
+        {"allowed_mcp_servers", "use plugins: {mcp: {options: {servers: [<server>, ...]}}}"},
+        {"mcp_servers", "use plugins: {mcp: {options: {servers: [<server>, ...]}}}"},
+        {"mcp_permissions",
+         "use plugins: {mcp: {permissions: {servers: {<server>: <mode>}}}}"},
+        {"allowed_skills",
+         "use plugins: {skills: {permissions: [...] or {<skill>: <mode>}}}"},
+        {"skills", "use plugins: {skills: {permissions: [...] or {<skill>: <mode>}}}"},
         {"temperature",
          "use parameters: {temperature: ...} (run `minimal-server --migrate-config`)"},
         {"top_p", "use parameters: {top_p: ...} (run `minimal-server --migrate-config`)"},
@@ -226,8 +248,14 @@ void RejectUnknownKeys(const YAML::Node& node) {
     if (!node || !node.IsMap()) return;
     std::string problems;
     bool any_plain = false;
+    std::set<std::string> seen;
     for (const auto& entry : node) {
         const std::string key = entry.first.as<std::string>();
+        if (!seen.insert(key).second) {
+            problems += problems.empty() ? "" : "; ";
+            problems += "'" + key + "' is written twice";
+            continue;
+        }
         if (IsKnownKey(key)) continue;
         problems += problems.empty() ? "" : "; ";
         if (IsJsonCommentKey(key)) {
@@ -317,101 +345,109 @@ config::ContextContributorSelection DecodeContextContributors(const YAML::Node& 
     return result;
 }
 
-// tool_config: {<namespace>: {...}} -- per-tool plugin configuration, carried
-// verbatim (Lowering, same as extra_parameters). Structural, so it
-// never reaches the provider; the namespace keys are collision-checked at
-// startup against what registered tools claim (see sanity_check).
-nlohmann::json DecodeToolConfig(const YAML::Node& node, Lowering& lower) {
-    const YAML::Node value = node["tool_config"];
-    if (!value) return nlohmann::json::object();
+// What `core:` would have meant: core registers no tools, each is a
+// plugin's. Named in the refusal, for the tools people take for core's.
+constexpr const char* kCoreKeyAdvice =
+    "core registers no tools -- each belongs to a plugin: ask_user to tool-ask, "
+    "checklist_set/checklist_update/checklist_view to checklist, wait_task/wait_tasks to tasks";
+
+// enabled_tools: [<tool>, ...] -- bare names, each once.
+std::vector<std::string> DecodeEnabledTools(const YAML::Node& value, const std::string& plugin,
+                                            Lowering& lower) {
+    const std::string where = "plugins: " + plugin + ": enabled_tools";
+    if (!value.IsSequence()) {
+        throw std::runtime_error("agent preset: " + where + " must be a list of tool names");
+    }
+    std::vector<std::string> names;
+    for (const auto& item : value) {
+        if (!item.IsScalar() || item.as<std::string>().empty()) {
+            throw std::runtime_error("agent preset: " + where + " must contain tool names");
+        }
+        const std::string name = lower.Charge(item.as<std::string>());
+        if (name == "*") {
+            throw std::runtime_error("agent preset: " + where +
+                                     ": '*' is not a tool name -- leave enabled_tools out for "
+                                     "all of the plugin's tools");
+        }
+        if (std::find(names.begin(), names.end(), name) != names.end()) {
+            throw std::runtime_error("agent preset: " + where + " lists '" + name + "' twice");
+        }
+        names.push_back(name);
+    }
+    return names;
+}
+
+// plugins: {<plugin>: null | {enabled_tools, permissions, options}}. The
+// permissions and options are lowered verbatim (Lowering): the plugin's
+// spec or model validates the first when the preset resolves, the plugin
+// itself the second when it reads them.
+config::PresetPlugins DecodePlugins(const YAML::Node& node, Lowering& lower) {
+    config::PresetPlugins result;
+    const YAML::Node value = node["plugins"];
+    if (!value) return result;
+    if (value.IsSequence()) {
+        throw std::runtime_error(
+            "agent preset: plugins is a map of <plugin>: {enabled_tools, permissions, options}, "
+            "not a list (run `minimal-server --migrate-config`)");
+    }
+    if (value.IsNull()) return result;
     if (!value.IsMap()) {
         throw std::runtime_error(
-            "agent preset: tool_config must be a map of {namespace: {...}}");
-    }
-    nlohmann::json result = nlohmann::json::object();
-    for (const auto& entry : value) {
-        const std::string ns = entry.first.as<std::string>();
-        if (ns.empty()) {
-            throw std::runtime_error(
-                "agent preset: tool_config has an empty-string namespace key");
-        }
-        if (IsJsonCommentKey(ns)) RefuseJsonCommentKey("tool_config", ns);
-        result[ns] = lower(entry.second, "tool_config." + ns);
-    }
-    return result;
-}
-
-void AppendUnique(std::vector<std::string>& out, const std::vector<std::string>& items) {
-    for (const auto& item : items) {
-        if (std::find(out.begin(), out.end(), item) == out.end()) out.push_back(item);
-    }
-}
-
-// tool_sources: {<source>: [members]}.
-std::map<std::string, std::vector<std::string>> DecodeToolSources(const YAML::Node& node,
-                                                                  Lowering& lower) {
-    std::map<std::string, std::vector<std::string>> result;
-    if (const YAML::Node value = node["tool_sources"]) {
-        if (!value.IsMap()) {
-            throw std::runtime_error(
-                "agent preset: tool_sources must be a map of {source: [members]}");
-        }
-        for (const auto& entry : value) {
-            const auto source = entry.first.as<std::string>();
-            if (IsJsonCommentKey(source)) RefuseJsonCommentKey("tool_sources", source);
-            if (source.empty() || !entry.second.IsSequence()) {
-                throw std::runtime_error("agent preset: tool_sources entry '" + source +
-                                         "' must be a named list of members");
-            }
-            std::vector<std::string> members;
-            for (const auto& item : entry.second) {
-                if (!item.IsScalar() || item.as<std::string>().empty()) {
-                    throw std::runtime_error("agent preset: tool_sources." + source +
-                                             ": members must be tool names");
-                }
-                members.push_back(lower.Charge(item.as<std::string>()));
-            }
-            AppendUnique(result[source], members);
-        }
-    }
-    return result;
-}
-
-// `tools:` / `plugins:` -- a list whose items are a name, or a one-key map
-// naming the entry and carrying its permission slice: `- tools-bash: {default:
-// deny, allow: [...]}`. The slice is lowered verbatim (Lowering); the
-// owning plugin's spec or model validates it when the preset resolves.
-void DecodeEntries(const YAML::Node& node, const std::string& key,
-                   std::vector<std::string>& names, nlohmann::json& slices, Lowering& lower) {
-    const YAML::Node value = node[key];
-    if (!value) return;
-    if (!value.IsSequence()) {
-        throw std::runtime_error("agent preset: field '" + key + "' must be a list (e.g. " + key +
-                                 ": [a, {b: {default: ask}}])");
+            "agent preset: plugins must be a map of <plugin>: {enabled_tools, permissions, "
+            "options}");
     }
     for (const auto& item : value) {
-        std::string name;
-        if (item.IsScalar()) {
-            name = lower.Charge(item.as<std::string>());
-        } else if (item.IsMap() && item.size() == 1) {
-            name = lower.Charge(item.begin()->first.as<std::string>());
-            if (IsJsonCommentKey(name)) RefuseJsonCommentKey(key, name);
-            if (!name.empty()) {
-                if (slices.contains(name)) {
-                    throw std::runtime_error("agent preset: " + key + " lists '" + name +
-                                             "' twice with permissions");
-                }
-                slices[name] = lower(item.begin()->second, key + " entry '" + name + "'");
+        const std::string plugin = lower.Charge(item.first.as<std::string>());
+        if (plugin.empty()) {
+            throw std::runtime_error("agent preset: plugins has an empty plugin name");
+        }
+        if (IsJsonCommentKey(plugin)) RefuseJsonCommentKey("plugins", plugin);
+        if (plugin == "core") {
+            throw std::runtime_error(std::string("agent preset: plugins: core: ") +
+                                     kCoreKeyAdvice);
+        }
+        // yaml-cpp keeps both of a repeated key; which one a lookup finds is
+        // not a rule the operator wrote.
+        if (result.count(plugin) != 0) {
+            throw std::runtime_error("agent preset: plugins lists '" + plugin + "' twice");
+        }
+        config::PresetPluginEntry entry;
+        const YAML::Node& body = item.second;
+        if (!body.IsNull()) {
+            if (!body.IsMap()) {
+                throw std::runtime_error("agent preset: plugins: " + plugin +
+                                         " must be a map of enabled_tools, permissions, "
+                                         "options (or empty)");
             }
-        } else {
-            throw std::runtime_error("agent preset: each " + key +
-                                     " entry is a name or {name: permissions}");
+            std::set<std::string> fields;
+            for (const auto& field : body) {
+                const std::string key = field.first.as<std::string>();
+                if (IsJsonCommentKey(key)) RefuseJsonCommentKey("plugins: " + plugin, key);
+                if (!fields.insert(key).second) {
+                    throw std::runtime_error("agent preset: plugins: " + plugin + " has " + key +
+                                             " twice");
+                }
+                if (key == "enabled_tools") {
+                    entry.enabled_tools = DecodeEnabledTools(field.second, plugin, lower);
+                } else if (key == "permissions") {
+                    entry.permissions =
+                        lower(field.second, "plugins: " + plugin + ": permissions");
+                } else if (key == "options") {
+                    if (!field.second.IsNull() && !field.second.IsMap()) {
+                        throw std::runtime_error("agent preset: plugins: " + plugin +
+                                                 ": options must be a map");
+                    }
+                    entry.options = lower(field.second, "plugins: " + plugin + ": options");
+                } else {
+                    throw std::runtime_error("agent preset: plugins: " + plugin +
+                                             ": unknown field '" + key +
+                                             "' (enabled_tools, permissions or options)");
+                }
+            }
         }
-        if (name.empty()) {
-            throw std::runtime_error("agent preset: field '" + key + "' must contain non-empty names");
-        }
-        if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+        result.emplace(plugin, std::move(entry));
     }
+    return result;
 }
 
 }  // namespace
@@ -433,13 +469,11 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
     }
     // One budget for every lowered value in the file (Lowering).
     Lowering lower;
-    DecodeEntries(node, "tools", result.tools, result.tool_slices, lower);
-    DecodeEntries(node, "plugins", result.plugins, result.plugin_slices, lower);
-    result.tool_sources = DecodeToolSources(node, lower);
+    result.plugins = DecodePlugins(node, lower);
     result.compression_prompt = OptionalString(node, "compression_prompt");
     result.compaction_strategy = OptionalString(node, "compaction_strategy");
 
-    // --- visibility, step ceiling, turn ending, parameters, tool config ---------
+    // --- visibility, step ceiling, turn ending, parameters ----------------------
     result.mode = DecodeMode(node);
     if (const auto disable = OptionalBool(node, "disable")) result.disable = *disable;
     if (const auto hidden = OptionalBool(node, "hidden")) result.hidden = *hidden;
@@ -480,7 +514,6 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
                                  "keep, runs), got '" + result.retention + "'");
     }
     result.extra_parameters = DecodeExtraParameters(node, lower);
-    result.tool_config = DecodeToolConfig(node, lower);
     result.context_contributors = DecodeContextContributors(node, lower);
 
     result.body = parsed.body;

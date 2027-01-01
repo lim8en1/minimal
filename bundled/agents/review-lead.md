@@ -1,22 +1,28 @@
 ---
 name: review-lead
 description: Splits a code review into scopes, runs a headless review-node per scope in parallel, merges the results.
-tools: [ask_user, checklist_set, checklist_update, checklist_view, wait_tasks, wait_task]
 plugins:
-  - skills:
+  tool-ask: {}
+  checklist: {}
+  tasks: {}
+  skills:
+    permissions:
       # Loaded before the first brief: every brief is an agent task.
       prompt-writing-and-qa: allow
       minimal-headless: allow
       minimal-headless-node: allow
-  - tools-search: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
-  - tools-fs:
+  tools-search:
+    permissions: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
+  tools-fs:
+    permissions:
       # Writes only the review and the units' briefs, never a dotenv file.
       write: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
       edit: {default: deny, allow: ["**/.minimal/code-reviews/**"], deny: ["**/.env", "**/.env.*"]}
       # Nothing outside the project but the temp dir (and the skill and
       # memory directories, which those plugins open).
       read: {out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**"]}}
-  - tools-bash:
+  tools-bash:
+    permissions:
       # Read-only programs, plus launching review-node runs on a brief the
       # lead wrote under .minimal/code-reviews/briefs/ (the client refuses a
       # second --prompt-file, and a prompt beside one).
@@ -60,7 +66,6 @@ plugins:
         "minimal *--dangerously-bypass*", "minimal *--resume*", "minimal *--server*",
         "minimal *--agent*--agent*", "minimal *--workdir*", "minimal *--plugin-option*",
         "minimal *..*"]
-tool_sources: {}
 # A project-local copy of this preset can only narrow what the defaults
 # give, so there the review-file carve-out and the launches ask instead.
 # (Kept out of the prompt body, which the model reads.)

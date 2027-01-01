@@ -11,7 +11,7 @@ tool_choice: final
 # The turn ceiling: a node that never submits stops after these rounds
 # (headless exit 2) instead of running on.
 steps: 8
-# No `tools:`: the node needs only the two its output_schema brings,
+# Only the node entry: the node needs only the two its output_schema brings,
 # submit_result and report_failure. report_failure is the honest exit when the
 # text holds no total: the run fails with the reason (headless exit 7) instead
 # of inventing a number.
@@ -19,25 +19,26 @@ steps: 8
 # no AGENTS.md from the directory it runs in, no saved memory, no other
 # plugin's section.
 context_contributors: {enable: [permissions-brief]}
-tool_config:
+plugins:
   node:
-    # The prompt must be JSON matching this; anything else is rejected before
-    # the model runs (headless exit 65).
-    input_schema:
-      type: object
-      required: [text]
-      properties:
-        text: {type: string, description: "The invoice's OCR text"}
-    # submit_result's input schema, and what --output-format result prints.
-    # Closed and fully required, so providers can enforce it while decoding.
-    output_schema:
-      type: object
-      required: [total, currency]
-      additionalProperties: false
-      properties:
-        total: {type: number, description: "Grand total, tax included"}
-        currency: {type: string, enum: [EUR, USD, GBP]}
-    description: Report the invoice's grand total and its currency.
+    options:
+      # The prompt must be JSON matching this; anything else is rejected before
+      # the model runs (headless exit 65).
+      input_schema:
+        type: object
+        required: [text]
+        properties:
+          text: {type: string, description: "The invoice's OCR text"}
+      # submit_result's input schema, and what --output-format result prints.
+      # Closed and fully required, so providers can enforce it while decoding.
+      output_schema:
+        type: object
+        required: [total, currency]
+        additionalProperties: false
+        properties:
+          total: {type: number, description: "Grand total, tax included"}
+          currency: {type: string, enum: [EUR, USD, GBP]}
+      description: Report the invoice's grand total and its currency.
 ---
 
 You extract the grand total from an invoice. The user message is a JSON

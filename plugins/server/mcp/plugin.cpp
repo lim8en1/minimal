@@ -8,7 +8,7 @@
 //                               config dir); servers publish their tools as
 //                               groups ("mcp__<server>__") when they come up
 //   register_tool_sources       the servers as tool source "mcp": presets
-//                               allow them under tool_sources.mcp, sessions
+//                               allow them in their options (servers: [...]), sessions
 //                               activate them
 //   register_permission_models  the per-server permission model (slices
 //                               plugins.mcp / plugin_permissions.mcp)
