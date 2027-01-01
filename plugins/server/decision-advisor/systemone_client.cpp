@@ -122,13 +122,21 @@ bool SleepFor(std::chrono::milliseconds delay, std::chrono::milliseconds budget_
 
 // A server echoing the rejected key in its 401 body must not put it in the
 // log or /config.
+// One pass, built anew: the text may be a whole response body, and a
+// replace per occurrence moves the tail each time.
 std::string MaskKey(std::string text, const std::string& api_key) {
     if (api_key.empty()) return text;
-    for (std::size_t at = text.find(api_key); at != std::string::npos;
-         at = text.find(api_key, at + kMaskedKey.size())) {
-        text.replace(at, api_key.size(), kMaskedKey);
+    std::size_t at = text.find(api_key);
+    if (at == std::string::npos) return text;
+    std::string out;
+    out.reserve(text.size());
+    std::size_t from = 0;
+    for (; at != std::string::npos; at = text.find(api_key, from)) {
+        out.append(text, from, at - from).append(kMaskedKey);
+        from = at + api_key.size();
     }
-    return text;
+    out.append(text, from, std::string::npos);
+    return out;
 }
 
 // The server's own words for a refusal, when it gave any: {"error":
