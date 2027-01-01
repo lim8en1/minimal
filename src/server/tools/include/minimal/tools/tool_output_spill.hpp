@@ -11,7 +11,9 @@
 // tool-output dir carries its own `.gitignore` ("*"), scoped to it alone so
 // a project that tracks other .minimal/ content is untouched. Each session
 // dir keeps only its newest kSpillKeepPerSession files, plus any a spill
-// still has open (a background task's, written for as long as it runs).
+// still has open (a background task's, written for as long as it runs); a
+// file holds at most kSpillMaxBytes. The dirs under the project root and the
+// file itself are never followed through a symlink.
 
 #include <cstddef>
 #include <cstdio>
@@ -51,7 +53,9 @@ public:
     ToolOutputSpill& operator=(const ToolOutputSpill&) = delete;
     ~ToolOutputSpill();
 
-    // False once any write failed; later appends are no-ops.
+    // False once any write failed; later appends are no-ops. Past
+    // kSpillMaxBytes the file ends with a marker and later chunks are
+    // dropped (truncated(); not a failure).
     bool Append(std::string_view chunk);
     // Closes the file and prunes the session dir. Idempotent.
     void Finish();
@@ -63,6 +67,8 @@ public:
 
     bool started() const { return started_; }
     bool ok() const { return started_ && error_.empty(); }
+    // The file holds only the first kSpillMaxBytes of what was appended.
+    bool truncated() const { return truncated_; }
     const std::string& error() const { return error_; }
     // Project-relative path, as the model should pass it to read.
     std::string RelativePath() const;
@@ -80,6 +86,8 @@ private:
     std::FILE* file_ = nullptr;
     bool started_ = false;
     bool finished_ = false;
+    bool truncated_ = false;
+    std::size_t written_ = 0;
     std::string error_;
 };
 

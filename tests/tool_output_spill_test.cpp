@@ -135,3 +135,57 @@ TEST_CASE("finishing a spill never prunes the file just finished", "[tool_output
     for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator(session_dir)) ++count;
     CHECK(count == tools::kSpillKeepPerSession);
 }
+
+TEST_CASE("a spill never follows a symlink planted on its path", "[tool_output_spill]") {
+    // The project is model-writable and may be a checkout: a link at the file
+    // or at one of its dirs must not route the truncating write outside it.
+    TempDir project;
+    TempDir outside;
+    const auto victim = outside.path() / "victim.txt";
+    std::ofstream(victim) << "keep";
+
+    SECTION("at the file") {
+        const auto session_dir = tools::ToolOutputDir(project.path(), "s1");
+        std::filesystem::create_directories(session_dir);
+        std::filesystem::create_symlink(victim, session_dir / "call-1.txt");
+        tools::ToolOutputSpill spill(project.path(), "s1", "call-1.txt");
+        const auto text = tools::CapWithSpill(std::string(5000, 'y'), 1000, spill);
+        CHECK_FALSE(spill.ok());
+        CHECK(text.find("Saving the full output failed") != std::string::npos);
+    }
+    SECTION("at a dir") {
+        std::filesystem::create_directory_symlink(outside.path(), project.path() / ".minimal");
+        tools::ToolOutputSpill spill(project.path(), "s1", "victim.txt");
+        const auto text = tools::CapWithSpill(std::string(5000, 'y'), 1000, spill);
+        CHECK_FALSE(spill.ok());
+        CHECK(text.find("is a symlink") != std::string::npos);
+        CHECK_FALSE(std::filesystem::exists(outside.path() / "tool-output"));
+    }
+    CHECK(Slurp(victim) == "keep");
+}
+
+TEST_CASE("a spill stops at its byte ceiling and says so", "[tool_output_spill]") {
+    // A chatty background command streams into its spill for as long as it
+    // runs: the file is bounded, and the note says it holds only the start.
+    TempDir dir;
+    tools::ToolOutputSpill spill(dir.path(), "s1", "chatty.txt");
+    const std::string chunk(common::kMiB, 'z');
+    const std::size_t chunks = tools::kSpillMaxBytes / common::kMiB + 2;
+    for (std::size_t i = 0; i < chunks; ++i) REQUIRE(spill.Append(chunk));
+    spill.Finish();
+    REQUIRE(spill.ok());
+    CHECK(spill.truncated());
+
+    const auto path = tools::ToolOutputDir(dir.path(), "s1") / "chatty.txt";
+    const std::string saved = Slurp(path);
+    REQUIRE(saved.size() > tools::kSpillMaxBytes);
+    CHECK(saved.find_first_not_of('z') == tools::kSpillMaxBytes);
+    CHECK(saved.find("the rest of the output was not saved", tools::kSpillMaxBytes) !=
+          std::string::npos);
+    CHECK(saved.size() < tools::kSpillMaxBytes + 200);
+    const std::string note = spill.Note(1000, chunks * chunk.size());
+    std::string saved_words = "first ";
+    saved_words += std::to_string(tools::kSpillMaxBytes);
+    saved_words += " bytes are saved at";
+    CHECK(note.find(saved_words) != std::string::npos);
+}

@@ -625,7 +625,10 @@ saved to `<project>/.minimal/tool-output/<session>/<tool_use_id>.txt`; the
 result's note names the file, so the model reads or greps the part it needs
 instead of re-running the command. That directory carries its own
 `.gitignore` (`*`), and each session keeps only its newest 50 spills, plus
-any still being written (a running background task's).
+any still being written (a running background task's). A spill file stops at
+64 MiB (the note then says it holds only the start), and none is written
+through a symlink at `.minimal`, `tool-output`, the session directory or the
+file itself.
 
 **Tool output never takes the room compaction needs.** With the model's
 context window known, a tool round's results together may only use what is
