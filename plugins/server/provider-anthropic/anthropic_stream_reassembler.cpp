@@ -225,6 +225,9 @@ bool AnthropicStreamReassembler::Dispatch(const nlohmann::json& event, std::stri
 
     if (type == "content_block_stop") {
         const std::size_t index = CheckedBlockIndex(IndexOr(event, "index"));
+        // A stop for a block never announced (or a hole a sparse index left)
+        // names nothing the sink saw start: no stop for it either.
+        if (index >= blocks_.size() || !blocks_[index].announced) return true;
         return StopBlock(index, sink);
     }
 

@@ -624,6 +624,11 @@ TEST_CASE("AnthropicStreamReassembler: a sparse index's holes get no stop", "[an
         }
     }
     CHECK(stops == std::vector<int>{3});
+    // A stray stop for a hole, or past every block, is no stop either.
+    const std::size_t before = events.size();
+    REQUIRE(reassembler.FeedFrame(R"({"type":"content_block_stop","index":1})", sink));
+    REQUIRE(reassembler.FeedFrame(R"({"type":"content_block_stop","index":9})", sink));
+    CHECK(events.size() == before);
 }
 
 TEST_CASE("AnthropicStreamReassembler: a stop refused during message_stop leaves CloseOpenBlocks "
