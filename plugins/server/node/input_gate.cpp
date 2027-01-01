@@ -20,11 +20,13 @@ public:
         // new input.
         if (request.continues_session) return std::nullopt;
 
-        const nlohmann::json input =
-            nlohmann::json::parse(request.prompt, nullptr, /*allow_exceptions=*/false);
-        if (input.is_discarded()) {
-            return "input is not JSON; this agent takes a JSON document matching its "
-                   "input schema";
+        nlohmann::json input;
+        try {
+            input = nlohmann::json::parse(request.prompt);
+        } catch (const nlohmann::json::parse_error& error) {
+            // Where it broke: a caller fixing a long document needs the spot.
+            return "input is not JSON (syntax error at byte " + std::to_string(error.byte) +
+                   "); this agent takes a JSON document matching its input schema";
         }
         const auto violations = state->input_schema->Validate(input);
         if (!violations.empty()) {

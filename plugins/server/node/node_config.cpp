@@ -17,6 +17,15 @@ NodeConfig ParseNodeConfig(const nlohmann::json& options) {
                 throw std::invalid_argument("plugins: node: options." + key +
                                             " must be a JSON Schema object");
             }
+            // The output schema IS submit_result's parameters, which the
+            // providers take only as an object schema: another root
+            // resolved, then failed every request that offered the tool.
+            if (key == "output_schema" &&
+                (!value.contains("type") || value.at("type") != "object")) {
+                throw std::invalid_argument(
+                    "plugins: node: options.output_schema must have type: object at its root "
+                    "(it becomes submit_result's parameters)");
+            }
             (key == "input_schema" ? config.input_schema : config.output_schema) = value;
         } else if (key == "description") {
             if (!value.is_string()) {

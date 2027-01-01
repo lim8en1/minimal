@@ -17,8 +17,9 @@ echo '{"text":"Total 12.50 EUR"}' \
     tool's input schema. The schema is sent `strict` when its root is an
     object (not an `anyOf`/`oneOf`), it is closed and
     fully required at every level and uses only keywords the check walks
-    (no `not`, `if`/`then`/`else`, `patternProperties`, `prefixItems`,
-    `unevaluated*` and the like), so providers enforce it while decoding.
+    (no `not`, `if`/`then`/`else`, `oneOf`/`allOf` at any level,
+    `patternProperties`, `prefixItems`, `unevaluated*`, a `true` subschema
+    and the like), so providers enforce it while decoding.
     Any other schema is still enforced, by the tool's own validation.
   - Every call is validated against the same schema. Violations come back to
     the model as an error result listing each JSON-pointer path, and it
@@ -47,7 +48,9 @@ outside the schema is refused.
 
 ## Configuration
 
-Per preset, in the agent's frontmatter. There is no `plugins.d` file.
+Per preset, in the agent's frontmatter. The options below have no
+`plugins.d` counterpart; `plugins.d/node.json` carries only the generic
+`permissions` (see Permissions).
 
 ```yaml
 tool_choice: final             # core: the turn ends only through a tool call
@@ -58,7 +61,9 @@ plugins:
     options:
       input_schema:  {...}     # optional: the prompt's contract
       output_schema: {...}     # optional: the result's contract (brings
-                               # submit_result and report_failure)
+                               # submit_result and report_failure); its
+                               # root is `type: object`: it becomes the
+                               # tool's parameters
       description: "..."       # optional: appended to submit_result's description
 ```
 
