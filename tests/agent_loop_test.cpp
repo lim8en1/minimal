@@ -2379,6 +2379,21 @@ TEST_CASE("TruncateAfter never erases from an unmapped or out-of-range index",
     CHECK(mapped.messages().size() == 1);
 }
 
+TEST_CASE("Restore behind a summary head with no persisted portion keeps the head",
+          "[agent_loop][rewind][regression]") {
+    // Restore cleared head_is_summary, so the persisted portion's seq mapping
+    // counted the synthetic summary as its first row: off by one.
+    using Result = agent::WorkingHistory::TruncateResult;
+    InMemoryHistoryStore store;
+    agent::WorkingHistory history(store, {UserText("[summary]")}, std::nullopt,
+                                  /*head_is_summary=*/true);
+    REQUIRE(history.Restore({UserText("x"), UserText("y")}, 4));
+    CHECK(history.head_is_summary());
+    CHECK(history.first_persisted_seq() == std::optional<std::int64_t>(4));
+    CHECK(history.TruncateAfter(5) == Result::kTruncated);  // drops y (seq 5) only
+    CHECK(history.messages().size() == 2);
+}
+
 TEST_CASE("project context rides the session, not the preset", "[agent_loop][invariant]") {
     // AGENTS.md/CLAUDE.md is a SESSION property held by the loop, appended after
     // whatever preset body is active. /agent re-resolves the preset from disk;
