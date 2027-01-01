@@ -136,7 +136,10 @@ info, conditional on its `ETag` (unchanged: a `304`, and the age restarts);
 for a template read from a GGUF copy, then the copy's, conditional on its
 own; a repository gone, or none found before, is searched for again (an
 upstream still without a template: the search, for a copy). Answers stored
-by an older version of the plugin are looked up again.
+by an older version of the plugin are looked up again. A lookup on the
+network is a pending task (`core.pending_tasks`): the TUI shows it as model
+metadata being fetched, and the server's exit abandons it rather than waiting
+out `fetch_timeout_ms`.
 
 Offline, or answered with anything but a result -- rate-limited (`429`), a
 server error, a refused or redirected search, a body that is not JSON -- a

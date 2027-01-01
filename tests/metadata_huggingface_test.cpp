@@ -9,6 +9,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -26,6 +28,8 @@
 #include <nlohmann/json.hpp>
 
 #include "log_capture.hpp"
+#include "loopback_http_server.hpp"
+#include "minimal/lifetime/pending_tasks.hpp"
 #include "minimal/llm/metadata_catalog.hpp"
 #include "minimal/testing/temp_dir.hpp"
 
@@ -1135,6 +1139,50 @@ TEST_CASE("huggingface catalog: shutdown abandons the request in flight and stor
     after->Shutdown();
     CHECK(Ask(*after, "Qwen3.5-4B-IQ4_XS").unavailable);
     CHECK(quiet.Count() == 0);
+}
+
+TEST_CASE("huggingface catalog: a lookup on the network is a pending task the server's cancel aborts",
+          "[metadata_huggingface][catalog][shutdown]") {
+    // Regression: the lookup's thread may be one the exit joins BEFORE the
+    // plugins shut down, so only the pending tasks' cancel reaches it there;
+    // without a task the request ran out its fetch_timeout. The real
+    // transport, against a server that accepts the request and never answers.
+    using namespace std::chrono_literals;
+    Harness harness;
+    lifetime::PendingTasks tasks;
+    test::SilentHttpServer stalled;
+    const Fetcher transport = HttpFetcher(60s);  // far past the waits below
+    const auto catalog = std::make_unique<HuggingFaceCatalog>(
+        Settings{}, harness.Store(),
+        [&](const std::string&, const net::HttpValidators& stored,
+            const std::function<bool()>& stop) { return transport(stalled.url(), stored, stop); },
+        [&] { return harness.now; }, &tasks);
+    // The lookup thread asserts nothing: it records, and is joined first.
+    std::atomic<bool> done{false};
+    llm::MetadataResult result;
+    std::thread lookup([&] {
+        result = Ask(*catalog, "Qwen3.5-4B-IQ4_XS");
+        done = true;
+    });
+    const bool in_flight = stalled.AcceptRequest(10s);
+    const auto pending = tasks.Snapshot();
+    tasks.CancelAll();  // the exit's cancel -- not Shutdown -- ends it
+    bool stopped = false;
+    for (int i = 0; i < 2000 && !stopped; ++i) {  // up to ~10 s, well inside the 60 s timeout
+        stopped = done.load();
+        if (!stopped) std::this_thread::sleep_for(5ms);
+    }
+    lookup.join();
+    REQUIRE(in_flight);
+    REQUIRE(pending.size() == 1);
+    CHECK(pending[0].name == "metadata-huggingface: model lookup");
+    // Model metadata: it shows as such, and does not hold the server.
+    CHECK(pending[0].kind == lifetime::PendingTaskKind::kModelMetadata);
+    CHECK(stopped);
+    CHECK(tasks.Count() == 0);
+    CHECK_FALSE(result.answer.has_value());
+    CHECK(result.unavailable);
+    CHECK_FALSE(std::filesystem::exists(harness.Store()));
 }
 
 TEST_CASE("huggingface catalog: a damaged stored file or entry is looked up again",

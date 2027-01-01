@@ -1203,12 +1203,11 @@ worker_ = std::thread([task = tasks->Begin("my-plugin: refresh")] {
 - **A fetch of model metadata says so.** Background work that fetches what
   the model catalog is built from -- a model listing, a metadata catalog's
   download, a price list -- begins with
-  `Begin(name, PendingTaskKind::kModelMetadata)`. (A lookup that fetches in
-  place, inside the resolve that asked, as `metadata-huggingface`'s do,
-  needs no task: its answer reaches the catalog when it returns, a call or
-  session that asked holds the server meanwhile -- a background refresh
-  filling its listing does not -- and core asks no metadata catalog once
-  the server is stopping.)
+  `Begin(name, PendingTaskKind::kModelMetadata)`. So does a lookup that
+  fetches in place, inside the resolve that asked, as `metadata-huggingface`'s
+  do: its thread may be one the exit joins before the plugins shut down (a
+  background refresh filling its listing), and the task's cancel is what
+  abandons the request there instead of waiting out its timeout.
   The TUI shows `fetching model metadata` while one runs, and its end is
   what makes core ask the metadata catalogs again and pass what changed on
   to the `/model` picker and the live sessions (ARCHITECTURE.md, "Model
