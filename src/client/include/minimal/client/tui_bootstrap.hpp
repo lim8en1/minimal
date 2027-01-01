@@ -241,4 +241,31 @@ struct ClientNameResolution {
 ClientNameResolution ResolveClientNames(const std::vector<NameFeed>& feeds,
                                         const std::map<std::string, std::string>& aliases);
 
+// Who declared each view and prompt action id first (ViewSpec::actions,
+// PromptRenderer::Actions). An id is one binding for every declarer, so a
+// second declaration shares it where that is meant -- one of the list
+// widget's `list.*` ids (ListActions(), which every list view declares), or
+// an id its own plugin declared before (a panel and its finder sharing a
+// filter's key) -- as long as it gives the same default. Any other is a
+// collision: one key would act for both. Ids core, a slot or a view's toggle
+// own are the caller's to refuse first. Pure: no registries, no keymap.
+class DeclaredActionClaims {
+public:
+    DeclaredActionClaims();
+    // `declarer` names the declaring view or prompt for the message ("plugin
+    // view 'tasks.find'"), `plugin` is its owner. "" when the id is now
+    // `declarer`'s too; otherwise the refusal, ready to print.
+    std::string Claim(const plugins::DeclaredAction& action, const std::string& plugin,
+                      const std::string& declarer);
+
+private:
+    struct First {
+        std::string plugin;
+        std::string declarer;
+        std::string default_key;
+    };
+    std::set<std::string> widget_ids_;
+    std::map<std::string, First> first_;
+};
+
 }  // namespace minimal::client

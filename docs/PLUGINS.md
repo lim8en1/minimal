@@ -730,8 +730,13 @@ view matches its events against them through `ActionKeys`
 `KeyFor(action)` for hints), usable from render and events. Name one after
 the view (`tasks.panel.scope`). They are scoped, so a default may sit on a
 key a global action also uses (the view sees the key first); an id that is
-core's, a slot's or a view's is ignored with a startup warning, and two of
-one view's actions on one key are warned about. A plain punctuation key (`/`) parses
+core's, a slot's or a view's toggle is ignored with a startup warning, and two of
+one view's actions on one key are warned about. An id is one binding for
+every view declaring it: the list widget's `list.*` ids are shared by every
+list view, and a plugin's own id by its views (a panel and its finder), as
+long as each gives the same default; another plugin's id, or a shared one
+with another default, is ignored with a startup warning. A prompt's own keys
+(`PromptRenderer::Actions`) follow the same rules. A plain punctuation key (`/`) parses
 for them: it is the typed character, which only a view that takes no text
 should claim.
 

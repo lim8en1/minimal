@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -80,6 +81,15 @@ private:
 #endif
 #ifndef MINIMAL_TASKS_VIEW_PLUGIN
 #error "MINIMAL_TASKS_VIEW_PLUGIN must name the built tasks-view plugin"
+#endif
+#ifndef MINIMAL_SESSION_VIEW_PLUGIN
+#error "MINIMAL_SESSION_VIEW_PLUGIN must name the built session-view plugin"
+#endif
+#ifndef MINIMAL_COST_VIEW_PLUGIN
+#error "MINIMAL_COST_VIEW_PLUGIN must name the built cost-view plugin"
+#endif
+#ifndef MINIMAL_CHECKLIST_VIEW_PLUGIN
+#error "MINIMAL_CHECKLIST_VIEW_PLUGIN must name the built checklist-view plugin"
 #endif
 #ifndef MINIMAL_PROMPT_EDITOR_PLUGIN
 #error "MINIMAL_PROMPT_EDITOR_PLUGIN must name the built prompt-editor plugin"
@@ -180,6 +190,90 @@ TEST_CASE("a view's declared actions are bound, rebindable, and matched for it",
     }
     CHECK(panel);
     CHECK(finder);
+}
+
+TEST_CASE("every bundled list view shares the list.* keys without a warning",
+          "[tui_bootstrap][view_actions]") {
+    // Each list view declares ListActions(), and a panel and its finder
+    // declare their filters' keys alike: startup used to refuse every one
+    // after the first, some 45 warnings left in the terminal on quit.
+    SessionClient client("unix:///nonexistent/minimal-tui-bootstrap-test.sock");
+    minimal::testing::TempDir config_dir;
+    SeedPlugins(config_dir.path(),
+                {MINIMAL_UI_KIT_PLUGIN, MINIMAL_CONSENT_PROMPTS_PLUGIN, MINIMAL_PROMPT_EDITOR_PLUGIN,
+                 MINIMAL_CHAT_VIEW_PLUGIN, MINIMAL_TASKS_VIEW_PLUGIN, MINIMAL_SESSION_VIEW_PLUGIN,
+                 MINIMAL_COST_VIEW_PLUGIN, MINIMAL_CHECKLIST_VIEW_PLUGIN});
+    std::ofstream(config_dir.path() / "keybindings.json") << R"({"list.down": "j"})";
+    ScopedEnv config_override("MINIMAL_CONFIG_DIR", config_dir.path().c_str());
+    const auto err_path = config_dir.path() / "stderr.txt";
+    TuiEnvironment env;
+    bool built = false;
+    {
+        std::fflush(stderr);
+        const int saved = ::dup(STDERR_FILENO);
+        REQUIRE(saved >= 0);
+        const int file = ::open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        REQUIRE(file >= 0);
+        ::dup2(file, STDERR_FILENO);
+        ::close(file);
+        built = BuildTuiEnvironment(client, env);
+        std::fflush(stderr);
+        ::dup2(saved, STDERR_FILENO);
+        ::close(saved);
+    }
+    REQUIRE(built);
+    std::ifstream err_in(err_path);
+    const std::string err((std::istreambuf_iterator<char>(err_in)), std::istreambuf_iterator<char>());
+    {
+        INFO(err);
+        CHECK(err.find("declares the action") == std::string::npos);
+    }
+    std::set<std::string> surfaces;
+    for (const auto& entry : env.plugin_views) {
+        surfaces.insert(entry.surface_id);
+        // Every one it declared is its own: listed, and checked for two on a key.
+        for (const auto& action : entry.view->spec().actions) {
+            INFO(entry.surface_id << ": " << action.id);
+            CHECK(env.view_actions.count(action.id) == 1);
+        }
+    }
+    for (const char* surface : {"tasks.panel", "tasks.find", "unit.tree", "unit.find",
+                                "cost.panel", "checklist.panel"}) {
+        INFO(surface);
+        CHECK(surfaces.count(surface) == 1);
+    }
+    // One binding for every list: the user's rebinding is what each matches.
+    const auto& keys = *env.host_action_keys;
+    CHECK(keys.Matches("list.down", ftxui::Event::Character("j")));
+    CHECK_FALSE(keys.Matches("list.down", ftxui::Event::ArrowDown));
+    CHECK(keys.KeyFor("list.page_down") == "pagedown");
+}
+
+TEST_CASE("a declared action id is shared only where sharing is meant",
+          "[tui_bootstrap][view_actions]") {
+    using minimal::client::plugins::DeclaredAction;
+    DeclaredActionClaims claims;
+    const DeclaredAction up{"list.up", "up", "list: cursor up"};
+    // The list widget's ids: every list view, whichever plugin.
+    CHECK(claims.Claim(up, "tasks-view", "plugin view 'tasks.panel'").empty());
+    CHECK(claims.Claim(up, "cost-view", "plugin view 'cost.panel'").empty());
+    // A plugin's own id in another of its views (a panel and its finder).
+    const DeclaredAction running{"tasks.panel.running", "ctrl+r", "tasks: running"};
+    CHECK(claims.Claim(running, "tasks-view", "plugin view 'tasks.panel'").empty());
+    CHECK(claims.Claim(running, "tasks-view", "plugin view 'tasks.find'").empty());
+    // Another plugin's id: one key would act for both.
+    const std::string taken = claims.Claim(running, "other", "plugin view 'other.panel'");
+    CHECK(taken ==
+          "plugin view 'other.panel' declares the action 'tasks.panel.running', which plugin "
+          "view 'tasks.panel' of another plugin already declares -- ignored");
+    CHECK_FALSE(claims.Claim(running, "other", "the 'other' prompt").empty());
+    // A shared id holds one default: another is said, not dropped silently.
+    const DeclaredAction moved_up{"list.up", "k", "list: cursor up"};
+    CHECK(claims.Claim(moved_up, "other", "plugin view 'other.list'") ==
+          "plugin view 'other.list' declares the action 'list.up' with the default 'k', which "
+          "plugin view 'tasks.panel' declares with 'up' -- ignored");
+    const DeclaredAction moved_running{"tasks.panel.running", "ctrl+x", ""};
+    CHECK_FALSE(claims.Claim(moved_running, "tasks-view", "plugin view 'tasks.find'").empty());
 }
 
 TEST_CASE("a TUI start says which client plugins loaded in the log, not the terminal",

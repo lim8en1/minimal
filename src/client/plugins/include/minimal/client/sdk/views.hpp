@@ -128,7 +128,9 @@ struct ViewSpec {
     // global action also uses: the view sees the key first. Ids: the view's
     // id plus a name ("tasks.panel.scope"), or the list widget's shared
     // `list.*` ids (ListActions(), list_model.hpp), which every list view
-    // declares the same way, so one rebinding moves them in every list.
+    // declares the same way, so one rebinding moves them in every list. An
+    // id is one binding: a plugin's views may share their own ids (a panel
+    // and its finder) with the same default; another plugin's id is refused.
     std::vector<DeclaredAction> actions = {};
 };
 

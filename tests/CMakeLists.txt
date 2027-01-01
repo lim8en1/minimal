@@ -417,6 +417,8 @@ target_compile_definitions(minimal_tests PRIVATE
     MINIMAL_PROMPT_EDITOR_PLUGIN="$<TARGET_FILE:minimal_prompt_editor>"
     MINIMAL_CHAT_VIEW_PLUGIN="$<TARGET_FILE:minimal_chat_view>"
     MINIMAL_TASKS_VIEW_PLUGIN="$<TARGET_FILE:minimal_tasks_view>"
+    MINIMAL_COST_VIEW_PLUGIN="$<TARGET_FILE:minimal_cost_view>"
+    MINIMAL_CHECKLIST_VIEW_PLUGIN="$<TARGET_FILE:minimal_checklist_view>"
     MINIMAL_PROTO_DIR="${CMAKE_SOURCE_DIR}/proto"
     # The captured live Jev responses (fixtures/decision-advisor/): the
     # response-shape contract the advisor parses, kept as data not literals.

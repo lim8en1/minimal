@@ -11,6 +11,7 @@
 
 #include "minimal/client/config_file_io.hpp"
 #include "minimal/client/sdk/key_event_parser.hpp"
+#include "minimal/client/sdk/list_model.hpp"
 #include "minimal/client/plugins/client_plugin_loader.hpp"
 #include "minimal/client/plugins/core_registrations.hpp"
 #include "minimal/client/plugins/host_seams.hpp"
@@ -437,6 +438,7 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
     const auto& view_surfaces = out.registries.views.surfaces();
     std::vector<std::pair<std::string, std::string>> view_roles;   // (role, surface)
     std::set<std::string> view_actions;   // every running view's declared action ids
+    DeclaredActionClaims declared;         // who declared each of them first
     for (std::size_t i = 0; i < views.size(); ++i) {
         const auto& view = views[i];
         // Users address the SURFACE id (the alias, if one renamed the view).
@@ -485,17 +487,23 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
             // keyboard, so a default on a key a global action holds is by
             // design (the view sees it first) and not said; an id that IS
             // a core or slot action would shadow that action's binding, so
-            // it is refused.
+            // it is refused. Another view's id is shared only where that is
+            // meant (DeclaredActionClaims): the list widget's, its own
+            // plugin's.
             for (const auto& action : view->spec().actions) {
                 if (action.id.empty()) continue;
                 if (Keybindings::IsCoreAction(action.id) || slot_actions.count(action.id) != 0 ||
-                    out.registries.views.Find(action.id) != nullptr ||
-                    view_actions.count(action.id) != 0) {
-                    // Another view's too: one key would act for both.
+                    out.registries.views.Find(action.id) != nullptr) {
                     std::fprintf(stderr,
                                  "minimal: warning: plugin view '%s' declares the action '%s', "
                                  "which is already core's, a slot's or a view's -- ignored\n",
                                  surface.c_str(), action.id.c_str());
+                    continue;
+                }
+                const std::string refusal = declared.Claim(
+                    action, out.registries.views.owners()[i], "plugin view '" + surface + "'");
+                if (!refusal.empty()) {
+                    std::fprintf(stderr, "minimal: warning: %s\n", refusal.c_str());
                     continue;
                 }
                 keys.EnsureDefault(action.id, action.default_key);
@@ -519,22 +527,29 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
     }
     // The prompt renderers' own keys (PromptRenderer::Actions): registered
     // like a view's -- they act only while their prompt is up, so a plain
-    // key is by design -- and refused on an id core, a slot or a view owns.
+    // key is by design -- refused on an id core, a slot or a view's toggle
+    // owns, and shared with a view or another prompt as a view's are.
     {
         const auto& renderers = out.registries.prompt_renderers.All();
         for (std::size_t i = 0; i < renderers.size(); ++i) {
             try {
                 for (const auto& action : renderers[i]->Actions()) {
                     if (action.id.empty()) continue;
+                    const std::string kind(renderers[i]->kind());
                     if (Keybindings::IsCoreAction(action.id) ||
                         slot_actions.count(action.id) != 0 ||
-                        view_actions.count(action.id) != 0 ||
                         out.registries.views.Find(action.id) != nullptr) {
                         std::fprintf(stderr,
                                      "minimal: warning: the '%s' prompt declares the action '%s', "
-                                     "which is already core's, a slot's, a view's or another "
-                                     "prompt's -- ignored\n",
-                                     std::string(renderers[i]->kind()).c_str(), action.id.c_str());
+                                     "which is already core's, a slot's or a view's -- ignored\n",
+                                     kind.c_str(), action.id.c_str());
+                        continue;
+                    }
+                    const std::string refusal =
+                        declared.Claim(action, out.registries.prompt_renderers.owners()[i],
+                                       "the '" + kind + "' prompt");
+                    if (!refusal.empty()) {
+                        std::fprintf(stderr, "minimal: warning: %s\n", refusal.c_str());
                         continue;
                     }
                     keys.EnsureDefault(action.id, action.default_key);
@@ -830,6 +845,28 @@ ClientNameResolution ResolveClientNames(const std::vector<NameFeed>& feeds,
         }
     }
     return resolution;
+}
+
+DeclaredActionClaims::DeclaredActionClaims() {
+    for (const auto& action : ListActions()) widget_ids_.insert(action.id);
+}
+
+std::string DeclaredActionClaims::Claim(const plugins::DeclaredAction& action,
+                                        const std::string& plugin, const std::string& declarer) {
+    const auto [it, fresh] = first_.emplace(action.id, First{plugin, declarer, action.default_key});
+    if (fresh) return {};
+    const First& first = it->second;
+    if (widget_ids_.count(action.id) == 0 && first.plugin != plugin) {
+        return declarer + " declares the action '" + action.id + "', which " + first.declarer +
+               " of another plugin already declares -- ignored";
+    }
+    // Shared, so one default: a second would be dropped without a word.
+    if (action.default_key != first.default_key) {
+        return declarer + " declares the action '" + action.id + "' with the default '" +
+               action.default_key + "', which " + first.declarer + " declares with '" +
+               first.default_key + "' -- ignored";
+    }
+    return {};
 }
 
 }  // namespace minimal::client
