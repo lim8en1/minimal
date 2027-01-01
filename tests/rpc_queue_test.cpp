@@ -33,6 +33,11 @@ public:
         std::unique_lock lk(mtx_);
         cv_.wait(lk, [this] { return open_; });
     }
+    // Wait() with a bound: false when the gate stayed shut.
+    bool WaitFor(std::chrono::milliseconds bound) {
+        std::unique_lock lk(mtx_);
+        return cv_.wait_for(lk, bound, [this] { return open_; });
+    }
     void Open() {
         {
             std::lock_guard lk(mtx_);
@@ -273,7 +278,7 @@ TEST_CASE("RpcQueue: a running job sees Stopping() once Stop() begins", "[rpc_qu
         proceed.Wait();
         after = queue.Stopping();
     });
-    started.Wait();
+    REQUIRE(started.WaitFor(30s));
     std::thread stopper([&queue] { queue.Stop(); });
     CHECK(WaitForDeadline(30s, [&queue] { return queue.Stopping(); }));
     proceed.Open();

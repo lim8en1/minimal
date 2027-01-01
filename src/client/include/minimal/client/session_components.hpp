@@ -153,8 +153,10 @@ public:
         std::string text;
     };
     struct Coverage {
-        // The page was merged: an empty one is not, while one of rows already
-        // held is -- its rows still prove what persisted.
+        // The page was merged: an empty delta or older page is not, while one
+        // of rows already held is -- its rows still prove what persisted. A
+        // replace (after a resync or redo) is applied even empty: it is the
+        // window's new truth.
         bool applied = false;
         std::set<std::string> answered_tool_ids;
         std::vector<Block> assistant_text;
@@ -194,8 +196,8 @@ public:
     const std::vector<PendingUserMessage>& echoes() const { return echoes_; }
 
     // --- refresh bookkeeping ---
-    // A failed attempt: extends the streak (returned) and, for a newest
-    // fetch, resolves it.
+    // A failed attempt. A newest fetch's resolves it and extends the streak
+    // (returned); an older page's counts for nothing (0).
     int NoteFailure(bool newest = true);
     // A superseded response (a rewind landed while it was in flight).
     void DiscardStale(bool newest = true);

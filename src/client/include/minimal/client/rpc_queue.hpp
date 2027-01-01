@@ -42,7 +42,7 @@ public:
     // not grow client memory without limit. A full queue drops the OLDEST
     // droppable job rather than refusing the newest: a stale @-mention query
     // is worthless once a newer one is queued behind it (must-run jobs are
-    // never dropped -- see Submit), and dropping the front keeps Submit()
+    // never dropped -- see Submit), and dropping one keeps Submit()
     // from ever blocking the loop thread -- the one thing this class exists
     // to prevent.
     // `drain_on_stop`: Stop() runs every job still queued before joining,
@@ -78,7 +78,8 @@ public:
 
     // Wakes the worker with no more work coming and joins it. Idempotent,
     // and every call returns only once the worker is joined: a second,
-    // concurrent Stop() (the destructor's) waits for the first one's join.
+    // concurrent Stop() -- the destructor's or any other -- waits for the
+    // first one's join.
     // Jobs still queued when Stop() runs are DISCARDED unless the queue was
     // constructed with drain_on_stop. The TUI's is not -- the
     // caller state they'd mutate (AppState/SessionState) may already be

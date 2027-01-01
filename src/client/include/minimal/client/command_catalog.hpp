@@ -112,11 +112,16 @@ private:
         bool started = false;
         Clock::time_point last_start{};
         std::uint64_t last_read = 0;   // State::reads at the scope's last Seed/Get
+        // The fetch this slot waits for (State::fetches when it started): a
+        // completion from a dropped slot's fetch finds a re-created slot by
+        // key, and must not publish into it or end its fetch.
+        std::uint64_t fetch = 0;
     };
     struct State {
         std::mutex mutex;
         std::map<std::string, Slot> slots;  // by ScopeKey, kCommandCatalogScopesKept at most
         std::uint64_t reads = 0;
+        std::uint64_t fetches = 0;
         Snapshot seed;                      // null until Seed
         Snapshot client_only;
         Entries client_side;

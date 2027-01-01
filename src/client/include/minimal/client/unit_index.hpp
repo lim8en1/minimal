@@ -77,6 +77,10 @@ struct MemberStatus {
     std::uint64_t launch_generation = 0;
     bool launch_task_ended = false;
     bool launch_session_ended = false;
+    // The session itself ended (OnEnded), apart from any launch: a launch
+    // end with a generation this row never saw started must not read it
+    // back as kDone. Only a launch's start says it runs again.
+    bool session_gone = false;
 };
 
 // One member of a unit, in the unit's tree order, as a tab shows it.
@@ -119,9 +123,9 @@ public:
     void OnEnded(const std::string& session_id);
     // A stored row (a unit or group opened from a listing). `stamp`: Stamp()
     // taken before the listing was asked for -- what a launch event or the
-    // watch said of the member since outranks the row's state and failure
-    // (its links and labels are taken either way), and so does a newer
-    // listing already applied.
+    // watch said of the member since outranks the row's state, failure,
+    // title, preset and updated_at (its links are taken either way), and so
+    // does a newer listing already applied.
     void OnListed(const v1::SessionSummary& row, std::uint64_t stamp);
     // The live sources' clock: what a listing asked for now is to be
     // compared against.

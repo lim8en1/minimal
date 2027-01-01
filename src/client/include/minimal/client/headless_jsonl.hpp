@@ -7,8 +7,8 @@
 // "<plugin>.<code>" (QualifiedStopCode), on the error and turn_completed
 // lines, and turn_completed's result_json and result_failure, carried as
 // "result" (parsed, in band) and "failure". Not every proto field is carried:
-// a prompt's options, detail, preview and grants, and a command's display and
-// view hint, are not. A ServerEvent
+// among those left out are a prompt's options, detail, preview and grants,
+// and a command's display and view hint. A ServerEvent
 // kind this build does not know yet prints as {"type": "event"}, so a newer
 // server never breaks the stream. The line before the first event,
 // {"type": "session_created"}, is the headless client's own (headless.cpp).

@@ -104,7 +104,8 @@ void TuiApp::RegisterClientCommands() {
         if (const auto seq = app_->FindRewindTargetSeq(sid, n)) {
             app_->SendRewind(sid, *seq, /*redo=*/false);
         } else {
-            FocusedNotice("/rewind: could not find that many turns in the loaded history");
+            FocusedNotice("/rewind: could not find that many turns in the loaded history (or "
+                          "it is incomplete: scroll to the newest and try again)");
         }
         return true;
     }});

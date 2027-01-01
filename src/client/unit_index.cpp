@@ -107,6 +107,7 @@ bool UnitIndex::OnLaunched(const v1::SessionLaunchedEvent& evt) {
     row.launch_generation = evt.generation();
     row.launch_task_ended = false;
     row.launch_session_ended = false;
+    row.session_gone = false;
     row.launched_by = evt.launched_by_session_id();
     row.root_session_id = evt.root_session_id();
     row.depth = evt.depth();
@@ -170,7 +171,8 @@ bool UnitIndex::ApplyLaunchEnd(MemberStatus& row, const v1::SessionLaunchEndedEv
         row.launch_task_ended = true;
         row.failed = FailedStop(evt.stop_reason(), false);
     }
-    row.state = row.launch_session_ended ? MemberState::kGone : MemberState::kDone;
+    row.state =
+        row.launch_session_ended || row.session_gone ? MemberState::kGone : MemberState::kDone;
     row.heard = ++live_events_;
     return true;
 }
@@ -180,8 +182,10 @@ void UnitIndex::OnEnded(const std::string& session_id) {
     if (it == members_.end()) return;
     it->second.state = MemberState::kGone;
     // The launch's session ended with it: a task end of the same launch
-    // still in flight must not read it back as kDone.
+    // still in flight must not read it back as kDone -- nor one of a launch
+    // generation the row never heard start.
     it->second.launch_session_ended = true;
+    it->second.session_gone = true;
     it->second.heard = ++live_events_;
 }
 
@@ -195,7 +199,9 @@ void UnitIndex::OnListed(const v1::SessionSummary& summary, std::uint64_t stamp)
     row.created_at_unix_ms = summary.created_at_unix_ms();
     // What changes with time is the newest listing's to say: an older page
     // landing late would revert a rename and re-sort the siblings.
-    if (row.listed <= stamp) {
+    // The watch's word (heard) outranks it too: a rename it carried came
+    // after this listing was asked for.
+    if (row.heard <= stamp && row.listed <= stamp) {
         if (!summary.name().empty()) row.title = summary.name();
         if (!summary.agent_preset().empty()) row.agent_preset = summary.agent_preset();
         row.updated_at_unix_ms = summary.updated_at_unix_ms();

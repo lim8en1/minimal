@@ -1564,6 +1564,7 @@ void SessionClient::Stream::Resume() {
             std::lock_guard lk(qmtx_);
             closing_ = true;
             writer_exited_ = true;
+            launch_abandoned_ = true;
             if (!reader_running) reader_exited_ = true;
         }
         context_.TryCancel();
@@ -1919,9 +1920,11 @@ void SessionClient::Stream::LaunchReaderThread() {
         send_cv_.notify_all();   // wake the writer onto the latch
         WaitForExit(writer_cv_, writer_exited_);
         if (bidi_) SetStatus(bidi_->Finish());
+        bool abandoned = false;
         {
             std::lock_guard lk(qmtx_);
             reader_exited_ = true;   // Detach()'s bounded reader join predicate
+            abandoned = launch_abandoned_;
         }
         reader_cv_.notify_all();   // wake Detach()'s bounded wait, not its timeout
         // The status is captured BEFORE the callback, and the callback moved
@@ -1930,7 +1933,7 @@ void SessionClient::Stream::LaunchReaderThread() {
         // must neither race the read nor destroy the function it is running.
         // A throw is contained -- the contract forbids one, but escaping a
         // thread function is std::terminate for the whole client.
-        if (on_closed_) {
+        if (on_closed_ && !abandoned) {
             const grpc::Status final_status = status();
             const auto on_closed = std::move(on_closed_);
             try {

@@ -585,6 +585,44 @@ TEST_CASE("UnitIndex: a session's end is not undone by its launch's late task en
     CHECK(index.Find("a")->state == MemberState::kGone);
 }
 
+TEST_CASE("UnitIndex: a listing asked for before a watch rename does not revert it",
+          "[unit_index][regression]") {
+    UnitIndex index;
+    const auto asked = index.Stamp();
+    auto status = Status("a", "root", "root", 1, v1::SESSION_LIVE_STATE_IDLE);
+    status.set_name("renamed");
+    index.OnWatchStatus(status);
+    v1::SessionSummary row;
+    row.set_session_id("a");
+    row.set_launched_by_session_id("root");
+    row.set_root_session_id("root");
+    row.set_depth(1);
+    row.set_name("first name");
+    index.OnListed(row, asked);
+    CHECK(index.Find("a")->title == "renamed");
+}
+
+TEST_CASE("UnitIndex: an ended session stays gone past a launch end of an unseen generation",
+          "[unit_index][regression]") {
+    // A listed row knows no launch generation: a task end with one reset the
+    // session's end as a newer launch's, and the row read kDone.
+    UnitIndex index;
+    v1::SessionSummary row;
+    row.set_session_id("a");
+    row.set_launched_by_session_id("root");
+    row.set_root_session_id("root");
+    row.set_depth(1);
+    row.set_is_live(true);
+    index.OnListed(row, index.Stamp());
+    index.OnEnded("a");
+    v1::SessionLaunchEndedEvent task_end;
+    task_end.set_session_id("a");
+    task_end.set_generation(5);
+    task_end.set_stop_reason(v1::STOP_REASON_END_TURN);
+    index.OnLaunchEnded(task_end);
+    CHECK(index.Find("a")->state == MemberState::kGone);
+}
+
 TEST_CASE("UnitIndex: a run group's member is the group's work, not a stray run",
           "[unit_index]") {
     UnitIndex index;

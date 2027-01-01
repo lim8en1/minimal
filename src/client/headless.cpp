@@ -203,13 +203,11 @@ public:
     // its own (a run's wake turns used to run on into its first's,
     // "DONE1DONE1").
     void Separate() {
-        if (last_ != '\0' && last_ != '\n') Write("\n");
+        if (wrote_ && last_ != '\n') Write("\n");
     }
     // The run is over: its output ends with a newline -- none when it
     // printed nothing, so a failed run's stdout stays empty.
-    void End() {
-        if (last_ != '\0') Write("\n");
-    }
+    void End() { Separate(); }
 
 private:
     void Write(const std::string& text) {
@@ -218,11 +216,13 @@ private:
         std::fwrite(text.data(), 1, text.size(), stdout);
         std::fflush(stdout);
         last_ = text.back();
+        wrote_ = true;
     }
 
     bool buffered_;
     std::string pending_;
-    char last_ = '\0';  // the last character written; '\0' before any
+    bool wrote_ = false;  // anything written yet (a model's last byte may be U+0000)
+    char last_ = '\0';    // the last character written
 };
 
 // One event, in the chosen output format. jsonl prints every event; text and
@@ -1140,12 +1140,14 @@ int RunHeadless(const HeadlessOptions& parsed_options) {
         // saw start was attached, and a server-side kill ends the run as
         // unavailable here exactly as it does on the turn path.
         join_children();
+        // Interrupted first, as finish_run does: the watcher's Cancel or
+        // Terminate can end the stream non-OK, and that is the Ctrl-C's doing.
+        if (interrupted.load(std::memory_order_acquire)) return ended(kCancelled);
         if (!command_status.ok()) {
             std::fprintf(stderr, "stream ended with an error: %s\n",
                          command_status.error_message().c_str());
             return ended(kUnavailable);
         }
-        if (interrupted.load(std::memory_order_acquire)) return ended(kCancelled);
         if (outcome.session_ended) {
             std::fprintf(stderr, "the session was terminated by the server\n");
             return ended(kUnavailable);

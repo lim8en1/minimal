@@ -2223,6 +2223,33 @@ TEST_CASE("after a REDO the restored user rows retire no new echo", "[session_st
     CHECK(state.TakeSnapshot().pending_user_text.empty());
 }
 
+TEST_CASE("a rewind before a REDO's refetch keeps the floor at the rewind's end",
+          "[session_state][rewind][regression]") {
+    // The rewind reset the redo's floor while the window was still empty: it
+    // fell to -1 again, and a restored row retired the new echo.
+    SessionState state("s-1");
+    state.ApplyScrollbackPage(PageOf({40, 39, 38}, /*has_more=*/false));
+    state.OnSessionRewound(/*truncated_to_seq=*/-1, /*active_last_seq=*/42);
+    state.OnSessionRewound(/*truncated_to_seq=*/40, /*active_last_seq=*/40);
+    state.OnChatSubmitted("after both");
+
+    const auto user_row = [](int64_t seq, const char* text) {
+        v1::StoredMessage row = MakeMessage(seq);
+        row.mutable_message()->set_role(v1::ROLE_USER);
+        row.mutable_message()->add_content()->mutable_text()->set_text(text);
+        return row;
+    };
+    v1::GetMessagesResponse restored;
+    *restored.add_messages() = user_row(40, "an old message, restored");
+    state.ApplyScrollbackPage(restored);
+    CHECK(state.TakeSnapshot().pending_user_text == "after both");
+
+    v1::GetMessagesResponse landed;
+    *landed.add_messages() = user_row(41, "after both");
+    state.ApplyScrollbackPage(landed);
+    CHECK(state.TakeSnapshot().pending_user_text.empty());
+}
+
 // Track R2-5: the tool-output "ring buffer" caps AT APPEND (head 1/4 + marker +
 // tail 3/4), mirroring the server's persisted-result cap. The pre-R2 code
 // appended without bound and truncated only at RENDER time, so a chatty tool
@@ -2817,6 +2844,17 @@ TEST_CASE("a resync with no turn running keeps a submit the server still has que
     const auto snap = state.TakeSnapshot();
     CHECK(snap.turn_in_flight);
     CHECK(snap.pending_user_text == "queued message");
+}
+
+TEST_CASE("a resync with no turn running ends a submit whose ack it never saw",
+          "[session_state][regression]") {
+    // An unacknowledged echo survives the reconcile, but its ack, start and
+    // end may all be in the gap: kept armed, nothing would ever end it.
+    SessionState state("s-1");
+    state.OnChatSubmitted("maybe ran");
+    auto snapshot = SnapshotAt(3);
+    state.OnResyncRequired("overflow", /*turn_in_flight=*/false, &snapshot);
+    CHECK_FALSE(state.TakeSnapshot().turn_in_flight);
 }
 
 TEST_CASE("RequestCancel that sends nothing latches no cancelling hint",
