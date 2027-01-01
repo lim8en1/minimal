@@ -373,6 +373,9 @@ bool EventBroadcaster::EvictOldestUntilFits(std::deque<QueuedEvent>& items,
 
 // Appends the resync notice unless one is already queued (a second drop
 // before the writer pops it is older than that notice, so covered by it).
+// Past the caps, deliberately: it must follow the accepted event, and making
+// room for it would drop one more -- so a queue holds at most one notice
+// over max_events_/max_bytes_, never more (resync_queued latches it).
 void EventBroadcaster::TakeResyncLocked(SubscriberState& sub, const char* reason) {
     if (sub.resync_queued) return;
     sub.resync_queued = true;
