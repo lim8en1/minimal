@@ -271,12 +271,12 @@ grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext*,
         try {
             launched = agent::Launch(*launch_context_, attempts[i]);
         } catch (const agent::LaunchError& error) {
-            // Only a construction refusal can be the selection's (an unknown
+            // Only a refusal of the selection itself (a malformed or unknown
             // preset or model is invalid, an unusable one a precondition): a
-            // store failure, or a request check (max_steps, the project root,
-            // a group), retried would start a session on defaults instead --
-            // or fail the same way again.
-            const bool refusal = error.from_construction() &&
+            // store failure, or another request check (max_steps, the
+            // project root, a group), retried would start a session on
+            // defaults instead -- or fail the same way again.
+            const bool refusal = error.of_selection() &&
                                  (error.code() == agent::LaunchError::Code::kInvalidArgument ||
                                   error.code() == agent::LaunchError::Code::kFailedPrecondition);
             if (!refusal || i + 1 == attempts.size()) return ToStatus(error);
@@ -1305,6 +1305,15 @@ grpc::Status SessionServiceImpl::GetSession(grpc::ServerContext*,
     // decision reads THIS flag, so it must answer the same question
     // ListSessions' is_live does (Describe fills both).
     *response = Describe(*stored);
+    // The detail read alone: what a delete's confirmation names.
+    try {
+        const auto tree = db_.CountDeleteTree(request->session_id());
+        response->set_subtree_count(tree.sessions);
+        response->set_subtree_launched_count(tree.launched);
+    } catch (const std::exception& e) {
+        logger_.warn("GetSession({}): {}", request->session_id(), e.what());
+        return grpc::Status(grpc::StatusCode::INTERNAL, e.what());
+    }
     return grpc::Status::OK;
 }
 

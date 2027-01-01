@@ -242,13 +242,6 @@ struct SessionSummary {
     // sessions only when asked (a confirmation names them).
     int child_count = 0;
     int launched_count = 0;
-    // GetSession only (a walk of the tree, not a listing's column): every
-    // session a delete takes with this one -- its child sessions and every
-    // run launched anywhere under it, recursively -- and, of those, the ones
-    // --keep-launched would keep (outside its unit). A delete's confirmation
-    // names them; launched_count above counts direct runs only.
-    int subtree_count = 0;
-    int subtree_launched_count = 0;
 };
 
 // v13: what CreateSession records beyond the classic columns. Defaults are a
@@ -588,6 +581,16 @@ public:
     // recursively. Empty for an unknown id.
     std::vector<std::string> SubtreeIds(const std::string& session_id,
                                         bool include_launched) const;
+
+    // What a full delete takes with the session: every session under it --
+    // its child sessions and the runs launched anywhere under it, recursively
+    // -- and, of those, the ones --keep-launched keeps (outside its unit).
+    // Two tree walks: the RPC's detail read asks, not every GetSession.
+    struct DeleteTree {
+        int sessions = 0;
+        int launched = 0;
+    };
+    DeleteTree CountDeleteTree(const std::string& session_id) const;
 
     // The sessions above this one over launch links, nearest first: its
     // launcher, that one's launcher, and so on. Empty for an unknown id or a

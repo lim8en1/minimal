@@ -2546,14 +2546,19 @@ std::optional<SessionSummary> SessionDatabase::GetSession(const std::string& ses
     SessionSummary summary = ReadSummaryRow(query.stmt);
     summary.last_result_json = ColumnTextOrEmpty(query.stmt, 26);
     summary.system_prefix_prompt = ColumnTextOrEmpty(query.stmt, 27);
-    sqlite3_reset(query.stmt);  // done with the row: no read held across the walks
+    return summary;
+}
+
+SessionDatabase::DeleteTree SessionDatabase::CountDeleteTree(const std::string& session_id) const {
+    std::lock_guard lock(mu_);
     // The delete sets, as DeleteSession computes them (each includes the
-    // session itself).
+    // session itself, when it exists).
     const auto whole = CollectSubtree(db_, session_id, /*include_launched=*/true).size();
     const auto unit = CollectSubtree(db_, session_id, /*include_launched=*/false).size();
-    summary.subtree_count = whole > 0 ? static_cast<int>(whole - 1) : 0;
-    summary.subtree_launched_count = static_cast<int>(whole - std::min(whole, unit));
-    return summary;
+    DeleteTree tree;
+    tree.sessions = whole > 0 ? static_cast<int>(whole - 1) : 0;
+    tree.launched = static_cast<int>(whole - std::min(whole, unit));
+    return tree;
 }
 
 bool SessionDatabase::SessionExists(const std::string& session_id) const {
