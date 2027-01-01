@@ -713,6 +713,18 @@ TEST_CASE("turn results, session rows and stored attribution are scrubbed too",
     const auto message = ToProto(stored);
     v1::StoredMessage reparsed_message;
     CHECK(reparsed_message.ParseFromString(message.SerializeAsString()));
+
+    agent::SessionMetadataChanged metadata;
+    metadata.retention.emplace();
+    metadata.retention->retention_class = bad;
+    const auto metadata_event = ToProto("s1", agent::SessionEvent{metadata});
+    CHECK(metadata_event.session_metadata().retention_class() == "x\xEF\xBF\xBDy");
+
+    agent::SessionCommandResult command;
+    command.result = commands::CommandResult::Ok("done");
+    command.result.view_hint = bad;
+    const auto command_event = ToProto("s1", agent::SessionEvent{command});
+    CHECK(command_event.command_result().view_hint() == "x\xEF\xBF\xBDy");
 }
 
 TEST_CASE("tool names and ids are scrubbed like free text", "[proto_convert][regression]") {

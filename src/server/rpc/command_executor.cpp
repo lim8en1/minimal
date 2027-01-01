@@ -119,6 +119,10 @@ void CommandExecutor::WorkerMain() {
             common::DefaultLogger().warn("command pool task threw a non-standard exception");
         }
         bool surplus = false;
+        // The finished slot is spliced out here and destroyed after the
+        // unlock: its on_timeout may hold the last reference to a session,
+        // whose teardown must not run under the pool's lock.
+        std::list<Running> done;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (slot->timed_out) {
@@ -131,7 +135,7 @@ void CommandExecutor::WorkerMain() {
             } else {
                 ReleaseKeyLocked(slot->key);
             }
-            running_.erase(slot);
+            done.splice(done.end(), running_, slot);
             if (surplus) {
                 // Hand this thread's handle to the watchdog to join, or every
                 // timeout would leave one unjoined (stack and all) until

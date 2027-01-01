@@ -179,6 +179,9 @@ TEST_CASE("Bind: a stored secret is read per Get, and its binding is enforced", 
 
     const auto handle = resolver.Bind("secret:emb", "http://127.0.0.1:8080/v1/embeddings");
     CHECK_THROWS_WITH(handle.Get(), ContainsSubstring("/secret set emb"));
+    // A name the message escapes gets no command naming a different key.
+    const auto escaped = resolver.Bind("secret:cl\xC3\xA9", "http://127.0.0.1:8080/v1/x");
+    CHECK_THROWS_WITH(escaped.Get(), ContainsSubstring("set it with /secret set"));
 
     WriteStore(store, R"({"emb": {"value": "v1", "hosts": ["127.0.0.1:8080"]}})");
     CHECK(handle.Get().value == "v1");
