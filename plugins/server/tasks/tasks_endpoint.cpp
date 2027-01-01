@@ -17,8 +17,9 @@ std::string TasksEndpoint::Call(const std::string& method, const std::string& js
 bool TasksEndpoint::Subscribe(const std::string& method, const std::string& /*json_payload*/,
                               std::shared_ptr<plugins::PluginSubscriptionSink> sink) {
     if (method != "changes") return false;
-    hub_.AddSink(std::move(sink));
-    return true;
+    // A refused sink (the hub shut down) must not read as a live stream that
+    // never pushes.
+    return hub_.AddSink(std::move(sink));
 }
 
 }  // namespace minimal::tasks

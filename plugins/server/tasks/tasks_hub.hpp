@@ -48,7 +48,8 @@ public:
     TasksHub(const TasksHub&) = delete;
     TasksHub& operator=(const TasksHub&) = delete;
 
-    void AddSink(std::shared_ptr<plugins::PluginSubscriptionSink> sink);
+    // False when refused: after Shutdown, or a null sink.
+    bool AddSink(std::shared_ptr<plugins::PluginSubscriptionSink> sink);
 
     // Cheap, and a no-op while nobody is subscribed.
     void MarkDirty(const std::string& session_id);

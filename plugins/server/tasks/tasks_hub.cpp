@@ -13,13 +13,17 @@ TasksHub::TasksHub(const TaskIndex& index, std::chrono::milliseconds heartbeat,
 
 TasksHub::~TasksHub() { Shutdown(); }
 
-void TasksHub::AddSink(std::shared_ptr<plugins::PluginSubscriptionSink> sink) {
-    std::lock_guard<std::mutex> lock(mtx_);
-    if (stop_ || sink == nullptr) return;
-    sinks_.push_back(std::move(sink));
-    // Started here, not in the constructor: a server nobody subscribes to
-    // never pays for the thread.
-    if (!worker_.joinable()) worker_ = std::thread([this] { Run(); });
+bool TasksHub::AddSink(std::shared_ptr<plugins::PluginSubscriptionSink> sink) {
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (stop_ || sink == nullptr) return false;
+        sinks_.push_back(std::move(sink));
+        // Started here, not in the constructor: a server nobody subscribes to
+        // never pays for the thread.
+        if (!worker_.joinable()) worker_ = std::thread([this] { Run(); });
+    }
+    cv_.notify_all();  // a worker parked with no sinks wakes
+    return true;
 }
 
 void TasksHub::MarkDirty(const std::string& session_id) {
@@ -46,6 +50,10 @@ void TasksHub::Shutdown() {
 void TasksHub::Run() {
     std::unique_lock<std::mutex> lock(mtx_);
     while (!stop_) {
+        // With every subscriber gone there is nobody to heartbeat: park until
+        // one subscribes (MarkDirty records nothing meanwhile).
+        cv_.wait(lock, [this] { return stop_ || !sinks_.empty(); });
+        if (stop_) break;
         cv_.wait_for(lock, heartbeat_, [this] { return stop_ || !dirty_.empty(); });
         if (stop_) break;
 

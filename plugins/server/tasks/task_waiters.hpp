@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -30,14 +31,16 @@ public:
     // Unregisters on destruction.
     class Registration {
     public:
-        Registration(TaskWaiters& waiters, tools::CancelTokenPtr token)
+        Registration(TaskWaiters& waiters, std::string session_id, tools::CancelTokenPtr token)
             : waiters_(waiters), token_(std::move(token)) {
             std::lock_guard<std::mutex> lock(waiters_.mu_);
-            waiters_.tokens_.push_back(token_);
+            waiters_.tokens_.emplace_back(std::move(session_id), token_);
         }
         ~Registration() {
             std::lock_guard<std::mutex> lock(waiters_.mu_);
-            const auto it = std::find(waiters_.tokens_.begin(), waiters_.tokens_.end(), token_);
+            const auto it =
+                std::find_if(waiters_.tokens_.begin(), waiters_.tokens_.end(),
+                             [this](const auto& entry) { return entry.second == token_; });
             if (it != waiters_.tokens_.end()) waiters_.tokens_.erase(it);
         }
         Registration(const Registration&) = delete;
@@ -50,16 +53,21 @@ public:
 
     std::uint64_t Generation() const { return generation_.load(std::memory_order_acquire); }
 
-    void Notify() {
+    // Wakes the waiters of `session_id` only: a wait lists its own session's
+    // tasks, and another session's change cannot answer it. The generation
+    // stays global -- a waiter it lets through early only re-lists.
+    void Notify(const std::string& session_id) {
         generation_.fetch_add(1, std::memory_order_acq_rel);
         std::lock_guard<std::mutex> lock(mu_);
-        for (const auto& token : tokens_) token->Notify();
+        for (const auto& [session, token] : tokens_) {
+            if (session == session_id) token->Notify();
+        }
     }
 
 private:
     std::atomic<std::uint64_t> generation_{0};
     std::mutex mu_;
-    std::vector<tools::CancelTokenPtr> tokens_;
+    std::vector<std::pair<std::string, tools::CancelTokenPtr>> tokens_;
 };
 
 }  // namespace minimal::tasks
