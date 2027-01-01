@@ -215,6 +215,16 @@ TEST_CASE("list answers named sessions with tasks, or every one", "[tasks]") {
     CHECK_FALSE(rpc.Handle("list", "not json").ok);
     CHECK_FALSE(rpc.Handle("list", R"({"session_ids":"s1"})").ok);
     CHECK_FALSE(rpc.Handle("list", R"({"session_ids":[1]})").ok);
+    CHECK_FALSE(rpc.Handle("list", R"({"session_ids":[""]})").ok);
+    // A repeated id is answered once.
+    const auto repeated = rpc.Handle("list", R"({"session_ids":["s1","s1"]})");
+    REQUIRE(repeated.ok);
+    CHECK(nlohmann::json::parse(repeated.payload).at("sessions").size() == 1);
+    nlohmann::json too_many = {{"session_ids", nlohmann::json::array()}};
+    for (std::size_t i = 0; i <= tasks::kMaxListSessionIds; ++i) {
+        too_many["session_ids"].push_back(std::to_string(i));
+    }
+    CHECK_FALSE(rpc.Handle("list", too_many.dump()).ok);
 
     // The endpoint is the same method; a refusal throws PluginRefusal, an
     // answer for the caller rather than a plugin fault.
@@ -265,7 +275,8 @@ TEST_CASE("the observer feeds the index and pushes each change to subscribers", 
     }
     // The observer's destructor shut the hub down: later subscribers are dropped.
     auto late = std::make_shared<RecordingSink>();
-    hub.AddSink(late);
+    CHECK_FALSE(hub.AddSink(late));  // refused, so a Subscribe says so
+    CHECK_FALSE(endpoint.Subscribe("changes", "{}", std::make_shared<RecordingSink>()));
     hub.MarkDirty("s1");
     std::this_thread::sleep_for(30ms);
     CHECK(late->TaskPushes().empty());
@@ -548,6 +559,25 @@ TEST_CASE("wait_tasks sees a task the index learns of during its settle window",
         result = fixture.Wait({{"until", "all"}});
     }
     CHECK(result.content_text.find("it ran") != std::string::npos);
+}
+
+TEST_CASE("wait_tasks with wait_s 0 still lets the index catch up", "[tasks][wait][regression]") {
+    // The settle grace was cut by the deadline: wait_s 0 answered "Nothing
+    // pending" while the task's start was still on its way to the index.
+    WaitFixture fixture;
+    tools::ToolResult result;
+    {
+        Later late(50ms, [&] {
+            fixture.Start("bg-1");
+            fixture.Finish("bg-1", "it ran");
+        });
+        result = fixture.Wait({{"until", "all"}, {"wait_s", 0}});
+    }
+    // Seen either finished or, woken between its start and its end, still
+    // running (wait_s 0 waits for no running task) -- never "nothing pending".
+    INFO(result.content_text);
+    CHECK_FALSE(result.content_text.starts_with("Nothing pending"));
+    CHECK(result.content_text.find("bg-1") != std::string::npos);
 }
 
 TEST_CASE("wait_tasks times out with what finished and what still runs", "[tasks][wait]") {

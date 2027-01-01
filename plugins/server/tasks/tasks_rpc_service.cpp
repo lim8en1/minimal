@@ -1,10 +1,13 @@
 #include "tasks_rpc_service.hpp"
 
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
+
+#include "policy.hpp"
 
 namespace minimal::tasks {
 
@@ -28,11 +31,23 @@ plugins::PluginRpcHandler::Reply TasksRpcService::Handle(const std::string& meth
         if (!filter->is_array()) {
             return Reply{false, "", "tasks: 'session_ids' must be an array of strings"};
         }
+        if (filter->size() > kMaxListSessionIds) {
+            return Reply{false, "",
+                         "tasks: 'session_ids' names more than " +
+                             std::to_string(kMaxListSessionIds) + " sessions"};
+        }
+        std::unordered_set<std::string> seen;
         for (const auto& id : *filter) {
             if (!id.is_string()) {
                 return Reply{false, "", "tasks: 'session_ids' must be an array of strings"};
             }
-            session_ids.push_back(id.get<std::string>());
+            if (id.get_ref<const std::string&>().empty()) {
+                return Reply{false, "", "tasks: 'session_ids' has an empty id"};
+            }
+            // Answered once each, in the order asked.
+            if (seen.insert(id.get<std::string>()).second) {
+                session_ids.push_back(id.get<std::string>());
+            }
         }
     } else {
         session_ids = index_.SessionIds();

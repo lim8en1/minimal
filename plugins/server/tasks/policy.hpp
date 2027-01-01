@@ -19,6 +19,11 @@ inline constexpr std::size_t kMaxFinishedPerSession = 20;
 // round) coalesce over this window: one update, still faster than the eye.
 inline constexpr std::chrono::milliseconds kPushDebounce{50};
 
+// Session ids one `list` may name: far past any open tab set (a client asks
+// for the sessions it shows), short of a request that walks the index for
+// thousands of made-up ids.
+inline constexpr std::size_t kMaxListSessionIds = 1000;
+
 // --- wait_tasks, wait_task -----------------------------------------------------------
 
 // How long one wait_tasks or wait_task call waits when the model names no wait_s: a

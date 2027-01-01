@@ -88,7 +88,8 @@ tools::ToolSpec MakeOneSpec() {
         {"type", "string"},
         {"description", "The task's id, as its start or its move to the background reported: "
                         "bg-<n> ({tool:bash}), py-<n> ({tool:python_exec}), or a subagent's "
-                        "session id. An unknown id is an error listing the running ones."}};
+                        "session id (<session id>@<call id> for a continued one). An unknown id "
+                        "is an error listing the running ones."}};
     schema["properties"]["wait_s"] = WaitField();
     schema["required"] = nlohmann::json::array({"task_id"});
     schema["additionalProperties"] = false;
@@ -191,7 +192,7 @@ public:
         // backstop below.
         const tools::CancelTokenPtr token =
             ctx.cancel_token ? ctx.cancel_token : std::make_shared<tools::CancelToken>();
-        const TaskWaiters::Registration registration(waiters_, token);
+        const TaskWaiters::Registration registration(waiters_, ctx.session_id, token);
         const auto cancelled = [&] {
             return token->IsCancelled() || (ctx.is_cancelled && ctx.is_cancelled());
         };
@@ -264,7 +265,9 @@ public:
             bool settling = false;
             if (request.mode == Mode::kTask) {
                 if (!target) {
-                    if (now < settle_until && now < deadline) {
+                    // The grace holds whatever wait_s says: wait_s 0 is "don't
+                    // wait for the task", not "don't let the index catch up".
+                    if (now < settle_until) {
                         settling = true;
                     } else {
                         outcome = Outcome::kUnknownTask;
@@ -277,7 +280,7 @@ public:
             } else {
                 const bool none_left = running.empty();
                 if (none_left && claimed.empty()) {
-                    if (now < settle_until && now < deadline) {
+                    if (now < settle_until) {
                         settling = true;
                     } else {
                         outcome = Outcome::kNothingPending;
@@ -292,13 +295,15 @@ public:
                 outcome = Outcome::kCancelled;
                 break;
             }
-            if (now >= deadline) {
+            if (now >= deadline && !settling) {
                 outcome = Outcome::kTimedOut;
                 break;
             }
 
-            auto wake = std::min(deadline, now + kCancelPollInterval);
-            if (settling) wake = std::min(wake, settle_until);
+            auto wake = settling ? settle_until : deadline;
+            // The poll backstop only for a context with no event-driven
+            // token: with one, a cancel or an index change wakes the wait.
+            if (!ctx.cancel_token) wake = std::min(wake, now + kCancelPollInterval);
             std::unique_lock<std::mutex> lock(token->Mu());
             token->Cv().wait_until(lock, wake, [&] {
                 return token->IsCancelled() || waiters_.Generation() != generation;
@@ -326,9 +331,14 @@ private:
             return {true, text, {}};
         }
         if (outcome == Outcome::kNothingPending) {
+            // Without a claim seam nothing was taken here: a finished task's
+            // result is still on its way as a message.
             return {false,
-                    "Nothing pending: no background task is running in this session, and every "
-                    "finished one's result has been delivered.",
+                    ctx.claim_task_result
+                        ? "Nothing pending: no background task is running in this session, and "
+                          "every finished one's result has been delivered."
+                        : "Nothing pending: no background task is running in this session; a "
+                          "finished one's result arrives as a <task-result> message.",
                     {}};
         }
 

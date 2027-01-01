@@ -25,13 +25,13 @@ public:
                           const tools::BackgroundTaskEvent& event) override {
         if (!index_.Apply(info.session_id, event)) return;
         hub_.MarkDirty(info.session_id);
-        waiters_.Notify();
+        waiters_.Notify(info.session_id);
     }
 
     void OnSessionEnded(const agent::SessionInfo& info) override {
         if (!index_.EraseSession(info.session_id)) return;
         hub_.MarkDirty(info.session_id);
-        waiters_.Notify();
+        waiters_.Notify(info.session_id);
     }
 
     // The backstop for a dropped OnSessionEnded: without it the session's
@@ -39,7 +39,7 @@ public:
     void OnSessionDeleted(const std::string& session_id) override {
         if (!index_.EraseSession(session_id)) return;
         hub_.MarkDirty(session_id);
-        waiters_.Notify();
+        waiters_.Notify(session_id);
     }
 
 private:
