@@ -3066,7 +3066,8 @@ Prompt content is read when it is used, so editing it needs no restart:
   at once. A hand edit of either file waits for a restart.
 - **What still takes a restart, and why**:
   - every other `settings.json` field. Most are read into each session's
-    loop and wiring at startup: the other `compaction.*` keys, `tools.*`,
+    loop and wiring at startup: the other `compaction.*` keys, `tokens.*`
+    (a session caches the counts it took), `tools.*`,
     `provider_retry.*`, `background_wake`, `pause_auto_resume_on_submit`,
     `context_contributors.*`, `tools_view.*`, the permission run mode and
     advisor. `logging.*`, `sessions.*`, `server.*`, `session_db_path` and
