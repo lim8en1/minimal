@@ -244,9 +244,9 @@ bool ContextMeter::Anchored() const {
            anchor_->sent.messages <= working_.messages().size();
 }
 
-std::optional<ContextMeter::Calibrated> ContextMeter::Calibrate(const std::vector<Link>& chain,
-                                                                const FixedPart& fixed) const {
-    if (!Anchored()) return std::nullopt;
+bool ContextMeter::Calibrate(const std::vector<Link>& chain, const FixedPart& fixed,
+                             Calibrated& out) const {
+    if (!Anchored()) return false;
     const Sent& sent = anchor_->sent;
     for (const Link& link : chain) {
         if (link.counter->Basis() != llm::CountBasis::Additive) continue;
@@ -269,21 +269,23 @@ std::optional<ContextMeter::Calibrated> ContextMeter::Calibrate(const std::vecto
             std::max<std::int64_t>(SaturatingAdd(SaturatingAdd(anchor_->context, delta),
                                                  fixed_change),
                                    0);
-        return Calibrated{tokens, delta};
+        out = Calibrated{tokens, delta};
+        return true;
     }
-    return std::nullopt;
+    return false;
 }
 
-std::optional<ContextMeter::Measured> ContextMeter::Measure(
+ContextMeter::Measured ContextMeter::Measure(
     const FixedPart& fixed, std::optional<std::int64_t> limit) const {
     return MeasureWith(fixed, limit, /*anchored=*/true);
 }
 
-std::optional<ContextMeter::Measured> ContextMeter::MeasureWith(
+ContextMeter::Measured ContextMeter::MeasureWith(
     const FixedPart& fixed, std::optional<std::int64_t> limit, bool anchored) const {
     const std::string model = ModelKey();
     const auto chain = Chain();
-    const auto calibrated = anchored ? Calibrate(chain, fixed) : std::nullopt;
+    Calibrated calibration;
+    const bool calibrated = anchored && Calibrate(chain, fixed, calibration);
     for (const Link& link : chain) {
         if (link.counter->Basis() == llm::CountBasis::WholeRequest) {
             const auto& messages = working_.messages();
@@ -292,43 +294,43 @@ std::optional<ContextMeter::Measured> ContextMeter::MeasureWith(
             if (whole_.valid && whole_.counter == link.name && whole_.model == model &&
                 whole_.generation == working_.generation() && whole_.size == messages.size() &&
                 whole_.version == fixed.version) {
-                return Measured{whole_.value, false};
+                return Measured{whole_.value, true, false};
             }
             // Calibrated, and clear of the decision by twice what it guessed:
             // the guess stands, and the call is saved.
-            const bool near = !calibrated || (limit && SaturatingAdd(calibrated->tokens,
-                                                                     calibrated->delta) >= *limit);
+            const bool near = !calibrated || (limit && SaturatingAdd(calibration.tokens,
+                                                                     calibration.delta) >= *limit);
             if (!near) continue;
             if (const auto count = Ask(link, fixed.system, fixed.tools, messages)) {
                 whole_ = WholeCache{true,     link.name,       model, working_.generation(),
                                     messages.size(), fixed.version, *count};
-                return Measured{*count, false};
+                return Measured{*count, true, false};
             }
             continue;
         }
-        if (calibrated) return Measured{calibrated->tokens, true};
+        if (calibrated) return Measured{calibration.tokens, true, true};
         // Both halves by the same counter: two tokenizers do not add up.
         const auto fixed_tokens = FixedBy(link, fixed);
         const auto history_tokens = fixed_tokens ? HistoryBy(link) : std::nullopt;
         if (fixed_tokens && history_tokens) {
-            return Measured{SaturatingAdd(*fixed_tokens, *history_tokens), false};
+            return Measured{SaturatingAdd(*fixed_tokens, *history_tokens), true, false};
         }
     }
-    if (calibrated) return Measured{calibrated->tokens, true};
-    return std::nullopt;
+    if (calibrated) return Measured{calibration.tokens, true, true};
+    return Measured{};
 }
 
 std::optional<std::int64_t> ContextMeter::RequestTokens(const FixedPart& fixed,
                                                         std::optional<std::int64_t> limit) const {
-    const auto measured = Measure(fixed, limit);
-    if (!measured) return std::nullopt;
-    return measured->tokens;
+    const Measured measured = Measure(fixed, limit);
+    if (!measured.known) return std::nullopt;
+    return measured.tokens;
 }
 
 std::optional<std::int64_t> ContextMeter::CountWhole(const FixedPart& fixed) const {
-    const auto measured = MeasureWith(fixed, std::nullopt, /*anchored=*/false);
-    if (!measured) return std::nullopt;
-    return measured->tokens;
+    const Measured measured = MeasureWith(fixed, std::nullopt, /*anchored=*/false);
+    if (!measured.known) return std::nullopt;
+    return measured.tokens;
 }
 
 }  // namespace minimal::agent

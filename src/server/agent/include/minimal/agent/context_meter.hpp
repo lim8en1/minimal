@@ -100,15 +100,17 @@ public:
     // anchor goes, and the request is counted whole again.
     void DropAnchor() { anchor_.reset(); }
 
-    // A figure for the whole request, and whether it is the anchored one
-    // (the last report plus a count of what was added since) rather than a
-    // count of the whole.
+    // A figure for the whole request (`known`: there is one), and whether it
+    // is the anchored one (the last report plus a count of what was added
+    // since) rather than a count of the whole. Flags, not an optional: GCC 13
+    // at -O2 takes an optional of a small struct for maybe-uninitialized.
     struct Measured {
         std::int64_t tokens = 0;
+        bool known = false;
         bool calibrated = false;
     };
-    std::optional<Measured> Measure(const FixedPart& fixed,
-                                    std::optional<std::int64_t> limit = std::nullopt) const;
+    Measured Measure(const FixedPart& fixed,
+                     std::optional<std::int64_t> limit = std::nullopt) const;
     // The whole request counted whole, the anchor left out: for two figures
     // that must compare across a rewrite (a compaction's before and after).
     std::optional<std::int64_t> CountWhole(const FixedPart& fixed) const;
@@ -194,10 +196,13 @@ private:
         std::int64_t tokens = 0;
         std::int64_t delta = 0;
     };
-    std::optional<Calibrated> Calibrate(const std::vector<Link>& chain,
-                                        const FixedPart& fixed) const;
+    // False when nothing anchors the figure, or no additive counter can
+    // count the delta. An out-parameter, not an optional (Measured says
+    // why).
+    bool Calibrate(const std::vector<Link>& chain, const FixedPart& fixed,
+                   Calibrated& out) const;
     // Measure, with the anchor left out when `anchored` is false.
-    std::optional<Measured> MeasureWith(const FixedPart& fixed, std::optional<std::int64_t> limit,
+    Measured MeasureWith(const FixedPart& fixed, std::optional<std::int64_t> limit,
                                         bool anchored) const;
 
     const std::string* backend_;

@@ -198,8 +198,8 @@ std::optional<std::int64_t> RequestBuilder::LimitOr(std::optional<std::int64_t> 
 std::optional<std::int64_t> RequestBuilder::NextRequestInputTokens(
     std::optional<std::int64_t> limit) const {
     const std::int64_t reported = tokens_.last_occupancy();
-    if (const auto measured = meter_.Measure(Fixed(), LimitOr(limit))) {
-        return measured->calibrated ? measured->tokens : std::max(measured->tokens, reported);
+    if (const auto measured = meter_.Measure(Fixed(), LimitOr(limit)); measured.known) {
+        return measured.calibrated ? measured.tokens : std::max(measured.tokens, reported);
     }
     if (reported > 0) return reported;
     return std::nullopt;
