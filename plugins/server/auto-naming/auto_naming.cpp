@@ -5,6 +5,7 @@
 #include "minimal/common/model_ref.hpp"
 
 #include <cctype>
+#include <cstddef>
 #include <limits>
 #include <exception>
 #include <optional>
@@ -77,6 +78,14 @@ void Trim(std::string& s) {
     s = s.substr(begin, end - begin);
 }
 
+// One trailing period, not an ellipsis.
+void StripTrailingPeriod(std::string& s) {
+    if (s.size() >= 2 && s.back() == '.' && s[s.size() - 2] != '.') {
+        s.pop_back();
+        Trim(s);
+    }
+}
+
 // Removes one layer of the decoration models add despite being told not to.
 // Returns whether anything came off, so the caller can peel nested layers
 // ("**\"Title\"**").
@@ -144,40 +153,42 @@ AutoNamingConfig ParseAutoNamingConfig(const nlohmann::json& config) {
 }
 
 std::string CleanTitle(std::string_view text) {
-    // Collapse every whitespace run to one space and DROP other C0 control
-    // bytes: a model reply carrying an ESC sequence would otherwise reach the
-    // session name and from there the tab bar -- ANSI escapes in the UI,
-    // courtesy of the provider.
+    // Collapse every whitespace run to one space and DROP other control code
+    // points (C0, DEL and C1 -- U+009B is a one-character CSI to some
+    // terminals): a model reply carrying an escape sequence would otherwise
+    // reach the session name and from there the tab bar. Decoded after a
+    // scrub, so an ill-formed byte is one U+FFFD, not a raw byte.
+    const std::string valid = common::ScrubUtf8(text);
     std::string out;
-    out.reserve(text.size());
+    out.reserve(valid.size());
     bool pending_space = false;
-    for (const char ch : text) {
-        const auto c = static_cast<unsigned char>(ch);
+    for (std::size_t i = 0; i < valid.size();) {
+        const char ch = valid[i];
         if (common::IsAsciiSpace(ch)) {
             pending_space = !out.empty();
-        } else if (std::iscntrl(static_cast<unsigned char>(c))) {
-            continue;  // control byte: dropped, not rendered
-        } else {
-            if (pending_space) {
-                out += ' ';
-                pending_space = false;
-            }
-            out += ch;
+            ++i;
+            continue;
         }
+        const std::size_t start = i;
+        const char32_t cp = common::Utf8Decode(valid, i);
+        if (common::IsControlCodePoint(cp)) continue;  // dropped, not rendered
+        if (pending_space) {
+            out += ' ';
+            pending_space = false;
+        }
+        out.append(valid, start, i - start);
     }
 
     // Bounded: each pass removes at least one byte, and real replies carry
-    // two or three layers at most.
+    // two or three layers at most. A trailing period comes off before each
+    // peel, so one outside the decoration (`"Fix it".`) does not pin it.
     for (int pass = 0; pass < 4; ++pass) {
         Trim(out);
+        StripTrailingPeriod(out);
         if (!StripDecoration(out)) break;
     }
     Trim(out);
-    // One trailing period, not an ellipsis.
-    if (out.size() >= 2 && out.back() == '.' && out[out.size() - 2] != '.') {
-        out.pop_back();
-        Trim(out);
-    }
+    StripTrailingPeriod(out);
 
     // Code-point cap: a byte cut would render as U+FFFD in the tab bar.
     return common::TruncateCodePoints(out, agent::kDefaultSessionNameMaxChars);
@@ -259,6 +270,9 @@ void AutoNamingObserver::ProcessJob(const std::string& session_id) {
         } catch (...) {
             logger_.warn("session {}: titling failed with an unrecognized exception", session_id);
         }
+        // Shutdown waits on the one in-flight call only: a group title is a
+        // second call, not started once the host is stopping.
+        if (stopping_.load(std::memory_order_acquire)) return;
         NameGroup(*config, *support, session_id, title);
     } catch (const std::exception& error) {
         logger_.warn("session {}: naming failed: {}", session_id, error.what());
@@ -286,14 +300,14 @@ void AutoNamingObserver::NameGroup(const AutoNamingConfig& config,
     if (!tried_groups_.insert(group->group_id).second) return;
 
     const std::string& first = group->first_member_session_id;
+    const bool reuse = first == session_id && !session_title.empty();
+    if (!reuse && stopping_.load(std::memory_order_acquire)) return;
     std::string title;
     try {
         // The session's own title is the group's when it is the first
         // member -- unless that call came back empty, which would leave the
         // group untitled and, tried, never asked again.
-        title = first == session_id && !session_title.empty()
-                    ? session_title
-                    : TitleFor(config, logger_, support, first);
+        title = reuse ? session_title : TitleFor(config, logger_, support, first);
     } catch (const std::exception& error) {
         logger_.warn("group {}: titling failed: {}", group->name, error.what());
         return;
