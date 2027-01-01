@@ -115,7 +115,12 @@ void TotalsFeed::RunLoop() {
         for (int i = 1; i < stream_failures && period < timing_.max_fallback_period; ++i) {
             period *= 2;
         }
-        PollFallback(std::min(period, timing_.max_fallback_period));
+        // A live stream lost is an outage: the poll that first answers after
+        // a failed one ends the fallback, and the stream is taken again at
+        // once rather than a period after the server came back (a tab's
+        // reconnect brings a new one up within seconds). A stream that never
+        // delivered waits the period out: its server may lack it.
+        PollFallback(std::min(period, timing_.max_fallback_period), /*until_healed=*/delivered);
     }
 }
 
@@ -192,9 +197,10 @@ bool TotalsFeed::OnPayload(const std::string& json_payload) {
     return true;
 }
 
-void TotalsFeed::PollFallback(std::chrono::milliseconds period) {
+void TotalsFeed::PollFallback(std::chrono::milliseconds period, bool until_healed) {
     const auto deadline = std::chrono::steady_clock::now() + period;
     int failures = 0;
+    bool failed = false;  // a poll went unanswered: the outage was seen
     std::unique_lock<std::mutex> lock(mtx_);
     while (!stop_ && std::chrono::steady_clock::now() < deadline) {
         const std::string session_id = focused_session_id_;
@@ -214,7 +220,11 @@ void TotalsFeed::PollFallback(std::chrono::milliseconds period) {
                 RequestRedraw();   // outside mtx_
                 lock.lock();
                 if (stop_) return;
+                // Only after a failed poll: a server that answered all along
+                // ended the stream itself, and is not re-subscribed in a loop.
+                if (until_healed && failed) return;
             } else {
+                failed = true;
                 if (const auto it = cache_.find(session_id); it != cache_.end()) {
                     it->second.stale = true;
                 }

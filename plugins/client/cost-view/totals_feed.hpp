@@ -30,7 +30,10 @@
 // period, and consecutive failed polls the poll wait, up to
 // `max_fallback_period` (the SDK feed policy, as SessionFeed), so a server
 // without cost-tracker is not hammered. A server that only offers the older
-// ".rpc" path keeps working through the polls.
+// ".rpc" path keeps working through the polls. After a LIVE stream's loss
+// (the server died; the client reconnects), the first poll answered after a
+// failed one ends the fallback early: the stream is taken again as soon as
+// the server is back.
 //
 // EVICTION: the stream pushes every session the server's turns touch, this
 // client's or not. On each heartbeat, figures for a session no open tab shows
@@ -108,7 +111,9 @@ private:
 
     void RunLoop();
     bool OnPayload(const std::string& json_payload);
-    void PollFallback(std::chrono::milliseconds period);
+    // Polls the focused session for `period`; `until_healed`: or until a
+    // poll answers after one that failed (the server is back).
+    void PollFallback(std::chrono::milliseconds period, bool until_healed);
     // False (nothing replaced) for a body that is not a totals answer.
     bool ApplyLocked(const std::string& session_id, const nlohmann::json& totals);
     void RequestRedraw() const {

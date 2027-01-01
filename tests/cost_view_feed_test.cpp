@@ -265,6 +265,59 @@ TEST_CASE("a dead stream marks figures stale, polls, and resubscribes", "[cost_v
     CHECK(WaitFor([&] { return api.Subscribes() >= 2; }));
 }
 
+TEST_CASE("a live stream's server coming back is re-subscribed at once, not a period later",
+          "[cost_view][regression]") {
+    // Regression: after a reconnect the stream was taken again only once the
+    // whole fallback period (30 s, doubling) had passed; until then other
+    // sessions' pushes were lost and only the focused one was polled.
+    StreamApi api;
+    TotalsFeed feed(&api, TotalsFeed::Timing{10ms, 60s, 60s});
+    api.Push(TotalsPush("s1", 1.0));
+    REQUIRE(WaitFor([&] { return feed.Render("s1", TotalsField::kCost) == "$1.00"; }));
+
+    // The server dies: its "totals" call fails too.
+    api.EndStream();
+    const std::string stale = std::string("$1.00") + kStaleSuffix;
+    REQUIRE(WaitFor([&] { return feed.Render("s1", TotalsField::kCost) == stale; }));
+    REQUIRE(WaitFor([&] { return api.Calls("s1") >= 2; }));   // a poll that failed
+    CHECK(api.Subscribes() == 1);
+
+    // Back (the client reconnected): the poll answers, and the stream is
+    // taken again -- its pushes are fresh figures for any session.
+    api.SetTotals("s1", TotalsPush("s1", 1.5));
+    CHECK(WaitFor([&] { return api.Subscribes() == 2; }));
+    api.Push(TotalsPush("s2", 2.0));
+    CHECK(WaitFor([&] { return feed.Render("s2", TotalsField::kCost) == "$2.00"; }));
+    CHECK(feed.Render("s1", TotalsField::kCost) == "$1.50");
+}
+
+TEST_CASE("a server that answers all along is not re-subscribed in a loop", "[cost_view]") {
+    // The stream ended but every poll answers: nothing says the server went
+    // and came back, so the fallback period is waited out.
+    StreamApi api;
+    api.SetTotals("s1", TotalsPush("s1", 1.0));
+    TotalsFeed feed(&api, TotalsFeed::Timing{10ms, 60s, 60s});
+    feed.SetFocus("s1");
+    // The seed follows the stream's first payload: a live stream is lost.
+    REQUIRE(WaitFor([&] { return api.Calls("s1") == 1; }));
+    api.EndStream();
+    REQUIRE(WaitFor([&] { return api.Calls("s1") >= 5; }));   // polls, answered
+    CHECK(api.Subscribes() == 1);
+}
+
+TEST_CASE("shutdown stops the re-subscribing", "[cost_view]") {
+    StreamApi api;
+    api.SetRefuse(true);   // every subscribe fails: the feed keeps retrying
+    {
+        TotalsFeed feed(&api, TotalsFeed::Timing{5ms, 10ms, 20ms});
+        feed.SetFocus("s1");
+        REQUIRE(WaitFor([&] { return api.Subscribes() >= 3; }));
+    }
+    const int at_shutdown = api.Subscribes();
+    std::this_thread::sleep_for(100ms);   // several retry periods
+    CHECK(api.Subscribes() == at_shutdown);
+}
+
 TEST_CASE("a failed seed keeps the last good figures, marked stale", "[cost_view]") {
     StreamApi api;
     TotalsFeed feed(&api, kFastTiming);
