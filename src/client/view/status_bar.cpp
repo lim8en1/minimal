@@ -176,7 +176,11 @@ ftxui::Element RenderStatusBar(const std::vector<StatusSegment>& format,
                                const std::map<std::string, ftxui::Color>& emphasis,
                                const StatusLayout& layout) {
     using namespace ftxui;
-    const auto parts = ResolveStatusBar(format, values, StatusBarContentWidth(max_width), layout);
+    // Under three columns nothing fits. Not resolved at 0: ResolveStatusBar
+    // reads that as "no bound", and the bar overflowed a tiny terminal.
+    const int content = StatusBarContentWidth(max_width);
+    if (max_width > 0 && content <= 0) return emptyElement();
+    const auto parts = ResolveStatusBar(format, values, content, layout);
     if (parts.empty()) return emptyElement();
     const Color literal_color = MutedColor(theme);
     const Color value_color = theme.ColorFor("assistant_message");

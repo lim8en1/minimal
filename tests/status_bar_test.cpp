@@ -12,6 +12,8 @@
 //      "186/262144", a wrong number presented as fact.
 
 #include <catch2/catch_test_macros.hpp>
+#include <ftxui/dom/node.hpp>
+#include <ftxui/screen/screen.hpp>
 
 #include <algorithm>
 #include <map>
@@ -246,6 +248,15 @@ TEST_CASE("a terminal under three columns leaves the bar no content columns", "[
     CHECK(minimal::client::StatusBarContentWidth(2) == 0);
     CHECK(minimal::client::StatusBarContentWidth(3) == 1);
     CHECK(minimal::client::StatusBarContentWidth(80) == 78);
+    // 0 is ResolveStatusBar's "no bound": the render draws nothing instead
+    // of the whole bar unclamped.
+    const minimal::client::Theme theme;
+    const auto format = ParseStatusFormat("{model}");
+    const std::map<std::string, std::string> values = {{"model", "local/qwen"}};
+    auto tiny = minimal::client::RenderStatusBar(format, values, theme, 2);
+    ftxui::Screen screen(2, 1);
+    ftxui::Render(screen, tiny);
+    CHECK(screen.ToString().find('l') == std::string::npos);
 }
 
 TEST_CASE("a plugin segment gives way by its own declared priority", "[status_bar]") {

@@ -183,7 +183,8 @@ TEST_CASE("MakePluginModalHost: a view whose render threw is not drawn again",
     // (its re-entry latch stays set after a throw).
     auto child_slot = std::make_shared<ftxui::Component>();
     bool show = true;
-    auto host = minimal::client::MakePluginModalHost(child_slot, show, [] {});
+    int closes = 0;
+    auto host = minimal::client::MakePluginModalHost(child_slot, show, [&] { ++closes; });
     int renders = 0;
     *child_slot = ftxui::Renderer([&]() -> ftxui::Element {
         ++renders;
@@ -194,6 +195,11 @@ TEST_CASE("MakePluginModalHost: a view whose render threw is not drawn again",
     CHECK(renders == 1);
     CHECK(frame.find("cannot draw") != std::string::npos);
     CHECK(frame.find("Not implemented") == std::string::npos);
+    // It takes no key it is not seen acting on; Escape closes it, as said.
+    CHECK(SendEvent(host, ftxui::Event::Character("x")));
+    CHECK(closes == 0);
+    CHECK(SendEvent(host, ftxui::Event::Escape));
+    CHECK(closes == 1);
 
     // Another view in the slot is asked afresh.
     *child_slot = ftxui::Renderer([] { return ftxui::text("fresh"); });

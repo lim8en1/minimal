@@ -51,9 +51,9 @@ public:
     // memory only. A missing file starts empty; an unreadable (or over-cap)
     // one also starts empty and turns persistence off for the run, so it is
     // never overwritten with this run's lines alone. A failed write is
-    // logged, not fatal. Once, before the first Record(): the loaded lines
-    // go ahead of what is held, and a browse position already taken would
-    // then name another line.
+    // logged, not fatal. The loaded lines go ahead of what is held already,
+    // so a browse position taken before the call may name another line: the
+    // TUI calls it once, at startup, before any is.
     void PersistTo(std::filesystem::path path);
 
 private:

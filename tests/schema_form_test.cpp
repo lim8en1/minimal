@@ -1299,6 +1299,46 @@ TEST_CASE("schema form: findings show on their fields, `c` checks again, an entr
     CHECK(frame.find("HTTP 404") != std::string::npos);   // the url's own finding, pinned
 }
 
+TEST_CASE("schema form: a finding about an entry itself shows inside its form",
+          "[schema_form][config_check]") {
+    // ChecksUnder kept it (path ""), but only the top level drew such
+    // findings: inside the entry's form it went unshown.
+    const auto theme = TestTheme();
+    auto state = FormState("plugins.d/lists.json", kListDescribe);
+    state.describe["checks"] = {
+        {"state", "done"},
+        {"results", {{{"path", "sources[1]"}, {"level", "error"}, {"message", "a duplicate entry"}}}}};
+    auto form = client::ui_kit::MakeSchemaForm(
+        [&] { return state; }, {.on_set = [](const std::string&, const std::string&) {}}, theme);
+    (void)minimal_test::RenderFrame(form, 110, 30);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // entry 2
+    minimal_test::SendEvent(form, ftxui::Event::Return);      // its form
+    const std::string frame = minimal_test::RenderFrame(form, 110, 30);
+    REQUIRE(frame.find("sources › #2") != std::string::npos);
+    CHECK(frame.find("a duplicate entry") != std::string::npos);
+}
+
+TEST_CASE("form helpers: a map's key descriptor or entry name of another type answers",
+          "[schema_form][object_map]") {
+    client::FormRow map;
+    map.type = "object_map";
+    map.path = "servers";
+    map.field = {{"path", "servers"}, {"type", "object_map"}, {"key", "not an object"},
+                 {"items", json::array()}};
+    CHECK_NOTHROW(client::ItemDescribe(map, json::object()));
+    json servers = json::object();
+    std::string error;
+    json draft = {{std::string(client::kMapKeyField), 7}};
+    CHECK_FALSE(client::MapWithEntry(servers, "", draft, error));
+    CHECK_FALSE(error.empty());
+    CHECK(servers.empty());
+    CHECK_FALSE(client::MapWithEntry(servers, "", json::array(), error));
+    CHECK(client::SchemaFlag(json{{"member", true}}, "member"));
+    CHECK_FALSE(client::SchemaFlag(json{{"member", "true"}}, "member"));
+    CHECK_FALSE(client::SchemaFlag(json::array(), "member"));
+}
+
 TEST_CASE("config-view: a toggle waiting for its restart leads with the state now",
           "[schema_form][config_view]") {
     // "on (at server restart)" read as on, for a plugin running now and

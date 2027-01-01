@@ -766,6 +766,58 @@ TEST_CASE("list: a scope returned to gets its cursor and scroll past the first p
     CHECK(model.Viewport(3).first == scroll);
 }
 
+TEST_CASE("list: a scope's restore survives leaving it, or a refresh, before it lands",
+          "[list_model]") {
+    // Rows past the first page are asked for again on return: left again
+    // before that page landed, the count was overwritten with 0; refreshed
+    // before it landed, the refetch asked one page and the rest were gone.
+    auto source = std::make_shared<FakeSource>();
+    source->tree[""] = Numbered("a", 12);
+    std::deque<std::function<void()>> queue;
+    ListModel::Options options = Paged(4);
+    options.post = [&queue](std::function<void()> job) { queue.push_back(std::move(job)); };
+    ListModel model(source, std::move(options));
+    const auto drain = [&] {
+        while (!queue.empty()) {
+            auto job = std::move(queue.front());
+            queue.pop_front();
+            job();
+        }
+        model.Pump();
+    };
+    model.SetScope("one");
+    model.Pump();
+    drain();
+    // Down into the third page (a key at a page still on its way waits).
+    for (int i = 0; i < 20 && model.SelectedRow()->id != "a9"; ++i) {
+        model.Move(1);
+        drain();
+    }
+    REQUIRE(model.SelectedRow()->id == "a9");
+
+    model.SetScope("two");
+    drain();
+    model.SetScope("one");
+    model.Pump();            // the restore asked for, not landed
+    model.SetScope("two");   // and left again
+    drain();
+    source->Take();
+    model.SetScope("one");
+    model.Pump();
+    REQUIRE(queue.size() == 1);
+    queue.front()();   // the restore's fetch runs; its answer not applied yet
+    queue.pop_front();
+    const auto asked = source->Take();
+    REQUIRE(asked.size() == 1);
+    CHECK(asked.back().limit >= 10);
+
+    ++source->generation;   // the source changes with the restore in flight:
+    model.Pump();           // the refetch supersedes it, asking as many
+    drain();
+    REQUIRE(model.SelectedRow() != nullptr);
+    CHECK(model.SelectedRow()->id == "a9");
+}
+
 TEST_CASE("list: a node whose first page failed asks again when it is opened again",
           "[list_model]") {
     auto source = std::make_shared<FakeSource>();

@@ -7,16 +7,15 @@
 #include "minimal/common/plugin_config_store.hpp"
 
 namespace minimal::client {
-namespace {
 
-using nlohmann::json;
-
-// A schema field's boolean key: false when absent or of another type.
-// json::value() threw type_error on a wrong-typed one -- out of a keypress.
-bool FlagOf(const json& field, const char* key) {
+bool SchemaFlag(const nlohmann::json& field, const char* key) {
     const auto it = field.find(key);
     return it != field.end() && it->is_boolean() && it->get<bool>();
 }
+
+namespace {
+
+using nlohmann::json;
 
 // A schema field's array key ("choices", "items"): empty when absent or of
 // another type.
@@ -28,7 +27,7 @@ json ArrayOf(const json& field, const char* key) {
 // A "member" field names one key (or array index) of its config as it is,
 // dots included -- a model id "gpt-4.1" is not a group -- rather than a
 // dotted path into it.
-bool IsMember(const json& field) { return FlagOf(field, "member"); }
+bool IsMember(const json& field) { return SchemaFlag(field, "member"); }
 
 const json* MemberOf(const json& config, const std::string& key) {
     if (config.is_object()) {
@@ -165,7 +164,7 @@ std::string ItemSummary(const json& items, const json& item) {
 // `row`, and for an object map its entry rows (by name) and add row.
 void AppendMap(std::vector<FormRow>& rows, FormRow row, const json& describe) {
     const json map = row.value.is_object() ? row.value : json::object();
-    const json items = row.field.value("items", json::array());
+    const json items = ArrayOf(row.field, "items");
     row.shown = map.empty() ? "(none)" : std::to_string(map.size()) + (map.size() == 1 ? " entry" : " entries");
     const FormRow base = row;
     rows.push_back(std::move(row));
@@ -202,7 +201,7 @@ void AppendField(std::vector<FormRow>& rows, FormRow row, const json& describe) 
         return;
     }
     const json list = row.value.is_array() ? row.value : json::array();
-    const json items = row.field.value("items", json::array());
+    const json items = ArrayOf(row.field, "items");
     row.shown = list.empty() ? "(none)" : std::to_string(list.size()) + (list.size() == 1 ? " entry" : " entries");
     const FormRow base = row;
     rows.push_back(std::move(row));
@@ -307,7 +306,7 @@ std::string EditText(const FormRow& row) {
     // A structured value holding an item's secret (an object list's or map's
     // own row) would dump the literal key into the editor: the rows mask it,
     // so the editor must too.
-    if (FlagOf(row.field, "secret") || row.holds_secret) return {};
+    if (SchemaFlag(row.field, "secret") || row.holds_secret) return {};
     // A json field edits as JSON: an unquoted string (or an empty null) was
     // text its own parser then refused, unchanged.
     if (row.type == "json") return row.value.dump();
@@ -317,7 +316,7 @@ std::string EditText(const FormRow& row) {
 }
 
 bool SubmitSaves(const FormRow& row, const std::string& text) {
-    return !(FlagOf(row.field, "secret") && text.empty());
+    return !(SchemaFlag(row.field, "secret") && text.empty());
 }
 
 int NextFieldRow(const std::vector<FormRow>& rows, int from, int step) {
@@ -416,7 +415,9 @@ json ItemDescribe(const FormRow& list_row, const json& item) {
     if (list_row.type == "object_map") {
         // The entry's name, first: what the key describes (its doc, format --
         // a model id gets the model chooser), required.
-        json key = list_row.field.value("key", json::object());
+        // Only an object describes it (a key of another type threw below).
+        const auto given = list_row.field.find("key");
+        json key = given != list_row.field.end() && given->is_object() ? *given : json::object();
         key["path"] = kMapKeyField;
         key["label"] = "name";
         key["type"] = "string";
@@ -478,7 +479,12 @@ bool SetNode(json& parent, const FormRow& row, json value, std::string& error) {
         parent = std::move(updated);
         return true;
     }
-    if (json* slot = MemberSlot(parent, row)) *slot = std::move(value);
+    json* slot = MemberSlot(parent, row);
+    if (slot == nullptr) {
+        error = row.path + ": no such item";   // as SetItemField says it
+        return false;
+    }
+    *slot = std::move(value);
     return true;
 }
 
@@ -516,8 +522,15 @@ void UnsetItemField(json& item, const FormRow& row) {
 }
 
 bool MapWithEntry(json& map, const std::string& old_key, json draft, std::string& error) {
-    if (!map.is_object()) map = json::object();
-    const std::string key = draft.value(std::string(kMapKeyField), std::string());
+    // Nothing written until the name is good; a draft of another shape is
+    // refused, not thrown on.
+    if (!draft.is_object()) {
+        error = "the entry is not an object";
+        return false;
+    }
+    const auto named = draft.find(std::string(kMapKeyField));
+    const std::string key = named != draft.end() && named->is_string() ? named->get<std::string>()
+                                                                       : std::string();
     draft.erase(std::string(kMapKeyField));
     if (key.empty()) {
         error = "give the entry a name";
@@ -533,6 +546,7 @@ bool MapWithEntry(json& map, const std::string& old_key, json draft, std::string
         error = "\"" + key + "\" already has an entry";
         return false;
     }
+    if (!map.is_object()) map = json::object();
     if (!old_key.empty() && key != old_key) map.erase(old_key);
     map[key] = std::move(draft);
     return true;
