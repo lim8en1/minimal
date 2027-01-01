@@ -37,7 +37,13 @@ std::string ToolsetOf(std::string_view tool_name) {
     const auto rest = tool_name.substr(kPrefix.size());
     const auto separator = rest.find(kSeparator);
     if (separator == std::string_view::npos || separator == 0) return {};
-    return std::string(rest.substr(0, separator));
+    // A full tool name: a group name ("sdk__calc__") or one with a second
+    // separator is none.
+    const auto toolset = rest.substr(0, separator);
+    if (!IsValidName(toolset) || !IsValidName(rest.substr(separator + kSeparator.size()))) {
+        return {};
+    }
+    return std::string(toolset);
 }
 
 Settings ParseSettings(const nlohmann::json& config) {

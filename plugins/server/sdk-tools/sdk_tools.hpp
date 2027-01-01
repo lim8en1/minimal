@@ -193,6 +193,7 @@ private:
     bool shutting_down_ = false;   // Shutdown has begun: Serve refuses
     std::uint64_t next_call_ = 0;
 
+    std::mutex shutdown_mu_;  // serializes Shutdown; taken before every other lock
     std::mutex watch_mu_;
     std::condition_variable watch_cv_;
     bool stopping_ = false;

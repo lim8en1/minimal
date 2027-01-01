@@ -31,6 +31,15 @@ namespace {
 using tools::PermissionMode;
 using ModeMap = std::unordered_map<std::string, PermissionMode>;
 
+// A rule map in name order: /permissions show lists rules as the model's
+// brief does, not in hash order.
+std::vector<std::pair<std::string, PermissionMode>> Sorted(const ModeMap& rules) {
+    std::vector<std::pair<std::string, PermissionMode>> out(rules.begin(), rules.end());
+    std::sort(out.begin(), out.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    return out;
+}
+
 PermissionMode ParseMode(const nlohmann::json& value, const std::string& where) {
     if (value.is_string()) {
         if (auto mode = tools::mode_from_name(value.get<std::string>())) return *mode;
@@ -198,7 +207,7 @@ public:
         const auto& policy = *static_cast<const Policy*>(layer);
         std::string out = "default=" + std::string(tools::mode_name(policy.default_mode));
         const auto list = [&out](const ModeMap& rules, std::string_view prefix) {
-            for (const auto& [name, mode] : rules) {
+            for (const auto& [name, mode] : Sorted(rules)) {
                 out += " " + std::string(prefix) + name + "=" + std::string(tools::mode_name(mode));
             }
         };
@@ -224,11 +233,11 @@ public:
             return true;
         };
         const std::string preset_prefix = policy.preset_trusted ? "preset:" : "project-preset:";
-        for (const auto& [name, mode] : policy.preset_toolsets) {
+        for (const auto& [name, mode] : Sorted(policy.preset_toolsets)) {
             out += " " + preset_prefix + name + "=" + std::string(tools::mode_name(mode));
             if (toolset_ignored(name, mode)) out += " (ignored: widens)";
         }
-        for (const auto& [name, mode] : policy.preset_tools) {
+        for (const auto& [name, mode] : Sorted(policy.preset_tools)) {
             out += " " + preset_prefix + name + "=" + std::string(tools::mode_name(mode));
             if (widens(OperatorToolMode(policy, name), mode)) out += " (ignored: widens)";
         }

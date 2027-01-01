@@ -29,7 +29,9 @@ std::vector<std::string> SdkToolSource::MembersFor(const json& options) const {
         }
         if (!value.is_array()) throw std::runtime_error("toolsets must be a list of toolset names");
         for (const auto& item : value) {
-            if (!item.is_string() || item.get_ref<const std::string&>().empty()) {
+            // A name no client can serve (IsValidName is what Serve holds a
+            // toolset to) names a group nothing ever publishes into.
+            if (!item.is_string() || !IsValidName(item.get_ref<const std::string&>())) {
                 throw std::runtime_error("toolsets must contain toolset names");
             }
             const auto& name = item.get_ref<const std::string&>();

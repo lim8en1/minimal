@@ -4,6 +4,7 @@
 // plugin's.)
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_exception.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <chrono>
@@ -139,6 +140,9 @@ TEST_CASE("sdk-tools naming", "[sdk-tools]") {
     CHECK(ToolsetOf("sdk__calc__add") == "calc");
     CHECK(ToolsetOf("mcp__calc__add").empty());
     CHECK(ToolsetOf("sdk__calc").empty());
+    // Only a full tool name has a toolset: not a group, not a second separator.
+    CHECK(ToolsetOf("sdk__calc__").empty());
+    CHECK(ToolsetOf("sdk__calc__a__b").empty());
 }
 
 TEST_CASE("sdk-tools: toolset declarations are validated", "[sdk-tools]") {
@@ -155,6 +159,15 @@ TEST_CASE("sdk-tools: toolset declarations are validated", "[sdk-tools]") {
                  {{{"name", "a"}, {"tools", {{{"name", std::string(70, 'x')}}}}}}}});
     refuse(json{{"toolsets",
                  {{{"name", "a"}, {"tools", {{{"name", "t"}}, {{"name", "t"}}}}}}}});
+    // A toolset name too long for any tool, even with no tools declared.
+    refuse(json{{"toolsets", {{{"name", std::string(60, 'x')}, {"tools", json::array()}}}}});
+    // A refusal quotes a client's name cut to a tool name's length.
+    try {
+        (void)ParseToolsets(json{{"toolsets", {{{"name", std::string(4096, '.')}, {"tools", json::array()}}}}});
+        FAIL("refused");
+    } catch (const plugins::PluginRefusal& refusal) {
+        CHECK(std::string(refusal.what()).size() < 256);
+    }
 
     const auto ok = ParseToolsets(json{{"toolsets", {{{"name", "a"}, {"tools", {{{"name", "t"}}}}}}}});
     REQUIRE(ok.size() == 1);
@@ -407,7 +420,11 @@ TEST_CASE("sdk-tools: a client that loses the race for a toolset name is refused
     // While the loser's ready is being pushed, another client serves the
     // same name with other tools.
     loser->on_ready = [&] { other = f.Connect(CalcToolsets("something else")).first; };
-    f.hub->Serve(CalcToolsets(), loser);
+    // Refused with the reason, as the first check refuses: a plain end read
+    // as a clean OK stream end with the reason only in the server log.
+    CHECK_THROWS_MATCHES(f.hub->Serve(CalcToolsets(), loser), plugins::PluginRefusal,
+                         Catch::Matchers::MessageMatches(
+                             Catch::Matchers::ContainsSubstring("already served")));
     CHECK(loser->ended);
     REQUIRE(other);
     CHECK_FALSE(other->Closed());
@@ -471,6 +488,11 @@ TEST_CASE("sdk-tools: a preset's options name its toolsets", "[sdk-tools][preset
                       "unknown key 'servers' (want toolsets)");
     CHECK_THROWS_WITH(source.MembersFor({{"toolsets", "calc"}}),
                       "toolsets must be a list of toolset names");
+    // A name Serve would refuse names a group nothing publishes into.
+    CHECK_THROWS_WITH(source.MembersFor({{"toolsets", {"calc__x"}}}),
+                      "toolsets must contain toolset names");
+    CHECK_THROWS_WITH(source.MembersFor({{"toolsets", {"*"}}}),
+                      "toolsets must contain toolset names");
     CHECK_THROWS_WITH(source.MembersFor({{"toolsets", json::array({1})}}),
                       "toolsets must contain toolset names");
 }

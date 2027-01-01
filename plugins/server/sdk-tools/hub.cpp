@@ -4,6 +4,7 @@
 #include <fmt/format.h>
 #include <utility>
 
+#include "minimal/common/utf8.hpp"
 #include "minimal/plugins/plugin_refusal.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 #include "sdk_tools.hpp"
@@ -22,6 +23,16 @@ std::string NewToken() {
     std::random_device device;
     std::string out;
     for (std::size_t i = 0; i < kTokenWords; ++i) out += fmt::format("{:08x}", device());
+    return out;
+}
+
+// A client-sent name as a refusal quotes it: cut to a tool name's length and
+// folded, so a long or odd name does not come back whole.
+std::string Quoted(std::string_view name) {
+    std::string out = common::TruncateUtf8Bytes(
+        common::FoldControls(common::TruncateUtf8Bytes(name, kMaxToolNameBytes)),
+        kMaxToolNameBytes);
+    if (name.size() > kMaxToolNameBytes) out += "…";
     return out;
 }
 
@@ -119,8 +130,15 @@ std::vector<ToolsetDecl> ParseToolsets(const json& request) {
         ToolsetDecl decl;
         decl.name = RequireString(entry, "name");
         if (!IsValidName(decl.name)) {
-            throw PluginRefusal("invalid toolset name '" + decl.name +
+            throw PluginRefusal("invalid toolset name '" + Quoted(decl.name) +
                                 "': use [A-Za-z0-9_-], no \"__\", no trailing '_'");
+        }
+        // Checked for a toolset with no tools too: its tools' names are
+        // checked one by one below, and it has none to check.
+        if (Group(decl.name).size() >= kMaxToolNameBytes) {
+            throw PluginRefusal("toolset name '" + Quoted(decl.name) +
+                                "' leaves no room for a tool name within " +
+                                std::to_string(kMaxToolNameBytes) + " characters");
         }
         if (!seen.insert(decl.name).second) {
             throw PluginRefusal("toolset '" + decl.name + "' is declared twice");
@@ -135,11 +153,12 @@ std::vector<ToolsetDecl> ParseToolsets(const json& request) {
             tool.name = RequireString(tool_entry, "name");
             if (!IsValidName(tool.name)) {
                 throw PluginRefusal("toolset '" + decl.name + "': invalid tool name '" +
-                                    tool.name + "'");
+                                    Quoted(tool.name) + "'");
             }
             if (ToolName(decl.name, tool.name).size() > kMaxToolNameBytes) {
-                throw PluginRefusal("tool name '" + ToolName(decl.name, tool.name) + "' is over " +
-                                    std::to_string(kMaxToolNameBytes) + " characters");
+                throw PluginRefusal("tool name '" + Quoted(ToolName(decl.name, tool.name)) +
+                                    "' is over " + std::to_string(kMaxToolNameBytes) +
+                                    " characters");
             }
             if (!tool_names.insert(tool.name).second) {
                 throw PluginRefusal("toolset '" + decl.name + "': tool '" + tool.name +
@@ -202,6 +221,9 @@ void Hub::Start() {
 }
 
 void Hub::Shutdown() {
+    // Held throughout: a second caller returns only once the first has
+    // dropped every connection and failed every call.
+    std::lock_guard<std::mutex> shutdown_lock(shutdown_mu_);
     std::thread watcher;
     {
         std::lock_guard<std::mutex> lock(watch_mu_);
@@ -419,10 +441,13 @@ std::string Hub::Serve(const json& request, std::shared_ptr<plugins::PluginSubsc
         }
     }
     if (!lost_race.empty()) {
-        // The ready frame is out, so the refusal is the subscription ending.
-        Drop(token, "toolset '" + lost_race +
-                        "' is already served, with different tools, by another SDK client");
-        return token;
+        // Refused as the first check refuses: the ready frame is only queued,
+        // and a refusal ends the stream with the reason instead of a clean
+        // end the client would read as the server letting it go.
+        const std::string why = "toolset '" + lost_race +
+                                "' is already served, with different tools, by another SDK client";
+        Drop(token, why);
+        throw PluginRefusal(why);
     }
     for (const auto& name : first_served) {
         Sync(name);
