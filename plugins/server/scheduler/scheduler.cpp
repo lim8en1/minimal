@@ -325,7 +325,9 @@ std::optional<std::int64_t> Scheduler::RunDue() {
         } catch (...) {
             result = {FireOutcome::kLost, "an unknown error"};
         }
-        Apply(schedule, result, fire_now);
+        // Applied as of after the fire: a slow one that asks for a retry
+        // waits kRetryDelay from now, not from before it.
+        Apply(schedule, result, clock_.NowMillis());
     }
 
     std::lock_guard<std::mutex> lock(mu_);

@@ -631,6 +631,21 @@ TEST_CASE("a slow fire makes a later one in the same pass late, measured when it
     CHECK_THAT(fired[1].content, ContainsSubstring("it was due at 2027-01-01 10:30."));
 }
 
+TEST_CASE("a slow fire that asks for a retry waits the retry delay from when it returned",
+          "[scheduler][regression]") {
+    // The retry deadline was measured from before the fire: a fire slower
+    // than the delay was retried at once.
+    Harness h(LocalMillis(2027, 1, 1, 10, 0));
+    const auto due = LocalMillis(2027, 1, 1, 10, 30);
+    MustAdd(h.scheduler->AddOnce("s1", due, "x"));
+    h.clock.Set(due);
+    h.target.outcome = {FireOutcome::kRetry, "busy"};
+    h.target.during = [&] { h.clock.Advance(std::chrono::minutes(1)); };
+    const auto wait = h.scheduler->RunDue();
+    REQUIRE(wait.has_value());
+    CHECK(*wait == std::chrono::duration_cast<std::chrono::milliseconds>(kRetryDelay).count());
+}
+
 TEST_CASE("the missed-run count stops at its cap, and says so past it", "[scheduler][catchup]") {
     const auto late_by = [](int minutes) {
         Harness h(LocalMillis(2027, 1, 1, 10, 0) + 30'000);
