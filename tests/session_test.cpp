@@ -2462,6 +2462,48 @@ TEST_CASE("the injection queue withdraws steered turns by id and leaves out-of-b
     CHECK(left == std::vector<std::string>{"background result"});
 }
 
+TEST_CASE("a steered turn that opens like a notice is still a person's",
+          "[session][steering]") {
+    // Classified by where it came from, not by its text: a typed prompt
+    // starting with a notice tag still wakes the worker and meets the steer
+    // gate.
+    agent::InjectionQueue queue;
+    REQUIRE(queue.Push(llm::MakeTaskResultMessage("tu-1", false, "background")));
+    CHECK_FALSE(queue.HasUserText());
+    REQUIRE(queue.PushSteered(3, agent::kNoSender,
+                              llm::MakeTaskResultMessage("tu-2", false, "typed")));
+    CHECK(queue.HasUserText());
+
+    std::vector<bool> steered;
+    queue.DrainAll([&](llm::Message, const agent::InjectionGate*, bool is_steered) {
+        steered.push_back(is_steered);
+    });
+    CHECK(steered == std::vector<bool>{false, true});
+}
+
+TEST_CASE("a throwing drain sink keeps the messages behind it staged, in order",
+          "[session][background]") {
+    const auto text = [](const char* words) {
+        return llm::Message{llm::Role::User, {llm::TextBlock{words}}};
+    };
+    agent::InjectionQueue queue;
+    REQUIRE(queue.Push(text("one")));
+    REQUIRE(queue.Push(text("two")));
+    REQUIRE(queue.Push(text("three")));
+
+    std::vector<std::string> seen;
+    CHECK_THROWS(queue.DrainAll([&](llm::Message message) {
+        seen.push_back(llm::TextOf(message));
+        if (seen.size() == 2) throw std::runtime_error("store down");
+    }));
+    CHECK(seen == std::vector<std::string>{"one", "two"});
+    REQUIRE(queue.Push(text("four")));
+
+    std::vector<std::string> left;
+    queue.DrainAll([&](llm::Message message) { left.push_back(llm::TextOf(message)); });
+    CHECK(left == std::vector<std::string>{"three", "four"});
+}
+
 TEST_CASE("the injection queue's flush for a sender leaves another client's steered turns",
           "[session][steering][cancel]") {
     constexpr agent::TurnSender kMine = 1;
