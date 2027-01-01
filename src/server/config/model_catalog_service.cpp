@@ -941,12 +941,16 @@ std::shared_ptr<const ResolvedModel> ModelCatalogService::Resolution::ResolveVar
         }
         const auto metadata_it = runtime_.metadata_variants_.find(base_key);
         if (metadata_it == runtime_.metadata_variants_.end()) {
-            // ResolveCached consulted nothing (EnrichFromMetadata), so no
-            // ladder is recorded for a base nothing resolved yet: a known
-            // effort word is taken on trust, as for a discovered model
-            // below -- unless the catalog already said it has no answer.
-            if (!cached_only_ || !entry.metadata || !IsKnownEffortName(variant_name) ||
-                runtime_.metadata_tombstones_.count(base_key) != 0) {
+            // No ladder recorded: ResolveCached consulted nothing
+            // (EnrichFromMetadata), and a full resolve's consult just now
+            // found a catalog with no data yet -- a final answer records a
+            // ladder or a miss. Either way a known effort word is taken on
+            // trust, as for a discovered model below -- unless the catalog
+            // already said it has no answer, or (a full resolve) there is no
+            // catalog to ask, so nothing will ever record one.
+            if (!entry.metadata || !IsKnownEffortName(variant_name) ||
+                runtime_.metadata_tombstones_.count(base_key) != 0 ||
+                (!cached_only_ && !runtime_.metadata_hook_)) {
                 return nullptr;
             }
             return Trusted(*base, ModelVariant{variant_name, {}, std::nullopt, std::nullopt, true},

@@ -1173,7 +1173,9 @@ with no data yet (offline, a failed download) is asked again: a static model
 at its next resolve, a listed one when a catalog's download lands (see below)
 or by fetching the listing again at the next resolve of the provider's models
 (no more often than the discovery retry interval) -- a model resolved during
-an outage is not left without its metadata until a restart. The first lookup waits for the catalog's data (for
+an outage is not left without its metadata until a restart. Meanwhile a
+known `@effort` word of a static model is taken on trust, as at a session
+start (below), rather than refused as unknown. The first lookup waits for the catalog's data (for
 `metadata-modelsdev`, its first download, once per machine). Starting a
 session never asks the catalog: it runs on what an earlier lookup filled in,
 else on the model as configured (a known `@effort` word of a model whose
