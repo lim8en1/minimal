@@ -64,11 +64,23 @@ RewindOutcome TranscriptRewinder::CutBefore(std::int64_t target_seq) {
     if (rebuild) {
         // The kept prefix within the view: rows before the last /clear stay
         // out of it, as they were before the cut.
-        const std::int64_t cleared = loop_.ClearedBefore().value_or(0);
-        kept_rows = reader_.LoadAll(session_id_);
-        std::erase_if(kept_rows, [target_seq, cleared](const session::StoredMessage& row) {
-            return row.seq >= target_seq || row.seq < cleared;
-        });
+        // Paged up to the cut, not LoadAll: what lies past it is being
+        // discarded, and a long tail would be decoded only to be dropped.
+        std::int64_t after = loop_.ClearedBefore().value_or(0) - 1;
+        bool past_cut = false;
+        while (!past_cut) {
+            auto page = reader_.GetMessagesAfter(session_id_, after, kRewindPrefixPageSize);
+            if (page.messages.empty()) break;
+            after = page.messages.back().seq;
+            for (auto& row : page.messages) {
+                if (row.seq >= target_seq) {
+                    past_cut = true;
+                    break;
+                }
+                kept_rows.push_back(std::move(row));
+            }
+            if (!page.has_more) break;
+        }
     }
     store_.SetDiscardedAfter(target_seq);
 
