@@ -67,6 +67,13 @@ std::optional<ResolvedLlm> ProviderResolver::ResolveLlm(std::string_view provide
         error = "'" + std::string(provider_model) + "' resolves to nothing in providers.json";
         return std::nullopt;
     }
+    // No factory at all is a missing plugin, not a failed construction:
+    // named, as Acquire and ModelRefProblem name it.
+    if (!factories_.Has(model->backend)) {
+        error = "'" + std::string(provider_model) + "' needs backend '" + model->backend +
+                "', which no loaded plugin registers";
+        return std::nullopt;
+    }
     // A factory may refuse the entry (provider-openai: a dialect no loaded
     // plugin provides); this path reports through `error`, never by throwing
     // -- its callers run during startup.

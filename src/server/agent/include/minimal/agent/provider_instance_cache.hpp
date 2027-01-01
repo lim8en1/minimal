@@ -40,9 +40,11 @@ public:
         : factories_(factories), logger_(logger) {}
 
     // Shared instance for one resolved providers.json entry. Returns nullptr
-    // when the kind is unregistered or a factory fails to construct -- the
-    // caller reports it with the entry's name attached, which is the useful
-    // diagnostic, so this stays a value rather than an exception.
+    // when the kind is unregistered or its factory returns none -- the caller
+    // reports it with the entry's name attached, which is the useful
+    // diagnostic, so this stays a value rather than an exception. A factory
+    // that throws (a refusal with its reason: provider-openai's unknown
+    // dialect) throws through, nothing cached; ProviderResolver reports it.
     //
     // Thread-safe: called from SessionRegistry::CreateResolved for every new
     // session, on that session's creating thread -- several workers can be
