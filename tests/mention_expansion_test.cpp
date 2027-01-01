@@ -166,12 +166,11 @@ TEST_CASE("mentions beyond the per-message cap stay verbatim", "[mention_expansi
 
     // 1 original text block + one framed block per expanded mention, capped:
     // the rest stay verbatim inside the original block instead of N x ~2 MiB
-    // of unbounded prompt growth.
-    REQUIRE(message.content.size() == 33);
-    for (std::size_t i = 0; i < message.content.size(); ++i) {
-        (void)i;
-    }
+    // of unbounded prompt growth -- and a closing note counts them, so they
+    // do not read as missing files.
+    REQUIRE(message.content.size() == 34);
     CHECK(BlockText(message, 32) == "<file path=\"f31.txt\">\ncontent 31\n</file>");
+    CHECK(BlockText(message, 33).starts_with("[8 @-mention(s) left unexpanded"));
 }
 
 TEST_CASE("a mid-word @ is prose, not a mention", "[mention_expansion]") {
@@ -399,7 +398,12 @@ TEST_CASE("unresolvable mentions are bounded like resolvable ones", "[mention_ex
 
     const auto message = agent::ExpandMentions(text, dir.path(), common::DefaultLogger());
 
-    CHECK(message.content.size() == 1);
+    // No frame; the one mention the budget skipped is counted in a note, so
+    // it does not read as missing like the ones tried.
+    REQUIRE(message.content.size() == 2);
+    const auto note = BlockText(message, 1);
+    CHECK(note.starts_with("[1 @-mention(s) left unexpanded"));
+    CHECK(note.find("budget is spent") != std::string::npos);
 }
 
 TEST_CASE("a non-regular, non-directory mention stays verbatim", "[mention_expansion]") {

@@ -29,6 +29,10 @@ namespace {
 // Names no tool: which one reads files is a plugin's.
 constexpr std::string_view kTreePathNote =
     "[paths are relative to the project root -- use them as-is]";
+// After the frames of a message whose mention budget ran out: a token left
+// verbatim otherwise reads as a reference to nothing.
+constexpr std::string_view kBudgetNoteTail =
+    " left unexpanded: this message's @-mention budget is spent, so they may exist]";
 
 bool IsWhitespace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 
@@ -220,6 +224,7 @@ llm::Message ExpandMentions(std::string_view text, const std::filesystem::path& 
     // like one of expanded ones.
     int failed = 0;
     std::size_t expanded_bytes = 0;
+    int over_budget = 0;   // left verbatim by the budget, not for being missing
     std::size_t search_from = 0;
     while (const auto token = NextToken(text, search_from)) {
         search_from = token->end;
@@ -228,6 +233,7 @@ llm::Message ExpandMentions(std::string_view text, const std::filesystem::path& 
         if (expanded >= kMaxMentionsPerMessage || failed >= kMaxMentionsPerMessage ||
             expanded_bytes >= kMaxMentionBytesPerMessage) {
             ++unresolved;
+            ++over_budget;
             continue;
         }
 
@@ -260,6 +266,7 @@ llm::Message ExpandMentions(std::string_view text, const std::filesystem::path& 
             if (expanded_bytes + framed.size() > kMaxMentionBytesPerMessage) {
                 ++unresolved;
                 ++failed;
+                ++over_budget;
                 continue;
             }
             expanded_bytes += framed.size();
@@ -288,11 +295,16 @@ llm::Message ExpandMentions(std::string_view text, const std::filesystem::path& 
         if (expanded_bytes + framed.size() > kMaxMentionBytesPerMessage) {
             ++unresolved;
             ++failed;
+            ++over_budget;
             continue;
         }
         expanded_bytes += framed.size();
         blocks.push_back(llm::TextBlock{std::move(framed)});
         ++expanded;
+    }
+    if (over_budget > 0) {
+        blocks.push_back(llm::TextBlock{"[" + std::to_string(over_budget) + " @-mention(s)" +
+                                        std::string(kBudgetNoteTail)});
     }
 
     if (expanded + unresolved > 0) {
