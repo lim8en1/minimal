@@ -102,6 +102,14 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate,
     const std::filesystem::path skill_md = candidate / "SKILL.md";
     meta.body_path = skill_md;
 
+    // The name is a listing line and a permission subject: a directory name
+    // holding a newline or an escape would add lines of its own. Kept,
+    // folded, so the problem is named.
+    if (std::string folded = common::FoldControls(meta.name); folded != meta.name) {
+        meta.name = std::move(folded);
+        meta.load_error = "the directory name holds a control character";
+        return meta;
+    }
     if (IsReservedSkillName(meta.name)) {
         meta.load_error = "the name is reserved: `*` and names starting with `@` select skills "
                           "in permissions";
@@ -115,6 +123,19 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate,
     // A stat that FAILED (ELOOP, EACCES) is reported as itself: folding it
     // into the shape errors sent the operator to fix a layout that was fine.
     std::error_code ec;
+    // A link to nothing stats as absent (an error or none, by library):
+    // said as itself.
+    const auto dangling = [](const std::filesystem::path& path) {
+        std::error_code link_ec;
+        // Not a loop (ELOOP), which is a stat failure of its own.
+        return std::filesystem::is_symlink(path, link_ec) &&
+               std::filesystem::status(path, link_ec).type() ==
+                   std::filesystem::file_type::not_found;
+    };
+    if (dangling(candidate)) {
+        meta.load_error = "the skill directory is a link to nothing";
+        return meta;
+    }
     const bool is_dir = std::filesystem::is_directory(candidate, ec);
     if (ec) {
         meta.load_error = "cannot stat the skill directory: " + ec.message();
@@ -125,6 +146,10 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate,
         return meta;
     }
 
+    if (dangling(skill_md)) {
+        meta.load_error = "SKILL.md is a link to nothing";
+        return meta;
+    }
     const bool is_file = std::filesystem::is_regular_file(skill_md, ec);
     if (ec && ec != std::errc::no_such_file_or_directory) {
         meta.load_error = "cannot stat SKILL.md: " + ec.message();
@@ -139,11 +164,18 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate,
         return meta;
     }
 
-    const std::optional<std::string> contents = ReadFile(skill_md);
-    if (!contents) {
-        meta.load_error = "SKILL.md could not be read (check permissions)";
+    // Why it did not read, as the reader says it: too large is not a
+    // permissions problem.
+    common::ReadFileResult read = common::ReadFile(skill_md, common::kMaxConfigFileBytes);
+    if (!read.ok()) {
+        meta.load_error =
+            read.status == common::ReadFileResult::Status::kTooLarge
+                ? "SKILL.md is over " + std::to_string(common::kMaxConfigFileBytes / common::kKiB) +
+                      " KiB"
+                : "SKILL.md could not be read (check permissions)";
         return meta;
     }
+    const std::optional<std::string> contents = std::move(read.contents);
 
     config::ParsedFrontmatter parsed;
     try {
@@ -319,7 +351,11 @@ void ScanGlobal(const std::filesystem::path& config_dir, std::vector<SkillMeta>&
         scan_error = "cannot stat " + skills_dir.string() + ": " + ec.message();
         return;
     }
-    if (!is_dir) return;
+    if (!is_dir) {
+        // There, but no directory: not the same as no skills configured.
+        scan_error = skills_dir.string() + " is not a directory";
+        return;
+    }
     std::string error;
     if (!ScanSkillsDir(skills_dir, skills, stamps, error, nullptr)) scan_error = error;
     for (auto& meta : skills) meta.learned_root = true;
@@ -406,10 +442,11 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
                 continue;
             }
             // `learned: true` is the memory plugin's mark, and it writes only
-            // to .minimal/skills/: a skill elsewhere in the repository claiming
-            // it is one the repository shipped, and gets no `@learned` access.
+            // to the worktree root's .minimal/skills/: a skill elsewhere in the
+            // repository (a subdirectory's .minimal/ included) claiming it is
+            // one the repository shipped, and gets no `@learned` access.
             for (auto& meta : found) {
-                meta.learned_root = skills_dir == skills_dirs.front();
+                meta.learned_root = skills_dir == skills_dirs.front() && dir == boundary;
                 if (!meta.learned_root) meta.learned = false;
             }
             for (auto& meta : found) {

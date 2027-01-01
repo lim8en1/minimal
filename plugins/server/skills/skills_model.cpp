@@ -136,14 +136,16 @@ public:
                 return {PermissionMode::Ask, why,
                         tools::model_rule_text(subject, PermissionMode::Ask)};
             // Preloads are rendered when the session starts: a skill saved
-            // since matches the rule but is not in the context yet. Said
-            // without the operator's mode name (`preload` is config), and
-            // without claiming the skill is there now.
+            // since matches the rule but is not in the context yet, and one
+            // unknown or broken is never there. Said without the operator's
+            // mode name (`preload` is config), and without claiming the skill
+            // is there.
             case SkillMode::Preload:
                 return {PermissionMode::AlwaysDeny, why + " (preloaded, never loaded by the tool)",
-                        subject + " is never loaded with this tool: its instructions are put in "
-                                  "the context when a session starts, so one saved during this "
-                                  "session is not there until the next session"};
+                        subject + " is never loaded with this tool: if it loads at all, its "
+                                  "instructions are put in the context when a session starts, so "
+                                  "one saved during this session is not there until the next "
+                                  "session"};
             case SkillMode::Deny: break;
         }
         return {PermissionMode::AlwaysDeny, why,
@@ -226,8 +228,8 @@ public:
                     entry.note = name == kLearnedSelector || name == "*"
                                      ? "the ones that load are put in the context when a "
                                        "session starts"
-                                     : "its instructions are put in the context when a session "
-                                       "starts";
+                                     : "if it loads, its instructions are put in the context "
+                                       "when a session starts";
                     break;
                 case SkillMode::Deny: entry.mode = PermissionMode::AlwaysDeny; break;
             }

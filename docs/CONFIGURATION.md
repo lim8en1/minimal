@@ -2891,7 +2891,7 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   legal in both forms and an explicit entry beats it for that name.
   `"@learned"` covers every **learned skill** (frontmatter `learned: true`, as
   the `memory` plugin's `memory_save` writes them; honoured only in the
-  global `skills/` and a project's `.minimal/skills/`, where memory writes --
+  global `skills/` and the worktree root's `.minimal/skills/`, where memory writes --
   a skill in `.claude/skills/` or `.agents/skills/` claiming it is not
   learned) and sits between the two:
   name entry, then `@learned`, then `*`, else deny. The plugin's default is
