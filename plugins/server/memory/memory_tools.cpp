@@ -168,8 +168,7 @@ std::string SaveScopeDoc(const std::vector<std::string>& scopes) {
         return "project: anything about or depending on the current project -- its content, "
                "conventions, commands, decisions, people. global: only what holds wherever "
                "the user works -- their own preferences, facts about them, know-how not tied "
-               "to any one project. If it names or depends on this project, it is project. "
-               "When unsure, project.";
+               "to any one project. When unsure, project.";
     }
     // One scope left: the rule still holds for what goes in it, so an entry
     // about this project never lands in every other one.
@@ -601,19 +600,14 @@ llm::ToolDefinition MemorySaveDefinition(const ScopeRules& rules) {
     def.name = kMemorySaveToolName;
     def.description =
         "Save a fact or a workflow for future sessions. Saved entries share one token "
-        "budget and are shown in future sessions -- global entries in every project, "
-        "project entries in this project's sessions; a pinned fact as its body, any other "
-        "entry as its one-line description -- so save only what a future session would "
+        "budget, so save only what a future session would "
         "otherwise get wrong or have to work out again: a decision and its reason, a "
         "preference the user stated, a non-obvious fact about the environment, a workflow "
         "that took several attempts to get right. Do not save task progress, a summary of "
         "this session, or anything the project's files, docs or git history already "
-        "record. Among the entries this session can see, a name identifies one entry "
-        "across types and scopes: saving under an existing entry's name replaces it when "
-        "type and scope match, and is refused otherwise. Returns the saved entry's name, "
-        "type, scope and token cost, and the budget used. If the entry does not fit the "
-        "budget, nothing is saved and the error says what to shorten or lists the costliest "
-        "saved entries: make room or tell the user.";
+        "record. Saving under a name already in use replaces that entry when type and "
+        "scope match, and is refused otherwise. If the entry does not fit the budget, "
+        "nothing is saved and the error says how to make room: do that or tell the user.";
     // One scope left: said where the model decides, before it fills in a
     // call. The schema alone did not stop a request for "every project"
     // from being tried as global.
@@ -641,9 +635,7 @@ llm::ToolDefinition MemorySaveDefinition(const ScopeRules& rules) {
            {{"type", "string"},
             {"description",
              "Lowercase letters and digits in words joined by single hyphens, e.g. "
-             "deploy-staging; at most " + std::to_string(kMaxNameChars) +
-                 " characters. The entry's id for {tool:memory_read}, {tool:memory_forget} "
-                 "and the {tool:skill} tool."}}},
+             "deploy-staging; at most " + std::to_string(kMaxNameChars) + " characters."}}},
           {"description",
            {{"type", "string"},
             {"description",
@@ -651,8 +643,7 @@ llm::ToolDefinition MemorySaveDefinition(const ScopeRules& rules) {
                  " characters, the part future sessions see of an unpinned fact or a "
                  "skill. For a fact: the fact itself, so the line alone is usually enough "
                  "(\"staging deploys run `make deploy-stg`, never kubectl apply\"). For a "
-                 "skill: what it does and when to load it. Required for a pinned fact too, "
-                 "though sessions see its body instead."}}},
+                 "skill: what it does and when to load it."}}},
           {"body",
            {{"type", "string"},
             {"description",
@@ -661,10 +652,10 @@ llm::ToolDefinition MemorySaveDefinition(const ScopeRules& rules) {
           {"pinned",
            {{"type", "boolean"},
             {"description",
-             "true: the full body is shown in every session in place of the description "
-             "line, so the body must state the rule on its own -- for standing rules and "
-             "preferences that apply to most work; the whole body then counts against the "
-             "budget. false for every other fact, and for every skill."}}}}},
+             "true: every session sees the full body instead of the description, so the "
+             "body must state the rule on its own -- for standing rules and preferences that "
+             "apply to most work; the whole body counts against the budget. false otherwise, "
+             "and always for a skill."}}}}},
         {"required", {"type", "scope", "name", "description", "body", "pinned"}}};
     def.input_schema["additionalProperties"] = false;
     return def;
@@ -676,8 +667,7 @@ llm::ToolDefinition MemoryReadDefinition(const ScopeRules& rules) {
     if (scopes.empty()) return def;
     def.name = kMemoryReadToolName;
     def.description =
-        "The full text of a saved entry, named as the Memory section lists it. Returns JSON: "
-        "name, type, scope, description, body, and pinned for a pinned fact.";
+        "Read the full text of a saved entry.";
     def.input_schema = NamedEntrySchema(scopes);
     return def;
 }
@@ -688,9 +678,8 @@ llm::ToolDefinition MemoryForgetDefinition(const ScopeRules& rules) {
     if (scopes.empty()) return def;
     def.name = kMemoryForgetToolName;
     def.description =
-        "Delete a saved entry -- fact or skill -- named as the Memory section lists it: when "
-        "it is wrong or outdated, or to make room in the budget. No future session will see "
-        "it. Returns the forgotten entry's name, type and scope, and the budget used.";
+        "Delete a saved entry, fact or skill: when it is wrong or outdated, or to make room "
+        "in the budget.";
     def.input_schema = NamedEntrySchema(scopes);
     return def;
 }
