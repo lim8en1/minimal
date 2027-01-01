@@ -70,8 +70,8 @@ std::optional<std::string> ReadAttrValue(std::string_view text, std::size_t& pos
 }
 
 // Undoes EscapeContent: `&lt;` and `&amp;` are the only entities it writes.
-// A raw `<` cannot be the writer's (it escapes every one), so it fails the
-// parse rather than guess.
+// A raw `<`, or an `&` that starts neither, cannot be the writer's (it
+// escapes every one), so it fails the parse rather than guess.
 std::optional<std::string> UnescapeContent(std::string_view body) {
     std::string out;
     out.reserve(body.size());
@@ -89,6 +89,7 @@ std::optional<std::string> UnescapeContent(std::string_view body) {
                 i += std::string_view("&lt;").size() - 1;
                 continue;
             }
+            return std::nullopt;
         }
         out += c;
     }
@@ -165,6 +166,8 @@ std::optional<SignalFrame> ParseSignalFrame(std::string_view text) {
     std::string_view body = rest.substr(1, rest.size() - 1 - kSignalFrameClose.size());
     if (!body.ends_with('\n')) return std::nullopt;
     body.remove_suffix(1);
+    // An empty body is written with no newlines at all (above).
+    if (body.empty()) return std::nullopt;
     auto unescaped = UnescapeContent(body);
     if (!unescaped) return std::nullopt;
     frame.body = std::move(*unescaped);

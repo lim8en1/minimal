@@ -101,6 +101,11 @@ TEST_CASE("ParseSignalFrame refuses what the router never writes", "[signal_fram
              "<signal source=\"x\" signal=\"a\" signal=\"b\">\nhi\n</signal>",
              "<signal source=\"x\" signal=\"\" signal=\"b\">\nhi\n</signal>",  // an empty one
              "<signal source=\"x\" k=\"a\x1b[2Jb\">\nhi\n</signal>",    // a control character
+             // Regression: each of these parsed, so typed text read as a
+             // delivered signal though WrapSignal never writes it.
+             "<signal source=\"x\">\nfish & chips\n</signal>",  // a bare '&'
+             "<signal source=\"x\">\n&gt;\n</signal>",          // an entity it never writes
+             "<signal source=\"x\">\n\n</signal>",              // an empty body with newlines
          }) {
         INFO(text);
         CHECK_FALSE(common::ParseSignalFrame(text));
