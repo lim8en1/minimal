@@ -15,6 +15,7 @@
 
 #include "fakes.hpp"
 #include "minimal/agent/agent_loop.hpp"
+#include "minimal/agent/compaction_strategy.hpp"
 #include "minimal/agent/round_gate.hpp"
 #include "minimal/testing/temp_dir.hpp"
 
@@ -57,6 +58,8 @@ struct FallbackHarness {
     std::vector<agent::ProviderRetry> retries;
     std::function<void(const agent::ProviderFallback&)> on_fallback;
     std::atomic<bool> cancel_flag{false};
+    // What a test's config.compaction_strategy names; outlives the loop.
+    agent::CompactionStrategyRegistry strategies;
     std::unique_ptr<agent::AgentLoop> loop;
 
     FakeLlmProvider& Model(const std::string& ref) {
@@ -125,7 +128,8 @@ struct FallbackHarness {
         loop = std::make_unique<agent::AgentLoop>(
             main, *executor, registry, store, std::move(preset), config, std::move(session),
             [this] { return cancel_flag.load(); }, std::function<bool()>{},
-            [](const llm::StreamEvent&) { return true; }, std::move(compactor), std::move(seed));
+            [](const llm::StreamEvent&) { return true; }, std::move(compactor), std::move(seed),
+            std::string{}, &strategies);
     }
 };
 
@@ -541,8 +545,13 @@ TEST_CASE("a compaction during a fallback drops thinking the session's provider 
     auto config = FallbackHarness::Config();
     config.compaction_trigger.kind = config::CompactionTriggerSettings::Kind::FixedTokens;
     config.compaction_trigger.tokens = 10'000;
-    config.compaction_strategy.cut_selector = [](const std::vector<llm::Message>&,
-                                                 std::int64_t) { return std::size_t{2}; };
+    agent::CompactionStrategy cut_two;
+    cut_two.cut_selector = [](const std::vector<llm::Message>&, std::int64_t) {
+        return std::size_t{2};
+    };
+    cut_two.summarize = agent::compact_messages;
+    REQUIRE(h.strategies.Register("test-cut", std::move(cut_two)));
+    config.compaction_strategy = "test-cut";
     int compactions = 0;
     agent::Compactor compactor = [&compactions](std::span<const llm::Message>, llm::LlmProvider&,
                                                 const agent::CompactionRequest&)

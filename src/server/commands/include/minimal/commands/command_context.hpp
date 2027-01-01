@@ -73,6 +73,11 @@ struct PromptReload {
     std::vector<std::string> sections_removed;
     std::vector<std::string> sections_changed;
     bool compression_prompt_changed = false;
+    // The compaction strategy the session compacts with, before and after
+    // (the preset's, else the settings-level one; "" the built-in). A
+    // change moves the strategy's request tools in the lists above.
+    std::string compaction_strategy_before;
+    std::string compaction_strategy_after;
     // The next request's size (system, tools and history, estimated): what
     // it re-sends without the provider's prompt cache once the request
     // changed.

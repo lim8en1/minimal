@@ -57,6 +57,7 @@
 #include "minimal/commands/project_command_source.hpp"
 #include "minimal/commands/confirmation_broker.hpp"
 #include "minimal/tools/prompt.hpp"
+#include "minimal/common/live_value.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/config/providers_config.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
@@ -106,6 +107,11 @@ struct SessionEnvironment {
     // (tests) skips the preset-name step of the resolution; the settings-level
     // strategy and the built-in remain.
     const agent::CompactionStrategyRegistry* compaction_strategies = nullptr;
+    // The settings-level compaction strategy's name as /config last set it
+    // (SessionRegistry's). The session starts with the name it held then and
+    // takes a changed one at its /reload only. Null: /reload keeps the
+    // session's.
+    const common::LiveValue<std::string>* compaction_strategy = nullptr;
     // The dynamic tool sources a preset's members come from (MCP servers are
     // the first). Borrowed, process-wide, read-only after plugin load. Null:
     // a preset naming any source gets an error event per member instead of

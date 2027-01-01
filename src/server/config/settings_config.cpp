@@ -69,6 +69,15 @@ CompactionSettings ParseCompaction(Reader& root) {
     result.compaction_replace_percent = static_cast<int>(
         compaction.Int("compaction_replace_percent", result.compaction_replace_percent, 1,
                        100));  // NOLINT(readability-magic-numbers): a percentage
+    // Live: new sessions take it at once, a running one at its /reload
+    // (SessionRegistry::SetCompactionStrategy); /config refuses a name no
+    // plugin registered.
+    compaction.Describe("compaction_strategy",
+                        {.doc = "How a compaction summarizes: summarize (free text) or a "
+                                "strategy a plugin registers (structured). New sessions use it "
+                                "at once; a running one after /reload. An agent's own choice "
+                                "still comes first.",
+                         .apply = ApplyPolicy::kLive});
     result.compaction_strategy = compaction.String("compaction_strategy",
                                                    result.compaction_strategy,
                                                    /*allow_empty=*/false);

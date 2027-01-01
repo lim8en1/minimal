@@ -242,9 +242,11 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             denied_for_input = true;
         } else if (const auto reply = config_.strategy_tool_replies.find(use->name);
                    reply != config_.strategy_tool_replies.end()) {
-            // A compaction strategy's tool, declared on every request for its
-            // summarizer's sake (see BuildSystemAndTools); outside a
-            // compaction it does nothing.
+            // A compaction strategy's tool, declared on every request of a
+            // session compacting with it, for its summarizer's sake (see
+            // ComputeSystemAndTools); outside a compaction it does nothing.
+            // Any registered strategy's: a session that switched strategy
+            // at /reload may still see a call to the one it offered before.
             prepared.denial = llm::ToolResultBlock{use->id, {llm::TextBlock{reply->second}}, true};
             denied_for_input = true;
         } else if (config_.max_tool_input_bytes > 0) {

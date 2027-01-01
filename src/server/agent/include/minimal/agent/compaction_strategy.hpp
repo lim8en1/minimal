@@ -34,10 +34,10 @@ struct CompactionStrategy {
     CutSelector cut_selector;
     Compactor summarize;
     // Tools the summarizer request asks the model to call (a structured
-    // strategy's record_summary). They ride EVERY main request -- the
-    // summarizer reuses the main tools array, so the prompt cache covers the
-    // history -- and a model call to one outside a compaction is answered with
-    // `stray_call_reply`, never executed.
+    // strategy's record_summary). They ride every main request of a session
+    // compacting with this strategy -- the summarizer reuses the main tools
+    // array, so the prompt cache covers the history -- and a model call to one
+    // outside a compaction is answered with `stray_call_reply`, never executed.
     std::vector<llm::ToolDefinition> request_tools;
     std::string stray_call_reply;
 };
@@ -51,18 +51,23 @@ public:
     // nullptr when no plugin (or core) registered a strategy for this kind.
     // settings.json's compaction.compaction_strategy naming an unregistered kind
     // is a startup sanity-check warning, not a crash -- the session falls
-    // back to the built-in behavior (see agent_loop.hpp's LoopConfig comment).
+    // back to the built-in behavior (see loop_types.hpp's LoopConfig) -- and
+    // refused when /config saves it (UnregisteredStrategyError).
     const CompactionStrategy* Find(std::string_view kind) const { return FindEntry(kind); }
 
-    // Every registered strategy's request_tools, and each one's stray-call
-    // reply by tool name: what the loop puts on every request and answers.
-    std::vector<llm::ToolDefinition> RequestTools() const;
+    // Each registered strategy's stray-call reply by tool name: what the
+    // loop answers a call to one with, whichever strategy its session uses.
     std::map<std::string, std::string> StrayCallReplies() const;
     // Each request tool's name with the plugin that registered its strategy
     // ("" for core), once per (plugin, name): what name resolution claims in
     // the tool namespace, so a registered tool cannot share one.
     std::vector<std::pair<std::string, std::string>> RequestToolOwners() const;
 };
+
+// Why `kind` cannot be selected: it names no registered strategy. Lists the
+// ones that are, for the operator's /config answer.
+std::string UnregisteredStrategyError(const CompactionStrategyRegistry& registry,
+                                      std::string_view kind);
 
 // The built-in "summarize" strategy: today's production behavior.
 // ProposeCut is a keep_recent_tokens (W11) token-budget walk from the tail,

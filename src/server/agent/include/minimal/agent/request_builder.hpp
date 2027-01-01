@@ -56,7 +56,8 @@ public:
     RequestBuilder(const AgentPreset& preset, std::string project_context,
                    tools::ToolRegistry& registry, const LoopConfig& config,
                    const WorkingHistory& working, const llm::TokenAccumulator& tokens,
-                   std::function<bool()> is_cancelled, const std::string& session_id)
+                   std::function<bool()> is_cancelled, const std::string& session_id,
+                   const CompactionStrategyRegistry* compaction_strategies = nullptr)
         : preset_(preset),
           project_context_(std::move(project_context)),
           registry_(registry),
@@ -64,7 +65,8 @@ public:
           working_(working),
           tokens_(tokens),
           is_cancelled_(std::move(is_cancelled)),
-          session_id_(session_id) {}
+          session_id_(session_id),
+          compaction_strategies_(compaction_strategies) {}
 
     // Live tool-source groups (e.g. MCP servers) whose tools ride every request.
     // The session's active tool groups; read on the worker, which is also
@@ -75,7 +77,8 @@ public:
         InvalidateSystemAndTools();
     }
 
-    // The preset changed under the builder's reference (AgentLoop::SetPreset).
+    // The preset, or the config's compaction strategy, changed under the
+    // builder's reference (AgentLoop::SetPreset, SetCompactionStrategy).
     void InvalidateSystemAndTools() { cache_.reset(); }
 
     // The session's own parts of the system prompt, around the preset body:
@@ -167,6 +170,9 @@ private:
     const llm::TokenAccumulator& tokens_;
     std::function<bool()> is_cancelled_;
     const std::string& session_id_;
+    // What the effective compaction strategy, whose request tools every
+    // request declares, resolves against; null: none are declared.
+    const CompactionStrategyRegistry* compaction_strategies_;
     std::vector<std::string> tool_groups_;
     mutable std::optional<Cache> cache_;
 };

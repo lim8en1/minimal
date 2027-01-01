@@ -77,14 +77,11 @@ struct LoopConfig {
     // token weight rather than message count. 0 (the default for hand-built
     // configs) cuts by message count instead: history.size()/2.
     int compaction_replace_percent = 0;
-    // Every registered compaction strategy's request tools
-    // (CompactionStrategyRegistry::RequestTools), on every main request so a
-    // summarizer request (the main request + one instruction) keeps the tools
-    // array -- and the prompt cache -- intact; and the reply a stray call to
-    // one gets outside a compaction. main.cpp fills both; empty for hand-built
-    // configs, whose summarizer then adds its tool to its own request (a cache
-    // miss, nothing worse).
-    std::vector<llm::ToolDefinition> strategy_tools{};
+    // The reply a stray call to any registered compaction strategy's request
+    // tool gets outside a compaction (CompactionStrategyRegistry::
+    // StrayCallReplies). Registry-wide, not the session's own strategy's: a
+    // session that switched strategy at /reload may still see a call to the
+    // tool it offered before. main.cpp fills it; empty for hand-built configs.
     std::map<std::string, std::string> strategy_tool_replies{};
     // Per session (SessionParams::withheld_tools): declared tool names this
     // session is never offered (OfferedToolDefinitions) and may not run
@@ -154,20 +151,19 @@ struct LoopConfig {
     // Plugin round guards (round_guard.hpp), wired the same way; null = none.
     const RoundGuardRegistry* round_guards = nullptr;
 
-    // S4: the compaction strategy, resolved ONCE in main.cpp by name
-    // (compaction.compaction_strategy) via CompactionStrategyRegistry and copied
-    // into every session's LoopConfig whole -- the strategy object survives
-    // to the consumer, rather than dissolving into two loose std::functions
-    // at the producer. Default-constructed (every LoopConfig a test builds by
-    // hand, and any AgentLoop built directly with its own `compactor`
-    // constructor argument) falls back to today's production behavior
-    // exactly: an unset cut_selector means AgentLoop::Compact() uses the
-    // summarize cut (token budget, or history.size()/2 with no budget);
-    // EffectiveCompactor() below is what
-    // Session actually passes to AgentLoop's ctor. Neither half ever bypasses
-    // snap_compaction_boundary, which AgentLoop::Compact() applies
-    // unconditionally regardless of where the candidate cut came from.
-    CompactionStrategy compaction_strategy{};
+    // S4: the settings-level compaction strategy, by NAME
+    // (compaction.compaction_strategy): resolved against the strategy
+    // registry at each use (EffectiveStrategy), so /config can change it.
+    // SessionRegistry copies the current name into each new session, and a
+    // running session takes a changed one at its /reload only -- the
+    // strategy's request tools are part of every request, and swapping them
+    // mid-session would re-send the whole context uncached. Empty, or a name
+    // nothing registered (typo, the providing plugin disabled -- the sanity
+    // check warns; /config refuses it), means the built-in behavior: the
+    // summarize cut (token budget, or history.size()/2 with no budget) and
+    // compact_messages. Neither half ever bypasses snap_compaction_boundary,
+    // which AgentLoop::Compact() applies unconditionally.
+    std::string compaction_strategy{};
 
     // compaction.compaction_model: an alternate <provider>/<model> for the
     // SUMMARIZER call only -- never the session's own turns. Resolved once by
@@ -209,13 +205,12 @@ struct LoopConfig {
     // may run between turns.
     std::function<void(BilledCall)> on_billed_call{};
 
-    // The producer-resolved summarizer. The settings-level strategy rides
-    // `compaction_strategy` above (resolved once in main.cpp); an AGENT
-    // PRESET may override the format per agent by declaring
-    // `compaction_strategy:` frontmatter -- AgentPreset carries the NAME
-    // (config code cannot see the strategy registry), and this resolves it
-    // against the registry the LoopConfig holds no reference to, so the
-    // registry is passed in per call.
+    // The producer-resolved summarizer. The settings-level strategy is the
+    // `compaction_strategy` name above; an AGENT PRESET may override the
+    // format per agent by declaring `compaction_strategy:` frontmatter --
+    // AgentPreset carries that NAME too (config code cannot see the strategy
+    // registry). Both resolve against the registry, which the LoopConfig
+    // holds no reference to, so it is passed in per call.
     //
     // Precedence, first hit wins:
     //   1. the test/direct-API injection seam (AgentLoop's `compactor` ctor
@@ -225,30 +220,42 @@ struct LoopConfig {
     //      Compact(), which owns the per-loop once-flag) and
     //      falls through: a typo'd agent file must not brick compaction for
     //      every session running it;
-    //   3. the settings-level strategy's summarize half;
+    //   3. the settings-level name, when registered;
     //   4. compact_messages, the built-in free-text compactor -- the
     //      historical final fallback.
     //
-    // Centralized here so the consumer (Session's ctor, building AgentLoop)
-    // does not need to know what the fallback is. Registry may be null (tests
-    // that never built one): steps 2 is skipped, 3/4 still apply.
+    // Centralized here so the consumers (the compaction controller, the
+    // request builder declaring the strategy's tools, /reload) agree. A null
+    // registry (tests that never built one) skips steps 2 and 3.
     Compactor EffectiveCompactor(const AgentPreset& preset,
                                  const CompactionStrategyRegistry* strategies) const {
         const CompactionStrategy& strategy = EffectiveStrategy(preset, strategies);
         return strategy.summarize ? strategy.summarize : Compactor(compact_messages);
     }
 
-    // The strategy steps 2-3 above pick, WHOLE: the cut and the summary come
-    // from the same one, so a preset's strategy cuts where it summarizes. A
-    // registered strategy always has both halves (Register refuses less);
-    // the settings-level one may have neither (a hand-built LoopConfig),
-    // which means the built-in cut and compactor.
+    // The name steps 2-3 above pick; "" for the built-in.
+    std::string_view EffectiveStrategyName(const AgentPreset& preset,
+                                           const CompactionStrategyRegistry* strategies) const {
+        if (strategies == nullptr) return {};
+        if (!preset.compaction_strategy.empty() &&
+            strategies->Find(preset.compaction_strategy) != nullptr) {
+            return preset.compaction_strategy;
+        }
+        if (strategies->Find(compaction_strategy) != nullptr) return compaction_strategy;
+        return {};
+    }
+
+    // The strategy steps 2-3 above pick, WHOLE: the cut, the summary and the
+    // request tools all come from the same one, so a preset's strategy cuts
+    // where it summarizes, and a session declares only its own strategy's
+    // tools. A registered strategy always has both halves (Register refuses
+    // less); the built-in is empty, which means the summarize cut, the
+    // built-in compactor and no request tools.
     const CompactionStrategy& EffectiveStrategy(const AgentPreset& preset,
                                                 const CompactionStrategyRegistry* strategies) const {
-        if (!preset.compaction_strategy.empty() && strategies != nullptr) {
-            if (const auto* found = strategies->Find(preset.compaction_strategy)) return *found;
-        }
-        return compaction_strategy;
+        static const CompactionStrategy kBuiltIn{};
+        const std::string_view name = EffectiveStrategyName(preset, strategies);
+        return name.empty() ? kBuiltIn : *strategies->Find(name);
     }
 };
 

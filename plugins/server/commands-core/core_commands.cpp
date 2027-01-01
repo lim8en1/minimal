@@ -159,6 +159,13 @@ CommandResult FormatReload(const minimal::commands::PromptReload& reload) {
     // Not part of the request -- the summarizer's own -- so it never costs
     // the cache, but it is news.
     if (reload.compression_prompt_changed) out += "\ncompaction prompt: re-read";
+    if (reload.compaction_strategy_before != reload.compaction_strategy_after) {
+        const auto name = [](const std::string& strategy) {
+            return strategy.empty() ? std::string("built-in") : strategy;
+        };
+        out += "\ncompaction: " + name(reload.compaction_strategy_before) + " -> " +
+               name(reload.compaction_strategy_after);
+    }
     for (const auto& cache : reload.caches) {
         for (const auto& change : cache.changed) out += "\n" + cache.name + ": " + change;
     }
