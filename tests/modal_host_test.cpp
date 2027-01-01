@@ -177,6 +177,29 @@ TEST_CASE("MakePluginModalHost: a throwing plugin is contained", "[modal_host]")
     CHECK(RenderFrame(host).find("render") == std::string::npos);
 }
 
+TEST_CASE("MakePluginModalHost: a view whose render threw is not drawn again",
+          "[modal_host]") {
+    // It was asked every frame, and drew FTXUI's "Not implemented component"
+    // (its re-entry latch stays set after a throw).
+    auto child_slot = std::make_shared<ftxui::Component>();
+    bool show = true;
+    auto host = minimal::client::MakePluginModalHost(child_slot, show, [] {});
+    int renders = 0;
+    *child_slot = ftxui::Renderer([&]() -> ftxui::Element {
+        ++renders;
+        throw std::runtime_error("render");
+    });
+    std::string frame;
+    for (int i = 0; i < 10; ++i) frame = RenderFrame(host);
+    CHECK(renders == 1);
+    CHECK(frame.find("cannot draw") != std::string::npos);
+    CHECK(frame.find("Not implemented") == std::string::npos);
+
+    // Another view in the slot is asked afresh.
+    *child_slot = ftxui::Renderer([] { return ftxui::text("fresh"); });
+    CHECK(RenderFrame(host).find("fresh") != std::string::npos);
+}
+
 TEST_CASE("MakePluginModalHost: a WantsEscape that throws is contained; Escape still closes",
           "[modal_host]") {
     struct Claiming final : ftxui::ComponentBase, minimal::client::EscapeAware {

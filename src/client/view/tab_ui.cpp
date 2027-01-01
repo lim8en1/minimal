@@ -2,6 +2,7 @@
 #include "minimal/client/view/chat_frame.hpp"
 #include "minimal/client/view/modal_host.hpp"
 #include "minimal/client/view/tab_ui.hpp"
+#include "minimal/client/ui_policy.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -32,8 +33,11 @@ TabMaintenance::TabMaintenance(Dependencies deps) : deps_(std::move(deps)) {}
 // the worker's completion (BumpUiVersion) wakes the pump for a frame that
 // will see the applied page in a freshly-taken snapshot.
 void TabMaintenance::EnsureChatPane(const std::string& view_id, TabUi& ui) {
-    if (ui.chat || !deps_.make_chat_pane) return;
+    // A surface that keeps failing to make this tab's pane is asked no more:
+    // the frame asks on every render, and each failure logged a line.
+    if (ui.chat || !deps_.make_chat_pane || ui.chat_make_failures >= kMaxPluginThrows) return;
     ui.chat = deps_.make_chat_pane(view_id);
+    if (ui.chat == nullptr) ++ui.chat_make_failures;
 }
 
 SessionState::Snapshot TabMaintenance::Maintain(const std::string& view_id,
@@ -160,8 +164,14 @@ bool AnswerPermissionFromReply(AppState& app, const std::string& session_id,
             if (keys != reply.answer.end() && keys->is_array()) {
                 for (const auto& key : *keys) {
                     if (!key.is_string()) continue;
+                    const bool taken = std::find(granted.begin(), granted.end(),
+                                                 key.get_ref<const std::string&>()) != granted.end();
+                    if (taken) continue;   // once each, however often the reply names it
                     for (const auto& offer : request.grants) {
-                        if (offer.key() == key.get<std::string>()) granted.push_back(offer.key());
+                        if (offer.key() == key.get_ref<const std::string&>()) {
+                            granted.push_back(offer.key());
+                            break;
+                        }
                     }
                 }
             }
@@ -426,6 +436,7 @@ void TabMaintenance::ShowSingle(UnitPromptUi& ui, const AppState::UnitPrompt& pr
             return true;
         }
         ui.single_question = std::move(question);
+        ui.single_prompt = prompt.key();
         ui.single_revealed_for.clear();
         ui.single_touched = std::make_shared<bool>(false);
         return true;
@@ -569,6 +580,7 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         ui.single_faulted = nullptr;
         ui.single_key.clear();
         ui.single_question.clear();
+        ui.single_prompt.clear();
         ui.single_revealed_for.clear();
         ui.single_touched = nullptr;
     };
@@ -630,6 +642,15 @@ void TabMaintenance::MaintainModals(const std::vector<AppState::UnitPrompt>& pro
         ui.opened = std::exchange(ui.batch->opened, std::string());
     }
     if (!ui.opened.empty() && !pending(ui.opened)) ui.opened.clear();
+    // A lone permission the user is working in stays theirs when another
+    // arrives: taken over as opened, the newcomer waits behind it -- folded
+    // into a new list, it lost their typed message, cursor and ticks, and
+    // hid behind the reveal hold.
+    if (ui.opened.empty() && ui.batch == nullptr && ui.single != nullptr &&
+        SingleDrawn(ui) && ui.single_touched != nullptr && *ui.single_touched &&
+        pending(ui.single_prompt)) {
+        ui.opened = ui.single_prompt;
+    }
     // The permission waiting under `key` (null none).
     const auto waiting_as = [&permissions](const std::string& key) -> const AppState::UnitPrompt* {
         const auto it = std::find_if(permissions.begin(), permissions.end(),

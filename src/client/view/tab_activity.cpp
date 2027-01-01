@@ -62,6 +62,7 @@ std::uint64_t KeyOf(const AppState& app, const std::vector<AppState::TabSnapshot
             mix(static_cast<std::uint64_t>(row.level));
             mix(static_cast<std::uint64_t>(row.state));
             mix((row.failed ? 1U : 0U) | (row.run ? 2U : 0U) | (row.attached ? 4U : 0U));
+            mix(row.raised ? 1U : 0U);
         }
         mix(static_cast<std::uint64_t>(tab.members_running));
         mix(static_cast<std::uint64_t>(tab.members_waiting));
@@ -94,6 +95,7 @@ plugins::UnitMember UnitMemberOf(const MemberRow& row) {
     member.failed = row.failed;
     member.run = row.run;
     member.attached = row.attached;
+    member.raised = row.raised;
     return member;
 }
 

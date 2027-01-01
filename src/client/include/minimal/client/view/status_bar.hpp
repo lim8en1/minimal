@@ -64,8 +64,9 @@ std::vector<StatusBarPart> ResolveStatusBar(const std::vector<StatusSegment>& fo
 // column of padding at each edge, so values never touch the frame. The TUI
 // and `minimal status-bar` both resolve at this, so the sample's drops are
 // the TUI's.
+// Under three columns there is no room for a value: 0.
 inline int StatusBarContentWidth(int terminal_width) {
-    return terminal_width > 2 ? terminal_width - 2 : terminal_width;
+    return terminal_width > 2 ? terminal_width - 2 : 0;
 }
 
 ftxui::Element RenderStatusBar(const std::vector<StatusSegment>& format,

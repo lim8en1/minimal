@@ -109,6 +109,14 @@ public:
 private:
     Element OnRender() override {
         if (!*slot_) return emptyElement();
+        // A view whose render threw is not asked again: FTXUI's re-entry
+        // latch stays set on a throw, so from then on its Render() drew
+        // "Not implemented component". A line says what happened, and Escape
+        // still closes it. Per view: another one in the slot is asked.
+        if (!faulted_.expired() && faulted_.lock() == *slot_) {
+            return SealedEdges(text(" this view cannot draw (the client log says why) -- esc "
+                                    "closes it "));
+        }
         try {
             return SealedEdges((*slot_)->Render());
         } catch (const std::exception& error) {
@@ -116,6 +124,7 @@ private:
         } catch (...) {
             common::DefaultLogger().error("plugin modal threw a non-standard exception");
         }
+        faulted_ = *slot_;
         return emptyElement();
     }
     bool OnEvent(Event event) override {
@@ -160,6 +169,9 @@ private:
     std::shared_ptr<Component> slot_;
     const bool* show_;
     std::function<void()> close_;
+    // The view whose render threw. Weak: a view freed and another made at
+    // its address is not that view.
+    std::weak_ptr<ComponentBase> faulted_;
 };
 
 // A prompt's component, built by a plugin renderer, under core's fail-closed

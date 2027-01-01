@@ -514,4 +514,51 @@ TEST_CASE("only one side view is drawn, and one with no component is skipped",
     CHECK(CellOf(cells, " second ") == std::pair{1, 1});
 }
 
+// --- null Elements and the keyboard of a panel not drawn ---------------------
+
+namespace {
+
+// A start view that draws nothing: a null Element.
+class NullStartView final : public plugins::StartView {
+public:
+    NullStartView() { spec_.id = "null-start"; }
+    const plugins::ViewSpec& spec() const override { return spec_; }
+    ftxui::Element Render(const std::string&, const Theme&) const override { return nullptr; }
+
+private:
+    plugins::ViewSpec spec_;
+};
+
+}  // namespace
+
+TEST_CASE("a start view drawing a null Element is skipped, never decorated",
+          "[frame_renderer]") {
+    // It was decorated (| center) and the null dereferenced.
+    FrameFixture fixture(24);
+    fixture.start_views.Register(std::make_unique<NullStartView>());
+    const std::string screen = fixture.Draw();
+    CHECK(minimal_test::ScreenLineOf(screen, "EDITOR-ROW") >= 0);
+}
+
+TEST_CASE("a focused panel that cannot draw, or has no room, gives the keyboard back",
+          "[frame_renderer]") {
+    // It kept `focused`, and FocusedPanel() sent every key to a panel no one saw.
+    FrameFixture throwing(24);
+    throwing.views.push_back(std::make_unique<ThrowingView>(plugins::ViewPlacement::Panel));
+    plugins::PluginViewEntry entry{throwing.views.back().get(), throwing.views.back()->component()};
+    entry.visible = true;
+    entry.focused = true;
+    entry.surface_id = "throws";
+    throwing.plugin_views.push_back(std::move(entry));
+    (void)throwing.Draw();
+    CHECK_FALSE(throwing.plugin_views[0].focused);
+    CHECK(throwing.plugin_views[0].visible);
+
+    // 6 rows: no panel has a row of content.
+    FrameFixture cramped(6);
+    cramped.AddPanel("only", 40, /*panel_focused=*/true);
+    (void)cramped.Draw();
+    CHECK_FALSE(cramped.plugin_views[0].focused);
+}
+
 }  // namespace minimal::client
