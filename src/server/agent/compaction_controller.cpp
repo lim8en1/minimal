@@ -391,9 +391,9 @@ std::optional<std::int64_t> CompactionController::SummarizerContext(
     const auto measured = meter.Measure(request_.Fixed(), limit);
     // Anchored, the figure starts from the last report already: the
     // occupancy would add that request's output back (NextRequestInputTokens).
-    if (measured && measured->calibrated && !overflowed) return measured->tokens;
+    if (measured.known && measured.calibrated && !overflowed) return measured.tokens;
     std::optional<std::int64_t> counted;
-    if (measured) counted = measured->tokens;
+    if (measured.known) counted = measured.tokens;
     if (counted && overflowed) counted = common::PercentOf(*counted, kOverflowCountPercent);
     const std::int64_t reported = working_.tokens().last_occupancy();
     if (counted) return std::max(*counted, reported);

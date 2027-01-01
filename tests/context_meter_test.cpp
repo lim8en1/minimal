@@ -505,16 +505,16 @@ TEST_CASE("Measure says whether a figure is the anchored one", "[context_meter][
     const agent::FixedPart fixed{rig.system, rig.tools, 1};
 
     auto measured = rig.Meter().Measure(fixed);
-    REQUIRE(measured);
-    CHECK_FALSE(measured->calibrated);
-    CHECK(measured->tokens == 18);  // the exact count, cached
+    REQUIRE(measured.known);
+    CHECK_FALSE(measured.calibrated);
+    CHECK(measured.tokens == 18);  // the exact count, cached
 
     // A report of that very request supersedes the cached count of it.
     rig.Meter().Anchor(rig.Meter().Snapshot(fixed), 100);
     measured = rig.Meter().Measure(fixed);
-    REQUIRE(measured);
-    CHECK(measured->calibrated);
-    CHECK(measured->tokens == 100);
+    REQUIRE(measured.known);
+    CHECK(measured.calibrated);
+    CHECK(measured.tokens == 100);
 
     // Counted whole, the anchor left out (a compaction's before and after).
     CHECK(rig.Meter().CountWhole(fixed) == 18);
