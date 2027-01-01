@@ -33,8 +33,9 @@ struct WriteOutcome {
 //
 // `create_perms`: the mode a NEW file gets (an existing regular target keeps
 // its own mode; a symlink at the path is replaced by a new file, which gets
-// `create_perms` when given -- see the .cpp). Defaults to nullopt, which means the usual
-// 0644 an editor-authored file gets. A caller writing something that must
+// a new file's mode -- never wider than the link target's when no mode is
+// given; see the .cpp). Defaults to nullopt, which means the usual 0644 an
+// editor-authored file gets. A caller writing something that must
 // never be group/other-readable -- a credentials file, an auth token -- must
 // pass owner_read|owner_write explicitly; the default is wrong for that case
 // (mkstemp's own 0600 gets WIDENED to 0644 otherwise, "to match what a normal

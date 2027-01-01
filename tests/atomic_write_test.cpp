@@ -286,6 +286,42 @@ TEST_CASE("a plain write over a dangling link writes a fresh file's mode", "[ato
     CHECK((st.st_mode & 07777) == 0600);
 }
 
+TEST_CASE("a plain write over a symlink gets a new file's mode, not the link target's",
+          "[atomic_write][regression]") {
+    // The default mode followed the link: the replacement inode took the
+    // target's 0777, a mode no new file gets.
+    TempDir dir;
+    const auto target = dir.path() / "shared.sh";
+    std::ofstream(target) << "theirs";
+    REQUIRE(::chmod(target.c_str(), 0777) == 0);
+    const auto link = dir.path() / "mine.sh";
+    std::filesystem::create_symlink(target, link);
+
+    const auto outcome = common::write_file(link, "ours");
+    REQUIRE(outcome.ok);
+    CHECK_FALSE(outcome.created);
+    CHECK_FALSE(std::filesystem::is_symlink(link));
+    struct stat st {};
+    REQUIRE(::stat(link.c_str(), &st) == 0);
+    CAPTURE(std::oct, st.st_mode & 07777);
+    // A new file is 0666 less the umask: never executable, whatever the umask.
+    CHECK((st.st_mode & 0111) == 0);
+    REQUIRE(::stat(target.c_str(), &st) == 0);
+    CHECK((st.st_mode & 07777) == 0777);  // the target is not this write's
+
+    // Never wider than the target either: a link to a private file stays
+    // private through the replacement.
+    const auto secret = dir.path() / "secret.json";
+    std::ofstream(secret) << "{}";
+    REQUIRE(::chmod(secret.c_str(), 0600) == 0);
+    const auto secret_link = dir.path() / "settings.json";
+    std::filesystem::create_symlink(secret, secret_link);
+    REQUIRE(common::write_file(secret_link, "{\"a\":1}").ok);
+    REQUIRE(::lstat(secret_link.c_str(), &st) == 0);
+    CHECK(S_ISREG(st.st_mode));
+    CHECK((st.st_mode & 077) == 0);
+}
+
 TEST_CASE("a caller-given mode over a symlink is the new file's, not the link target's",
           "[atomic_write][regression]") {
     // The rename replaces the link with a new inode; keeping the target's
