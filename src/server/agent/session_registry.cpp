@@ -734,7 +734,7 @@ std::string SessionRegistry::RenderContextTail(const ContextTailInputs& inputs,
         }
         sections =
             registries_.context_contributors->RenderSections(request, preset.context_contributors,
-                                                             &preset.plugins);
+                                                             &preset.plugin_states);
     }
     if (inputs.signal_section) sections.push_back(*inputs.signal_section);
     return JoinContextSections(std::move(sections));

@@ -3,8 +3,7 @@ name: orchestrator
 description: Delegates to subagents and tracks results; reads enough to delegate well, not everything.
 plugins:
   subagents:
-    options:
-      allowed: [reviewer, explore, general]
+    permissions: [reviewer, explore, general]
   tools-fs:
     enabled_tools: [read]
   tools-search: {}

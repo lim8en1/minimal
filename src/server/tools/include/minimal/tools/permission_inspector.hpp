@@ -13,7 +13,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "minimal/config/preset_plugins.hpp"
+#include "minimal/config/preset_state.hpp"
 #include "minimal/tools/fwd.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/tools/permission_types.hpp"
@@ -68,14 +68,14 @@ public:
     // Explain by tool name, for the /permissions dry run: nullopt when no such
     // tool is registered. `grants_satisfy` (optional) reports whether the
     // grants held right now would answer a resulting Ask without a prompt.
-    // `preset_plugins` (optional) is the session preset's plugins map: when
-    // ctx.options is unset, the tool's own plugin's options are taken from
-    // it, as the live gate does.
+    // `preset_states` (optional) is the session preset's plugin states: when
+    // ctx.preset_states is unset, the tool's own plugin's state is taken from
+    // it, as the live gate does (a Disclose may read it).
     // SESSION WORKER ONLY: it reads the grant set calls mutate.
     virtual std::optional<PermissionVerdict> Explain(
         const std::string& tool_name, const nlohmann::json& input, const ToolContext& ctx,
         bool* grants_satisfy = nullptr,
-        const config::PresetPlugins* preset_plugins = nullptr) const = 0;
+        const config::PresetStates* preset_states = nullptr) const = 0;
 
     // The grants held for the session's unit (every session of it shares
     // them), sorted; and their revocation (one -- true if it was held -- or

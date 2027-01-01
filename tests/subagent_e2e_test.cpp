@@ -76,7 +76,7 @@ struct SubagentE2EFixture {
         // model doubles as the script key for the fake provider factory.
         Write("agents/main.md",
               "---\nname: main\nmodel: main/parent-script\nplugins:\n"
-              "  subagents: {enabled_tools: [spawn_subagent], options: {allowed: ['*']}}\n"
+              "  subagents: {enabled_tools: [spawn_subagent], permissions: ['*']}\n"
               "  tools-fs: {enabled_tools: [read]}\n  test: {enabled_tools: [slow, gate]}\n---\n"
               "You are the main agent.\n");
         Write("agents/child.md",

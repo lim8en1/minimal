@@ -178,15 +178,13 @@ TEST_CASE("migrated presets keep the category engine's verdicts", "[config_migra
     // The permission half's rewrite carries the spawn allow-list across too.
     CHECK(agent::LoadAgentPresetFrontmatter(config.path() / "agents" / "orchestrator.md")
               .plugins.at("subagents")
-              .options["allowed"] ==
-          nlohmann::json::array({"reviewer", "explore", "general"}));
+              .permissions == nlohmann::json::array({"reviewer", "explore", "general"}));
     CHECK(agent::LoadAgentPresetFrontmatter(config.path() / "agents" / "reference.md")
               .plugins.at("subagents")
-              .options["allowed"] ==
-          nlohmann::json::array({"explore", "general"}));
+              .permissions == nlohmann::json::array({"explore", "general"}));
     CHECK(std::any_of(report.notes.begin(), report.notes.end(), [](const std::string& note) {
         return note.find("agents/orchestrator.md: allowed_subagents is the subagents "
-                         "plugin's options.allowed") != std::string::npos;
+                         "plugin's permissions") != std::string::npos;
     }));
 
     nlohmann::json expected = ReadJson(kData / "verdicts.json");
@@ -348,10 +346,12 @@ TEST_CASE("the 1.2 bundled presets migrate to one plugins: map, comments kept",
     for (const auto& error : report.errors) UNSCOPED_INFO("error: " << error);
     for (const auto& note : report.notes) UNSCOPED_INFO("note: " << note);
     REQUIRE(report.errors.empty());
-    // Only the notice that the shape changed: nothing was left out.
+    // Only the notice that the shape changed, and the spawn allow-list's
+    // new precedence: nothing was left out.
     for (const auto& note : report.notes) {
         INFO(note);
-        CHECK(note.find("are one plugins: map now, an entry per plugin") != std::string::npos);
+        CHECK((note.find("are one plugins: map now, an entry per plugin") != std::string::npos ||
+               note.find("subagents' allowed list is its permissions now") != std::string::npos));
     }
 
     std::size_t presets = 0;
@@ -2818,7 +2818,7 @@ TEST_CASE("a subagent limit of 0 becomes the subagents plugin disabled",
     CHECK(relisted["plugins"][0]["enabled"] == false);
 }
 
-TEST_CASE("a preset's allowed_subagents becomes the subagents plugin's options.allowed",
+TEST_CASE("a preset's allowed_subagents becomes the subagents plugin's permissions",
           "[config_migration][subagents]") {
     tools::PermissionModelRegistry models;
     RegisterAll(models);
@@ -2832,18 +2832,21 @@ TEST_CASE("a preset's allowed_subagents becomes the subagents plugin's options.a
     REQUIRE(report.errors.empty());
     CHECK(AnyContains(report.notes,
                       "agents/lead.md: allowed_subagents is the subagents plugin's "
-                      "options.allowed now"));
+                      "permissions now"));
     CHECK(std::filesystem::exists(path.string() + ".pre-migrate"));
 
     const auto lead = agent::LoadAgentPresetFrontmatter(path);
     CHECK(lead.plugins.at("tools-python").options ==
           nlohmann::json::parse(R"({"venv": ".venv"})"));
-    CHECK(lead.plugins.at("subagents").options ==
-          nlohmann::json::parse(R"({"allowed": ["explore", "general"]})"));
+    // The list form: those presets allowed, every other denied.
+    CHECK(lead.plugins.at("subagents").permissions ==
+          nlohmann::json::array({"explore", "general"}));
+    CHECK(lead.plugins.at("subagents").options.is_null());
     CHECK(lead.description == "d");
     CHECK(lead.body == "Body\n");
     const auto solo = agent::LoadAgentPresetFrontmatter(empty_path);
-    CHECK(solo.plugins.at("subagents").options == nlohmann::json::parse(R"({"allowed": []})"));
+    // No spawns at all: every target denied.
+    CHECK(solo.plugins.at("subagents").permissions == "deny");
     CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
 
     // A preset setting both is the user's to settle.
@@ -2988,8 +2991,7 @@ TEST_CASE("a preset carrying an opencode parameter and allowed_subagents migrate
     REQUIRE(report.errors.empty());
     const auto preset = agent::LoadAgentPresetFrontmatter(path);
     CHECK(preset.extra_parameters == nlohmann::json{{"temperature", 0.2}});
-    CHECK(preset.plugins.at("subagents").options ==
-          nlohmann::json::parse(R"({"allowed": ["explore"]})"));
+    CHECK(preset.plugins.at("subagents").permissions == nlohmann::json::array({"explore"}));
     CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
 }
 
@@ -3679,4 +3681,105 @@ TEST_CASE("the plugins: map step refuses what it cannot read and says what it dr
     CHECK(AnyContains(report.notes, "agents/ghost.md: tools: 'ghost_tool' is registered by no "
                                     "loaded or bundled plugin"));
     CHECK(AnyContains(report.notes, "agents/ghost.md: some comments"));
+}
+
+// --- subagents' allow-list becomes its permissions ------------------------------
+
+TEST_CASE("the interim subagents options.allowed becomes its permissions, comments kept",
+          "[config_migration][preset_plugins][subagents]") {
+    testing::TempDir config;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    const auto agents = config.path() / "agents";
+    WriteFile(agents / "lead.md",
+              "---\nname: lead\nplugins:\n  # who it may start\n  subagents:\n"
+              "    enabled_tools: [spawn_subagent]\n    options:\n"
+              "      allowed: [explore, general]  # the two helpers\n"
+              "  tools-fs: {enabled_tools: [read]}\n---\nBody\n");
+    WriteFile(agents / "any.md",
+              "---\nname: any\nplugins:\n  subagents:\n    options: {allowed: ['*']}\n---\nB\n");
+    WriteFile(agents / "none.md",
+              "---\nname: none\nplugins:\n  subagents:\n    options: {allowed: []}\n---\nB\n");
+    WriteFile(agents / "ruled.md",
+              "---\nname: ruled\nplugins:\n  subagents:\n"
+              "    permissions: {default: ask, targets: {explore: allow, general: deny}}\n"
+              "    options: {allowed: [explore, review]}\n---\nB\n");
+    // A flow plugins map is no layout the line edit reads: emitted whole.
+    WriteFile(agents / "flow.md",
+              "---\nname: flow\nplugins: {subagents: {options: {allowed: [explore]}}}\n---\nB\n");
+
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    INFO([&] {
+        std::string out;
+        for (const auto& error : report.errors) out += "error: " + error + "\n";
+        for (const auto& note : report.notes) out += "note: " + note + "\n";
+        return out;
+    }());
+    REQUIRE(report.errors.empty());
+
+    CHECK(common::ReadFile(agents / "lead.md").contents ==
+          "---\nname: lead\nplugins:\n  # who it may start\n  # the two helpers\n  subagents:\n"
+          "    enabled_tools: [spawn_subagent]\n    permissions: [explore, general]\n"
+          "  tools-fs: {enabled_tools: [read]}\n---\nBody\n");
+    CHECK(std::filesystem::exists(agents / "lead.md.pre-migrate"));
+    CHECK(AnyContains(report.notes, "agents/lead.md: subagents' allowed list is its permissions "
+                                    "now: a preset it names starts without asking even where "
+                                    "plugins.d/subagents.json asks or denies (the preset's rule "
+                                    "wins), and every other is denied"));
+    const auto permissions = [&agents](const char* name) {
+        return agent::LoadAgentPresetFrontmatter(agents / name).plugins.at("subagents").permissions;
+    };
+    CHECK(permissions("any.md") == nlohmann::json::array({"*"}));
+    CHECK(permissions("none.md") == "deny");
+    // A rule for a listed target stays; one for a target the list left out
+    // never applied (it was refused), so it goes, said; the default denies.
+    CHECK(permissions("ruled.md") ==
+          nlohmann::json::parse(R"({"default": "deny", "targets": {"explore": "allow",
+                                                                   "review": "ask"}})"));
+    CHECK(AnyContains(report.notes, "agents/ruled.md: subagents permissions.targets.general was "
+                                    "dropped"));
+    CHECK(permissions("flow.md") == nlohmann::json::array({"explore"}));
+    for (const char* name : {"lead.md", "any.md", "none.md", "ruled.md", "flow.md"}) {
+        INFO(name);
+        CHECK(agent::LoadAgentPresetFrontmatter(agents / name)
+                  .plugins.at("subagents")
+                  .options.is_null());
+    }
+    // Nothing left to do.
+    CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
+}
+
+TEST_CASE("1.2's tool_config.subagents.allowed joins the subagents permissions it sat beside",
+          "[config_migration][preset_plugins][subagents]") {
+    testing::TempDir config;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    const auto path = config.path() / "agents" / "old.md";
+    WriteFile(path, "---\nname: old\nplugins:\n  - subagents: {default: ask}\n"
+                    "tool_config:\n  subagents: {allowed: [explore]}\n---\nB\n");
+    const auto report = startup::MigrateConfig(config.path(), models, /*dry_run=*/false);
+    for (const auto& error : report.errors) UNSCOPED_INFO("error: " << error);
+    REQUIRE(report.errors.empty());
+    const auto preset = agent::LoadAgentPresetFrontmatter(path);
+    CHECK(preset.plugins.at("subagents").permissions ==
+          nlohmann::json::parse(R"({"default": "deny", "targets": {"explore": "ask"}})"));
+    CHECK(preset.plugins.at("subagents").options.is_null());
+}
+
+TEST_CASE("a project preset's interim subagents options.allowed is reported, not rewritten",
+          "[config_migration][preset_plugins][subagents]") {
+    testing::TempDir config;
+    testing::TempDir project;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    std::filesystem::create_directories(project.path() / ".git");
+    const auto path = project.path() / ".minimal" / "agents" / "mine.md";
+    const std::string text =
+        "---\nname: mine\nplugins:\n  subagents: {options: {allowed: [explore]}}\n---\nB\n";
+    WriteFile(path, text);
+    const auto report =
+        startup::MigrateConfig(config.path(), models, /*dry_run=*/false, project.path());
+    CHECK(AnyContains(report.notes, "its subagents options.allowed no longer loads -- list "
+                                    "those presets as the entry's permissions instead"));
+    CHECK(common::ReadFile(path).contents == text);
 }

@@ -334,25 +334,9 @@ public:
         }
         const auto config = deps_.config->Get();
 
-        // The allow-list of the preset this turn runs under (ctx.options:
-        // the effective preset's options for this plugin). A name the schema never offers is a
-        // name the tool refuses, so neither surface drifts from the other.
-        std::optional<std::vector<std::string>> allowed;
-        try {
-            allowed = AllowedOf(ctx.options);
-        } catch (const std::exception& e) {
-            ctx.logger.warn("session {}: {}", ctx.session_id, e.what());
-            return Answer(true, "spawning is not set up correctly for this agent -- tell the user");
-        }
-        const auto is_allowed = [allowed](const std::string& key) {
-            return !allowed.has_value() ||
-                   std::find(allowed->begin(), allowed->end(), key) != allowed->end();
-        };
-        const auto not_allowed = [](const std::string& key) {
-            return "agent preset '" + key +
-                   "' is not one this agent may spawn -- use one this tool's description lists";
-        };
-        if (!is_allowed(request.agent_preset)) return Answer(true, not_allowed(request.agent_preset));
+        // Whether this preset may start the target was the gate's to say
+        // (the spawn permission model, per target): a call reaching here
+        // was allowed, or asked and approved.
 
         // Where the task runs: a new child one level below this session, or
         // the continued child at its own place -- core's record, so the
@@ -427,15 +411,14 @@ public:
 
         const auto* contracts =
             static_cast<const node::ContractService*>(deps_.services->Find(node::kContractServiceName));
-        child.prepare = [spawn, request, contracts, is_allowed, not_allowed](
-                            const agent::ChildPlan& plan, std::string& task) -> std::string {
+        child.prepare = [spawn, request, contracts](const agent::ChildPlan& plan,
+                                                    std::string& task) -> std::string {
             {
                 std::lock_guard<std::mutex> lock(spawn->mu);
                 spawn->preset_key = plan.preset_key;
             }
-            if (!is_allowed(plan.preset_key)) return not_allowed(plan.preset_key);
             const auto contract = contracts != nullptr
-                                      ? contracts->ContractOf(plan.preset.plugins)
+                                      ? contracts->ContractOf(plan.preset.plugin_states)
                                       : std::nullopt;
             spawn->json_task.store(contract && contract->input_schema);
             return Seed(request, plan, contracts, task);
@@ -680,7 +663,7 @@ private:
     static std::string Seed(const SpawnRequest& request, const agent::ChildPlan& plan,
                             const node::ContractService* contracts, std::string& task) {
         const auto contract =
-            contracts != nullptr ? contracts->ContractOf(plan.preset.plugins) : std::nullopt;
+            contracts != nullptr ? contracts->ContractOf(plan.preset.plugin_states) : std::nullopt;
         if (contract && contract->input_schema) {
             const std::string schema = QuotedSchema(*contract->input_schema);
             std::optional<nlohmann::json> input;

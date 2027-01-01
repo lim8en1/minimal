@@ -3,6 +3,8 @@
 //   register_tools              the `skill` tool (loads a skill's body), and
 //                               the skill directories as read roots
 //   register_permission_models  the per-skill gate on that tool (skills_model)
+//                               -- both ask memory's learned_visibility.hpp
+//                               whether the preset sees a learned skill
 //   register_preset_extensions  per preset: the tool's description lists the
 //                               skills that preset may load (or the tool is
 //                               withheld when it may load none, listed or
@@ -110,7 +112,7 @@ MINIMAL_PLUGIN_ABI_SYMBOLS("skills")
 void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
                                    const minimal::plugins::PluginRegistrationContext& context) {
     SkillRegistry& skills = EnsureRegistry(context);
-    registry.Register(std::make_unique<minimal::skills::SkillTool>(skills));
+    registry.Register(std::make_unique<minimal::skills::SkillTool>(skills, context.services));
     // A loaded skill names its directory so its sibling files are read by
     // path: reading where skills load from is not reaching outside the
     // project. Only the directories this registry itself reads.
@@ -122,7 +124,8 @@ void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
 void minimal_plugin_register_permission_models(
     minimal::tools::PermissionModelRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {
-    registry.Register(minimal::skills::MakeSkillsPermissionModel(&EnsureRegistry(context)));
+    registry.Register(
+        minimal::skills::MakeSkillsPermissionModel(&EnsureRegistry(context), context.services));
 }
 
 void minimal_plugin_register_preset_extensions(

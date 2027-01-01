@@ -11,7 +11,8 @@
 minimal/agent/preset_extensions.hpp   # preset builders/appendices, PresetCatalog
 minimal/agent/agent_preset.hpp        # the resolved preset plugins read
 minimal/agent/agent_preset_frontmatter.hpp
-minimal/config/preset_plugins.hpp     # a preset's plugins map (PresetPluginEntry, PresetOptionsOf)
+minimal/config/preset_plugins.hpp     # a preset's plugins map (PresetPluginEntry)
+minimal/config/preset_state.hpp       # a plugin's prepared per-preset state (PresetStates)
 minimal/agent/preset_fwd.hpp          # AgentPreset by reference (preset_extensions, command_context, turn_gate)
 minimal/agent/compaction_boundary.hpp
 minimal/agent/compaction_strategy.hpp

@@ -58,6 +58,18 @@ ResolvedPresetPlugins ResolvePresetPlugins(const config::PresetPlugins& plugins,
 // The permission slices alone (ResolvedPresetPlugins::slices).
 nlohmann::json PresetPermissionSlices(const config::PresetPlugins& plugins);
 
+// Every state binder in `extensions` (null: none) run once over its own
+// plugin's entry (PresetStateBinder): the preset's states, by plugin. An
+// entry's options nothing reads -- its plugin registers tools (`keys`) but
+// neither a binder nor a tool source (`sources`) -- are an error, not
+// options dropped unread. Throws std::runtime_error with what a binder
+// throws; the caller names the preset.
+config::PresetStates BindPresetStates(const config::PresetPlugins& plugins,
+                                      const std::string& preset_key,
+                                      const PresetExtensionRegistry* extensions,
+                                      const ToolPermissionKeys& keys,
+                                      const tools::ToolSourceRegistry* sources);
+
 // Loads providers.json/agents/*.md into fully resolved
 // AgentPresets, plus the settings.json handed to it. providers.json and
 // settings.json are harness config, read once at startup; agents/*.md and
@@ -207,9 +219,9 @@ public:
     // revoke). Null when no gate is configured.
     config::ProjectTrust* project_trust() const override { return trust_; }
 
-    // The plugins' builders and prompt appendices, consulted on every
-    // resolve. Startup-only, before the first Resolve(); must outlive this
-    // registry. Null: none.
+    // The plugins' state binders, builders and prompt appendices, consulted
+    // on every resolve (and the binders on every listing scan). Startup-only,
+    // before the first Resolve(); must outlive this registry. Null: none.
     void SetExtensions(const PresetExtensionRegistry* extensions) { extensions_ = extensions; }
 
     // The plugins' tool sources, asked at every resolve for the members a

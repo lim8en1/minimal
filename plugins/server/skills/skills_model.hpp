@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "skill_access.hpp"
 
@@ -39,8 +40,11 @@ SkillAccess ResolveLayerForRoot(const SkillsLayer* layer, const std::vector<Skil
 
 // `registry` (borrowed, may be null) lets the startup lint name entries that
 // match no global skill; project skills are unknown until a session's root.
+// `services` (may be null) finds the learned-skill writer's visibility: a
+// learned skill the session's preset does not see is judged as a name no
+// skill has (skills_preset.hpp, FindSeen).
 std::shared_ptr<const tools::PermissionModel> MakeSkillsPermissionModel(
-    const SkillRegistry* registry = nullptr);
+    const SkillRegistry* registry = nullptr, const plugins::ServiceRegistry* services = nullptr);
 
 // The bound "skills" layer in a preset's models, or null.
 const SkillsLayer* FindSkillsLayer(const tools::PermissionModels& models);

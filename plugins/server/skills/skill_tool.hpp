@@ -1,5 +1,6 @@
 #pragma once
 
+#include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/tool.hpp"
 #include "skill_access.hpp"
 #include "skill_registry.hpp"
@@ -27,7 +28,11 @@ llm::ToolDefinition MakeSkillToolDefinition(SkillMode saved_skills = SkillMode::
 // operator's "always" covers later loads of the SAME skill and no other.
 class SkillTool : public tools::Tool {
 public:
-    explicit SkillTool(const SkillRegistry& registry);
+    // `services` finds the learned-skill writer's visibility
+    // (learned_visibility.hpp): a learned skill the session's preset does not
+    // see is refused as a name no skill has. Null: every skill is seen.
+    explicit SkillTool(const SkillRegistry& registry,
+                       const plugins::ServiceRegistry* services = nullptr);
 
     const tools::ToolSpec& spec() const override { return spec_; }
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override;
@@ -36,6 +41,7 @@ public:
 
 private:
     const SkillRegistry& registry_;
+    const plugins::ServiceRegistry* services_;
     tools::ToolSpec spec_;
 };
 

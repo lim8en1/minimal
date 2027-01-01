@@ -257,17 +257,18 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             }
         }
         if (!denied_for_input) {
-            // The options the preset gives the tool's plugin, resolved
+            // The state the preset bound for the tool's plugin, set
             // BEFORE Prepare: Disclose() and grant checks run inside it, so
-            // the disclosure (Ask prompt, grant keys) must already see them.
+            // the disclosure (Ask prompt, grant keys) must already see it.
             // Points into preset_, which is stable for the turn -- preset
             // swaps land on this worker between turns (Session::ApplyPreset),
             // never inside one. By the plugin that registered the tool: a
             // group tool's is the namespace owner's, an aliased one's its
             // own plugin's (PluginOf takes the permission key, the name the
             // tool declared).
-            call.ctx.options = config::PresetOptionsOf(
-                preset_.plugins, registry_.PluginOf(registry_.PermissionKeyFor(use->name)));
+            call.ctx.preset_states = &preset_.plugin_states;
+            call.ctx.preset_state = config::PresetStateOf(
+                preset_.plugin_states, registry_.PluginOf(registry_.PermissionKeyFor(use->name)));
             prepared = executor_.Prepare(use->id, use->name, use->input, call.ctx);
             if (prepared.stop_turn) stop_requested = true;
         }

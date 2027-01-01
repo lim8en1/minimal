@@ -13,9 +13,10 @@
 //     tool the plugin has now, as `tools:` pinned it. `"*"` is every loaded
 //     tool plugin listed whole, with a note.
 //   - `tool_config.<namespace>` is the owning plugin's options (python ->
-//     tools-python; node, subagents and memory are their plugins' own); an
-//     entry made for options alone gets `enabled_tools: []`, as `tool_config`
-//     exposed no tool.
+//     tools-python; node and memory are their plugins' own); an entry made
+//     for options alone gets `enabled_tools: []`, as `tool_config` exposed no
+//     tool. `tool_config.subagents.allowed` grants, so it is the subagents
+//     entry's permissions (AllowedAsPermissions, below).
 //   - `tool_sources.mcp` is `mcp`'s options.servers, `.sdk` `sdk-tools`'
 //     options.toolsets.
 //
@@ -69,5 +70,26 @@ std::optional<std::string> MigratePresetPluginsText(const std::string& text,
                                                     const std::string& file,
                                                     const PresetPluginOwners& owners,
                                                     std::vector<std::string>& notes);
+
+// `--migrate-config`'s step for the subagents entry's interim
+// `options.allowed` (the one plugins map's first form): the list moves to
+// the entry's permissions, where it grants -- the list form when the entry
+// has none (`[explore]`: those start without asking, every other is
+// denied; `[]` is `deny`), else merged into its slice so each target keeps
+// what it got. Edited in the text where the entry is a block under a block
+// plugins map, its comments moved above it; else the frontmatter is emitted
+// whole, with a note. The result's notes say what the new precedence
+// changes: the preset's list beats an operator's rule on a target it names.
+
+// Whether a frontmatter's subagents entry still holds options.allowed.
+bool HasSubagentsAllowedOption(const YAML::Node& frontmatter);
+
+// The preset file `text` with the subagents entry converted; nullopt when it
+// holds no options.allowed. Throws std::runtime_error when `allowed` is not
+// a list of preset names, or cannot be merged with the entry's permissions
+// (a list beside it).
+std::optional<std::string> MigrateSubagentsAllowedText(const std::string& text,
+                                                       const std::string& file,
+                                                       std::vector<std::string>& notes);
 
 }  // namespace minimal::startup

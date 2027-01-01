@@ -1,9 +1,6 @@
 #include "subagents_config.hpp"
 
-#include <algorithm>
 #include <limits>
-#include <stdexcept>
-#include <utility>
 
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/plugin_config_label.hpp"
@@ -45,37 +42,6 @@ SubagentsConfig ParseSubagentsConfig(const nlohmann::json& config) {
     }
     reader.Finish();
     return out;
-}
-
-std::optional<std::vector<std::string>> AllowedOf(const nlohmann::json* options) {
-    if (options == nullptr || options->is_null()) return std::nullopt;
-    if (!options->is_object()) {
-        throw std::invalid_argument("plugins: subagents: options must be a map");
-    }
-    std::optional<std::vector<std::string>> allowed;
-    for (const auto& [key, value] : options->items()) {
-        if (config::IsCommentKey(key)) continue;  // "//" notes, as in every config
-        if (key != "allowed") {
-            throw std::invalid_argument("plugins: subagents: options: unknown key '" + key +
-                                        "' (want allowed)");
-        }
-        if (!value.is_array()) {
-            throw std::invalid_argument(
-                "plugins: subagents: options.allowed must be a list of preset names");
-        }
-        std::vector<std::string> list;
-        for (const auto& item : value) {
-            if (!item.is_string() || item.get_ref<const std::string&>().empty()) {
-                throw std::invalid_argument(
-                    "plugins: subagents: options.allowed has an entry that is not a preset name");
-            }
-            list.push_back(item.get<std::string>());
-        }
-        // "*" is no restriction; an explicit EMPTY list stays empty -- no
-        // spawns at all, and the tool is not offered.
-        if (std::find(list.begin(), list.end(), "*") == list.end()) allowed = std::move(list);
-    }
-    return allowed;
 }
 
 }  // namespace minimal::subagents

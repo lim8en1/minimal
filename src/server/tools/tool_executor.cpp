@@ -828,16 +828,17 @@ llm::ToolResultBlock ToolExecutor::Execute(const PreparedInvocation& prepared,
 
 std::optional<ToolExecutor::Verdict> ToolExecutor::Explain(
     const std::string& tool_name, const nlohmann::json& input, const ToolContext& ctx,
-    bool* grants_satisfy, const config::PresetPlugins* preset_plugins) const {
+    bool* grants_satisfy, const config::PresetStates* preset_states) const {
     const std::shared_ptr<Tool> tool = registry_.Find(tool_name);
     if (tool == nullptr) return std::nullopt;
-    // The options the live gate hands this tool (the agent loop picks them
-    // by the tool's plugin): a rule that reads them -- the subagents
-    // allow-list -- must see them in a dry run too.
+    // The states the live gate hands this tool (the agent loop picks its own
+    // by the tool's plugin): a rule or a disclosure that reads them must see
+    // them in a dry run too.
     ToolContext local = ctx;
-    if (local.options == nullptr && preset_plugins != nullptr) {
-        local.options = config::PresetOptionsOf(
-            *preset_plugins, registry_.PluginOf(registry_.PermissionKeyFor(tool_name)));
+    if (local.preset_states == nullptr && preset_states != nullptr) {
+        local.preset_states = preset_states;
+        local.preset_state = config::PresetStateOf(
+            *preset_states, registry_.PluginOf(registry_.PermissionKeyFor(tool_name)));
     }
     Verdict verdict = Explain(*tool, input, local);
     if (grants_satisfy != nullptr) {

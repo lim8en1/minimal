@@ -21,6 +21,10 @@ using tools::PermissionMode;
 struct Rules {
     std::map<std::string, PermissionMode> targets;
     std::optional<PermissionMode> default_mode;
+    // A list's "*": every preset allowed as the plugin's default, BELOW the
+    // operator's rules -- naming no preset, it outranks none of the
+    // operator's words on one.
+    std::optional<PermissionMode> base_mode;
 };
 
 struct SpawnLayer {
@@ -36,7 +40,9 @@ PermissionMode ParseMode(const nlohmann::json& value, const std::string& where) 
     throw std::runtime_error(where + " must be \"allow\", \"ask\" or \"deny\"");
 }
 
-// A mode alone is the default; a map is {default?, targets?}.
+// A mode alone is the default; a map is {default?, targets?}; a list names
+// the targets allowed, every other denied -- "*" among them: every other is
+// allowed where the operator's rules do not say otherwise.
 Rules ParseSlice(const nlohmann::json& slice, const std::string& where) {
     Rules rules;
     if (slice.is_null()) return rules;
@@ -44,7 +50,27 @@ Rules ParseSlice(const nlohmann::json& slice, const std::string& where) {
         rules.default_mode = ParseMode(slice, where);
         return rules;
     }
-    if (!slice.is_object()) throw std::runtime_error(where + " must be a mode or a map");
+    if (slice.is_array()) {
+        bool every = false;
+        for (const auto& item : slice) {
+            if (!item.is_string() || item.get_ref<const std::string&>().empty()) {
+                throw std::runtime_error(where + " has an entry that is not a preset name");
+            }
+            const std::string& target = item.get_ref<const std::string&>();
+            if (target == "*") {
+                every = true;
+            } else {
+                rules.targets[target] = PermissionMode::AlwaysAllow;
+            }
+        }
+        if (every) {
+            rules.base_mode = PermissionMode::AlwaysAllow;
+        } else {
+            rules.default_mode = PermissionMode::AlwaysDeny;
+        }
+        return rules;
+    }
+    if (!slice.is_object()) throw std::runtime_error(where + " must be a mode, a map or a list");
     for (const auto& [key, value] : slice.items()) {
         if (key == "default") {
             rules.default_mode = ParseMode(value, where + ".default");
@@ -87,21 +113,18 @@ struct Decision {
     std::string why;
 };
 
-// The layering, for a target the allow-list does not refuse: the plugin
-// default -- allow only where a trusted preset's explicit list names the
-// target (`listed`) -- then the operator's rule, then the preset's: a trusted
-// preset's replaces, a project-local one's only narrows.
-Decision Decide(const SpawnLayer* layer, const std::string& target, bool listed) {
-    const bool trusted = layer == nullptr || layer->preset_trusted;
-    Decision out{!trusted ? kUntrustedSpawnMode
-                 : listed ? kTrustedSpawnMode
-                          : kUnnamedSpawnMode,
-                 ""};
-    out.why = std::string(!trusted ? "a project-local preset"
-                          : listed ? "a trusted preset's allow-list"
-                                   : "a trusted preset with no allow-list") +
-              " starting `" + target + "`: default " + std::string(tools::mode_name(out.mode));
+// The layering: the plugin default (a preset list's "*" raises it), then the
+// operator's rule, then the preset's -- a trusted preset's replaces, a
+// project-local one's only narrows.
+Decision Decide(const SpawnLayer* layer, const std::string& target) {
+    Decision out{kDefaultSpawnMode, "starting `" + target + "`: default " +
+                                        std::string(tools::mode_name(kDefaultSpawnMode))};
     if (layer == nullptr) return out;
+    if (const auto base = layer->preset_rules.base_mode;
+        base && (layer->preset_trusted || *base < out.mode)) {
+        out = {*base, "starting `" + target + "`: the preset's subagents entry names every "
+                      "preset (\"*\"): " + std::string(tools::mode_name(*base))};
+    }
     std::string which;
     if (const auto mode = Lookup(layer->operator_rules, target, which)) {
         out = {*mode, tools::rule_text("plugins.d/subagents.json permissions", which, *mode)};
@@ -112,6 +135,15 @@ Decision Decide(const SpawnLayer* layer, const std::string& target, bool listed)
         }
     }
     return out;
+}
+
+const SpawnLayer* FindSpawnLayer(const tools::PermissionModels& models) {
+    for (const auto& bound : models) {
+        if (bound.model != nullptr && bound.model->Claims(kSpawnToolName)) {
+            return static_cast<const SpawnLayer*>(bound.layer.get());
+        }
+    }
+    return nullptr;
 }
 
 std::string TargetOf(const tools::PermissionQuery& query) {
@@ -146,8 +178,6 @@ public:
         return layer;
     }
 
-    // Throws on a malformed allow-list: core answers Deny, and the tool's own
-    // read of it logs why.
     tools::PermissionAnswer Resolve(const tools::PermissionQuery& query) const override {
         const std::string target = TargetOf(query);
         if (target.empty()) {
@@ -159,22 +189,7 @@ public:
                     tools::model_rule_text("a call naming no preset, which the tool refuses",
                                            tools::PermissionMode::AlwaysAllow)};
         }
-        const nlohmann::json* options = query.ctx.options;
-        // Explicit: the preset wrote `allowed` (["*"] included). Absent, it
-        // vouches for no target, and every start asks.
-        const bool explicit_list =
-            options != nullptr && options->is_object() && options->contains("allowed");
-        const auto allowed = AllowedOf(options);
-        if (allowed && std::find(allowed->begin(), allowed->end(), target) == allowed->end()) {
-            return {kUnlistedSpawnMode,
-                    "`" + target + "` is not on the preset's subagents allow-list (options.allowed)",
-                    // The tool's own refusal, word for word.
-                    "agent preset '" + target +
-                        "' is not one this agent may spawn -- use one this tool's description "
-                        "lists"};
-        }
-        const Decision decision =
-            Decide(static_cast<const SpawnLayer*>(query.layer), target, explicit_list);
+        const Decision decision = Decide(static_cast<const SpawnLayer*>(query.layer), target);
         return {decision.mode, decision.why,
                 tools::model_rule_text("starting a `" + target + "` subagent", decision.mode)};
     }
@@ -186,12 +201,9 @@ public:
             {"default", nlohmann::json::object()},
             {"doc", "Whether spawn_subagent may start a preset, per target preset key: "
                     "{\"default\": allow|ask|deny, \"targets\": {\"<preset>\": allow|ask|deny}}, "
-                    "or a mode alone. Unset: allow for a target a trusted preset's "
-                    "subagents options.allowed names explicitly, ask from a preset with no "
-                    "allow-list and from a project-local preset; a target an allow-list does "
-                    "not name is denied whatever this says. A "
-                    "trusted preset's `plugins:` entry's permissions override it per target; a "
-                    "project-local one's only narrows."},
+                    "a mode alone, or a list of the presets allowed (every other denied). "
+                    "Unset: ask. A trusted preset's `plugins:` entry's permissions override it "
+                    "per target and for the default; a project-local one's only narrows."},
             {"apply", "restart"}};
     }
 
@@ -201,18 +213,12 @@ public:
         bool any = false;
         if (spawn != nullptr) {
             for (const auto& target : Targets(*spawn)) {
-                out += " " + target + "=" +
-                       std::string(tools::mode_name(Decide(spawn, target, true).mode));
+                out += " " + target + "=" + std::string(tools::mode_name(Decide(spawn, target).mode));
                 any = true;
             }
         }
-        const PermissionMode fallback = Fallback(spawn);
-        out += std::string(any ? ", " : " ") + "other listed presets=" +
-               std::string(tools::mode_name(fallback));
-        // A preset with no allow-list vouches for no target: its starts take
-        // the unlisted default, which is not the listed one.
-        out += ", from a preset with no allow-list=" +
-               std::string(tools::mode_name(Decide(spawn, "", false).mode));
+        out += std::string(any ? ", " : " ") + "other presets=" +
+               std::string(tools::mode_name(Fallback(spawn)));
         return out;
     }
 
@@ -225,10 +231,11 @@ public:
         tools::ModelRules out;
         out.scope = "`" + std::string(kSpawnToolName) + "`, by preset";
         for (const auto& target : Targets(*spawn)) {
-            out.entries.push_back({"`" + target + "`", Decide(spawn, target, true).mode, ""});
+            out.entries.push_back({"`" + target + "`", Decide(spawn, target).mode, ""});
         }
-        const bool has_default =
-            spawn->operator_rules.default_mode.has_value() || spawn->preset_rules.default_mode.has_value();
+        const bool has_default = spawn->operator_rules.default_mode.has_value() ||
+                                 spawn->preset_rules.default_mode.has_value() ||
+                                 spawn->preset_rules.base_mode.has_value();
         if (has_default) out.entries.push_back({"other presets", Fallback(spawn), ""});
         return out;
     }
@@ -243,15 +250,28 @@ private:
         return out;
     }
 
-    // What a listed target no rule names gets: the default layering with no
-    // entry for it (the empty key names no preset).
-    static PermissionMode Fallback(const SpawnLayer* layer) { return Decide(layer, "", true).mode; }
+    // What a target no rule names gets: the default layering with no entry
+    // for it (the empty key names no preset).
+    static PermissionMode Fallback(const SpawnLayer* layer) { return Decide(layer, "").mode; }
 };
 
 }  // namespace
 
 std::shared_ptr<const tools::PermissionModel> MakeSpawnPermissionModel() {
     return std::make_shared<SpawnPermissionModel>();
+}
+
+tools::PermissionMode SpawnModeIn(const tools::PermissionModels& models,
+                                  const std::string& target) {
+    return Decide(FindSpawnLayer(models), target).mode;
+}
+
+std::vector<std::string> PresetSpawnTargets(const tools::PermissionModels& models) {
+    std::vector<std::string> out;
+    if (const auto* layer = FindSpawnLayer(models)) {
+        for (const auto& [target, mode] : layer->preset_rules.targets) out.push_back(target);
+    }
+    return out;
 }
 
 }  // namespace minimal::subagents

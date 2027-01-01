@@ -14,16 +14,11 @@ class NodeContracts final : public ContractService {
 public:
     explicit NodeContracts(std::shared_ptr<SchemaCache> schemas) : schemas_(std::move(schemas)) {}
 
-    std::optional<NodeContract> ContractOf(const config::PresetPlugins& plugins) const override {
-        // This plugin's own entry only.
-        const nlohmann::json* options = config::PresetOptionsOf(plugins, kPluginName);
-        if (options == nullptr) return std::nullopt;
-        try {
-            NodeConfig config = ParseNodeConfig(*options);
-            return NodeContract{std::move(config.input_schema), std::move(config.output_schema)};
-        } catch (const std::exception&) {
-            return std::nullopt;  // the preset's own resolve reports it
-        }
+    std::optional<NodeContract> ContractOf(const config::PresetStates& states) const override {
+        // This plugin's own state only.
+        const NodeState* state = NodeStateOf(config::PresetStateOf(states, kPluginName));
+        if (state == nullptr) return std::nullopt;
+        return NodeContract{state->config.input_schema, state->config.output_schema};
     }
 
     // The input gate's check, minus the parse: a caller hands a value.

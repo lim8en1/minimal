@@ -5138,12 +5138,14 @@ TEST_CASE("no safe boundary AND nothing worth eliding falls back to the genuine 
     CHECK(std::get<llm::TextBlock>(unchanged.content.at(0)).text == "tiny");
 }
 
-// --- options delivery --------------------------------------------------------
+// --- preset state delivery ---------------------------------------------------
 
-// Records what ctx.options pointed at during execute() AND during Disclose()
-// (the Ask gate), copying the options -- the pointer itself is
-// per-invocation and gone by the time the test reads. Disclose sees them
-// too: disclosure and grant keys are computed from them inside Prepare.
+// Records what ctx.preset_state pointed at during execute() AND during
+// Disclose() (the Ask gate), copying the state (the tests bind a json) --
+// the pointer itself is per-invocation and gone by the time the test reads.
+// Disclose sees it too: disclosure and grant keys are computed from it
+// inside Prepare. Also records whether the whole map came along, for a
+// contract another plugin answers.
 class OptionsProbeTool : public tools::Tool {
 public:
     explicit OptionsProbeTool(std::string name) : name_(std::move(name)) {
@@ -5156,13 +5158,16 @@ public:
     const tools::ToolSpec& spec() const override { return spec_; }
 
     tools::ToolResult execute(const nlohmann::json&, tools::ToolContext& ctx) override {
-        seen.push_back(ctx.options ? *ctx.options : nlohmann::json());
+        seen.push_back(StateOf(ctx.preset_state));
+        others.push_back(ctx.preset_states != nullptr
+                             ? StateOf(config::PresetStateOf(*ctx.preset_states, "other"))
+                             : nlohmann::json());
         return {false, name_};
     }
 
     tools::PermissionDisclosure Disclose(const nlohmann::json&,
                                          const tools::ToolContext& ctx) const override {
-        disclosed.push_back(ctx.options ? *ctx.options : nlohmann::json());
+        disclosed.push_back(StateOf(ctx.preset_state));
         tools::PermissionDisclosure disclosure;
         disclosure.summary = name_;
         disclosure.complete = true;
@@ -5170,18 +5175,24 @@ public:
     }
 
     std::vector<nlohmann::json> seen;
+    std::vector<nlohmann::json> others;  // what "other" bound, through the map
     mutable std::vector<nlohmann::json> disclosed;
 
 private:
+    static nlohmann::json StateOf(const void* state) {
+        return state != nullptr ? *static_cast<const nlohmann::json*>(state) : nlohmann::json();
+    }
+
     tools::ToolSpec spec_;
     std::string name_;
 };
 
-// A preset whose `plugins` map holds options for `plugin`, and one other's.
-agent::AgentPreset PresetWithOptions(const std::string& plugin, nlohmann::json options) {
+// A preset whose states hold one for `plugin` (a json, as a test binder
+// would make), and one other plugin's.
+agent::AgentPreset PresetWithState(const std::string& plugin, nlohmann::json state) {
     agent::AgentPreset preset;
-    preset.plugins[plugin].options = std::move(options);
-    preset.plugins["other"].options = nlohmann::json{{"key", 1}};
+    preset.plugin_states[plugin] = std::make_shared<const nlohmann::json>(std::move(state));
+    preset.plugin_states["other"] = std::make_shared<const nlohmann::json>(nlohmann::json{{"key", 1}});
     return preset;
 }
 
@@ -5194,23 +5205,26 @@ OptionsProbeTool& AddProbeOf(Harness& h, const std::string& plugin, const std::s
     return probe;
 }
 
-TEST_CASE("a tool receives its own plugin's options from the active preset",
+TEST_CASE("a tool receives its own plugin's state from the active preset",
           "[agent_loop][options]") {
     Harness h;
     auto& probe = AddProbeOf(h, "tools-python", "probe");
 
     h.provider.PushResponse(ToolUseResponse("tu1", "probe"));
     h.provider.PushResponse(TextResponse("done"));
-    h.Build(PresetWithOptions("tools-python", {{"packages", {"numpy"}}}));
+    h.Build(PresetWithState("tools-python", {{"packages", {"numpy"}}}));
 
     h.loop->RunTurn(UserText("go"));
 
-    // Exactly its OWN plugin's options -- not the map, not another plugin's.
+    // Exactly its OWN plugin's state -- not another plugin's -- and the
+    // whole map beside it, to hand to another plugin's contract.
     REQUIRE(probe.seen.size() == 1);
     CHECK(probe.seen[0] == nlohmann::json{{"packages", {"numpy"}}});
+    REQUIRE(probe.others.size() == 1);
+    CHECK(probe.others[0] == nlohmann::json{{"key", 1}});
 }
 
-TEST_CASE("Disclose sees the same options execute does", "[agent_loop][options]") {
+TEST_CASE("Disclose sees the same state execute does", "[agent_loop][options]") {
     Harness h;
     h.checker_override = std::make_unique<GrantingPermissionChecker>();
     // No rule for the probe: it asks, so the gate calls Disclose inside Prepare.
@@ -5219,7 +5233,7 @@ TEST_CASE("Disclose sees the same options execute does", "[agent_loop][options]"
 
     h.provider.PushResponse(ToolUseResponse("tu1", "probe"));
     h.provider.PushResponse(TextResponse("done"));
-    h.Build(PresetWithOptions("tools-python", {{"packages", {"numpy"}}}));
+    h.Build(PresetWithState("tools-python", {{"packages", {"numpy"}}}));
 
     h.loop->RunTurn(UserText("go"));
 
@@ -5229,7 +5243,7 @@ TEST_CASE("Disclose sees the same options execute does", "[agent_loop][options]"
     CHECK(probe.disclosed[0] == nlohmann::json{{"packages", {"numpy"}}});
 }
 
-TEST_CASE("an aliased tool receives its registering plugin's options",
+TEST_CASE("an aliased tool receives its registering plugin's state",
           "[agent_loop][options]") {
     // The surface name is the alias; the owner is still the plugin that
     // registered the tool under its declared name.
@@ -5242,7 +5256,7 @@ TEST_CASE("an aliased tool receives its registering plugin's options",
 
     h.provider.PushResponse(ToolUseResponse("tu1", "py_probe"));
     h.provider.PushResponse(TextResponse("done"));
-    h.Build(PresetWithOptions("tools-python", {{"packages", {"numpy"}}}));
+    h.Build(PresetWithState("tools-python", {{"packages", {"numpy"}}}));
 
     h.loop->RunTurn(UserText("go"));
 
@@ -5250,7 +5264,7 @@ TEST_CASE("an aliased tool receives its registering plugin's options",
     CHECK(probe.seen[0] == nlohmann::json{{"packages", {"numpy"}}});
 }
 
-TEST_CASE("a tool-source group tool receives the options of the plugin owning its namespace",
+TEST_CASE("a tool-source group tool receives the state of the plugin owning its namespace",
           "[agent_loop][options]") {
     Harness h;
     h.registry.SetAttribution("mcp");
@@ -5264,7 +5278,7 @@ TEST_CASE("a tool-source group tool receives the options of the plugin owning it
 
     h.provider.PushResponse(ToolUseResponse("tu1", "mcp__gh__probe"));
     h.provider.PushResponse(TextResponse("done"));
-    h.Build(PresetWithOptions("mcp", {{"servers", {"gh"}}}));
+    h.Build(PresetWithState("mcp", {{"servers", {"gh"}}}));
     h.loop->SetToolGroups({"mcp__gh__"});
 
     h.loop->RunTurn(UserText("go"));
@@ -5273,7 +5287,7 @@ TEST_CASE("a tool-source group tool receives the options of the plugin owning it
     CHECK(probe.seen[0] == nlohmann::json{{"servers", {"gh"}}});
 }
 
-TEST_CASE("a tool whose plugin has no options in the preset gets none",
+TEST_CASE("a tool whose plugin bound no state for the preset gets none",
           "[agent_loop][options]") {
     Harness h;
     auto& probe = AddProbeOf(h, "tools-python", "probe");
@@ -5287,13 +5301,13 @@ TEST_CASE("a tool whose plugin has no options in the preset gets none",
     h.provider.PushResponse(ToolUseResponse("tu1", "probe"));
     h.provider.PushResponse(ToolUseResponse("tu2", "loose"));
     h.provider.PushResponse(TextResponse("done"));
-    h.Build(PresetWithOptions("tools-fs", {{"key", 2}}));
+    h.Build(PresetWithState("tools-fs", {{"key", 2}}));
 
     h.loop->RunTurn(UserText("go"));
 
     REQUIRE(probe.seen.size() == 1);
     CHECK(probe.seen[0].is_null());
-    // A tool no plugin registered never sees any plugin's options.
+    // A tool no plugin registered never sees any plugin's state.
     REQUIRE(unattributed.seen.size() == 1);
     CHECK(unattributed.seen[0].is_null());
 }

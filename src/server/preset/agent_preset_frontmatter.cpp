@@ -211,9 +211,9 @@ const char* ReplacementFor(const std::string& key) {
          "`minimal-server --migrate-config`)"},
         {"provider", "name the model with its provider: model: <provider>/<model>"},
         {"allowed_subagents",
-         "the subagents plugin reads its own options: plugins: {subagents: {options: "
-         "{allowed: [...]}}} (`minimal-server --migrate-config` rewrites the operator's "
-         "presets; edit a project's own by hand)"},
+         "the subagents plugin's permissions list the presets a spawn may name: plugins: "
+         "{subagents: {permissions: [...]}} (`minimal-server --migrate-config` rewrites the "
+         "operator's presets; edit a project's own by hand)"},
         {"permission_mode",
          "permissions live on the plugin entries: plugins: {tools-bash: {permissions: "
          "{default: deny, allow: [...]}}} (run `minimal-server --migrate-config`)"},

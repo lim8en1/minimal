@@ -41,8 +41,8 @@
 
 namespace {
 
-// One cache for the tool, its builder, the gate and the contract service: a
-// schema compiles once.
+// One cache for the state binder and the contract service: a schema two
+// presets share compiles once.
 std::shared_ptr<minimal::node::SchemaCache> Schemas() {
     static const auto schemas = std::make_shared<minimal::node::SchemaCache>();
     return schemas;
@@ -63,7 +63,7 @@ MINIMAL_PLUGIN_ABI_SYMBOLS(minimal::node::kPluginName)
 void minimal_plugin_register_tools(minimal::tools::ToolRegistry& registry,
                                    const minimal::plugins::PluginRegistrationContext& context) {
     (void)context;  // configured per preset (its options), not in plugins.d
-    registry.Register(minimal::node::MakeSubmitResultTool(Schemas()));
+    registry.Register(minimal::node::MakeSubmitResultTool());
     registry.Register(minimal::node::MakeReportFailureTool());
 }
 
@@ -71,24 +71,27 @@ void minimal_plugin_register_preset_extensions(
     minimal::agent::PresetExtensionRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {
     (void)context;
-    registry.AddDefinitionBuilder(
-        minimal::node::kSubmitToolName,
-        [schemas = Schemas()](const minimal::agent::PresetToolContext& preset) {
-            return minimal::node::BuildSubmitResultDefinition(preset, *schemas);
-        });
+    // A preset's contract, parsed and compiled once when it resolves: what
+    // the tools, their definitions, the input gate and the contract service
+    // read.
+    registry.SetStateBinder(minimal::node::MakeNodeBinder(Schemas()));
+    registry.AddDefinitionBuilder(minimal::node::kSubmitToolName,
+                                  [](const minimal::agent::PresetToolContext& preset) {
+                                      return minimal::node::BuildSubmitResultDefinition(preset);
+                                  });
     registry.AddDefinitionBuilder(minimal::node::kFailureToolName,
                                   [](const minimal::agent::PresetToolContext& preset) {
                                       return minimal::node::BuildReportFailureDefinition(preset);
                                   });
     registry.AddImpliedTools([](const minimal::agent::PresetToolContext& preset) {
-        return minimal::node::ImpliedTools(preset.options);
+        return minimal::node::ImpliedTools(minimal::node::NodeStateOf(preset.preset_state));
     });
 }
 
 void minimal_plugin_register_turn_gates(minimal::agent::TurnGateRegistry& registry,
                                         const minimal::plugins::PluginRegistrationContext& context) {
     (void)context;
-    registry.Register(minimal::node::MakeInputGate(Schemas()));
+    registry.Register(minimal::node::MakeInputGate());
 }
 
 // The node contracts another plugin reads (minimal/ext/node/contracts.hpp).

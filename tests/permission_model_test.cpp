@@ -668,12 +668,13 @@ TEST_CASE("the mcp model's transport default splits local and remote servers",
     CHECK_THROWS(model->BuildLayer({{"transport", {{"lan", "allow"}}}}, nullptr, true));
 }
 
-TEST_CASE("PermissionModel: a by-name dry run hands the model the tool's plugin options",
+TEST_CASE("PermissionModel: a by-name dry run hands the model the tool's plugin state",
           "[permission_model]") {
-    // /permissions check explains by name, outside a turn: the options the
-    // live gate passes (the preset's entry for the plugin that registered the
-    // tool) must reach the model there too, or a rule that reads them -- the
-    // subagents allow-list -- answers differently from the real gate.
+    // /permissions check explains by name, outside a turn: the state the
+    // live gate passes (what the preset bound for the plugin that registered
+    // the tool, and the whole map for another plugin's contract) must reach
+    // the model there too, or a rule that reads it answers differently from
+    // the real gate.
     class SliceModel final : public tools::PermissionModel {
     public:
         bool Claims(std::string_view key) const override { return key == "fetch"; }
@@ -682,8 +683,9 @@ TEST_CASE("PermissionModel: a by-name dry run hands the model the tool's plugin 
             return nullptr;
         }
         tools::PermissionAnswer Resolve(const tools::PermissionQuery& query) const override {
-            const bool open = query.ctx.options != nullptr &&
-                              query.ctx.options->value("open", false);
+            const auto* state = static_cast<const nlohmann::json*>(query.ctx.preset_state);
+            const bool open = state != nullptr && query.ctx.preset_states != nullptr &&
+                              state->value("open", false);
             return {open ? PermissionMode::AlwaysAllow : PermissionMode::AlwaysDeny, "slice", {}};
         }
     };
@@ -698,11 +700,11 @@ TEST_CASE("PermissionModel: a by-name dry run hands the model the tool's plugin 
                                  PermissionRunMode::Normal);
     tools::ToolContext ctx{common::DefaultLogger()};
     ctx.session_id = "s1";
-    config::PresetPlugins plugins;
-    plugins["fake"].options = {{"open", true}};
-    plugins["other"].options = {{"open", false}};
+    config::PresetStates states;
+    states["fake"] = std::make_shared<const nlohmann::json>(nlohmann::json{{"open", true}});
+    states["other"] = std::make_shared<const nlohmann::json>(nlohmann::json{{"open", false}});
     const auto with_slice = executor.Explain(std::string("fetch"), nlohmann::json::object(), ctx,
-                                             nullptr, &plugins);
+                                             nullptr, &states);
     REQUIRE(with_slice.has_value());
     CHECK(with_slice->mode == PermissionMode::AlwaysAllow);
     const auto without = executor.Explain(std::string("fetch"), nlohmann::json::object(), ctx);

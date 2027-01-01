@@ -147,14 +147,16 @@ Some things stay per project, not per preset:
   scope a preset turns off stays readable by path to a file tool, without the
   outside-the-project ask. `off` hides the entries from the session's memory;
   it does not hide the files.
-- **The skill tool's gate:** the skill tool's list leaves out a learned skill
-  in an `off` scope, but its gate rules by the skills plugin's own access
-  selectors, so a call naming such a skill directly still loads it. To keep
-  learned skills out entirely, deny `@learned` in the preset's `skills` slice.
 - **`/memory`** is the user's view of everything, whatever the preset.
 
-Malformed options (an unknown key or scope, a value other than the three)
-fail the preset's resolve with an error naming the preset and the key.
+A learned skill in an `off` scope is no skill of the session's at all: the
+skill tool's list leaves it out, and a call naming it directly is refused as
+an unknown skill, by the skill tool's gate and by the tool (the skills plugin
+asks memory, through `memory.learned_visibility`).
+
+The options are parsed once per preset, when it resolves: malformed ones (an
+unknown key or scope, a value other than the three) fail that preset's
+resolve with an error naming the preset and the key.
 
 ## Trust
 

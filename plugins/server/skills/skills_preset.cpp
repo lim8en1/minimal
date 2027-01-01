@@ -11,23 +11,45 @@
 
 namespace minimal::skills {
 
+namespace {
+
+// Found per use: the writer may Provide it after this plugin loads.
+const LearnedVisibility* VisibilityIn(const plugins::ServiceRegistry* services) {
+    return services != nullptr
+               ? static_cast<const LearnedVisibility*>(services->Find(kLearnedVisibilityServiceName))
+               : nullptr;
+}
+
+}  // namespace
+
 SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry& registry,
                         const plugins::ServiceRegistry* services) {
     const auto merged = registry.AllFor(ctx.project_root);
     const auto* layer = FindSkillsLayer(ctx.preset.permission_models);
     SkillAccess resolved = ResolveLayerForRoot(layer, merged);
-    // Found per resolve: the writer may Provide it after this plugin loads.
-    const auto* visibility =
-        services != nullptr
-            ? static_cast<const LearnedVisibility*>(services->Find(kLearnedVisibilityServiceName))
-            : nullptr;
+    const auto* visibility = VisibilityIn(services);
     if (visibility == nullptr) return resolved;
     for (const auto& meta : merged) {
-        if (meta.learned && !visibility->Sees(ctx.preset.plugins, meta.body_path)) {
+        if (meta.learned && !visibility->Sees(ctx.preset.plugin_states, meta.body_path)) {
             resolved.erase(meta.name);
         }
     }
     return resolved;
+}
+
+std::optional<SkillMeta> FindSeen(const SkillRegistry& registry,
+                                  const plugins::ServiceRegistry* services,
+                                  const std::filesystem::path& project_root, std::string_view name,
+                                  const config::PresetStates* states) {
+    auto meta = registry.FindFor(project_root, name);
+    if (!meta || !meta->learned) return meta;
+    const auto* visibility = VisibilityIn(services);
+    if (visibility == nullptr) return meta;
+    static const config::PresetStates kNone;
+    if (!visibility->Sees(states != nullptr ? *states : kNone, meta->body_path)) {
+        return std::nullopt;
+    }
+    return meta;
 }
 
 namespace {

@@ -104,6 +104,7 @@ struct RegistryFixture {
         presets = std::make_unique<agent::AgentPresetRegistry>(
             config.dir, config::LoadSettingsConfig(config.dir / "settings.json"));
         presets->SetToolSources(tool_sources);
+        presets->SetExtensions(preset_extensions);
         if (register_provider_kind) {
             providers.Register("fake", [](const llm::ProviderConfig&) {
                 return std::make_unique<testing::FakeLlmProvider>();
@@ -137,6 +138,7 @@ struct RegistryFixture {
     tools::ToolSourceRegistry* tool_sources = nullptr;
     agent::ReloadRegistry* reloadables = nullptr;
     commands::CommandRegistry* commands = nullptr;
+    const agent::PresetExtensionRegistry* preset_extensions = nullptr;
 
     ~RegistryFixture() { registry.reset(); }
 
@@ -1527,21 +1529,32 @@ TEST_CASE("context contributors are told the tool-source groups a bound model go
     CHECK(std::count(contributor->keys.begin(), contributor->keys.end(), "x") == 0);
 }
 
-TEST_CASE("context contributors are given their own plugin's options",
+TEST_CASE("context contributors are given their own plugin's preset state",
           "[session_registry][context]") {
-    // A contributor describing a plugin's tools reads the options those tools
+    // A contributor describing a plugin's tools reads the state those tools
     // read at each call (memory's scopes): each is handed its own plugin's.
     struct Contributor final : agent::ContextContributor {
         std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
             asked = true;
-            if (request.options != nullptr) seen = *request.options;
+            if (request.preset_state != nullptr) {
+                seen = *static_cast<const nlohmann::json*>(request.preset_state);
+            }
             return std::nullopt;
         }
         bool asked = false;
         nlohmann::json seen;
     };
+    // Memory's binder keeps its options as its state; the other plugin binds none.
+    agent::PresetExtensionRegistry extensions;
+    extensions.SetAttribution("memory");
+    extensions.SetStateBinder([](const agent::PresetStateContext& ctx) -> config::PresetState {
+        return ctx.options != nullptr ? std::make_shared<const nlohmann::json>(*ctx.options)
+                                      : nullptr;
+    });
+    extensions.ClearAttribution();
     agent::ContextContributorRegistry contributors(common::DefaultLogger());
     RegistryFixture fixture;
+    fixture.preset_extensions = &extensions;
     fixture.config.WriteDefaults();
     fixture.config.Write("agents/scoped.md",
                          "---\nname: scoped\nplugins:\n"
@@ -1560,7 +1573,7 @@ TEST_CASE("context contributors are given their own plugin's options",
     auto session = fixture.registry->Create(Params("s1", "scoped"));
     REQUIRE(session != nullptr);
     CHECK(contributor->seen == nlohmann::json({{"scopes", {{"global", "read"}}}}));
-    // Another plugin's contributor never sees memory's options.
+    // Another plugin's contributor never sees memory's state.
     CHECK(other->asked);
     CHECK(other->seen.is_null());
 }

@@ -47,7 +47,7 @@
 #include "minimal/common/logger.hpp"
 #include "minimal/llm/context_section.hpp"
 #include "minimal/config/context_contributor_settings.hpp"
-#include "minimal/config/preset_plugins.hpp"
+#include "minimal/config/preset_state.hpp"
 #include "minimal/agent/context_policy.hpp"
 #include "minimal/tools/fwd.hpp"
 #include "minimal/tools/permission_types.hpp"
@@ -77,12 +77,12 @@ struct ContextRequest {
     const tools::PermissionModels* permission_models = nullptr;
     std::vector<std::string> tool_keys;
     bool permissions_narrowed = false;
-    // The options the session's preset gives THIS contributor's plugin (its
-    // `plugins:` entry's `options`), set by the registry per contributor: a
-    // plugin whose tools read their options at each call (ToolContext::
-    // options) describes them by the same options here. Borrowed for the
-    // call; null when the preset gives none.
-    const nlohmann::json* options = nullptr;
+    // The state the session's preset bound for THIS contributor's plugin
+    // (config/preset_state.hpp), set by the registry per contributor: a
+    // plugin whose tools read their state at each call (ToolContext::
+    // preset_state) describes them by the same state here. Borrowed for the
+    // call; null when it bound none.
+    const void* preset_state = nullptr;
 
     // The byte cap core applies to THIS contributor's body (its max_bytes()
     // or the operator's max_bytes_per_section; 0 or less = uncapped), set by
@@ -161,15 +161,15 @@ public:
     // with its priority (the caller merges in core sections and orders).
     // Enabled = allowed by the session's preset `selection`; a name the selection lists that no registered
     // contributor carries is logged (a typo, or the plugin is not running).
-    // `plugins` is the preset's plugins map, each contributor handed its own
-    // plugin's options from it (ContextRequest::options); null: none.
+    // `states` is the preset's plugin states, each contributor handed its
+    // own plugin's from it (ContextRequest::preset_state); null: none.
     std::vector<RenderedContextSection> RenderSections(
         const ContextRequest& request, const ContextContributorSelection& selection = {},
-        const config::PresetPlugins* plugins = nullptr) const;
+        const config::PresetStates* states = nullptr) const;
     // RenderSections, ordered and joined; "" when none contributed.
     std::string Render(const ContextRequest& request,
                        const ContextContributorSelection& selection = {},
-                       const config::PresetPlugins* plugins = nullptr) const;
+                       const config::PresetStates* states = nullptr) const;
     // Core's own section (the signal-channel instructions), capped by the
     // operator's max_bytes_per_section and framed like a contributor's: its
     // text can come from outside too (an MCP channel's instructions).

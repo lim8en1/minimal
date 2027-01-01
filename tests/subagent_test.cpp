@@ -141,7 +141,7 @@ struct SubagentFixture {
         // provider at its script by it.
         Write("agents/main.md",
               "---\nname: main\nmodel: main/parent-script\nplugins:\n"
-              "  subagents: {enabled_tools: [spawn_subagent], options: {allowed: ['*']}}\n"
+              "  subagents: {enabled_tools: [spawn_subagent], permissions: ['*']}\n"
               "  fakes: {enabled_tools: [bash, read, write, slow]}\n"
               "  node: {enabled_tools: [submit_result, report_failure]}\n"
               "  tasks: {enabled_tools: [wait_tasks]}\n---\nYou are the main agent.\n");
@@ -1262,7 +1262,7 @@ TEST_CASE("a read-only orchestrator's child writes under its own preset's rules"
     fixture.Write("agents/main.md",
                   "---\nname: main\nmodel: main/parent-script\nplugins:\n"
                   "  fakes: {enabled_tools: [read, write], permissions: {write: deny}}\n"
-                  "  subagents: {enabled_tools: [spawn_subagent], options: {allowed: [writer]}}\n"
+                  "  subagents: {enabled_tools: [spawn_subagent], permissions: [writer]}\n"
                   "---\nYou orchestrate.\n");
     fixture.Write("agents/writer.md",
                   "---\nname: writer\nmodel: childmain/child-script\nplugins:\n"
@@ -1305,7 +1305,7 @@ TEST_CASE("a node child has its implied tools under a parent whose tools lack th
     fixture.Write("agents/main.md",
                   "---\nname: main\nmodel: main/parent-script\nplugins:\n"
                   "  fakes: {enabled_tools: [read]}\n"
-                  "  subagents: {enabled_tools: [spawn_subagent], options: {allowed: ['*']}}\n"
+                  "  subagents: {enabled_tools: [spawn_subagent], permissions: ['*']}\n"
                   "---\nYou are the main agent.\n");
     fixture.Write("agents/node-child.md",
                   "---\nname: node-child\nmodel: childmain/child-script\nplugins:\n"
@@ -1316,23 +1316,24 @@ TEST_CASE("a node child has its implied tools under a parent whose tools lack th
     // The node plugin, as the loader registers it.
     auto schemas = std::make_shared<node::SchemaCache>();
     fixture.tools.SetAttribution(node::kPluginName);
-    fixture.tools.Register(node::MakeSubmitResultTool(schemas));
+    fixture.tools.Register(node::MakeSubmitResultTool());
     fixture.tools.Register(node::MakeReportFailureTool());
     fixture.tools.ClearAttribution();
     fixture.permission_models.SetAttribution(node::kPluginName);
     REQUIRE(fixture.permission_models.RegisterSpec(node::MakePermissionSpec()));
     fixture.permission_models.ClearAttribution();
     fixture.skill_extensions.SetAttribution(node::kPluginName);
+    fixture.skill_extensions.SetStateBinder(node::MakeNodeBinder(schemas));
     fixture.skill_extensions.AddDefinitionBuilder(
-        node::kSubmitToolName, [schemas](const agent::PresetToolContext& context) {
-            return node::BuildSubmitResultDefinition(context, *schemas);
+        node::kSubmitToolName, [](const agent::PresetToolContext& context) {
+            return node::BuildSubmitResultDefinition(context);
         });
     fixture.skill_extensions.AddDefinitionBuilder(
         node::kFailureToolName, [](const agent::PresetToolContext& context) {
             return node::BuildReportFailureDefinition(context);
         });
     fixture.skill_extensions.AddImpliedTools([](const agent::PresetToolContext& context) {
-        return node::ImpliedTools(context.options);
+        return node::ImpliedTools(node::NodeStateOf(context.preset_state));
     });
     fixture.skill_extensions.ClearAttribution();
     fixture.Build();
@@ -1740,7 +1741,7 @@ TEST_CASE("a child's skills are its own preset's: it preloads what its parent on
     fixture.Write("agents/main.md",
                   "---\nname: main\nmodel: main/parent-script\nplugins:\n"
                   "  skills: {permissions: {research: allow}}\n"
-                  "  subagents: {enabled_tools: [spawn_subagent], options: {allowed: ['*']}}\n"
+                  "  subagents: {enabled_tools: [spawn_subagent], permissions: ['*']}\n"
                   "  fakes: {enabled_tools: [bash, read, write, slow]}\n"
                   "  node: {enabled_tools: [submit_result, report_failure]}\n"
                   "  tasks: {enabled_tools: [wait_tasks]}\n---\nYou are the main agent.\n");
@@ -1843,15 +1844,14 @@ TEST_CASE("a subagent that calls spawn_subagent anyway is refused",
     CHECK(refused);
 }
 
-TEST_CASE("the parent's tool_config.subagents.allowed gates spawns", "[subagent][preset]") {
-    // The same allowlist the spawn tool's per-preset description and enum
-    // advertise, enforced where the request lands: an unlisted preset is
-    // refused as an error result the model adapts to, before any child row
-    // exists. The default (no agent_preset) is the parent's OWN preset, so a
-    // preset that does not list itself refuses its own default too.
+TEST_CASE("the parent's subagents permissions list gates spawns", "[subagent][preset]") {
+    // The same list the spawn tool's per-preset description and enum
+    // advertise, enforced by the permission gate: an unlisted preset is
+    // denied as an error result the model adapts to, before any child row
+    // exists -- the parent's own preset included.
     const std::string main_with_allowlist =
         "---\nname: main\nmodel: main/parent-script\nplugins:\n"
-        "  subagents: {enabled_tools: [spawn_subagent], options: {allowed: [child]}}\n"
+        "  subagents: {enabled_tools: [spawn_subagent], permissions: [child]}\n"
         "  fakes: {enabled_tools: [bash, read, write, slow]}\n"
         "  node: {enabled_tools: [submit_result, report_failure]}\n"
         "  tasks: {enabled_tools: [wait_tasks]}\n---\nYou are the main agent.\n";
@@ -1898,12 +1898,12 @@ TEST_CASE("the parent's tool_config.subagents.allowed gates spawns", "[subagent]
         const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
         const auto& block = std::get<llm::ToolResultBlock>(page.messages[1].message.content.front());
         CHECK(block.is_error);
-        CHECK(TextOf(block).find("is not one this agent may spawn") != std::string::npos);
-        CHECK(TextOf(block).find("child-allow") != std::string::npos);
-        CHECK(TextOf(block).find("tool_config") == std::string::npos);
+        CHECK(TextOf(block).find("a rule denies starting a `child-allow` subagent") !=
+              std::string::npos);
+        CHECK(TextOf(block).find("permissions") == std::string::npos);
     }
 
-    SECTION("own preset not listed: the default spawn is refused too") {
+    SECTION("own preset not listed: spawning itself is refused too") {
         SubagentFixture fixture;
         fixture.Write("agents/main.md", main_with_allowlist);
         fixture.Build();
@@ -1921,8 +1921,7 @@ TEST_CASE("the parent's tool_config.subagents.allowed gates spawns", "[subagent]
         const auto page = fixture.db->GetMessagesPage(parent->info().session_id, std::nullopt, 50);
         const auto& block = std::get<llm::ToolResultBlock>(page.messages[1].message.content.front());
         CHECK(block.is_error);
-        CHECK(TextOf(block).find("is not one this agent may spawn") != std::string::npos);
-        CHECK(TextOf(block).find("tool_config") == std::string::npos);
+        CHECK(TextOf(block).find("a rule denies starting a `main` subagent") != std::string::npos);
     }
 }
 
@@ -2674,7 +2673,7 @@ TEST_CASE("a parent's bounded turn waits for its non-blocking subagent before it
     SubagentFixture fixture;
     fixture.Write("agents/main.md",
                   "---\nname: main\nmodel: main/parent-script\nsteps: 2\nplugins:\n"
-                  "  subagents: {enabled_tools: [spawn_subagent], options: {allowed: ['*']}}\n"
+                  "  subagents: {enabled_tools: [spawn_subagent], permissions: ['*']}\n"
                   "  fakes: {enabled_tools: [bash, read, write, slow]}\n"
                   "  node: {enabled_tools: [submit_result, report_failure]}\n"
                   "  tasks: {enabled_tools: [wait_tasks]}\n---\nYou are the main agent.\n");
@@ -2776,23 +2775,24 @@ namespace {
 void RegisterNodePlugin(SubagentFixture& fixture, std::shared_ptr<node::SchemaCache> schemas,
                         std::unique_ptr<node::ContractService>& contracts) {
     fixture.tools.SetAttribution(node::kPluginName);
-    fixture.tools.Register(node::MakeSubmitResultTool(schemas));
+    fixture.tools.Register(node::MakeSubmitResultTool());
     fixture.tools.Register(node::MakeReportFailureTool());
     fixture.tools.ClearAttribution();
     fixture.permission_models.SetAttribution(node::kPluginName);
     REQUIRE(fixture.permission_models.RegisterSpec(node::MakePermissionSpec()));
     fixture.permission_models.ClearAttribution();
     fixture.skill_extensions.SetAttribution(node::kPluginName);
+    fixture.skill_extensions.SetStateBinder(node::MakeNodeBinder(schemas));
     fixture.skill_extensions.AddDefinitionBuilder(
-        node::kSubmitToolName, [schemas](const agent::PresetToolContext& context) {
-            return node::BuildSubmitResultDefinition(context, *schemas);
+        node::kSubmitToolName, [](const agent::PresetToolContext& context) {
+            return node::BuildSubmitResultDefinition(context);
         });
     fixture.skill_extensions.AddDefinitionBuilder(
         node::kFailureToolName, [](const agent::PresetToolContext& context) {
             return node::BuildReportFailureDefinition(context);
         });
     fixture.skill_extensions.AddImpliedTools([](const agent::PresetToolContext& context) {
-        return node::ImpliedTools(context.options);
+        return node::ImpliedTools(node::NodeStateOf(context.preset_state));
     });
     fixture.skill_extensions.ClearAttribution();
     contracts = node::MakeContractService(schemas);
@@ -2866,14 +2866,14 @@ TEST_CASE("a grandchild runs under its own preset at max_depth 2, offered no spa
                   "---\nname: main\nmodel: main/parent-script\nplugins:\n"
                   "  fakes: {enabled_tools: [bash, read, write, slow], "
                   "permissions: {bash: deny}}\n"
-                  "  subagents: {enabled_tools: [spawn_subagent], options: {allowed: ['*']}}\n"
+                  "  subagents: {enabled_tools: [spawn_subagent], permissions: ['*']}\n"
                   "  node: {enabled_tools: [submit_result, report_failure]}\n"
                   "  tasks: {enabled_tools: [wait_tasks]}\n---\nYou are the main agent.\n");
     fixture.Write("agents/mid.md",
                   "---\nname: mid\nmodel: childmain/child-script\nplugins:\n"
                   "  fakes: {enabled_tools: [bash, read, write, slow], "
                   "permissions: {bash: allow}}\n"
-                  "  subagents: {enabled_tools: [spawn_subagent], options: {allowed: ['*']}}\n"
+                  "  subagents: {enabled_tools: [spawn_subagent], permissions: ['*']}\n"
                   "  node: {enabled_tools: [submit_result, report_failure]}\n"
                   "  tasks: {enabled_tools: [wait_tasks]}\n---\nYou are the middle agent.\n");
     auto bash_tool = std::make_unique<testing::FakeTool>("bash", "ran");
@@ -3056,7 +3056,7 @@ TEST_CASE("after /agent a session records the preset's key, not its display name
     SubagentFixture fixture;
     fixture.Write("agents/lead.md",
                   "---\nname: Team Lead\nmodel: main/parent-script\nplugins:\n"
-                  "  subagents: {enabled_tools: [spawn_subagent], options: {allowed: ['*']}}\n"
+                  "  subagents: {enabled_tools: [spawn_subagent], permissions: ['*']}\n"
                   "  fakes: {enabled_tools: [bash, read, write, slow]}\n"
                   "  node: {enabled_tools: [submit_result, report_failure]}\n"
                   "  tasks: {enabled_tools: [wait_tasks]}\n---\nYou lead.\n");
@@ -3274,7 +3274,7 @@ TEST_CASE("a project-local parent preset's spawn asks: a repository cannot grant
     SubagentFixture fixture;
     fixture.Write("work/.minimal/agents/main.md",
                   "---\nname: main\nmodel: main/parent-script\nplugins:\n"
-                  "  subagents: {enabled_tools: [spawn_subagent], options: {allowed: [child]}}\n"
+                  "  subagents: {enabled_tools: [spawn_subagent], permissions: [child]}\n"
                   "  fakes: {enabled_tools: [bash, read, write, slow]}\n"
                   "  node: {enabled_tools: [submit_result, report_failure]}\n"
                   "  tasks: {enabled_tools: [wait_tasks]}\n---\nA project's lead.\n");
@@ -3320,7 +3320,7 @@ TEST_CASE("a spawn under a per-turn borrow answers to the borrowed preset's allo
     fixture.Write("agents/delegator.md",
                   "---\nname: delegator\nmodel: childmain/child-script\nplugins:\n"
                   "  subagents: {enabled_tools: [spawn_subagent], "
-                  "options: {allowed: [delegator]}}\n---\nYou delegate.\n");
+                  "permissions: [delegator]}\n---\nYou delegate.\n");
     fixture.Build();
     auto parent = fixture.CreateParent();
     auto* parent_script = fixture.scripts["parent-script"].get();

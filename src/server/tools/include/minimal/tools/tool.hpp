@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/common/logger.hpp"
+#include "minimal/config/preset_state.hpp"
 #include "minimal/llm/types.hpp"
 #include "minimal/session/history_window.hpp"
 #include "minimal/tools/prompt.hpp"
@@ -77,18 +78,20 @@ struct ToolContext {
     // default. Empty when the session's preset has none (a test's).
     std::string preset_key;
 
-    // The options the active preset gives the plugin that registered THIS
-    // tool (its `plugins:` entry's `options`; a group tool's: the plugin
-    // that reserved the group's namespace; an aliased tool's: its own
-    // plugin's), as plain data so the tools layer stays free of agent-layer
-    // types. Null when the preset gives none. Points into the agent loop's
-    // preset, which is stable for the turn (preset swaps happen on the
-    // worker between turns), so it is valid for this invocation only. Work
-    // that outlives the call -- a background watcher -- copies what it
-    // needs: the next turn may run under another preset, and the session
-    // may be gone. Core never interprets the contents: the plugin owns their
-    // schema and their merge with its own plugins.d config.
-    const nlohmann::json* options = nullptr;
+    // The state the active preset's resolve bound for the plugin that
+    // registered THIS tool (config/preset_state.hpp; a group tool's: the
+    // plugin that reserved the group's namespace; an aliased tool's: its own
+    // plugin's) -- its options, parsed and checked once. The plugin casts it
+    // to the type its binder made. Null when the plugin bound none.
+    // `preset_states` is every plugin's, to hand to another plugin's
+    // contract, which picks out its own (a plugin never casts another's).
+    // Both point into the agent loop's preset, which is stable for the turn
+    // (preset swaps happen on the worker between turns), so they are valid
+    // for this invocation only. Work that outlives the call -- a background
+    // watcher -- copies what it needs: the next turn may run under another
+    // preset, and the session may be gone.
+    const void* preset_state = nullptr;
+    const config::PresetStates* preset_states = nullptr;
 
     // Checked before each tool runs and polled by long-running tools (bash).
     std::function<bool()> is_cancelled;
@@ -151,7 +154,7 @@ struct ToolContext {
     // death degrades (refusal, expired) instead of dangling. Also safe to
     // keep: emit_output (above) and claim_task_result and running_tasks
     // (below), built on the same block. The rest -- is_cancelled, history,
-    // prompt_user, path_permitted, resolve_tool_references, options --
+    // prompt_user, path_permitted, resolve_tool_references, preset_state(s) --
     // borrow the Session or the turn and are valid during the call alone.
     // No agent-layer type crosses here.
 

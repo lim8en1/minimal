@@ -45,7 +45,7 @@
 // max_concurrent_subagents and default_subagent_model become
 // plugins.d/subagents.json's max_concurrent and default_model (a limit of 0,
 // which turned spawning off, becomes the plugin disabled in plugins.json); a
-// preset's allowed_subagents becomes the subagents entry's options.allowed;
+// preset's allowed_subagents becomes the subagents entry's permissions list;
 // hooks.json's core.subagent_started / core.subagent_completed become
 // subagents.started / subagents.completed; a permissions.json or preset rule
 // on spawn_subagent by name becomes the subagents plugin's spawn default. A

@@ -6,6 +6,7 @@
 
 #include "permission.hpp"
 #include "skill_tool.hpp"
+#include "skills_preset.hpp"
 
 namespace minimal::skills {
 namespace {
@@ -66,7 +67,8 @@ namespace {
 
 class SkillsPermissionModel final : public tools::PermissionModel {
 public:
-    explicit SkillsPermissionModel(const SkillRegistry* registry) : registry_(registry) {}
+    SkillsPermissionModel(const SkillRegistry* registry, const plugins::ServiceRegistry* services)
+        : registry_(registry), services_(services) {}
 
     bool Claims(std::string_view permission_key) const override {
         return permission_key == kSkillToolName;
@@ -115,9 +117,12 @@ public:
         }
         const std::string name = it->get<std::string>();
         // The skill as this session sees it -- a learned one may have been
-        // saved after the session started (the registry rescans).
-        const auto meta = registry_ != nullptr ? registry_->FindFor(query.ctx.project_root, name)
-                                               : std::nullopt;
+        // saved after the session started (the registry rescans), and one in
+        // a memory scope the preset does not read is no skill of its own.
+        const auto meta = registry_ != nullptr
+                              ? FindSeen(*registry_, services_, query.ctx.project_root, name,
+                                         query.ctx.preset_states)
+                              : std::nullopt;
         const SkillMode mode = layer->ModeOf(name, meta && meta->learned);
         // The operator's words name the rule (`skills <name>=<mode>`); the
         // model's say what it means for the call.
@@ -242,13 +247,14 @@ public:
 
 private:
     const SkillRegistry* registry_;
+    const plugins::ServiceRegistry* services_;
 };
 
 }  // namespace
 
 std::shared_ptr<const tools::PermissionModel> MakeSkillsPermissionModel(
-    const SkillRegistry* registry) {
-    return std::make_shared<SkillsPermissionModel>(registry);
+    const SkillRegistry* registry, const plugins::ServiceRegistry* services) {
+    return std::make_shared<SkillsPermissionModel>(registry, services);
 }
 
 const SkillsLayer* FindSkillsLayer(const tools::PermissionModels& models) {

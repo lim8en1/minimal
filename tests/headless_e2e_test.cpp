@@ -91,6 +91,7 @@
 #include "wait_tasks_tool.hpp"
 #include "../plugins/server/tasks/permission.hpp"
 #include "../plugins/server/node/input_gate.hpp"
+#include "../plugins/server/node/node_config.hpp"
 #include "../plugins/server/node/schema_cache.hpp"
 #include "minimal/client/cli_policy.hpp"
 #include "../plugins/server/commands-core/core_commands.hpp"
@@ -266,6 +267,7 @@ struct HeadlessFixture {
                 dir, config::LoadSettingsConfig(dir / "settings.json"));
         }
         presets->SetPermissionModels(&permission_models);
+        presets->SetExtensions(&preset_extensions);
         auto scripted = std::make_shared<decltype(steps)>(steps);
         auto attempts = provider_attempts;
         auto built = provider_models;
@@ -443,6 +445,9 @@ struct HeadlessFixture {
     // registers one BEFORE Start(): then no tool has a rule, so every call asks
     // (what AllowOnly auto-denies). Declared before presets, which borrow it.
     tools::PermissionModelRegistry permission_models;
+    // The plugins' preset extensions (the node plugin's state binder). Fill
+    // BEFORE Start().
+    agent::PresetExtensionRegistry preset_extensions;
     std::unique_ptr<agent::AgentPresetRegistry> presets;
     std::unique_ptr<agent::SessionObserverRegistry> observers;
     std::unique_ptr<plugins::PluginStorage> plugin_storage;
@@ -2233,8 +2238,12 @@ TEST_CASE("a node's input gate judges a --prompt-file brief as raw JSON",
     HeadlessFixture fixture;
     fixture.turn_gates = std::make_unique<agent::TurnGateRegistry>(common::DefaultLogger());
     fixture.turn_gates->SetAttribution("node");
-    fixture.turn_gates->Register(node::MakeInputGate(std::make_shared<node::SchemaCache>()));
+    fixture.turn_gates->Register(node::MakeInputGate());
     fixture.turn_gates->ClearAttribution();
+    fixture.preset_extensions.SetAttribution("node");
+    fixture.preset_extensions.SetStateBinder(
+        node::MakeNodeBinder(std::make_shared<node::SchemaCache>()));
+    fixture.preset_extensions.ClearAttribution();
     fixture.Write("agents/main.md",
                   "---\nname: main\nmodel: main/test-model\nplugins:\n"
                   "  node: {enabled_tools: [submit_result, report_failure], "
@@ -2715,8 +2724,12 @@ TEST_CASE("a run that ends with nothing in its new session removes it",
     HeadlessFixture fixture;
     fixture.turn_gates = std::make_unique<agent::TurnGateRegistry>(common::DefaultLogger());
     fixture.turn_gates->SetAttribution("node");
-    fixture.turn_gates->Register(node::MakeInputGate(std::make_shared<node::SchemaCache>()));
+    fixture.turn_gates->Register(node::MakeInputGate());
     fixture.turn_gates->ClearAttribution();
+    fixture.preset_extensions.SetAttribution("node");
+    fixture.preset_extensions.SetStateBinder(
+        node::MakeNodeBinder(std::make_shared<node::SchemaCache>()));
+    fixture.preset_extensions.ClearAttribution();
     fixture.Write("agents/main.md",
                   "---\nname: main\nmodel: main/test-model\nplugins:\n"
                   "  node: {enabled_tools: [submit_result, report_failure], "
@@ -4013,7 +4026,7 @@ namespace {
 void RegisterSpawnTool(HeadlessFixture& fixture, int max_depth) {
     fixture.Write("agents/main.md", "---\nname: main\nmodel: main/test-model\nplugins:\n"
                                     "  subagents: {enabled_tools: [spawn_subagent], "
-                                    "options: {allowed: [main]}}\n"
+                                    "permissions: [main]}\n"
                                     "  tools-bash: {enabled_tools: [bash]}\n"
                                     "  node: {enabled_tools: [submit_result, report_failure]}\n"
                                     "  tasks: {enabled_tools: [wait_tasks]}\n"

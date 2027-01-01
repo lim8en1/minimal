@@ -1,7 +1,6 @@
 #include "submit_result_tool.hpp"
 
 #include <mutex>
-#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -99,8 +98,7 @@ tools::ToolSpec MakeSpec() {
 
 class SubmitResultTool final : public tools::Tool {
 public:
-    explicit SubmitResultTool(std::shared_ptr<SchemaCache> schemas)
-        : spec_(MakeSpec()), schemas_(std::move(schemas)) {}
+    SubmitResultTool() : spec_(MakeSpec()) {}
 
     const tools::ToolSpec& spec() const override { return spec_; }
     bool ends_turn() const override { return true; }
@@ -129,21 +127,13 @@ public:
             result.content_text = ctx.ResolveToolReferences(kUnavailableText);
             return result;
         };
-        if (ctx.options == nullptr) {
+        // The contract the preset bound when it resolved: parsed and
+        // compiled there, so a broken one never reaches a session.
+        const NodeState* state = NodeStateOf(ctx.preset_state);
+        if (state == nullptr || !state->output_schema) {
             return unavailable("the active agent declares no plugins: node: options: output_schema");
         }
-        NodeConfig config;
-        std::shared_ptr<const CompiledSchema> schema;
-        try {
-            config = ParseNodeConfig(*ctx.options);
-            if (!config.output_schema) {
-                return unavailable("the active agent declares no plugins: node: options: output_schema");
-            }
-            schema = schemas_->Get(*config.output_schema);
-        } catch (const std::exception& error) {
-            return unavailable(std::string("the active agent's plugins: node: options are invalid: ") +
-                               error.what());
-        }
+        const std::shared_ptr<const CompiledSchema>& schema = state->output_schema;
 
         // Not on the last round: the loop waited for this turn's background
         // work before it, so whatever still runs there was started in an
@@ -173,56 +163,30 @@ public:
 
 private:
     tools::ToolSpec spec_;
-    std::shared_ptr<SchemaCache> schemas_;
     std::mutex logged_mu_;     // execute runs on several sessions' threads
     std::string last_logged_;  // the last unavailability logged, to log each once
 };
 
 }  // namespace
 
-std::unique_ptr<tools::Tool> MakeSubmitResultTool(std::shared_ptr<SchemaCache> schemas) {
-    return std::make_unique<SubmitResultTool>(std::move(schemas));
+std::unique_ptr<tools::Tool> MakeSubmitResultTool() {
+    return std::make_unique<SubmitResultTool>();
 }
 
-llm::ToolDefinition BuildSubmitResultDefinition(const agent::PresetToolContext& context,
-                                                SchemaCache& schemas) {
+llm::ToolDefinition BuildSubmitResultDefinition(const agent::PresetToolContext& context) {
     llm::ToolDefinition withheld;  // empty name: the preset does not get the tool
-    if (context.options == nullptr) return withheld;
-
-    const auto fail = [&](const std::string& what) {
-        return std::invalid_argument("agent preset '" + context.preset_key + "': " + what);
-    };
-    NodeConfig config;
-    try {
-        config = ParseNodeConfig(*context.options);
-    } catch (const std::exception& error) {
-        throw fail(error.what());
-    }
-    // Both schemas compile HERE, at resolve time: a broken contract fails the
-    // preset when it is selected, not on the first turn or the first submit.
-    if (config.input_schema) {
-        try {
-            schemas.Get(*config.input_schema);
-        } catch (const std::exception& error) {
-            throw fail(std::string("plugins: node: options.input_schema is not a valid JSON Schema: ") +
-                       error.what());
-        }
-    }
-    if (!config.output_schema) return withheld;
-    try {
-        schemas.Get(*config.output_schema);
-    } catch (const std::exception& error) {
-        throw fail(std::string("plugins: node: options.output_schema is not a valid JSON Schema: ") +
-                   error.what());
-    }
+    // Its schemas compiled when the preset's state was bound: a broken
+    // contract failed the resolve before this runs.
+    const NodeState* state = NodeStateOf(context.preset_state);
+    if (state == nullptr || !state->config.output_schema) return withheld;
 
     llm::ToolDefinition definition;
     definition.name = kSubmitToolName;
-    definition.description = Description(config.description);
-    definition.input_schema = *config.output_schema;
+    definition.description = Description(state->config.description);
+    definition.input_schema = *state->config.output_schema;
     // Constrained decoding where the provider can do it; submit_result's own
     // validation enforces the contract either way.
-    definition.strict = IsStrictCompatible(*config.output_schema);
+    definition.strict = IsStrictCompatible(*state->config.output_schema);
     return definition;
 }
 

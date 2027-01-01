@@ -30,10 +30,8 @@ public:
 
     std::optional<agent::ContextSection> Contribute(const agent::ContextRequest& request) override {
         const OfferedMemoryTools offered = OfferedFrom(request.tool_keys);
-        // The preset's scopes, as its tools read them at each call. A
-        // malformed options fail the preset's resolve before any session
-        // starts on it.
-        const ScopeRules rules = ParseScopeRules(request.options);
+        // The preset's scopes, as its tools read them at each call.
+        const ScopeRules& rules = ScopeRulesOf(request.preset_state);
         // Budgeted to the cap core applies, so the section ends on a whole
         // entry instead of core's mid-entry cut.
         std::string body = RenderMemorySection(*runtime_, request.project_root, offered,

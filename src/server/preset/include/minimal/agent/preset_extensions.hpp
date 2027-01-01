@@ -1,8 +1,9 @@
 #pragma once
 
-// What plugins see of preset resolution: the picker summary, the per-root
-// environment and context a definition builder, prompt appendix or implied
-// tool list reads, the registry those are registered in, and PresetCatalog --
+// What plugins see of preset resolution: the picker summary, the per-plugin
+// state binder, the per-root environment and context a definition builder,
+// prompt appendix or implied tool list reads, the registry those are
+// registered in, and PresetCatalog --
 // the read side of the preset registry a command needs. Split out of
 // agent_preset_registry.hpp,
 // which holds the whole settings and permissions model and stays core's.
@@ -16,7 +17,7 @@
 #include "minimal/llm/context_section.hpp"
 #include "minimal/agent/preset_fwd.hpp"
 #include "minimal/common/model_ref.hpp"
-#include "minimal/config/preset_plugins.hpp"
+#include "minimal/config/preset_state.hpp"
 #include "minimal/llm/types.hpp"
 
 namespace minimal::config {
@@ -27,16 +28,17 @@ class ProvidersConfig;
 namespace minimal::agent {
 
 // What a listing of presets carries: its key, description and color, and
-// the preset's `plugins:` map -- what a definition builder listing child
-// presets reads of each (the subagents plugin names a node preset's
-// contracts beside it, through the node plugin's ContractOf). See
-// ListAvailable() below.
+// the plugins' prepared states for it -- what a definition builder listing
+// child presets reads of each, through the binder's contract (the subagents
+// plugin names a node preset's contracts beside it: the node plugin's
+// ContractOf). See ListAvailable() below.
 struct AgentPresetSummary {
     std::string name;  // the preset KEY (file stem), what a spawn or /agent names
     std::string description;
     std::string color;  // "#rrggbb" from frontmatter; empty = theme default
-    // The frontmatter's plugins map, as written (AgentPreset::plugins).
-    config::PresetPlugins plugins;
+    // Each plugin's state, bound as a resolve binds it (AgentPreset::
+    // plugin_states): a preset whose states do not bind is not listed.
+    config::PresetStates states;
     // The frontmatter `name:` (required), for display beside the key; it
     // need not match it.
     std::string display_name;
@@ -61,16 +63,41 @@ struct PresetToolEnv {
 // (see ListAvailable's stem-keying note).
 // `project_root` is the root the preset resolves for (empty: no project
 // scope). A preset resolves the same for a child session as for any other:
-// a child's role is its own preset's, never its parent's. `options` are the
-// options the preset gives the plugin that registered the builder, appendix
-// or implied list (its `plugins:` entry's), null when it gives none.
+// a child's role is its own preset's, never its parent's. `preset_state` is
+// the state the plugin that registered the builder, appendix or implied list
+// bound for this preset (PresetStateBinder), null when it bound none; another
+// plugin's is reached only through that plugin's contract, with
+// preset.plugin_states.
 struct PresetToolContext {
     const AgentPreset& preset;
     const std::string& preset_key;
     const PresetToolEnv& env;
     const std::filesystem::path& project_root;
+    const void* preset_state;
+};
+
+// What a plugin's state binder is handed: its OWN entry, nothing of any
+// other plugin's. `options` are that entry's options, null when the preset
+// gives none (or has no entry for the plugin).
+struct PresetStateContext {
+    const std::string& preset_key;
     const nlohmann::json* options;
 };
+
+// Makes a plugin's prepared state for one preset (config/preset_state.hpp):
+// its options parsed, checked and turned into whatever its code reads --
+// memory the scopes the preset reads and writes, node its compiled
+// contract. Runs ONCE per preset resolve, for every preset, whether or not it
+// has an entry for the plugin (options null then), and for every preset a
+// listing carries (AgentPresetSummary::states) -- before the preset's
+// implied tools, definition builders and appendices, which read the result.
+// Returns the state, or null for none. Throws (a std::exception) naming the
+// problem for options it refuses -- by their key, `plugins: <plugin>:
+// options...`: the preset then fails to resolve, its name prefixed, and a
+// listing leaves it out. Pure and thread-safe: resolves run concurrently.
+// The state is immutable once returned; work that needs more than the
+// options (a permission layer, the project root) reads that at use.
+using PresetStateBinder = std::function<config::PresetState(const PresetStateContext&)>;
 
 // Returns the definition the named tool advertises TO THIS PRESET: the
 // builder's one shot at a preset-scoped description/schema. Runs once per
@@ -100,15 +127,23 @@ using PresetPromptAppendix =
 // Only for tools that act on the session's own turn, never on the world.
 using PresetImpliedTools = std::function<std::vector<std::string>(const PresetToolContext&)>;
 
-// What plugins add to preset resolution: per-tool definition builders,
-// system-prompt appendices and implied tools. Filled during plugin load
-// (minimal_plugin_register_preset_extensions), read-only afterwards.
+// What plugins add to preset resolution: per-plugin state binders, per-tool
+// definition builders, system-prompt appendices and implied tools. Filled
+// during plugin load (minimal_plugin_register_preset_extensions), read-only
+// afterwards.
 class PresetExtensionRegistry {
 public:
+    // One binder per plugin: a second from the same plugin throws
+    // std::logic_error (its load fails).
+    void SetStateBinder(PresetStateBinder binder);
     void AddDefinitionBuilder(std::string tool_name, PresetToolDefinitionBuilder builder);
     void AddPromptAppendix(PresetPromptAppendix appendix);
     void AddImpliedTools(PresetImpliedTools implied);
 
+    struct Binder {
+        std::string plugin;
+        PresetStateBinder bind;
+    };
     struct Builder {
         std::string plugin;
         std::string tool_name;
@@ -122,6 +157,7 @@ public:
         std::string plugin;
         PresetImpliedTools list;
     };
+    const std::vector<Binder>& binders() const { return binders_; }
     const std::vector<Builder>& builders() const { return builders_; }
     const std::vector<Appendix>& appendices() const { return appendices_; }
     const std::vector<Implied>& implied() const { return implied_; }
@@ -133,6 +169,7 @@ public:
     std::vector<std::string> OwnedBy(const std::string& plugin_name) const;
 
 private:
+    std::vector<Binder> binders_;
     std::vector<Builder> builders_;
     std::vector<Appendix> appendices_;
     std::vector<Implied> implied_;

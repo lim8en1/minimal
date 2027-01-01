@@ -47,7 +47,7 @@ std::optional<std::string> TurnGateRegistry::Check(const TurnGateRequest& reques
     }
     TurnGateRequest asked = request;
     for (const auto& entry : entries) {
-        asked.options = config::PresetOptionsOf(request.preset.plugins, entry.plugin);
+        asked.preset_state = config::PresetStateOf(request.preset.plugin_states, entry.plugin);
         try {
             if (auto rejection = entry.gate->Check(asked)) return rejection;
         } catch (const std::exception& error) {

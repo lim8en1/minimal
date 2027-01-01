@@ -31,13 +31,13 @@ live beside them once copied, under names of their own.
 
 | File | Demonstrates |
 |---|---|
-| `reference.md` | **Every structural field, annotated**: `plugins:` entries with their `enabled_tools`, permission slices (tools-fs patterns and `out_of_workdir`, tools-bash command patterns, skills, mcp, tools-web) and `options` (MCP servers, the subagents allow-list, the memory scopes, python packages), `steps`, `tool_choice`, `retention`, `context_contributors`, `compaction_strategy`, `parameters:`. Start here |
+| `reference.md` | **Every structural field, annotated**: `plugins:` entries with their `enabled_tools`, permission slices (tools-fs patterns and `out_of_workdir`, tools-bash command patterns, skills, mcp, tools-web, the subagents list of presets it may start) and `options` (MCP servers, the memory scopes, python packages), `steps`, `tool_choice`, `retention`, `context_contributors`, `compaction_strategy`, `parameters:`. Start here |
 | `web-research.md` | Tool selection for non-coding work: `tools-web: {permissions: {default: allow}}` (any host, no prompt); `tools-fs` offers only `read`, so no write tool exists |
 | `data-analyst.md` | `tools-python` `options` (`packages:` ensured into the shared per-project venv), python tools alongside read-only fs tools |
 | `writer.md` | **Fail-closed zero tools**: no `plugins:` means no tools; `parameters: {temperature: ...}` is a provider request parameter |
 | `ctf.md` | The full arsenal (`bash`/`write`/`edit`/python), each set to `allow` in its plugin's `permissions` (`write`/`edit` and bash's redirects keep the dotenv deny; what a program or python writes by itself is not judged), `tools-python` `options` |
 | `reviewer.md` | `mode: subagent` (spawnable, hidden from the picker), `steps:` round ceiling, read-only by listing only read tools |
-| `orchestrator.md` | `spawn_subagent` (the `subagents` plugin's tool) with a named allow-list in its `options.allowed` (a present list is the exact set; `[]` would withhold `spawn_subagent` entirely) |
+| `orchestrator.md` | `spawn_subagent` (the `subagents` plugin's tool) with the presets it may start listed in its `permissions` (the listed ones start without asking, every other is denied; `[]` would withhold `spawn_subagent` entirely) |
 | `node-extract.md` | **A pipeline node** (node plugin): `node` `options` with `input_schema`/`output_schema` contracts, `tool_choice: final`, no other entry (the output schema brings `submit_result` and `report_failure`). Run: `echo '{"text":"Total 12.50 EUR"}' \| minimal run --agent node-extract - --output-format result` |
 
 Notes:

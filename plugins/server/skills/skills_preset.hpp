@@ -3,6 +3,10 @@
 // The skills plugin's preset-resolution extensions (registered through
 // minimal_plugin_register_preset_extensions): what each resolved preset gets.
 
+#include <filesystem>
+#include <optional>
+#include <string_view>
+
 #include "minimal/agent/preset_extensions.hpp"
 #include "minimal/plugins/service_registry.hpp"
 #include "skill_access.hpp"
@@ -17,6 +21,16 @@ namespace minimal::skills {
 // when given) is left out.
 SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry& registry,
                         const plugins::ServiceRegistry* services = nullptr);
+
+// The skill `name` for `project_root` as a session on a preset whose plugin
+// states are `states` (null: none) sees it: FindFor, except that a learned
+// skill the writer says the preset does not see is no skill at all -- the
+// gate and the tool answer for it as for a name nothing has. The writer is
+// Found in `services` per call (null, or not provided: every skill is seen).
+std::optional<SkillMeta> FindSeen(const SkillRegistry& registry,
+                                  const plugins::ServiceRegistry* services,
+                                  const std::filesystem::path& project_root, std::string_view name,
+                                  const config::PresetStates* states);
 
 // The `skill` tool's per-preset definition: the base schema plus the preset's
 // listing, or an EMPTY-named definition (tool withheld) when nothing is

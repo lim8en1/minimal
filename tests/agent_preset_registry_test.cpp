@@ -25,6 +25,21 @@ using minimal::tools::PermissionMode;
 
 namespace {
 
+// A state binder that keeps its options as its state (none: none), as a
+// test plugin's would.
+PresetStateBinder OptionsBinder() {
+    return [](const PresetStateContext& ctx) -> config::PresetState {
+        return ctx.options != nullptr ? std::make_shared<const nlohmann::json>(*ctx.options)
+                                      : nullptr;
+    };
+}
+
+// The json a test binder bound for `plugin`, or null.
+nlohmann::json BoundOptions(const config::PresetStates& states, std::string_view plugin) {
+    const void* state = config::PresetStateOf(states, plugin);
+    return state != nullptr ? *static_cast<const nlohmann::json*>(state) : nlohmann::json();
+}
+
 // Unique per process: catch_discover_tests runs every TEST_CASE as its own
 // ctest entry, so a fixed path would be wiped out from under a concurrent run
 // of this very file (ctest -j).
@@ -1189,8 +1204,8 @@ TEST_CASE("AgentPresetRegistry: a project preset's plugins entry is narrowed key
           "[agent_preset_registry][project][plugins]") {
     // enabled_tools is exposure, not authority: kept as written. permissions
     // are clamped to the operator's floor. options are the plugin's own and
-    // reach it as written (a project preset loads only in a trusted
-    // directory).
+    // reach its state binder as written (a project preset loads only in a
+    // trusted directory).
     TempConfigDir config;
     config.WriteDefaults();
     config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
@@ -1206,14 +1221,18 @@ TEST_CASE("AgentPresetRegistry: a project preset's plugins entry is narrowed key
                                  config::LoadSettingsConfig(config.dir / "settings.json"), tools);
     const auto models = BundledSpecs();
     registry.SetPermissionModels(models.get());
+    PresetExtensionRegistry extensions;
+    extensions.SetAttribution("tools-python");
+    extensions.SetStateBinder(OptionsBinder());
+    extensions.ClearAttribution();
+    registry.SetExtensions(&extensions);
 
     const auto local = registry.Resolve("local", config.dir / "proj");
     CHECK(local.tools == std::vector<std::string>{"read", "write"});
     REQUIRE(local.permission_mode.operator_only != nullptr);
     CHECK(local.permission_mode.mode_for("write", {}, true) == PermissionMode::Ask);
-    const nlohmann::json* options = config::PresetOptionsOf(local.plugins, "tools-python");
-    REQUIRE(options != nullptr);
-    CHECK(*options == nlohmann::json::parse(R"({"packages": ["numpy"]})"));
+    CHECK(BoundOptions(local.plugin_states, "tools-python") ==
+          nlohmann::json::parse(R"({"packages": ["numpy"]})"));
 }
 
 TEST_CASE("AgentPresetRegistry: a project-only preset resolves; a project root cannot "
@@ -1556,6 +1575,11 @@ TEST_CASE("AgentPresetRegistry: each plugins entry gives its own tools",
                        {"tools-python", {"python_exec"}}};
     AgentPresetRegistry registry(config.dir,
                                  config::LoadSettingsConfig(config.dir / "settings.json"), tools);
+    PresetExtensionRegistry extensions;
+    extensions.SetAttribution("tools-python");
+    extensions.SetStateBinder(OptionsBinder());
+    extensions.ClearAttribution();
+    registry.SetExtensions(&extensions);
 
     // In entry order (the map's): an entry without enabled_tools gives every
     // key its plugin has, a listed name its plugin's key (qualified when
@@ -1563,7 +1587,7 @@ TEST_CASE("AgentPresetRegistry: each plugins entry gives its own tools",
     const auto grouped = registry.Resolve("grouped");
     CHECK(grouped.tools == std::vector<std::string>{"memory_get", "memory_search", "shared.fail",
                                                     "ask_user", "read"});
-    CHECK(config::PresetOptionsOf(grouped.plugins, "tools-python") != nullptr);
+    CHECK(config::PresetStateOf(grouped.plugin_states, "tools-python") != nullptr);
     // A preset without plugins: has no tools.
     CHECK(registry.Resolve("build").tools.empty());
 }
@@ -1688,6 +1712,158 @@ TEST_CASE("AgentPresetRegistry: a plugin's implied tools join the allowed list b
     CHECK(extensions.OwnedBy("shared") == std::vector<std::string>{"implied tools"});
     extensions.RemoveByAttribution("shared");
     CHECK(extensions.implied().empty());
+}
+
+// --- per-preset plugin state -----------------------------------------------------
+
+TEST_CASE("AgentPresetRegistry: a plugin binds its own entry once per resolve",
+          "[agent_preset_registry][plugins][preset_state]") {
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("agents/bound.md",
+                 "---\nname: bound\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  alpha: {options: {level: 1}}\n  beta: {options: {level: 2}}\n---\nBound.\n");
+    ToolPermissionKeys tools;
+    tools.all = {"a_tool", "b_tool"};
+    tools.by_plugin = {{"alpha", {"a_tool"}}, {"beta", {"b_tool"}}};
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"), tools);
+
+    // Each binder records what it was handed; alpha's consumers record the
+    // state they are given.
+    struct Seen {
+        int binds = 0;
+        std::vector<nlohmann::json> options;
+    };
+    auto alpha = std::make_shared<Seen>();
+    auto beta = std::make_shared<Seen>();
+    auto gamma = std::make_shared<Seen>();
+    const auto recording = [](std::shared_ptr<Seen> seen) {
+        return [seen](const PresetStateContext& ctx) -> config::PresetState {
+            if (ctx.preset_key != "bound") return nullptr;
+            ++seen->binds;
+            seen->options.push_back(ctx.options != nullptr ? *ctx.options : nlohmann::json());
+            return ctx.options != nullptr ? std::make_shared<const nlohmann::json>(*ctx.options)
+                                          : nullptr;
+        };
+    };
+    std::vector<const void*> handed;
+    PresetExtensionRegistry extensions;
+    extensions.SetAttribution("alpha");
+    extensions.SetStateBinder(recording(alpha));
+    extensions.AddImpliedTools([&handed](const PresetToolContext& ctx) {
+        handed.push_back(ctx.preset_state);
+        return std::vector<std::string>{};
+    });
+    extensions.AddDefinitionBuilder("a_tool", [&handed](const PresetToolContext& ctx) {
+        handed.push_back(ctx.preset_state);
+        return llm::ToolDefinition{};
+    });
+    extensions.SetAttribution("beta");
+    extensions.SetStateBinder(recording(beta));
+    // gamma has no entry in the preset: its binder runs all the same.
+    extensions.SetAttribution("gamma");
+    extensions.SetStateBinder(recording(gamma));
+    extensions.ClearAttribution();
+    registry.SetExtensions(&extensions);
+
+    const auto preset = registry.Resolve("bound");
+    // Own entry only: alpha sees level 1, beta level 2, gamma nothing --
+    // in the resolve, and in the listing its builder's run scanned.
+    REQUIRE_FALSE(alpha->options.empty());
+    for (const auto& seen : alpha->options) CHECK(seen == nlohmann::json{{"level", 1}});
+    REQUIRE_FALSE(beta->options.empty());
+    for (const auto& seen : beta->options) CHECK(seen == nlohmann::json{{"level", 2}});
+    REQUIRE_FALSE(gamma->options.empty());
+    for (const auto& seen : gamma->options) CHECK(seen.is_null());
+    // Bound once; every consumer of alpha's reads that one object.
+    const void* bound = config::PresetStateOf(preset.plugin_states, "alpha");
+    REQUIRE(bound != nullptr);
+    CHECK(handed == std::vector<const void*>{bound, bound});
+    CHECK(BoundOptions(preset.plugin_states, "beta") == nlohmann::json{{"level", 2}});
+    // A binder that returns none leaves no entry.
+    CHECK(config::PresetStateOf(preset.plugin_states, "gamma") == nullptr);
+    // The listing a builder run scanned bound the preset too (its summary
+    // carries the states); a second resolve binds once more, no more.
+    const int after_first = alpha->binds;
+    (void)registry.Resolve("bound");
+    CHECK(alpha->binds == after_first + 1);
+
+    // One binder per plugin; the loader's bookkeeping covers it.
+    extensions.SetAttribution("alpha");
+    CHECK_THROWS_AS(extensions.SetStateBinder(OptionsBinder()), std::logic_error);
+    extensions.ClearAttribution();
+    CHECK(extensions.OwnedBy("beta") == std::vector<std::string>{"preset state"});
+    extensions.RemoveByAttribution("beta");
+    CHECK(extensions.binders().size() == 2);
+}
+
+TEST_CASE("AgentPresetRegistry: options a binder refuses fail that preset, named",
+          "[agent_preset_registry][plugins][preset_state]") {
+    using Catch::Matchers::ContainsSubstring;
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("agents/broken.md",
+                 "---\nname: broken\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  alpha: {options: {level: high}}\n---\nBroken.\n");
+    config.Write("agents/fine.md",
+                 "---\nname: fine\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  alpha: {options: {level: 3}}\n---\nFine.\n");
+    ToolPermissionKeys tools;
+    tools.all = {"a_tool"};
+    tools.by_plugin = {{"alpha", {"a_tool"}}};
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"), tools);
+    PresetExtensionRegistry extensions;
+    extensions.SetAttribution("alpha");
+    extensions.SetStateBinder([](const PresetStateContext& ctx) -> config::PresetState {
+        if (ctx.options != nullptr && !ctx.options->at("level").is_number()) {
+            throw std::runtime_error("plugins: alpha: options.level must be a number");
+        }
+        return nullptr;
+    });
+    extensions.ClearAttribution();
+    registry.SetExtensions(&extensions);
+
+    CHECK_THROWS_WITH(registry.Resolve("broken"),
+                      ContainsSubstring("agent preset 'broken'") &&
+                          ContainsSubstring("options.level must be a number"));
+    CHECK_NOTHROW(registry.Resolve("fine"));
+    // A listing leaves it out: it would not resolve.
+    const auto listed = registry.ListAvailable();
+    const auto named = [&listed](const std::string& name) {
+        return std::any_of(listed.begin(), listed.end(),
+                           [&name](const AgentPresetSummary& summary) { return summary.name == name; });
+    };
+    CHECK_FALSE(named("broken"));
+    CHECK(named("fine"));
+}
+
+TEST_CASE("AgentPresetRegistry: options no plugin reads fail the preset",
+          "[agent_preset_registry][plugins][preset_state]") {
+    // A plugin with tools but neither a state binder nor a tool source reads
+    // no options: given some, they would be dropped unread -- the subagents
+    // allow-list that moved to its permissions, say.
+    using Catch::Matchers::ContainsSubstring;
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("agents/spawner.md",
+                 "---\nname: spawner\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  subagents: {options: {allowed: [explore]}}\n---\nSpawns.\n");
+    config.Write("agents/elsewhere.md",
+                 "---\nname: elsewhere\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  not-loaded: {options: {anything: 1}}\n---\nElsewhere.\n");
+    ToolPermissionKeys tools;
+    tools.all = {"spawn_subagent"};
+    tools.by_plugin = {{"subagents", {"spawn_subagent"}}};
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"), tools);
+
+    CHECK_THROWS_WITH(registry.Resolve("spawner"),
+                      ContainsSubstring("agent preset 'spawner'") &&
+                          ContainsSubstring("plugins: subagents: options: the plugin reads none"));
+    // A plugin that is not loaded gives nothing; the startup check names it.
+    CHECK_NOTHROW(registry.Resolve("elsewhere"));
 }
 
 // --- effective defaults --------------------------------------------------------

@@ -20,6 +20,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/agent/preset_extensions.hpp"
+
 #include "schema_cache.hpp"
 
 namespace minimal::node {
@@ -41,15 +43,31 @@ struct NodeConfig {
 // description that is not a string.
 NodeConfig ParseNodeConfig(const nlohmann::json& options);
 
-// Whether the node options (null: none) make the preset a node that submits
-// a result: well-formed options with an output_schema. Malformed ones answer
-// false; submit_result's builder reports them as the preset's resolve error.
-bool DeclaresOutputSchema(const nlohmann::json* options);
+// A preset's node contract as its resolve bound it (the plugin's state,
+// config/preset_state.hpp): the options parsed, each schema compiled once.
+struct NodeState {
+    NodeConfig config;
+    std::shared_ptr<const CompiledSchema> input_schema;   // null: none declared
+    std::shared_ptr<const CompiledSchema> output_schema;  // null: none declared
+};
+
+// The plugin's state binder (agent::PresetStateBinder): a NodeState for a
+// preset that gives node options, none (null) for one that does not. Both
+// schemas compile HERE, so a broken contract fails the preset when it
+// resolves, not on the first turn or the first submit: malformed options or
+// a schema that does not compile throw, naming the key.
+agent::PresetStateBinder MakeNodeBinder(std::shared_ptr<SchemaCache> schemas);
+
+// The state a preset bound (ToolContext::preset_state and its siblings), or
+// null when it is no node.
+inline const NodeState* NodeStateOf(const void* preset_state) {
+    return static_cast<const NodeState*>(preset_state);
+}
 
 // The tools the plugin implies for a preset (PresetExtensionRegistry::
 // AddImpliedTools): submit_result and report_failure for a node with an
 // output_schema, which has no way to end its task without either; nothing
 // otherwise.
-std::vector<std::string> ImpliedTools(const nlohmann::json* options);
+std::vector<std::string> ImpliedTools(const NodeState* state);
 
 }  // namespace minimal::node

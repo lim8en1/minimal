@@ -26,6 +26,7 @@
 #include "minimal/tools/permission.hpp"
 #include "minimal/tools/permission_model.hpp"
 
+#include "../plugins/server/node/contract_service.hpp"
 #include "../plugins/server/node/input_gate.hpp"
 #include "../plugins/server/node/node_config.hpp"
 #include "../plugins/server/node/permission.hpp"
@@ -58,6 +59,27 @@ nlohmann::json InputSchema() {
     })");
 }
 
+// A preset's node options.
+nlohmann::json NodeOptions(bool with_input = true, bool with_output = true) {
+    nlohmann::json node = nlohmann::json::object();
+    if (with_input) node["input_schema"] = InputSchema();
+    if (with_output) node["output_schema"] = OutputSchema();
+    return node;
+}
+
+// The state the plugin's binder makes of `options`, as a preset's resolve
+// binds it. Throws what the binder throws.
+config::PresetState BindNode(const nlohmann::json& options) {
+    static const auto schemas = std::make_shared<node::SchemaCache>();
+    const std::string key = "node-key";
+    return node::MakeNodeBinder(schemas)(agent::PresetStateContext{key, &options});
+}
+
+// The node state a preset carries, as core hands it to the plugin's code.
+const void* StateOf(const agent::AgentPreset& preset) {
+    return config::PresetStateOf(preset.plugin_states, node::kPluginName);
+}
+
 agent::AgentPreset NodePreset(bool with_input = true, bool with_output = true) {
     agent::AgentPreset preset;
     preset.name = "node";
@@ -68,33 +90,29 @@ agent::AgentPreset NodePreset(bool with_input = true, bool with_output = true) {
         tools::ResolveSpec(node::MakePermissionSpec(), "node", nullptr, nullptr);
     preset.run_mode = tools::PermissionRunMode::Normal;
     preset.tool_choice = agent::PresetToolChoice::Required;
-    nlohmann::json node = nlohmann::json::object();
-    if (with_input) node["input_schema"] = InputSchema();
-    if (with_output) node["output_schema"] = OutputSchema();
-    preset.plugins["node"].options = node;
+    preset.plugin_states[node::kPluginName] = BindNode(NodeOptions(with_input, with_output));
     return preset;
 }
 
-llm::ToolDefinition Build(const agent::AgentPreset& preset, node::SchemaCache& schemas) {
+llm::ToolDefinition Build(const agent::AgentPreset& preset) {
     const std::string key = "node-key";
     const agent::PresetToolEnv env;
     const std::filesystem::path root;
     return node::BuildSubmitResultDefinition(
-        agent::PresetToolContext{preset, key, env, root,
-                                 config::PresetOptionsOf(preset.plugins, node::kPluginName)}, schemas);
+        agent::PresetToolContext{preset, key, env, root, StateOf(preset)});
 }
 
 tools::ToolResult Submit(tools::Tool& tool, const agent::AgentPreset& preset,
                          const nlohmann::json& input) {
     tools::ToolContext ctx(common::DefaultLogger());
-    ctx.options = config::PresetOptionsOf(preset.plugins, node::kPluginName);
+    ctx.preset_state = StateOf(preset);
     return tool.execute(input, ctx);
 }
 
 std::optional<std::string> Gate(agent::TurnGate& gate, const agent::AgentPreset& preset,
                                 const std::string& prompt) {
     agent::TurnGateRequest request{"s", preset, prompt};
-    request.options = config::PresetOptionsOf(preset.plugins, node::kPluginName);
+    request.preset_state = StateOf(preset);
     return gate.Check(request);
 }
 
@@ -184,33 +202,36 @@ TEST_CASE("node: its options reject unknown keys and non-object schemas", "[node
 
 TEST_CASE("node: submit_result advertises the preset's output schema, strict when it can be",
           "[node]") {
-    node::SchemaCache schemas;
-    const auto definition = Build(NodePreset(), schemas);
+    const auto definition = Build(NodePreset());
     CHECK(definition.name == "submit_result");
     CHECK(definition.input_schema == OutputSchema());
     CHECK(definition.strict);
 }
 
 TEST_CASE("node: submit_result is withheld from presets without an output schema", "[node]") {
-    node::SchemaCache schemas;
     agent::AgentPreset plain;
-    CHECK(Build(plain, schemas).name.empty());
-    CHECK(Build(NodePreset(/*with_input=*/true, /*with_output=*/false), schemas).name.empty());
+    CHECK(Build(plain).name.empty());
+    CHECK(Build(NodePreset(/*with_input=*/true, /*with_output=*/false)).name.empty());
 }
 
-TEST_CASE("node: a broken contract fails the preset's resolution", "[node]") {
-    node::SchemaCache schemas;
-    auto bad_output = NodePreset();
-    bad_output.plugins["node"].options["output_schema"] = nlohmann::json{{"type", 7}};
-    CHECK_THROWS_AS(Build(bad_output, schemas), std::invalid_argument);
+TEST_CASE("node: a broken contract fails the preset's binding", "[node]") {
+    // Bound once when the preset resolves: both schemas compile there.
+    auto bad_output = NodeOptions();
+    bad_output["output_schema"] = nlohmann::json{{"type", 7}};
+    CHECK_THROWS_AS(BindNode(bad_output), std::invalid_argument);
 
-    auto bad_input = NodePreset();
-    bad_input.plugins["node"].options["input_schema"] = nlohmann::json{{"type", "nope"}};
-    CHECK_THROWS_AS(Build(bad_input, schemas), std::invalid_argument);
+    auto bad_input = NodeOptions();
+    bad_input["input_schema"] = nlohmann::json{{"type", "nope"}};
+    CHECK_THROWS_AS(BindNode(bad_input), std::invalid_argument);
 
-    auto typo = NodePreset();
-    typo.plugins["node"].options["ouput_schema"] = OutputSchema();
-    CHECK_THROWS_AS(Build(typo, schemas), std::invalid_argument);
+    auto typo = NodeOptions();
+    typo["ouput_schema"] = OutputSchema();
+    CHECK_THROWS_AS(BindNode(typo), std::invalid_argument);
+
+    // A preset that gives no node options is no node: no state.
+    const std::string key = "plain";
+    CHECK(node::MakeNodeBinder(std::make_shared<node::SchemaCache>())(
+              agent::PresetStateContext{key, nullptr}) == nullptr);
 }
 
 TEST_CASE("node: report_failure is offered exactly where submit_result is", "[node]") {
@@ -219,8 +240,7 @@ TEST_CASE("node: report_failure is offered exactly where submit_result is", "[no
     const std::filesystem::path root;
     const auto build = [&](const agent::AgentPreset& preset) {
         return node::BuildReportFailureDefinition(
-            agent::PresetToolContext{preset, key, env, root,
-                                 config::PresetOptionsOf(preset.plugins, node::kPluginName)});
+            agent::PresetToolContext{preset, key, env, root, StateOf(preset)});
     };
     const auto offered = build(NodePreset());
     CHECK(offered.name == "report_failure");
@@ -233,13 +253,12 @@ TEST_CASE("node: submit_result's description always names report_failure", "[nod
     // Every preset offered submit_result gets report_failure too (implied
     // tools), so the failure exit is named unconditionally -- and no partial
     // result is offered instead: a strict schema rejects one.
-    node::SchemaCache schemas;
     for (const std::vector<std::string>& tools :
          {std::vector<std::string>{"submit_result", "report_failure"}, std::vector<std::string>{},
           std::vector<std::string>{"submit_result"}}) {
         auto preset = NodePreset();
         preset.tools = tools;
-        const auto description = Build(preset, schemas).description;
+        const auto description = Build(preset).description;
         // The definition as declared: core renders the reference per request.
         CHECK(description.find("If the input does not support a valid result, call "
                                "{tool:report_failure} with the reason instead.") !=
@@ -253,8 +272,7 @@ TEST_CASE("node: submit_result's description separates the call's arguments from
     // "Input" is the task's input document; the call's payload is its
     // arguments. The schema decides what is required, so the call must
     // validate against it -- and an invalid call is not a partial submission.
-    node::SchemaCache schemas;
-    const auto description = Build(NodePreset(), schemas).description;
+    const auto description = Build(NodePreset()).description;
     CHECK(description.find("Your arguments to this call are the result; a text reply is not.") !=
           std::string::npos);
     CHECK(description.find("They must validate against this tool's schema.") != std::string::npos);
@@ -280,17 +298,17 @@ struct NodeRegistryFixture {
         REQUIRE(models.RegisterSpec(node::MakePermissionSpec()));
         models.ClearAttribution();
         extensions.SetAttribution(node::kPluginName);
-        extensions.AddDefinitionBuilder(
-            node::kSubmitToolName,
-            [schemas = schemas](const agent::PresetToolContext& context) {
-                return node::BuildSubmitResultDefinition(context, *schemas);
-            });
+        extensions.SetStateBinder(node::MakeNodeBinder(schemas));
+        extensions.AddDefinitionBuilder(node::kSubmitToolName,
+                                        [](const agent::PresetToolContext& context) {
+                                            return node::BuildSubmitResultDefinition(context);
+                                        });
         extensions.AddDefinitionBuilder(node::kFailureToolName,
                                         [](const agent::PresetToolContext& context) {
                                             return node::BuildReportFailureDefinition(context);
                                         });
         extensions.AddImpliedTools([](const agent::PresetToolContext& context) {
-            return node::ImpliedTools(context.options);
+            return node::ImpliedTools(node::NodeStateOf(context.preset_state));
         });
         extensions.ClearAttribution();
     }
@@ -313,17 +331,19 @@ struct NodeRegistryFixture {
         Write("agents/" + name + ".md", text + "---\nBody.\n");
     }
 
-    agent::AgentPreset Resolve(const std::string& name) const {
+    std::unique_ptr<agent::AgentPresetRegistry> Registry() const {
         agent::ToolPermissionKeys keys;
         keys.all = {"read", "report_failure", "submit_result"};
         keys.by_plugin = {{"node", {"report_failure", "submit_result"}},
                           {"tools-fs", {"read"}}};
-        agent::AgentPresetRegistry registry(
+        auto registry = std::make_unique<agent::AgentPresetRegistry>(
             dir.path(), config::LoadSettingsConfig(dir.path() / "settings.json"), keys);
-        registry.SetPermissionModels(&models);
-        registry.SetExtensions(&extensions);
-        return registry.Resolve(name);
+        registry->SetPermissionModels(&models);
+        registry->SetExtensions(&extensions);
+        return registry;
     }
+
+    agent::AgentPreset Resolve(const std::string& name) const { return Registry()->Resolve(name); }
 
     testing::TempDir dir;
     std::shared_ptr<node::SchemaCache> schemas = std::make_shared<node::SchemaCache>();
@@ -377,12 +397,55 @@ TEST_CASE("node: a preset's deny still refuses an implied tool", "[node][agent_p
     CHECK(ModeOf(preset, "submit_result") == tools::PermissionMode::AlwaysAllow);
 }
 
+// --- the contract, for another plugin -------------------------------------------
+
+TEST_CASE("node: another plugin reads a preset's contract through its bound state",
+          "[node][preset_state]") {
+    const auto contracts = node::MakeContractService(std::make_shared<node::SchemaCache>());
+    const auto contract = contracts->ContractOf(NodePreset().plugin_states);
+    REQUIRE(contract.has_value());
+    CHECK(contract->input_schema == InputSchema());
+    CHECK(contract->output_schema == OutputSchema());
+    // No node state: no node. Another plugin's state is never read as one.
+    config::PresetStates others;
+    others["memory"] = std::make_shared<const nlohmann::json>(NodeOptions());
+    CHECK_FALSE(contracts->ContractOf(others).has_value());
+    CHECK_FALSE(contracts->ContractOf(agent::AgentPreset{}.plugin_states).has_value());
+}
+
+TEST_CASE("node: a listed preset carries the contract its resolve would bind",
+          "[node][agent_preset_registry][preset_state]") {
+    // What the subagents plugin lists beside a child preset: the summary's
+    // states, bound as a resolve binds them; a preset whose contract does
+    // not compile is not listed (it would not resolve).
+    NodeRegistryFixture f;
+    f.WritePreset("node-a", "", OutputSlice());
+    f.WritePreset("plain", "  tools-fs: {enabled_tools: [read]}\n", "");
+    f.WritePreset("broken", "", "{output_schema: {type: no-such-type}}");
+    const auto contracts = node::MakeContractService(f.schemas);
+    const auto listed = f.Registry()->ListAvailable();
+    const auto find = [&listed](const std::string& name) {
+        const auto it = std::find_if(listed.begin(), listed.end(),
+                                     [&name](const auto& summary) { return summary.name == name; });
+        return it == listed.end() ? nullptr : &*it;
+    };
+    REQUIRE(find("node-a") != nullptr);
+    const auto contract = contracts->ContractOf(find("node-a")->states);
+    REQUIRE(contract.has_value());
+    CHECK(contract->output_schema == OutputSchema());
+    CHECK_FALSE(contract->input_schema.has_value());
+    REQUIRE(find("plain") != nullptr);
+    CHECK_FALSE(contracts->ContractOf(find("plain")->states).has_value());
+    CHECK(find("broken") == nullptr);
+    CHECK_THROWS(f.Resolve("broken"));
+}
+
 // --- report_failure: execution ------------------------------------------------
 
 TEST_CASE("node: both exits declare that they end the turn", "[node]") {
     // A node's last round runs only calls to the tools that declare it: an
     // undeclared submit_result would be refused there.
-    CHECK(node::MakeSubmitResultTool(std::make_shared<node::SchemaCache>())->ends_turn());
+    CHECK(node::MakeSubmitResultTool()->ends_turn());
     CHECK(node::MakeReportFailureTool()->ends_turn());
 }
 
@@ -407,7 +470,7 @@ TEST_CASE("node: report_failure ends the turn as failed with its reason", "[node
 // --- submit_result: execution -------------------------------------------------
 
 TEST_CASE("node: a valid submission is accepted as the turn result", "[node]") {
-    auto tool = node::MakeSubmitResultTool(std::make_shared<node::SchemaCache>());
+    auto tool = node::MakeSubmitResultTool();
     const auto input = nlohmann::json{{"total", 12.5}, {"currency", "EUR"}};
     const auto result = Submit(*tool, NodePreset(), input);
     CHECK_FALSE(result.is_error);
@@ -419,10 +482,10 @@ TEST_CASE("node: a submission with background work still running is refused, nam
           "[node]") {
     // The session ends with the result, killing the work unseen; a long bash
     // command moves to the background on its own, so this is common.
-    auto tool = node::MakeSubmitResultTool(std::make_shared<node::SchemaCache>());
+    auto tool = node::MakeSubmitResultTool();
     const auto preset = NodePreset();
     tools::ToolContext ctx(common::DefaultLogger());
-    ctx.options = &preset.plugins.at("node").options;
+    ctx.preset_state = StateOf(preset);
     std::vector<tools::RunningBackgroundTask> running = {
         {"bg-3", "bash", "make test\nsecond line"}, {"py-1", "python_exec", "train()"}};
     ctx.running_tasks = [&running] { return running; };
@@ -447,10 +510,10 @@ TEST_CASE("node: on the last round a submission is taken, and the work left runn
     // The loop waited for the turn's own work before that round, so what
     // still runs there was started in an earlier turn -- and a refusal would
     // end the turn with no result at all.
-    auto tool = node::MakeSubmitResultTool(std::make_shared<node::SchemaCache>());
+    auto tool = node::MakeSubmitResultTool();
     const auto preset = NodePreset();
     tools::ToolContext ctx(common::DefaultLogger());
-    ctx.options = &preset.plugins.at("node").options;
+    ctx.preset_state = StateOf(preset);
     ctx.final_round = true;
     const std::vector<tools::RunningBackgroundTask> running = {{"bg-3", "bash", "make test"}};
     ctx.running_tasks = [&running] { return running; };
@@ -468,7 +531,7 @@ TEST_CASE("node: on the last round a submission is taken, and the work left runn
 }
 
 TEST_CASE("node: an invalid submission returns the violations and no result", "[node]") {
-    auto tool = node::MakeSubmitResultTool(std::make_shared<node::SchemaCache>());
+    auto tool = node::MakeSubmitResultTool();
     const auto result = Submit(*tool, NodePreset(), nlohmann::json{{"total", 12.5}});
     CHECK(result.is_error);
     CHECK_FALSE(result.turn_result.has_value());
@@ -477,14 +540,11 @@ TEST_CASE("node: an invalid submission returns the violations and no result", "[
 
 TEST_CASE("node: submit_result refuses when the active preset declares no output schema",
           "[node]") {
-    auto tool = node::MakeSubmitResultTool(std::make_shared<node::SchemaCache>());
+    auto tool = node::MakeSubmitResultTool();
     testing::LogCapture log;
-    // A slice whose output schema does not compile: the third refusal path.
-    agent::AgentPreset broken = NodePreset(true, /*with_output=*/false);
-    broken.plugins["node"].options["output_schema"] = nlohmann::json{{"type", "no-such-type"}};
-    // No node slice at all, a slice without an output schema, a broken one.
-    for (const auto& preset : {agent::AgentPreset{}, NodePreset(true, /*with_output=*/false),
-                               broken}) {
+    // No node state at all, a node without an output schema (a broken one
+    // never binds: the preset does not resolve).
+    for (const auto& preset : {agent::AgentPreset{}, NodePreset(true, /*with_output=*/false)}) {
         const auto result = Submit(*tool, preset, nlohmann::json::object());
         CHECK(result.is_error);
         CHECK_FALSE(result.turn_result.has_value());
@@ -500,15 +560,14 @@ TEST_CASE("node: submit_result refuses when the active preset declares no output
     }
     // The operator's log names it, once per distinct problem, not per call.
     CHECK(log.Count("declares no plugins: node: options: output_schema") == 1);
-    CHECK(log.Count("plugins: node: options are invalid") == 1);
-    (void)Submit(*tool, broken, nlohmann::json::object());
-    CHECK(log.Count("plugins: node: options are invalid") == 1);
+    (void)Submit(*tool, agent::AgentPreset{}, nlohmann::json::object());
+    CHECK(log.Count("declares no plugins: node: options: output_schema") == 1);
 }
 
 // --- the input gate -------------------------------------------------------------
 
 TEST_CASE("node: the input gate checks a node's prompt against its input schema", "[node]") {
-    auto gate = node::MakeInputGate(std::make_shared<node::SchemaCache>());
+    auto gate = node::MakeInputGate();
     const auto preset = NodePreset();
     CHECK_FALSE(Gate(*gate, preset, R"({"text": "Total 12.50 EUR"})").has_value());
 
@@ -522,7 +581,7 @@ TEST_CASE("node: the input gate checks a node's prompt against its input schema"
 }
 
 TEST_CASE("node: the input gate passes anything for presets without an input schema", "[node]") {
-    auto gate = node::MakeInputGate(std::make_shared<node::SchemaCache>());
+    auto gate = node::MakeInputGate();
     CHECK_FALSE(Gate(*gate, agent::AgentPreset{}, "free text").has_value());
     CHECK_FALSE(
         Gate(*gate, NodePreset(/*with_input=*/false), "free text").has_value());
@@ -531,15 +590,15 @@ TEST_CASE("node: the input gate passes anything for presets without an input sch
 TEST_CASE("node: a turn continuing the node's own task is not re-gated", "[node]") {
     // `minimal run --resume <id> "continue"`: the input was checked when the
     // task started, and a follow-up is not a new input.
-    auto gate = node::MakeInputGate(std::make_shared<node::SchemaCache>());
+    auto gate = node::MakeInputGate();
     const auto preset = NodePreset();
     const std::string prompt = "keep going: you stopped at the second page";
-    const nlohmann::json* options = config::PresetOptionsOf(preset.plugins, node::kPluginName);
+    const void* state = StateOf(preset);
     CHECK_FALSE(gate->Check(agent::TurnGateRequest{"s", preset, prompt,
-                                                   /*continues_session=*/true, options})
+                                                   /*continues_session=*/true, state})
                     .has_value());
     CHECK(gate->Check(agent::TurnGateRequest{"s", preset, prompt, /*continues_session=*/false,
-                                             options})
+                                             state})
               .has_value());
 }
 
@@ -596,19 +655,17 @@ namespace {
 // definition override the builder would have produced.
 struct NodeSessionFixture {
     NodeSessionFixture() : observers(common::DefaultLogger()), gates(common::DefaultLogger()) {
-        auto schemas = std::make_shared<node::SchemaCache>();
         tools_registry.SetAttribution(node::kPluginName);
-        tools_registry.Register(node::MakeSubmitResultTool(schemas));
+        tools_registry.Register(node::MakeSubmitResultTool());
         tools_registry.Register(node::MakeReportFailureTool());
         tools_registry.ClearAttribution();
         gates.SetAttribution(node::kPluginName);
-        gates.Register(node::MakeInputGate(schemas));
+        gates.Register(node::MakeInputGate());
         gates.ClearAttribution();
         preset = NodePreset();
-        preset.tool_definition_overrides["submit_result"] = Build(preset, *schemas);
+        preset.tool_definition_overrides["submit_result"] = Build(preset);
         preset.tool_definition_overrides["report_failure"] = node::BuildReportFailureDefinition(
-            agent::PresetToolContext{preset, preset_key, env, root,
-                                     config::PresetOptionsOf(preset.plugins, node::kPluginName)});
+            agent::PresetToolContext{preset, preset_key, env, root, StateOf(preset)});
     }
 
     const std::string preset_key = "node-key";

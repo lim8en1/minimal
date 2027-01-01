@@ -295,8 +295,9 @@ TEST_CASE("no shipped preset installs python packages from a URL or a path",
             ++checked;
             INFO(entry.path().string());
             const auto preset = agent::LoadAgentPresetFrontmatter(entry.path());
-            const nlohmann::json* options = config::PresetOptionsOf(preset.plugins, "tools-python");
-            if (options == nullptr) continue;
+            const auto python = preset.plugins.find("tools-python");
+            if (python == preset.plugins.end() || python->second.options.is_null()) continue;
+            const nlohmann::json* options = &python->second.options;
             for (const auto& spec : tools_python::ParseSlice(options).packages) {
                 CAPTURE(spec);
                 ++declared;

@@ -47,6 +47,8 @@
 #include "host_permission_model.hpp"
 #include "memory/permission.hpp"
 #include "memory_files.hpp"
+#include "memory_scopes.hpp"
+#include "python_settings.hpp"
 #include "node/permission.hpp"
 #include "../plugins/server/node/node_config.hpp"
 #include "../plugins/server/node/schema_cache.hpp"
@@ -154,9 +156,16 @@ public:
         RegisterPermissions();
         // The preset extensions the shipped plugins register, as they do.
         extensions_.SetAttribution("node");
+        extensions_.SetStateBinder(node::MakeNodeBinder(std::make_shared<node::SchemaCache>()));
         extensions_.AddImpliedTools([](const agent::PresetToolContext& preset) {
-            return node::ImpliedTools(preset.options);
+            return node::ImpliedTools(node::NodeStateOf(preset.preset_state));
         });
+        extensions_.ClearAttribution();
+        extensions_.SetAttribution("memory");
+        extensions_.SetStateBinder(memory::MakeScopesBinder());
+        extensions_.ClearAttribution();
+        extensions_.SetAttribution("tools-python");
+        extensions_.SetStateBinder(tools_python::MakeSliceBinder());
         extensions_.ClearAttribution();
         extensions_.SetAttribution("skills");
         extensions_.AddDefinitionBuilder(skills::kSkillToolName,
@@ -202,7 +211,7 @@ public:
                                      preset.permission_models, run_mode);
         tools::ToolContext ctx = ctx_;
         ctx.preset_key = preset.key;
-        const auto verdict = executor.Explain(op.tool, op.input, ctx, nullptr, &preset.plugins);
+        const auto verdict = executor.Explain(op.tool, op.input, ctx, nullptr, &preset.plugin_states);
         REQUIRE(verdict.has_value());
         INFO("why: " << verdict->reason);
         return *verdict;
@@ -652,8 +661,13 @@ TEST_CASE("helper and build: coding, building, git, memory, messages and spawns 
         presets.ExpectRuns(preset, TempWriting());
         presets.ExpectRuns(preset, SkillReading());
         presets.ExpectRuns(preset, {Bash("cat " + BundledSkillFile())});
-        CHECK(preset.plugins.at("subagents").options.at("allowed") ==
-              nlohmann::json::array({"explore", "research"}));
+        // Its spawn targets, as its permissions list them: every other
+        // preset is denied outright, itself included.
+        CHECK(subagents::PresetSpawnTargets(preset.permission_models) ==
+              std::vector<std::string>{"explore", "research"});
+        presets.ExpectRefused(
+            preset, {{"spawn_subagent", {{"agent_preset", "general"}, {"task", "do Z"}}},
+                     {"spawn_subagent", {{"agent_preset", name}, {"task", "do Z"}}}});
 
         // Refused outright: the deny list, the dotenv files, in any spelling.
         presets.ExpectRefused(
@@ -933,9 +947,10 @@ TEST_CASE("review-node: its result keeps paths and the review's limits apart",
     // not answer; those are notes, not paths the lead would relaunch.
     CHECK(prompt.find("a checklist question you could not answer goes in `limits`, never in "
                       "`not_covered`") != std::string::npos);
-    const nlohmann::json* options = config::PresetOptionsOf(preset.plugins, node::kPluginName);
-    REQUIRE(options != nullptr);
-    const node::NodeConfig config = node::ParseNodeConfig(*options);
+    const node::NodeState* state =
+        node::NodeStateOf(config::PresetStateOf(preset.plugin_states, node::kPluginName));
+    REQUIRE(state != nullptr);
+    const node::NodeConfig& config = state->config;
     REQUIRE(config.output_schema);
     const nlohmann::json& schema = *config.output_schema;
     CHECK(node::IsStrictCompatible(schema));
