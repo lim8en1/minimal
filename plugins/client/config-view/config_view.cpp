@@ -225,13 +225,25 @@ private:
     // component until the next Sync, so whatever a frame or an event started
     // on outlives it.
     void Sync() {
-        if (feed_->open_plugin().empty()) choosing_ = false;  // went back meanwhile
+        const std::string open = feed_->open_plugin();
+        // Another plugin opened while a form was up (`/config <name>` with
+        // the view closed on a level): the form starts over -- its open
+        // level, editor and chooser were the other plugin's, and leaving the
+        // level sent that draft's path against this one.
+        if (!open.empty() && open != form_for_) {
+            if (!form_for_.empty()) {
+                choosing_ = false;
+                BuildForm();
+            }
+            form_for_ = open;
+        }
+        if (open.empty()) choosing_ = false;  // went back meanwhile
         if (!choosing_) chooser_ = nullptr;  // not shown: safe to drop
         if (choosing_) {
             shown_ = chooser_;
             return;
         }
-        if (!feed_->open_plugin().empty()) {
+        if (!open.empty()) {
             PollRunningCheck();
             shown_ = form_;
             return;
@@ -273,9 +285,9 @@ private:
             }
             spec.allow_custom = true;
             spec.choose_model_name = format == "model_id";
-            // The value set now reads "(current)", like an enum's. A model
-            // id is a name, not a ref: no row's ref is it.
-            if (format == "model_ref" && request.current.is_string()) {
+            // The value set now reads "(current)", like an enum's: a ref, or
+            // for a model id the name (compared with each listed model's).
+            if (request.current.is_string()) {
                 spec.current_ref = request.current.get<std::string>();
             }
             chooser_ = widgets_->ModelSelector(
@@ -432,9 +444,12 @@ private:
             // The last toggle's outcome leads the footer (a paragraph: it wraps).
             .hint_line = (outcome.empty() ? std::string() : " " + outcome + "  ·  ") +
                          " enter: configure  ·  space: on/off  ·  type to filter  ·  esc: close",
-            .status_suffix = [status = state.status](const std::string&) { return status; },
-            .empty_message = state.status == "loading" ? " (loading...)" : " (no plugins)",
+            .empty_message = " (no plugins)",
         };
+        // A failed list is an error in the list's place, not "(no plugins)"
+        // over a muted reason on the filter line.
+        spec.status.loading = state.status == "loading";
+        if (!state.status.empty() && !spec.status.loading) spec.status.error = state.status;
         spec.status.memory = list_memory_;
         client::FilterableMenuCallbacks callbacks{
             .on_select =
@@ -559,6 +574,7 @@ private:
     std::uint64_t client_outcome_generation_ = 0;
     std::uint64_t built_client_outcome_ = 0;
     ftxui::Component form_;
+    std::string form_for_;   // the plugin form_ was last shown for
     ftxui::Component list_;
     ftxui::Component chooser_;  // while choosing_, and until the next Sync after
     bool choosing_ = false;

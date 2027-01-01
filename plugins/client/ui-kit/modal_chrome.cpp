@@ -57,12 +57,16 @@ ftxui::Element ModalFrame(const Theme& theme, const std::string& title, ftxui::E
     // the frame as a whole still fits and the hints stay on screen -- as
     // many as they take, not the cap: a few pinned rows cost the body the
     // cap's worth.
+    // On a short terminal the cap gives way too: the body keeps its minimum
+    // and the hints their row (8 pinned rows clipped them under ~14 rows).
     Element pinned_block = vbox(std::move(pinned));
     pinned_block->ComputeRequirement();
+    const int pinned_cap =
+        std::clamp(BodyHeightBudget() - kMinModalBodyRows - 1, 1, kModalPinnedMaxRows);
     const int pinned_rows =
         pinned_block->requirement().min_y == 0
             ? 0
-            : std::min(pinned_block->requirement().min_y, kModalPinnedMaxRows) + 1;
+            : std::min(pinned_block->requirement().min_y, pinned_cap) + 1;
     // flex_shrink: the budget counts one footer row, and a footer that wraps
     // onto more takes them from here (the cap on the whole inside, below).
     Elements body{vbox(std::move(rows)) | yframe | vscroll_indicator |
@@ -71,7 +75,7 @@ ftxui::Element ModalFrame(const Theme& theme, const std::string& title, ftxui::E
     if (pinned_rows > 0) {
         body.push_back(ModalRule(theme));
         body.push_back(std::move(pinned_block) | yframe |
-                       size(HEIGHT, LESS_THAN, kModalPinnedMaxRows));
+                       size(HEIGHT, LESS_THAN, pinned_cap));
     }
     if (!footer.empty()) {
         body.push_back(ModalRule(theme));

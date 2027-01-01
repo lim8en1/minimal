@@ -9,14 +9,19 @@
 // sends the text to whoever owns the schema and reports the answer back
 // through the state's status line.
 //
-// Keys: up/down (k/j) select; enter toggles a boolean, hands an enum or a
-// model ref to the owner's chooser (on_pick; without one an enum steps), or
-// opens the inline editor (enter saves, esc cancels; a secret is typed
-// masked); d / delete resets the field to its default (a set secret asks for
-// a second d, on the form and inside an item alike); left / esc goes back
-// (on_back) -- not backspace, often pressed right after the editor closed.
-// While `busy` the edit keys are ignored; the field's details and the status
-// stay pinned below the list.
+// Keys: up/down (k/j) select; enter (or space) toggles a boolean, steps or
+// hands an enum or a model ref to the owner's chooser (on_pick), opens the
+// inline editor (enter saves, esc cancels; a secret is typed masked), or
+// opens a structured value (a list item, a map entry, a schema-less object)
+// as a level of its own, left with esc (kept) or x (discarded); e edits a
+// structured value's raw JSON on one line; a adds a member to a schema-less
+// level; ctrl+up/down (K/J) move a list item; d / delete resets the field to
+// its default or deletes an entry (a set secret or an entry asks for a
+// second d); c asks the owner to check the values (on_check); left / esc
+// goes back (on_back) -- not backspace, often pressed right after the editor
+// closed. While `busy` the edit keys are ignored
+// (the editor's enter too); the field's details and the status stay pinned
+// below the list.
 //
 // The component implements EscapeAware: it claims Escape while the editor or
 // a level (an item, an entry) is open, or when there is an on_back to step

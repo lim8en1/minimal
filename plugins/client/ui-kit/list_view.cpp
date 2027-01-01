@@ -88,8 +88,8 @@ public:
     }
 
     bool OnEvent(Event event) override {
-        model_->Pump();
-        if (event.is_mouse()) return OnMouse(event);
+        const bool landed = model_->Pump();
+        if (event.is_mouse()) return OnMouse(event, landed);
         if (open_choice_ >= 0) return OnDropDownKey(event);
         if (mode_ == Mode::Finder && OnFinderTextKey(event)) return true;
         if (OnFilterActionKey(event)) return true;
@@ -300,7 +300,9 @@ private:
 
     // --- the mouse ---
 
-    bool OnMouse(Event& event) {
+    // `landed`: the lines changed since the last frame, whose row boxes
+    // would map a click onto whatever line now sits at that index.
+    bool OnMouse(Event& event, bool landed) {
         const auto& mouse = event.mouse();
         if (mouse.button == ftxui::Mouse::WheelUp || mouse.button == ftxui::Mouse::WheelDown) {
             if (!rows_box_.Contain(mouse.x, mouse.y)) return false;
@@ -348,6 +350,7 @@ private:
             }
         }
         if (!rows_box_.Contain(mouse.x, mouse.y)) return false;
+        if (landed) return true;   // the next frame's boxes answer the next click
         for (std::size_t i = 0; i < row_boxes_.size(); ++i) {
             if (!row_boxes_[i].Contain(mouse.x, mouse.y)) continue;
             const int line_index = window_.first + static_cast<int>(i);

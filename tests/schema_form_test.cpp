@@ -369,6 +369,46 @@ TEST_CASE("a refused edit reopens the editor with what was typed", "[schema_form
     CHECK_FALSE(aware->WantsEscape());
 }
 
+TEST_CASE("a refused edit whose answer keeps the generation still reopens the editor",
+          "[schema_form][regression]") {
+    // The bug: the rows were current, so Sync returned before the answer was
+    // read -- the text was lost, and a later unrelated rebuild reopened it.
+    std::vector<std::pair<std::string, std::string>> sets;
+    client::SchemaFormState state = FormState("t", kDescribe);
+    const auto theme = TestTheme();
+    auto form = client::ui_kit::MakeSchemaForm(
+        [&] { return state; },
+        {.on_set = [&](const std::string& p, const std::string& t) {
+             sets.emplace_back(p, t);
+             state.busy = true;
+         }},
+        theme);
+    const auto* aware = dynamic_cast<const client::EscapeAware*>(form.get());
+    REQUIRE(aware != nullptr);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);  // net.timeout_ms
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Character('x'));
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    REQUIRE(sets.size() == 1);
+    (void)minimal::testing::RenderFrame(form, 100, 24);   // busy
+    CHECK_FALSE(aware->WantsEscape());
+
+    state.busy = false;   // refused; the description as it was
+    state.status = "net.timeout_ms: not an integer";
+    state.status_is_error = true;
+    state.error_path = "net.timeout_ms";
+    (void)minimal::testing::RenderFrame(form, 100, 24);
+    REQUIRE(aware->WantsEscape());
+    CHECK(minimal::testing::RenderFrame(form, 100, 24).find("1000x") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);
+
+    // Handled: a later rebuild leaves the editor closed.
+    ++state.generation;
+    (void)minimal::testing::RenderFrame(form, 100, 24);
+    CHECK_FALSE(aware->WantsEscape());
+}
+
 TEST_CASE("the plugin modal host gives Escape to an editor that wants it, else closes",
           "[schema_form][modal_host]") {
     client::SchemaFormState state = FormState("t", kDescribe);
@@ -858,6 +898,26 @@ public:
 
 }  // namespace
 
+TEST_CASE("config-view: another plugin opened over an open level gets a fresh form",
+          "[schema_form][config_view][regression]") {
+    // The bug: the one form kept the first plugin's level (and its draft's
+    // path) under the second plugin's title.
+    EndpointApi api;
+    api.describe_ = kListDescribe;
+    config_view::ConfigView view(&api, &minimal_test::CoreWidgetKit(), nullptr);
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.feed().Open("lists");
+    REQUIRE(Eventually([&] { return !view.feed().form().describe.is_null(); }));
+    (void)minimal::testing::RenderFrame(component, 100, 30);
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);   // item #1
+    minimal::testing::SendEvent(component, ftxui::Event::Return);      // its level
+    REQUIRE(minimal::testing::RenderFrame(component, 100, 30).find("sources › #1") != std::string::npos);
+    view.feed().Open("other");   // as `/config other` does
+    REQUIRE(Eventually([&] { return !view.feed().form().describe.is_null(); }));
+    CHECK(minimal::testing::RenderFrame(component, 100, 30).find("sources › #1") == std::string::npos);
+}
+
 TEST_CASE("config-view: a client plugin toggle refused at once stays off",
           "[schema_form][config_view][toggle]") {
     EndpointApi api;
@@ -1165,6 +1225,25 @@ TEST_CASE("schema form: a schema-less value opens as forms, level by level, and 
     CHECK(minimal::testing::RenderFrame(form, 110, 30).find("enter: save") != std::string::npos);
 }
 
+TEST_CASE("schema form: leaving a nested level lands on the row it was opened from",
+          "[schema_form][inferred][regression]") {
+    const auto theme = TestTheme();
+    auto state = FormState("plugins.d/structured.json", kStructuredDescribe);
+    auto form = client::ui_kit::MakeSchemaForm([&] { return state; }, {}, theme);
+    (void)minimal::testing::RenderFrame(form, 110, 30);
+    for (int i = 0; i < 3; ++i) minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // questions
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // { action, tags }
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // tags
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    REQUIRE(minimal::testing::RenderFrame(form, 110, 30).find("› tags") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);      // back, untouched
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // tags again, not action
+    CHECK(minimal::testing::RenderFrame(form, 110, 30).find("› tags") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::Character('x'));   // discarded: the same
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    CHECK(minimal::testing::RenderFrame(form, 110, 30).find("› tags") != std::string::npos);
+}
+
 // "" is a valid JSON member name: leaving its level must write it back as a
 // member, not as the whole field's value.
 TEST_CASE("schema form: a member named \"\" is written back as a member",
@@ -1434,6 +1513,22 @@ TEST_CASE("schema form: a refusal that leaves the description as it was still an
     // Keys work again: leaving sends the draft once more.
     minimal::testing::SendEvent(form, ftxui::Event::Escape);
     CHECK(sets.size() == 2);
+}
+
+TEST_CASE("schema form: a level left on a source at generation 0 shows the form again",
+          "[schema_form][object_list][regression]") {
+    // The bug: leaving reset the built generation to 0, which such a source
+    // matched -- the level's rows stayed, read as the form's.
+    const auto theme = TestTheme();
+    auto state = FormState("plugins.d/lists.json", kListDescribe);
+    state.generation = 0;
+    auto form = client::ui_kit::MakeSchemaForm([&] { return state; }, {}, theme);
+    REQUIRE(minimal::testing::RenderFrame(form, 100, 30).find("2 entries") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // item #1
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // open it
+    REQUIRE(minimal::testing::RenderFrame(form, 100, 30).find("sources › #1") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);      // out, nothing changed
+    CHECK(minimal::testing::RenderFrame(form, 100, 30).find("2 entries") != std::string::npos);
 }
 
 TEST_CASE("schema form: an editor whose field is gone after a refresh sends nothing",

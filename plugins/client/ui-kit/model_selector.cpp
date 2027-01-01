@@ -31,7 +31,7 @@ struct SelectorState {
     std::uint64_t request = 0;
 };
 
-class ModelSelectorComponent final : public ftxui::ComponentBase {
+class ModelSelectorComponent final : public ftxui::ComponentBase, public EscapeAware {
 public:
     ModelSelectorComponent(ModelSelectorSpec spec, ModelSelectorCallbacks callbacks,
                            const Theme& theme)
@@ -176,6 +176,11 @@ private:
     }
     bool Focusable() const override { return true; }
     ftxui::Component ActiveChild() override { return shown_; }
+    // The picker's menu claims Escape while a filter is typed (it clears it).
+    bool WantsEscape() const override {
+        const auto* inner = dynamic_cast<const EscapeAware*>(shown_.get());
+        return inner != nullptr && inner->WantsEscape();
+    }
 
     ModelSelectorSpec spec_;
     ModelSelectorCallbacks callbacks_;

@@ -291,6 +291,37 @@ TEST_CASE("a model selector asked for names answers the provider's model name, t
     CHECK(picked == std::vector<std::string>{"vendor-fast-2025", "plain", "my-model"});
 }
 
+TEST_CASE("a model selector asked for names marks the current name and offers no twin of it",
+          "[model_selector]") {
+    const auto theme = TestTheme();
+    client::plugins::TaskWorker worker("test");
+    client::ModelSelectorSpec spec;
+    PostOn(spec, worker);
+    spec.fetch = [](bool, std::string&) {
+        v1::ListModelsResponse response;
+        auto* listed = response.add_models();
+        listed->set_ref("gw/fast");
+        listed->set_model_name("vendor-fast-2025");
+        response.add_models()->set_ref("gw/plain");
+        return std::optional<v1::ListModelsResponse>(response);
+    };
+    spec.allow_custom = true;
+    spec.choose_model_name = true;
+    spec.current_ref = "vendor-fast-2025";   // a name, in this mode
+    auto selector = client::ui_kit::MakeModelSelector(spec, {}, theme);
+    std::string frame;
+    REQUIRE(Eventually([&] {
+        frame = minimal::testing::RenderFrame(selector, 80, 24);
+        return frame.find("plain") != std::string::npos;
+    }));
+    CHECK(frame.find("(current)") != std::string::npos);
+    // A listed model's own name typed is that row, not a custom one.
+    for (const char c : std::string("plain")) {
+        minimal::testing::SendEvent(selector, ftxui::Event::Character(c));
+    }
+    CHECK(minimal::testing::RenderFrame(selector, 80, 24).find("use 'plain'") == std::string::npos);
+}
+
 namespace {
 
 // Each fetch parks until released by index; the n-th answers `n` models.
