@@ -160,10 +160,12 @@ void WorkingHistory::Reseed(std::vector<llm::Message> rows, std::int64_t first_s
 bool WorkingHistory::Restore(std::vector<llm::Message> rows, std::int64_t first_seq) {
     if (rows.empty()) return false;
     if (!first_persisted_seq_.has_value()) {
-        // The working set was empty -- rewound to the transcript's start and
-        // then redone. The restored rows ARE the persisted portion now.
+        // No persisted portion: the working set was rewound to the
+        // transcript's start (empty), or holds only a summary head (the
+        // direct-API shape). The restored rows ARE the persisted portion now;
+        // a summary head stays the head, as Append keeps it.
         first_persisted_seq_ = first_seq;
-        head_is_summary_ = false;
+        if (messages_.empty()) head_is_summary_ = false;
     }
     history_bytes_ += estimate_bytes(rows);
     messages_.insert(messages_.end(), std::make_move_iterator(rows.begin()),
