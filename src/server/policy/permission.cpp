@@ -432,17 +432,26 @@ std::vector<std::string> PermissionPolicy::ask_patterns_matching(
 }
 
 std::vector<std::string> PermissionPolicy::outside_ask_patterns_matching(
-    std::string_view key, const std::optional<std::filesystem::path>& absolute) const {
+    std::string_view key, const std::optional<std::filesystem::path>& absolute,
+    bool in_read_root) const {
     std::vector<std::string> out;
-    if (operator_only) out = operator_only->outside_ask_patterns_matching(key, absolute);
+    if (operator_only) {
+        out = operator_only->outside_ask_patterns_matching(key, absolute, in_read_root);
+    }
     const ToolRule* rule = RuleFor(*this, key);
     if (rule == nullptr || !rule->outside) return out;
+    // Folded as outside_mode_for folds them: under a read root the rule's
+    // mode is lifted to allow, so a case-folded ask match counts there too
+    // -- judged by the written deny mode, the Ask mode_for found had no
+    // pattern behind it here, and a session grant satisfied it unasked.
+    const bool fold_ask = (in_read_root && absolute.has_value()) ||
+                          rule->outside->mode != PermissionMode::AlwaysDeny;
     for (const auto& pattern : rule->outside->patterns) {
         if (pattern.mode != PermissionMode::Ask) continue;
         // An unresolved path may be the one the pattern names
         // (outside_mode_for judges it so).
-        if (!absolute || RuleMatches(pattern, absolute->string(), /*slash_terminates=*/true,
-                                     rule->outside->mode != PermissionMode::AlwaysDeny)) {
+        if (!absolute ||
+            RuleMatches(pattern, absolute->string(), /*slash_terminates=*/true, fold_ask)) {
             out.push_back(pattern.glob);
         }
     }
@@ -455,8 +464,9 @@ bool PermissionPolicy::ask_pattern_matches(std::string_view key, const PatternSu
 }
 
 bool PermissionPolicy::outside_ask_pattern_matches(
-    std::string_view key, const std::optional<std::filesystem::path>& absolute) const {
-    return !outside_ask_patterns_matching(key, absolute).empty();
+    std::string_view key, const std::optional<std::filesystem::path>& absolute,
+    bool in_read_root) const {
+    return !outside_ask_patterns_matching(key, absolute, in_read_root).empty();
 }
 
 bool PermissionPolicy::has_patterns(std::string_view key) const {

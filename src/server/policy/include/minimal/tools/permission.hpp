@@ -166,8 +166,11 @@ struct PermissionPolicy {
     // ask_pattern_matches for the tool's `outside` rule: an `ask` pattern
     // there matches `absolute` (nullopt = unresolved, which any ask pattern
     // may cover). The same demand to be asked about that path.
+    // `in_read_root` as outside_mode_for takes it: the two must match the
+    // same patterns.
     bool outside_ask_pattern_matches(std::string_view key,
-                                     const std::optional<std::filesystem::path>& absolute) const;
+                                     const std::optional<std::filesystem::path>& absolute,
+                                     bool in_read_root = false) const;
 
     // The `ask` globs behind ask_pattern_matches / outside_ask_pattern_matches,
     // as written (operator_only's first): what a tree walk compares to tell
@@ -176,7 +179,8 @@ struct PermissionPolicy {
                                                    const PatternSubjects& subjects,
                                                    bool subject_is_path) const;
     std::vector<std::string> outside_ask_patterns_matching(
-        std::string_view key, const std::optional<std::filesystem::path>& absolute) const;
+        std::string_view key, const std::optional<std::filesystem::path>& absolute,
+        bool in_read_root = false) const;
 
     // True when the tool's call or outside rule carries pattern rules (here
     // or in operator_only) -- only then is a pattern subject worth computing,
