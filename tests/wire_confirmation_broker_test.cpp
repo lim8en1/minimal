@@ -127,6 +127,37 @@ TEST_CASE("an option the request never offered is refused", "[wire_confirmation]
     CHECK_FALSE(answered.Get().answered());
 }
 
+TEST_CASE("a confirmation's text is scrubbed for the wire; the answer maps back as offered",
+          "[wire_confirmation][regression]") {
+    // The bug: these fields went out raw, so one invalid byte (a project
+    // root named in the detail) made the event unparsable for the client
+    // and the worker waited on an answer that could never come.
+    const std::string bad = std::string("x\xFFy");
+    auto harness = std::make_shared<Harness>();
+    auto answered = RunInBackground([harness, bad] {
+        commands::ConfirmationRequest request = Question();
+        request.title = bad;
+        request.detail = bad;
+        request.options = {bad, "no"};
+        return harness->broker.RequestConfirmation(request);
+    });
+
+    const auto event = harness->Pop();
+    REQUIRE(event.has_value());
+    v1::ServerEvent reparsed;
+    CHECK(reparsed.ParseFromString(event->SerializeAsString()));
+    const auto& wire = event->confirmation_request();
+    CHECK(wire.title() == "x\xEF\xBF\xBDy");
+    CHECK(wire.detail() == "x\xEF\xBF\xBDy");
+    REQUIRE(wire.options_size() == 2);
+    CHECK(wire.options(0) == "x\xEF\xBF\xBDy");
+
+    // The client answers with the option it was shown; the caller gets its own.
+    harness->pending.Resolve(wire.request_id(), rpc::ConfirmationAnswer{wire.options(0)});
+    REQUIRE(answered.Ready());
+    CHECK(answered.Get().chosen_option == bad);
+}
+
 TEST_CASE("cancellation unblocks a waiting confirmation as unanswered", "[wire_confirmation]") {
     // Termination must not leave a worker parked on a confirmation nobody
     // will answer. Same reasoning as wire_permission_checker's equivalent
