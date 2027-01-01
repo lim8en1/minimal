@@ -252,6 +252,17 @@ TEST_CASE("RpcQueue: a second Stop() waits for the worker too", "[rpc_queue]") {
     std::thread second;
     {
         RpcQueue queue;
+        // Unwinding from a failed REQUIRE: the gate opens, then the helpers
+        // are joined (their Stop() returns), then the queue goes -- never a
+        // joinable thread destroyed, nor a queue a helper still calls.
+        struct JoinOnExit {
+            std::thread& a;
+            std::thread& b;
+            ~JoinOnExit() {
+                if (a.joinable()) a.join();
+                if (b.joinable()) b.join();
+            }
+        } joined{first, second};
         OpenOnExit open{gate};
         queue.Submit([&] {
             running = true;

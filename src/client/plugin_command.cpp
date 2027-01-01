@@ -147,7 +147,10 @@ std::optional<int> EditThroughServer(const std::vector<std::string>& args) {
     const auto& answer = edit.answer;
     if (!answer) return std::nullopt;
     if (answer->contains("error")) {
-        const std::string error = AnswerText(*answer, "error", answer->at("error").dump());
+        // dump() replacing bad UTF-8: strict, it threw on a server's odd bytes.
+        const std::string error = AnswerText(
+            *answer, "error",
+            answer->at("error").dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
         if (error.rfind("no plugin '", 0) == 0) {
             // A disabled-at-start plugin is still listed; this one the
             // running server never saw (installed since it started).

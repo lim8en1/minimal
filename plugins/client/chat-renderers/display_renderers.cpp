@@ -258,9 +258,10 @@ public:
                              flex_shrink);
         }
         detail.push_back(Badge(display, theme));
+        // FormatDuration reads a negative one as no time: nothing drawn.
         if (display.contains("duration_ms")) {
-            detail.push_back(text("  " + FormatDuration(display.at("duration_ms").get<std::int64_t>())) |
-                             Muted(theme));
+            const std::string took = FormatDuration(display.at("duration_ms").get<std::int64_t>());
+            if (!took.empty()) detail.push_back(text("  " + took) | Muted(theme));
         }
         Elements parts{Header(result, std::move(detail), theme, ctx)};
         if (ctx.collapsed) return vbox(std::move(parts));

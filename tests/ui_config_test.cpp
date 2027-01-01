@@ -142,12 +142,17 @@ TEST_CASE("a field warning in ui.json reaches the log") {
     { std::ofstream(tmp.path() / "ui.json") << R"({"them": "light"})"; }
     minimal::testing::LogCapture log;
     (void)LoadUiConfig(tmp.path());
-    CHECK(log.Count("them") >= 1);
+    CHECK(log.Count("them") == 1);   // once: no second print of it
 }
 
 TEST_CASE("an empty ui.json takes a theme preference like a missing one") {
     const minimal::testing::TempDir tmp;
     { std::ofstream(tmp.path() / "ui.json"); }
+    {
+        minimal::testing::LogCapture log;   // read: defaults, not "malformed"
+        CHECK(LoadUiConfig(tmp.path()).theme == UiConfig{}.theme);
+        CHECK(log.Count("malformed") == 0);
+    }
     SaveThemePreference(tmp.path(), "light");
     CHECK(LoadUiConfig(tmp.path()).theme == "light");
 }
