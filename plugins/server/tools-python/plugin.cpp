@@ -146,6 +146,11 @@ void minimal_plugin_check_config(const nlohmann::json& config,
     out = report.rows();
 }
 
+// Every session has ended: stop the interpreters and join their reader
+// threads now. Left to the store's static destructor, they died after the
+// logger and the session handles their readers report through.
+void minimal_plugin_shutdown() { Interpreters().KillAll("server shutting down"); }
+
 // The permissions of this plugin's tools (permission.hpp).
 void minimal_plugin_register_permission_models(
     minimal::tools::PermissionModelRegistry& registry,

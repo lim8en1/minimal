@@ -14,12 +14,13 @@ per tool, every field it needs required.
   shows the code, and lists the declared packages the call may install. Same "model error, not malice" threat model
   as bash: against an adversarial model, only a container helps.
 - **Tool**: `python_tasks` — check on running work without blocking: one
-  line per task (running/queued/finished), then the running task's tail.
+  line per task (running/queued, and the last few finished background
+  tasks), then the running task's tail.
   Allowed by default: polling runs nothing.
 - **Tool**: `python_output` — one task's output without blocking: `task_id`,
   `offset` and `length`, all required. The offset is a byte offset in the
-  task's stream (a running task's live output, or a finished task's final
-  stdout capture); a negative one counts back from its end (`-8192` is the
+  task's stream (a running task's live output, or a finished background
+  task's final stdout capture); a negative one counts back from its end (`-8192` is the
   last 8 KiB). An optional `grep` keeps the slice's matching lines (RE2,
   matched per line; each match carries its stream offset, and lost-bytes
   markers never match). Allowed by default.

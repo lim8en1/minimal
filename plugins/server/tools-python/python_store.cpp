@@ -83,6 +83,17 @@ bool InterpreterStore::Erase(const std::string& session_id, const char* reason) 
     return true;
 }
 
+void InterpreterStore::KillAll(const char* reason) {
+    std::vector<std::shared_ptr<Interpreter>> all;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (auto& [id, interpreter] : interpreters_) all.push_back(std::move(interpreter));
+        interpreters_.clear();
+    }
+    // Outside the registry lock, as Add and Erase kill.
+    for (const auto& interpreter : all) interpreter->HardKill(reason);
+}
+
 std::vector<std::shared_ptr<Interpreter>> InterpreterStore::Snapshot(
     const std::string& session_id, std::vector<std::string>* ids) const {
     std::vector<std::shared_ptr<Interpreter>> out;

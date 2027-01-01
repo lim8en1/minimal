@@ -31,6 +31,11 @@ public:
     // the session had no interpreter.
     bool Erase(const std::string& session_id, const char* reason);
 
+    // Drops every record and kills every interpreter, joining each reader
+    // thread whose last reference this was: minimal_plugin_shutdown's stop,
+    // while the host objects the readers report through still exist.
+    void KillAll(const char* reason);
+
     // OnSessionEnded's erase. That notification is asynchronous: a session
     // resumed under the same id may already run a new interpreter when it
     // arrives, which must survive it. Only an interpreter whose session

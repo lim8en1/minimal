@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <limits>
 #include <thread>
 #include <utility>
 
@@ -64,9 +65,13 @@ std::size_t MaxLineBytes(std::int64_t max_capture_bytes) {
     constexpr std::size_t kFields = 4, kBytesPerChar = 12;
     // NOLINTEND(readability-magic-numbers)
     const auto cap = static_cast<std::size_t>(std::max<std::int64_t>(max_capture_bytes, 0));
+    // Saturated: a cap near the settings' int64 range wrapped the product
+    // to a few KiB, and the floor then killed interpreters for valid lines.
+    constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+    constexpr std::size_t kPerCap = kFields * kBytesPerChar;
+    if (cap > (kMax - kProtocolEnvelopeBytes) / kPerCap - kProtocolFieldSlackChars) return kMax;
     return std::max(kMinProtocolLineBytes,
-                    kFields * kBytesPerChar * (cap + kProtocolFieldSlackChars) +
-                        kProtocolEnvelopeBytes);
+                    kPerCap * (cap + kProtocolFieldSlackChars) + kProtocolEnvelopeBytes);
 }
 
 void SetNonBlocking(int fd) {
@@ -291,7 +296,9 @@ std::vector<std::pair<bool, std::string>> Interpreter::TakeOvershootLocked(
 
 bool Interpreter::ReadStream() {
     char chunk[kReadChunk];
-    while (true) {
+    // Bounded per call (kMaxReadsPerDrain): a pipe kept full goes back to
+    // poll() still open, and poll() finds it ready again.
+    for (std::size_t reads = 0; reads < kMaxReadsPerDrain; ++reads) {
         const ssize_t n = ::read(stream_fd_.get(), chunk, sizeof(chunk));
         if (n > 0) {
             const std::lock_guard<std::mutex> lock(mu_);
@@ -302,11 +309,13 @@ bool Interpreter::ReadStream() {
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
         return false;  // EOF or error
     }
+    return true;
 }
 
 bool Interpreter::ReadDiag() {
     char chunk[kReadChunk];
-    while (true) {
+    for (std::size_t reads = 0; reads < kMaxReadsPerDrain; ++reads) {  // as ReadStream
+
         const ssize_t n = ::read(diag_fd_.get(), chunk, sizeof(chunk));
         if (n > 0) {
             const std::lock_guard<std::mutex> lock(mu_);
@@ -317,6 +326,7 @@ bool Interpreter::ReadDiag() {
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
         return false;
     }
+    return true;
 }
 
 void Interpreter::ReadStreamOwed(const std::shared_ptr<Pending>& p, std::uint64_t want) {
@@ -372,8 +382,21 @@ void Interpreter::ReaderLoop() {
         bool want_write = false;
         {
             std::lock_guard<std::mutex> lock(mu_);
-            want_write = !outbox_.empty();
-            if (auto p = RunningPendingLocked()) {
+            auto p = RunningPendingLocked();
+            // ONE request at the driver at a time: the head's line is written
+            // only once the one before it has been answered and delivered
+            // here. Written ahead, the driver started the next request while
+            // this thread still counted the previous one as running, and a
+            // deadline or python_interrupt aimed at that one landed in its
+            // successor.
+            if (p && !p->sent) {
+                outbox_ = std::move(p->payload);
+                outbox_sent_ = 0;
+                p->payload = std::string();
+                p->sent = true;
+            }
+            want_write = outbox_sent_ < outbox_.size();
+            if (p) {
                 StampRunningLocked(p, now);
                 if (p->deadline) {
                     if (!p->deadline_fired && now >= *p->deadline) {
@@ -432,19 +455,27 @@ void Interpreter::ReaderLoop() {
         }
         if (ready(in_slot)) {
             std::lock_guard<std::mutex> lock(mu_);
-            while (!outbox_.empty()) {
-                const ssize_t n = ::write(in_fd_.get(), outbox_.data(), outbox_.size());
+            // An offset, not an erase per write: a multi-MiB request line
+            // would be moved down once per pipe-buffer's worth.
+            while (outbox_sent_ < outbox_.size()) {
+                const ssize_t n = ::write(in_fd_.get(), outbox_.data() + outbox_sent_,
+                                          outbox_.size() - outbox_sent_);
                 if (n > 0) {
-                    outbox_.erase(0, static_cast<std::size_t>(n));
+                    outbox_sent_ += static_cast<std::size_t>(n);
                     continue;
                 }
                 if (n < 0 && errno == EINTR) continue;
                 if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
                     // The driver closed its stdin: it is dying; the EOF on the
                     // protocol pipe reports it. Nothing more can be written.
-                    outbox_.clear();
+                    outbox_sent_ = outbox_.size();
                 }
                 break;
+            }
+            if (outbox_sent_ == outbox_.size()) {
+                outbox_.clear();
+                outbox_.shrink_to_fit();
+                outbox_sent_ = 0;
             }
         }
         if (ready(stream_slot) && !ReadStream()) stream_open = false;
@@ -573,7 +604,9 @@ bool Interpreter::DrainLine(std::string_view line) {
     if (outcome.ok) {
         outcome.result = StringField(body, "result");
     } else {
-        outcome.error = StringField(body, "error", "request failed");
+        // The driver sends no `error` on a failed run (exc/exc_msg say it);
+        // a default here added "--- error --- request failed" to each one.
+        outcome.error = StringField(body, "error");
         outcome.exc_type = StringField(body, "exc");
         outcome.exc_msg = StringField(body, "exc_msg");
     }
@@ -639,8 +672,14 @@ void Interpreter::DeliverResponse(const std::string& id, RequestOutcome outcome,
         const auto now = std::chrono::steady_clock::now();
         const double seconds =
             p->running_since ? std::chrono::duration<double>(now - *p->running_since).count() : 0.0;
-        finished_.push_back(FinishedEntry{p->id, p->outcome.ok, p->outcome.stdout_text, seconds});
-        if (finished_.size() > kFinishedRing) finished_.pop_front();
+        // Background completions only: a sync result is the call's own
+        // answer, and python_output could only repeat it while its capture
+        // sat here.
+        if (async) {
+            finished_.push_back(
+                FinishedEntry{p->id, p->outcome.ok, p->outcome.stdout_text, seconds});
+            if (finished_.size() > kFinishedRing) finished_.pop_front();
+        }
         // Stream bytes are counted for the next request; process output is
         // already in this one's capture, so it only rejoins the live ring --
         // marked as process output there too, or a later reconciliation of
@@ -697,8 +736,8 @@ void Interpreter::StageResult(const Pending& p) {
     const bool ok = p.outcome.ok;
     tools::ToolOutputSpill spill(p.handles.project_root, p.handles.session_id,
                                  p.handles.tool_use_id.empty() ? "" : p.handles.tool_use_id + ".txt");
-    std::string text = FormatOutcome(p.id, p.outcome, 0, settings_.max_output_bytes, &spill,
-                                     p.handles.module_not_found_note);
+    std::string text = FormatOutcome(p.id, p.outcome, p.queued_ahead, settings_.max_output_bytes,
+                                     &spill, p.handles.module_not_found_note);
     text = ok ? text + "\n[python " + p.id + " completed]"
               : "[python " + p.id + " failed]\n" + text;
     // A task-result notification, never a ToolResultBlock: the call that
@@ -759,8 +798,9 @@ std::optional<std::string> Interpreter::Submit(const std::string& code, bool asy
         // driver: the completion (emitted by the reader after it takes mu_)
         // can never overtake it.
         if (async) EmitEvent(p->handles, id, BackgroundTaskEvent::State::kStarted);
+        p->payload = std::move(payload);
+        p->queued_ahead = ahead;
         pending_.emplace(id, std::move(p));
-        outbox_ += payload;
     }
     Wake();
     return id;
@@ -781,7 +821,9 @@ Interpreter::WaitOutcome Interpreter::WaitSync(const std::string& id,
     std::unique_lock<std::mutex> lock(mu_);
     while (true) {
         if (p->done) {
-            *out = p->outcome;
+            // Moved: the entry leaves the registry with this claim, and the
+            // outcome can hold several MiB of captures.
+            *out = std::move(p->outcome);
             // CLAIM: the result is consumed and the entry leaves the registry.
             pending_.erase(id);
             return WaitOutcome::kCompleted;
@@ -999,6 +1041,7 @@ void Interpreter::MarkDead(std::string reason, bool session_dead) {
     {
         std::lock_guard<std::mutex> lock(mu_);
         outbox_.clear();
+        outbox_sent_ = 0;
         for (auto it = pending_.begin(); it != pending_.end();) {
             auto& p = it->second;
             // A done-but-unclaimed entry (a sync result DeliverResponse filled
