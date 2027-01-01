@@ -145,6 +145,13 @@ TEST_CASE("mcps.json and channels.json: a name with a line break stays off the d
     CHECK(channels.entries.empty());
     REQUIRE(channels.errors.size() == 1);
     CHECK(channels.errors[0].find('\n') == std::string::npos);
+    // Nor a non-object entry's, nor a bad signal name's.
+    const auto other = config::ParseChannelsConfig(nlohmann::json{
+        {"d\nforged", 7},
+        {"ok", {{"mode", "restricted"}, {"signals", {"a\nforged"}}, {"command", "/bin/echo"}}}});
+    REQUIRE(other.errors.size() == 2);
+    CHECK(other.errors[0].find('\n') == std::string::npos);
+    CHECK(other.errors[1].find('\n') == std::string::npos);
 }
 
 TEST_CASE("ValidateMcpConfig passes a parse error through with its one file name",

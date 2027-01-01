@@ -40,9 +40,11 @@ public:
     // spent, so an activation can still be connecting when the plugin shuts
     // down -- and the manager it uses, and the registry that manager
     // publishes into, would be gone under it. Close() refuses every later
-    // activation and waits out those in flight (each bounded by its server's
-    // connect budget plus, for a liveness ping or tool discovery, the request
-    // timeout). Called before the manager is destroyed.
+    // activation and waits out those in flight, with no ceiling of its own:
+    // one can wait on the server's start_mu, ping (the request timeout),
+    // reconnect (the connect budget, plus a failed handshake's teardown
+    // graces) and list tools (the request timeout again). Called before the
+    // manager is destroyed.
     void Close();
 
 private:

@@ -532,22 +532,25 @@ bool McpClientManager::EnsureAliveHeld(ServerHandle& handle, bool honor_cooldown
         std::lock_guard<std::mutex> lock(handle.mu);
         if (handle.alive) connection = handle.connection;
     }
-    // A busy worker would queue the ping behind its requests, up to a full
-    // request timeout each: a healthy server under load would be judged dead
-    // and respawned while the old one still runs, with start_mu held all the
-    // while. The requests themselves are the liveness check then -- one that
-    // times out marks the handle dead, and the next check restarts it.
-    if (connection && connection->Busy()) return true;
     if (connection) {
+        // A busy worker would queue the ping behind its requests, up to a
+        // full request timeout each: a healthy server under load would be
+        // judged dead and respawned while the old one still runs, with
+        // start_mu held all the while. The requests themselves are the
+        // liveness check then -- one that times out marks the handle dead,
+        // and the next check restarts it.
         McpConnection::Failure ping_error;
-        if (connection->Ping(nullptr, ping_error)) {
-            // The server answered, so a call that failed meanwhile (a timeout
-            // that flipped `alive`) said nothing about it now. start_mu keeps
-            // the connection current: only its holders replace it.
+        const std::optional<bool> answered = connection->PingIfIdle(ping_error);
+        if (!answered) return true;
+        if (*answered) {
+            // A call that failed after the ping went out (it flipped `alive`)
+            // is newer than the answer: that failure stands, and restarts.
             std::lock_guard<std::mutex> lock(handle.mu);
-            handle.alive = true;
-            handle.verified = std::chrono::steady_clock::now();
-            return true;
+            if (handle.alive) {
+                handle.verified = std::chrono::steady_clock::now();
+                return true;
+            }
+            ping_error.message = "a tool call failed while it ran";
         }
         logger_.warn("MCP server '{}' liveness check failed ({}); restarting", server_name,
                      ping_error.message);

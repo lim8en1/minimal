@@ -49,7 +49,7 @@ TEST_CASE("IsValidMcpServerName rejects names that would corrupt the namespace",
     CHECK_FALSE(IsValidMcpServerName("a\nb"));
 }
 
-TEST_CASE("IsValidMcpToolName uses the same rule", "[mcp_naming]") {
+TEST_CASE("IsValidMcpToolName: the server rule less the trailing '_'", "[mcp_naming]") {
     CHECK(IsValidMcpToolName("list_instances"));
     CHECK_FALSE(IsValidMcpToolName("a__b"));
     CHECK_FALSE(IsValidMcpToolName(""));
