@@ -82,9 +82,16 @@ void AppendAppAttribution(std::vector<std::pair<std::string, std::string>>& head
 // because OpenRouter's other upstreams cache automatically or reject unknown
 // content-part fields.
 bool CacheControlEnabled(const json& parameters) {
-    return parameters.is_object() && parameters.contains("cache_control") &&
-           parameters.at("cache_control").is_boolean() &&
-           parameters.at("cache_control").get<bool>();
+    if (!parameters.is_object() || !parameters.contains("cache_control")) return false;
+    const json& value = parameters.at("cache_control");
+    // Consumed either way, so a "true" string neither cached nor reached
+    // the wire, unannounced: refused by name, as cache_ttl is.
+    if (!value.is_boolean()) {
+        throw std::invalid_argument("cache_control must be true or false (got " +
+                                    value.dump(-1, ' ', false, json::error_handler_t::replace) +
+                                    ")");
+    }
+    return value.get<bool>();
 }
 
 // Same key provider-anthropic consumes, for parity: "5m" (the default, key

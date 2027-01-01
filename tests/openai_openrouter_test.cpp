@@ -288,6 +288,14 @@ TEST_CASE("openrouter: cache_control marks system and tail; the keys are consume
           nlohmann::json({{"type", "ephemeral"}, {"ttl", "5m"}}));
 }
 
+TEST_CASE("openrouter: a cache_control that is not a boolean fails naming it",
+          "[openai_openrouter][cache]") {
+    // Regression: consumed and read as off, it neither cached nor warned.
+    Fixture fixture(Hi());
+    fixture.request.parameters = {{"cache_control", "true"}};
+    CHECK_THROWS_WITH(Body(fixture.request), ContainsSubstring("cache_control"));
+}
+
 TEST_CASE("openrouter: a cache_ttl other than 5m/1h fails naming it, when caching is on",
           "[openai_openrouter][cache]") {
     Fixture fixture(Hi());
