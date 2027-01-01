@@ -1147,7 +1147,7 @@ private:
         if (file.status == common::ReadFileResult::Status::kNotFound) {
             return CommandResult::Ok("no secrets stored (" + path.string() + ")");
         }
-        if (!file.ok()) return CommandResult::Error(file.error);
+        if (!file.ok()) return CommandResult::Error(common::FoldControls(file.error));
         std::vector<std::pair<std::string, config::SecretEntry>> entries;
         try {
             entries = config::ParseSecretStore(file.contents);
