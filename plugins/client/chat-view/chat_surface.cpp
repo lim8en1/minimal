@@ -234,10 +234,12 @@ void Pane::CopyCode(std::optional<std::size_t> number) {
         Notice("no code block in the " + source->what);
         return;
     }
-    // Pressed again on the same row and text: the next block, wrapping.
-    // Keyed on both, so a new reply, another row -- even one with the same
-    // text -- or this row grown since starts at its first.
-    const std::size_t key = std::hash<std::string>{}(source->id + '\n' + source->text);
+    // Pressed again on the same row: the next block, wrapping. Keyed on the
+    // row, so a new reply or another row -- even one with the same text --
+    // starts at its first, and a reply still streaming (its text grows with
+    // every delta) keeps its place. A source with no id is keyed on its text.
+    const std::size_t key =
+        std::hash<std::string>{}(source->id.empty() ? source->text : source->id);
     std::size_t index = 0;
     if (number) {
         if (*number < 1 || *number > blocks.size()) {
@@ -340,6 +342,8 @@ bool Pane::OnMouse(const ftxui::Event& event) {
         // WheelUp reveals older content. One tick per event: the view turns
         // it into a few lines and gates the momentum flood.
         view_.ScrollWheelBy(mouse.button == Mouse::WheelUp ? 1 : -1);
+        // The rows moved under the pointer: a click after this is a first.
+        last_click_.reset();
         return true;
     }
     if (mouse.button == Mouse::Left && mouse.motion == Mouse::Pressed) {
@@ -421,6 +425,16 @@ void Pane::MaintainStreams(const plugins::ChatFrame& frame) {
         // shared with every other consumer of this segment's current text;
         // only the actively-appending segment republishes per delta.
         const std::string& text = *segment.text;
+        // Capped since the last pass: the cap rewrote the text's tail (cut
+        // at a UTF-8 boundary, then its marker), which `seen` may reach into
+        // -- replayed whole, once, so the marker arrives intact.
+        if (segment.text_truncated && !slot->truncated) {
+            slot->truncated = true;
+            if (slot->seen > 0) {
+                slot->view.reset();
+                slot->seen = 0;
+            }
+        }
         // A plugin MarkdownEngine is not trusted to return normally: a
         // throw here used to kill the whole TUI mid-turn. MakeStream()
         // throwing leaves slot.view null -- the guard above naturally

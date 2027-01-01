@@ -10,6 +10,8 @@ namespace {
 constexpr std::size_t kMinFenceLength = 3;  // NOLINT(readability-magic-numbers)
 // CommonMark's tab stop (spec 2.2): indentation is measured in columns.
 constexpr std::size_t kTabStop = 4;  // NOLINT(readability-magic-numbers)
+// CommonMark's fence indentation (spec 4.5): up to three spaces.
+constexpr std::size_t kMaxFenceIndent = 3;  // NOLINT(readability-magic-numbers)
 
 struct Fence {
     std::size_t indent = 0;           // bytes before the marker
@@ -56,9 +58,16 @@ std::optional<Fence> FenceOf(std::string_view line) {
 
 // The last line's newline comes off: pasted into a shell, it would run the
 // last command before the reader could look at it. All of them: a block that
-// ends in a blank line would still run it.
+// ends in a blank line -- or one of only spaces -- would still run it.
 CodeBlock Finished(CodeBlock block) {
-    while (!block.code.empty() && block.code.back() == '\n') block.code.pop_back();
+    std::string& code = block.code;
+    while (!code.empty()) {
+        while (!code.empty() && code.back() == '\n') code.pop_back();
+        const std::size_t newline = code.find_last_of('\n');
+        const std::size_t last_line = newline == std::string::npos ? 0 : newline + 1;
+        if (code.find_first_not_of(" \t", last_line) != std::string::npos) break;
+        code.erase(newline == std::string::npos ? 0 : newline);   // a blank last line
+    }
     return block;
 }
 
@@ -83,8 +92,10 @@ std::vector<CodeBlock> FencedCodeBlocks(std::string_view markdown) {
             current = {std::string(info.substr(0, info.find_first_of(" \t"))), ""};
             continue;
         }
+        // A closing fence sits at most kMaxFenceIndent columns deeper than
+        // the opening one: deeper, it is the code's own text.
         if (fence && fence->marker == open->marker && fence->length >= open->length &&
-            fence->info.empty()) {
+            fence->info.empty() && fence->indent_columns <= open->indent_columns + kMaxFenceIndent) {
             blocks.push_back(Finished(std::move(current)));
             current = {};
             open.reset();

@@ -73,3 +73,19 @@ TEST_CASE("code blocks: a space-indented fence keeps a content line's tab", "[co
     REQUIRE(tabbed.size() == 1);
     CHECK(tabbed[0].code == "x\ny");
 }
+
+TEST_CASE("code blocks: a last line of only spaces leaves no newline to run",
+          "[code_blocks][regression]") {
+    const auto blocks = FencedCodeBlocks("```sh\nrm -rf build\n   \n\t\n```\n");
+    REQUIRE(blocks.size() == 1);
+    CHECK(blocks[0].code == "rm -rf build");
+    // All blank: empty, which copy reports instead of wiping the clipboard.
+    CHECK(FencedCodeBlocks("```\n  \n```\n").at(0).code.empty());
+}
+
+TEST_CASE("code blocks: a fence indented past the opening one's reach is content",
+          "[code_blocks][regression]") {
+    const auto blocks = FencedCodeBlocks("```md\nbefore\n    ```\nafter\n```\n");
+    REQUIRE(blocks.size() == 1);
+    CHECK(blocks[0].code == "before\n    ```\nafter");
+}

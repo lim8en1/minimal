@@ -791,6 +791,15 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
     // windowing resumes). Any unmet prerequisite runs the full-assembly
     // path below, which is also what (re-)measures, so windowing converges
     // back on its own.
+    // A resize rewraps every row: the spans measured at the old width are
+    // stale outside the window, which the filler math would trust.
+    const LaidRows laid{last_assembly_full_, last_window_first_, last_window_last_};
+    if (const int width =
+            scroll_state_->viewport_right_screen - scroll_state_->viewport_left_screen + 1;
+        width != spans_width_) {
+        spans_width_ = width;
+        InvalidateSpans();
+    }
     if (scroll_state_->viewport_height > 0) {
         const int viewport = scroll_state_->viewport_height;
         const int applied_top = scroll_state_->content_height - viewport -
@@ -864,9 +873,11 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
             const int margin = std::clamp(viewport / 2, 10, 80);
             window = SelectRowWindow(spans, sel_top, sel_top + viewport - 1,
                                      margin, force);
+            // Consumed: kept until a selection runs, or a full-assembly frame
+            // (a toggle's) dropped the just-toggled row it was for.
+            force_include_next_.clear();
         }
     }
-    force_include_next_.clear();
     const bool windowed = window.has_value();
     if (!windowed) {
         // The full-assembly path re-measures every row (its layout pass runs
@@ -1104,9 +1115,12 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
         assembled_show_timestamps_ = show_timestamps_;
         assembled_focused_row_ = focused_row_;
         assembly_valid_ = true;
-        last_assembly_full_ = true;
     }
     column.insert(column.end(), assembled_column_rows_.begin(), assembled_column_rows_.end());
+    // Every row laid out, rebuilt or from the cache: a cached column after a
+    // windowed frame left this false, and the last window's bounds read as
+    // what the layout held.
+    last_assembly_full_ = true;
     }
 
     // The turns the user submitted that have not landed as persisted rows
@@ -1140,9 +1154,23 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
             // to return normally here either.
             try {
                 Elements parts;
-                parts.push_back(user_renderer->Render(
-                    echo, theme_,
-                    plugins::RowRenderContext{.toggle_collapse_hint = toggle_collapse_hint_}));
+                // A throw costs the row its renderer, never the row: it is
+                // the plain row, as a persisted one's is.
+                try {
+                    parts.push_back(user_renderer->Render(
+                        echo, theme_,
+                        plugins::RowRenderContext{.toggle_collapse_hint = toggle_collapse_hint_}));
+                } catch (const std::exception& error) {
+                    common::DefaultLogger().warn("message renderer for UserText threw: {}",
+                                                 error.what());
+                    parts.push_back(paragraph(pending.text) |
+                                    color(theme_.ColorFor("system_message")));
+                } catch (...) {
+                    common::DefaultLogger().warn(
+                        "message renderer for UserText threw a non-standard exception");
+                    parts.push_back(paragraph(pending.text) |
+                                    color(theme_.ColorFor("system_message")));
+                }
                 if (running_pass && show_timestamps_ && pending.submitted_at_unix_ms > 0) {
                     if (const auto stamp = FormatClockTime(pending.submitted_at_unix_ms);
                         !stamp.empty()) {
@@ -1433,7 +1461,7 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
     // what any render can use, or scrolling back down would burn through
     // that same overshoot before the viewport visibly moved again.
     if (HasRowCursor()) {
-        if (const auto offset = RowCursorOffsetFromBottom()) {
+        if (const auto offset = RowCursorOffsetFromBottom(laid)) {
             scroll_from_bottom_lines_ = *offset;
         }
     } else if (scroll_state_->viewport_height > 0) {
@@ -1540,10 +1568,18 @@ void ChatView::ScrollWheelBy(int delta_ticks) {
     scroll_from_bottom_lines_ += delta_ticks * kWheelLinesPerTick;
 }
 
-std::optional<int> ChatView::RowCursorOffsetFromBottom() const {
+std::optional<int> ChatView::RowCursorOffsetFromBottom(const LaidRows& laid) const {
     if (!HasRowCursor() || scroll_state_->viewport_height <= 0) return std::nullopt;
+    const int viewport = scroll_state_->viewport_height;
+    const int top_applied = scroll_state_->content_height - viewport -
+                            scroll_state_->applied_offset_from_bottom;
     int y_min = 0;
     int y_max = 0;
+    // The row's head against the viewport's top line, when it was not in the
+    // last layout's tree: its box is an older layout's, under another scroll
+    // offset, while its measured span is in content coordinates, which no
+    // scroll moves.
+    std::optional<int> unlaid_row_top;
     if (focused_live_.has_value()) {
         // A live segment's one box (spy_live); unset until laid out once.
         const auto slot = live_box_slots_.find(*focused_live_);
@@ -1557,17 +1593,23 @@ std::optional<int> ChatView::RowCursorOffsetFromBottom() const {
         const auto it = row_key_index_.find(*focused_row_);
         if (it == row_key_index_.end()) return std::nullopt;
         const std::size_t row_index = it->second;
-        if (row_index >= row_boxes_.size() || row_boxes_[row_index].empty()) {
+        if (!laid.full && (row_index < laid.first || row_index > laid.last)) {
+            const auto span = row_spans_.find(*focused_row_);
+            if (span == row_spans_.end() || !span->second.known()) return std::nullopt;
+            unlaid_row_top = span->second.y_min - top_applied;
+        } else if (row_index >= row_boxes_.size() || row_boxes_[row_index].empty()) {
             return std::nullopt;
         }
         // The row's full vertical extent, from the boxes the last layout
         // pass recorded (screen coordinates -- RowBoxSpy runs under the
         // scroll offset, exactly like the click hit-test's assumption).
-        y_min = row_boxes_[row_index].front()->y_min;
-        y_max = row_boxes_[row_index].front()->y_max;
-        for (const auto& box : row_boxes_[row_index]) {
-            y_min = std::min(y_min, box->y_min);
-            y_max = std::max(y_max, box->y_max);
+        if (!unlaid_row_top) {
+            y_min = row_boxes_[row_index].front()->y_min;
+            y_max = row_boxes_[row_index].front()->y_max;
+            for (const auto& box : row_boxes_[row_index]) {
+                y_min = std::min(y_min, box->y_min);
+                y_max = std::max(y_max, box->y_max);
+            }
         }
     }
     // Screen -> viewport-relative coordinates: the row's edges as LAST laid
@@ -1578,10 +1620,7 @@ std::optional<int> ChatView::RowCursorOffsetFromBottom() const {
     // content coordinate against the viewport HEIGHT instead always reads
     // "below the fold" once content exceeds one screen, slamming the cursor
     // reveal to the bottom.)
-    const int viewport = scroll_state_->viewport_height;
-    const int top_applied = scroll_state_->content_height - viewport -
-                            scroll_state_->applied_offset_from_bottom;
-    const int row_top = y_min - scroll_state_->viewport_top_screen;
+    const int row_top = unlaid_row_top ? *unlaid_row_top : y_min - scroll_state_->viewport_top_screen;
     // Reveal the row's HEAD (its top edge -- the label line a chat row is
     // recognized by): scroll until the top edge is on screen, at the
     // viewport's top when the row sits above, at its bottom when below; no

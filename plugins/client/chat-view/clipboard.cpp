@@ -192,8 +192,14 @@ std::string Osc52Sequence(std::string_view text) {
 
 ClipboardResult CopyToClipboard(std::string_view text, plugins::HostUi* ui) {
     const auto commands = ClipboardCommands([](const char* name) { return std::getenv(name); });
+    // One bound for the whole copy, not one per command: three hung ones
+    // would hold the UI thread three times as long.
+    const auto deadline = std::chrono::steady_clock::now() + kClipboardCommandTimeout;
     for (const auto& command : commands) {
-        if (RunClipboardCommand(command, text, kClipboardCommandTimeout)) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now());
+        if (left <= std::chrono::milliseconds::zero()) break;
+        if (RunClipboardCommand(command, text, left)) {
             return {ClipboardResult::Route::kCommand, command.front()};
         }
     }
@@ -202,14 +208,19 @@ ClipboardResult CopyToClipboard(std::string_view text, plugins::HostUi* ui) {
     // drops silently while the copy reports success. Measured before it is
     // built: a multi-megabyte copy is not encoded only to be refused.
     if (Osc52SequenceBytes(text.size()) > kOsc52MaxBytes) {
+        // The sequence's size, which is what the limit is on: the text's
+        // own read as under it.
         return {ClipboardResult::Route::kFailed,
-                "too large for the terminal's clipboard (" + std::to_string(text.size()) +
-                    " bytes)" + (commands.empty() ? "" : " and no clipboard command took it")};
+                "too large for the terminal's clipboard (" +
+                    std::to_string(Osc52SequenceBytes(text.size())) + " bytes encoded, over " +
+                    std::to_string(kOsc52MaxBytes / common::kKiB) + " KiB)" +
+                    (commands.empty() ? "" : " and no clipboard command took it")};
     }
     const std::string sequence = Osc52Sequence(text);
     if (ui == nullptr || !ui->WriteToTerminal(sequence)) {
         return {ClipboardResult::Route::kFailed,
-                "no clipboard command took it and the terminal could not be written to"};
+                std::string(commands.empty() ? "" : "no clipboard command took it and ") +
+                    "the terminal could not be written to"};
     }
     return {ClipboardResult::Route::kTerminal, "OSC 52"};
 }
