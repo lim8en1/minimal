@@ -11,7 +11,10 @@ the same state to UI consumers, pushed as it changes.
   repeated as the list shows it), `checklist_view` reads it. Each returns
   the whole list -- a numbered tasklist whose numbers are the ids
   `checklist_update` takes, and a done count -- or `Checklist is empty.`; a
-  failure returns only the error. The result text is what the MODEL sees;
+  failure returns only the error. `checklist_set` numbers the items from 1 by
+  position on every call and refuses an item key other than `text` and
+  `status` (an `id` echoed from the list) rather than drop it. The result
+  text is what the MODEL sees;
   presentation is deliberately not server-rendered.
   Calls run sequentially within a session, so a set and an update in one turn
   apply in the order written.
@@ -42,8 +45,9 @@ the same state to UI consumers, pushed as it changes.
 - A stored row that fails to decode is reported loudly; `checklist_set`
   replaces it.
 - Degrades gracefully: on a host without the storage seam the tools answer
-  every call with a clear error and every endpoint call is refused — a
-  runtime condition, not a crash.
+  every call with a clear error and every endpoint call, the `changes`
+  subscription included, is refused (`PluginRefusal`) — a runtime condition,
+  not a crash.
 
 ## Permissions
 
