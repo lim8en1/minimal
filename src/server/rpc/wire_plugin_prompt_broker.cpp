@@ -2,6 +2,7 @@
 
 #include <utility>
 
+#include "minimal/common/utf8.hpp"
 #include "minimal/llm/json_depth.hpp"
 #include "minimal/rpc/policy.hpp"
 
@@ -18,7 +19,7 @@ tools::PromptResult WirePluginPromptBroker::Prompt(const tools::PromptRequest& r
         [&request](v1::ServerEvent& event, const std::string& request_id) {
             auto* wire = event.mutable_plugin_prompt();
             wire->set_request_id(request_id);
-            wire->set_kind(request.kind);
+            wire->set_kind(common::ScrubUtf8(request.kind));  // a proto string must be UTF-8
             wire->set_payload_json(
                 request.payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
         });
