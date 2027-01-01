@@ -67,8 +67,7 @@ struct UnitMember {
     bool failed = false;       // its last task failed
     bool run = false;          // a run its launcher's process started, not owned
     bool attached = false;     // the TUI holds its stream
-    // A plugin raised attention on it (AttentionSink): with "waiting", what
-    // TabActivity::attention is made of -- which member the tab's mark is for.
+    // A plugin raised attention on it (AttentionSink).
     bool raised = false;
     bool operator==(const UnitMember&) const = default;
 };

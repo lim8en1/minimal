@@ -1879,16 +1879,20 @@ TEST_CASE("RebuildingComponent: a build that makes nothing draws nothing, takes 
     // A null build was dereferenced on the next render or event.
     auto stale = std::make_shared<std::atomic<bool>>(true);
     bool null = true;
+    int builds = 0;
     const ftxui::Component component =
         ftxui::Make<RebuildingComponent>(stale, [&]() -> ftxui::Component {
+            ++builds;
             if (null) return nullptr;
             return ftxui::Renderer([] { return ftxui::text("built"); });
         });
     CHECK_NOTHROW(component->Render());
     CHECK_FALSE(component->OnEvent(ftxui::Event::Character('x')));
+    CHECK(builds == 1);   // built (to nothing): not run again until marked
     null = false;
     stale->store(true);
-    CHECK_NOTHROW(component->Render());
+    CHECK(minimal_test::RenderFrame(component, 20, 1).find("built") != std::string::npos);
+    CHECK(builds == 2);
 }
 
 TEST_CASE("RebuildingComponent: a build that throws keeps the mark, so the next frame retries",

@@ -295,8 +295,9 @@ struct StatusValue {
 
 // One provider per segment id. A segment places itself (placement(): a side
 // of the bar and an order within it) and the host assembles the bar from
-// what is registered, so enabling a plugin is enough to show its segment;
-// ui.json's `status_segments` hides or moves any of them by id, and
+// what is registered, so enabling a plugin is enough to show a segment that
+// gives a placement (one that gives none shows only where ui.json places
+// it); ui.json's `status_segments` hides or moves any of them by id, and
 // `minimal status-bar` prints the result.
 //
 // Render() is called on the render thread every frame (up to ~20 Hz while

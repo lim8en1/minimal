@@ -96,6 +96,11 @@ TEST_CASE("StripControlChars drops C0/C1 controls and DEL, keeps everything else
     CHECK(StripControlChars("line1\nline2") == "line1line2");     // newline
     // Bidi overrides and isolates reorder what is shown: dropped.
     CHECK(StripControlChars("ab\xE2\x80\xAE" "cd\xE2\x81\xA9") == "abcd");
+    // Each range's ends, the marks, and the neighbours that stay.
+    CHECK(StripControlChars("\xE2\x80\xAA" "a\xE2\x81\xA6" "b\xD8\x9C" "c\xE2\x80\x8E"
+                            "d\xE2\x80\x8F") == "abcd");
+    CHECK(StripControlChars("\xE2\x80\xA9" "\xE2\x80\xAF" "\xE2\x81\xA5" "\xE2\x81\xAA") ==
+          "\xE2\x80\xA9" "\xE2\x80\xAF" "\xE2\x81\xA5" "\xE2\x81\xAA");
     CHECK(StripControlChars("a\x7f" "b") == "ab");                 // DEL
     CHECK(StripControlChars("a\xC2\x80" "b") == "ab");             // C1 control U+0080
     // A raw C1 byte is no UTF-8: copied as is it was CSI to an 8-bit terminal.
