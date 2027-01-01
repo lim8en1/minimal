@@ -78,3 +78,31 @@ minimal_add_user_plugin(fixture-user-macro
     fixture_minimal.cpp)
 target_compile_options(fixture-user-macro PRIVATE ${MINIMAL_WARNING_FLAGS})
 unset(MINIMAL_USER_PLUGIN_KIND)
+
+# The scaffold scripts/new-plugin.sh writes, built and tested end to end: each
+# template configured as the script substitutes it (@PLUGIN_NAME@ is CMake's
+# @VAR@ syntax too) and registered through its own CMakeLists --
+# minimal_add_user_plugin and minimal_add_user_plugin_test -- with the deploy
+# dir shadowed into the build tree, so the suite never writes into a
+# developer's config dir. The scaffolded Catch2 tests run in ctest (label
+# user-plugin): a template that stops compiling or passing fails here.
+set(MINIMAL_USER_PLUGIN_DEPLOY_DIR "${CMAKE_BINARY_DIR}/tests/scaffold-deployed")
+foreach(_kind IN ITEMS server client)
+    set(PLUGIN_NAME "scaffold-${_kind}")
+    set(_scaffold "${CMAKE_CURRENT_BINARY_DIR}/scaffold/${PLUGIN_NAME}")
+    file(GLOB _template_files CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/templates/${_kind}-plugin/*")
+    foreach(_file IN LISTS _template_files)
+        cmake_path(GET _file FILENAME _file_name)
+        configure_file("${_file}" "${_scaffold}/${_file_name}" @ONLY)
+    endforeach()
+    set(MINIMAL_USER_PLUGIN_KIND ${_kind})
+    add_subdirectory("${_scaffold}" "${CMAKE_CURRENT_BINARY_DIR}/scaffold-build/${PLUGIN_NAME}")
+    unset(MINIMAL_USER_PLUGIN_KIND)
+    # The templates are our own code: the MINIMAL_WERROR gate applies to them.
+    target_compile_options(${PLUGIN_NAME}_objects PRIVATE ${MINIMAL_WARNING_FLAGS})
+    target_compile_options(${PLUGIN_NAME}-tests PRIVATE ${MINIMAL_WARNING_FLAGS})
+    # The module too: the test links its objects, not the module.
+    add_dependencies(minimal_test_binaries ${PLUGIN_NAME})
+endforeach()
+unset(MINIMAL_USER_PLUGIN_DEPLOY_DIR)
+unset(PLUGIN_NAME)

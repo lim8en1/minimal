@@ -3,8 +3,9 @@
 # existing plugin directory into the tree.
 #
 #   scripts/new-plugin.sh <name> [--client]
-#       Create a new plugin from templates/: CMakeLists.txt + a working
-#       minimal plugin (server: one tool; client: one status segment). The
+#       Create a new plugin from templates/: CMakeLists.txt, a working
+#       minimal plugin (server: one tool; client: one status segment) and a
+#       Catch2 test of it (test.cpp; docs/PLUGINS.md, "Testing a plugin"). The
 #       sources land INSIDE this repo, which is gitignored -- fine for a
 #       quick experiment, but move them into a real (versioned) repo of your
 #       own and re-register with --link once the plugin is worth keeping.
@@ -19,6 +20,8 @@
 #
 # Either way, next steps:
 #   make build   -- builds the plugin and deploys it into the config dir
+#   make test    -- builds and runs its tests too (minimal_add_user_plugin_test;
+#                   ctest label user-plugin)
 #   enable it in plugins.json (server) / client-plugins.json (client);
 #   user plugins default disabled, and that is a trust boundary, not friction.
 
@@ -31,7 +34,8 @@ say() { printf '%s\n' "new-plugin: $*"; }
 die() { printf '%s\n' "new-plugin: error: $*" >&2; exit 1; }
 
 usage() {
-    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    # The header comment, to its first non-comment line.
+    awk 'NR == 1 { next } !/^#/ { exit } { sub(/^# ?/, ""); print }' "$0"
 }
 
 name=''
@@ -112,3 +116,4 @@ say "note: these sources are NOT versioned (user-plugins/ is gitignored); move t
 say "      plugin into a real repo and re-register with --link when it earns its keep."
 say "next: make build   (then enable in plugins.json" \
     "(server) / client-plugins.json (client) -- user plugins start disabled)"
+say "      make test    (builds and runs test.cpp with the harness's tests)"
