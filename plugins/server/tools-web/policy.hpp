@@ -35,4 +35,14 @@ inline constexpr std::chrono::milliseconds kDefaultSearchTimeout = std::chrono::
 // engine names fit; a backend echoing a body does not.
 inline constexpr std::size_t kMaxBackendTextBytes = 512;
 
+// A search result's title and snippet, each: a headline and a few sentences
+// of summary fit; a remote page stuffing its own text into the context does
+// not. A URL is not cut (a cut one leads nowhere): a row with a longer one is
+// dropped, as any real link fits.
+inline constexpr std::size_t kMaxSearchRowTextBytes = 1 * common::kKiB;
+inline constexpr std::size_t kMaxSearchUrlBytes = 4 * common::kKiB;
+// The search API's whole answer: twenty results' JSON with room to spare,
+// far below the transport's own default cap.
+inline constexpr std::size_t kMaxSearchResponseBytes = 2 * common::kMiB;
+
 }  // namespace minimal::tools_web

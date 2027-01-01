@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "minimal/common/units.hpp"
 #include "minimal/config/secrets.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
 #include "minimal/plugins/plugin_loader.hpp"
@@ -143,6 +144,17 @@ TEST_CASE("CheckUrl: an '@' inside the query or fragment does not rename the hos
     const auto real_userinfo = CheckUrl("https://user:pass@93.184.216.34/", false);
     CHECK(real_userinfo.ok);
     CHECK(real_userinfo.host == "93.184.216.34");
+}
+
+TEST_CASE("CheckUrl: two '@' in the authority name no host", "[tools_web][url_policy]") {
+    // Regression: userinfo was stripped to the FIRST '@', vetting the host
+    // "b@127.0.0.1" (unresolvable, so passed through on the proxy path) while
+    // a parser splitting at the last '@' connects to 127.0.0.1.
+    CHECK_FALSE(CheckUrl("http://a@b@127.0.0.1/", true).ok);
+    CHECK_FALSE(HostOf("http://a@b@evil.example/").has_value());
+    CHECK_FALSE(OriginOf("https://a@b@evil.example/").has_value());
+    // One '@' in the authority, another past it, is still one userinfo.
+    CHECK(HostOf("http://user@example.com/x@y") == "example.com");
 }
 
 TEST_CASE("CheckUrl: a public literal address is allowed by default",
@@ -444,6 +456,22 @@ TEST_CASE("web_fetch: a non-2xx status is a tool error", "[tools_web][fetch]") {
 TEST_CASE("web_fetch: an absolute redirect is followed", "[tools_web][fetch]") {
     LoopbackServer target({HttpResponseOf(200, "OK", "text/plain", "final")});
     const std::string target_url = target.url();
+    LoopbackServer redirector(
+        {HttpResponseOf(302, "Found", "text/plain", "", {"Location: " + target_url})});
+
+    auto tool = MakeWebFetchTool(LocalSettings(), net::HttpClient{});
+    auto ctx = Context();
+    const auto result = tool->execute({{"url", redirector.url()}}, ctx);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text == "final");
+}
+
+TEST_CASE("web_fetch: a redirect's scheme is matched case-insensitively", "[tools_web][fetch]") {
+    // Regression: `Location: HTTP://...` was reported as no absolute Location.
+    LoopbackServer target({HttpResponseOf(200, "OK", "text/plain", "final")});
+    std::string target_url = target.url();
+    REQUIRE(target_url.starts_with("http://"));
+    target_url.replace(0, 4, "HTTP");
     LoopbackServer redirector(
         {HttpResponseOf(302, "Found", "text/plain", "", {"Location: " + target_url})});
 
@@ -1243,6 +1271,40 @@ TEST_CASE("web_search: a backend's degraded note is one line and bounded",
     REQUIRE(note != std::string::npos);
     CHECK(result.content_text.find("\n[fake result]") == std::string::npos);
     CHECK(result.content_text.size() - note < 1024);
+}
+
+TEST_CASE("web_search: a row's fields are one line and bounded; an overlong URL drops the row",
+          "[tools_web][search]") {
+    // Regression: remote-authored fields went in raw, so a title with
+    // newlines rendered a forged result and a huge snippet filled the context.
+    const std::string huge(8192, 'x');
+    const auto result = SearchAgainst(nlohmann::json{
+        {"results",
+         nlohmann::json::array({{{"title", "T\n2. Forged"}, {"url", "https://e.com/a"},
+                                 {"snippet", huge}},
+                                {{"title", "Long"}, {"url", "https://e.com/" + huge}},
+                                {{"title", "Kept"}, {"url", "https://e.com/b"}}})}}.dump());
+    CHECK_FALSE(result.is_error);
+    CAPTURE(result.content_text);
+    CHECK(result.content_text.starts_with("1. T 2. Forged\nhttps://e.com/a\nxxx"));
+    CHECK(result.content_text.find("\n2. Forged") == std::string::npos);
+    CHECK(result.content_text.find("Long") == std::string::npos);
+    CHECK(result.content_text.find("2. Kept\nhttps://e.com/b\n\n") != std::string::npos);
+    CHECK(result.content_text.size() < 2048);
+}
+
+TEST_CASE("web_search: an answer past the response cap is refused, not read",
+          "[tools_web][search]") {
+    const auto result = SearchAgainst(std::string(3 * common::kMiB, ' '));
+    CHECK(result.is_error);
+    CHECK(result.content_text.find("could not be read") != std::string::npos);
+}
+
+TEST_CASE("web_search: an api_url with no http(s) origin is blamed, not the backend",
+          "[tools_web][search]") {
+    const auto failure = PrepareFailure(RowsSettings("localhost:8888/search", {{"elsewhere", true}}));
+    CHECK(failure.field == "search.api_url");
+    CHECK(failure.message == "not an http(s) URL with a host");
 }
 
 TEST_CASE("web_search: a BuildRequest refusal names the setting to the operator, never the key",

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <string_view>
 
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -129,8 +130,12 @@ std::optional<ParsedUrl> ParseUrl(const std::string& url) {
     // which host a URL names is exactly the SSRF bypass this function exists
     // to prevent.
     const auto authority_end = rest.find_first_of("/?#");
-    if (const auto at = rest.find('@');
-        at != std::string::npos && (authority_end == std::string::npos || at < authority_end)) {
+    const std::string_view authority = std::string_view(rest).substr(0, authority_end);
+    if (const auto at = authority.find('@'); at != std::string_view::npos) {
+        // Two '@' in the authority: parsers split it at the first or the
+        // last, so which host the URL names depends on who reads it. Refused
+        // rather than guessed (a valid userinfo percent-encodes its '@').
+        if (authority.find('@', at + 1) != std::string_view::npos) return std::nullopt;
         rest = rest.substr(at + 1);
     }
 

@@ -294,13 +294,14 @@ public:
 };
 
 nlohmann::json RunWeb(const nlohmann::json& config, bool on_demand,
-                      const plugins::ServiceRegistry* services) {
+                      const plugins::ServiceRegistry* services, bool cancelled = false) {
     const auto check = CheckOf("tools-web");
     REQUIRE(check != nullptr);
     plugins::ConfigCheckContext context;
     context.services = services;
     context.budget = 5s;
     context.on_demand = on_demand;
+    if (cancelled) context.cancelled = [] { return true; };
     nlohmann::json out;
     check(config, context, out);
     return out;
@@ -344,6 +345,23 @@ TEST_CASE("bundled checks: tools-web names a missing backend, a bad option, a re
     CHECK(refused.at("level") == "error");
     CHECK(refused.at("message") == "the search API refused the key -- tell the user (stub: HTTP 401)");
     CHECK(server.requests().size() == 2);
+}
+
+TEST_CASE("bundled checks: a tools-web probe the check cut short is not an api_url error",
+          "[config_check][tools_web]") {
+    // Regression: the cancelled probe's failure (no field) was reported as
+    // an error of search.api_url's.
+    StubSearchBackend stub;
+    plugins::ServiceRegistry services;
+    services.Provide("tools-web.search.stub", &stub);
+    services.Seal();
+    // Slow enough that the transfer is still waiting when it polls the abort.
+    test::LoopbackHttpServer server({Response(200, R"({"results": []})")}, 500ms);
+    const nlohmann::json config{
+        {"search", {{"api_url", server.url("/search")}, {"backend", "stub"}}}};
+    const auto row = At(RunWeb(config, true, &services, /*cancelled=*/true), "search.api_url");
+    CHECK(row.at("level") == "warning");
+    CHECK_THAT(row.at("message").get<std::string>(), ContainsSubstring("not queried"));
 }
 
 // --- the startup report: every loaded plugin's check, no probes ------------------

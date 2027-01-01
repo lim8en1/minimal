@@ -166,7 +166,14 @@ void minimal_plugin_check_config(const nlohmann::json& config,
     const auto outcome = minimal::tools_web::RunSearch(*backend, settings, probe, timeout,
                                                        context.cancelled, minimal::net::HttpClient{});
     if (const auto* failure = std::get_if<SearchFailure>(&outcome)) {
-        report.Fail(failure->field.empty() ? "search.api_url" : failure->field, failure->message);
+        // Cut short by the check itself (its budget, a newer save): the API
+        // was not judged, so it is no error of search.api_url's.
+        if (context.cancelled()) {
+            report.Warn("search.api_url", "not queried: the check ran out of time or was cancelled");
+        } else {
+            report.Fail(failure->field.empty() ? "search.api_url" : failure->field,
+                        failure->message);
+        }
     } else {
         report.Ok("search.api_url", "answers a query");
     }

@@ -8,6 +8,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "html_text.hpp"
 #include "minimal/common/utf8.hpp"
@@ -81,9 +82,14 @@ bool ContentTypeLooksBinary(const std::vector<net::HttpHeader>& headers) {
 std::optional<std::string> AbsoluteRedirectTarget(const std::vector<net::HttpHeader>& headers) {
     const auto location = net::FindHeaderCI(headers, "Location");
     if (!location) return std::nullopt;
-    if (location->rfind("http://", 0) == 0 || location->rfind("https://", 0) == 0) {
-        return *location;
-    }
+    // A scheme is case-insensitive (RFC 3986): `HTTPS://` is absolute too.
+    const auto starts_with = [&location](std::string_view prefix) {
+        return location->size() >= prefix.size() &&
+               std::equal(prefix.begin(), prefix.end(), location->begin(), [](char p, char c) {
+                   return p == std::tolower(static_cast<unsigned char>(c));
+               });
+    };
+    if (starts_with("http://") || starts_with("https://")) return *location;
     return std::nullopt;
 }
 
@@ -162,22 +168,28 @@ public:
         // what is left of one deadline.
         const auto deadline = std::chrono::steady_clock::now() +
                               std::chrono::milliseconds(settings->fetch_timeout_ms);
+        const auto remaining = [&deadline] {
+            return std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - std::chrono::steady_clock::now());
+        };
+        const auto timed_out = [&settings] {
+            return Error("web_fetch: timed out after " +
+                         std::to_string(settings->fetch_timeout_ms) + " ms (redirects included)");
+        };
         for (int hop = 0; hop <= settings->fetch_max_redirects; ++hop) {
             if (ctx.is_cancelled && ctx.is_cancelled()) return Error("web_fetch: cancelled");
-            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
-                deadline - std::chrono::steady_clock::now());
-            if (remaining.count() <= 0) {
-                return Error("web_fetch: timed out after " +
-                             std::to_string(settings->fetch_timeout_ms) +
-                             " ms (redirects included)");
-            }
+            if (remaining().count() <= 0) return timed_out();
 
             const UrlCheck check = CheckUrl(url, settings->fetch_allow_private_hosts);
             if (!check.ok) return Error("web_fetch: refused (" + check.reason + ")");
+            // The check resolves the host, which blocks: the transfer gets
+            // what the lookup left of the deadline, not what was left before.
+            const auto left = remaining();
+            if (left.count() <= 0) return timed_out();
 
             net::HttpRequest request;
             request.url = url;
-            request.request_timeout = remaining;
+            request.request_timeout = left;
             // Polled during the transfer: a cancelled turn stops a slow hop
             // mid-flight instead of waiting out its timeout.
             request.should_abort = [&ctx] { return ctx.is_cancelled && ctx.is_cancelled(); };
@@ -202,12 +214,13 @@ public:
                 const auto next = AbsoluteRedirectTarget(response.headers);
                 if (!next) {
                     return Error("web_fetch: redirect (HTTP " + std::to_string(response.status) +
-                                ") with no absolute Location header to follow");
+                                ") with no absolute http(s) Location header to follow");
                 }
                 // Permission was decided for THIS host (host rules, tools-web's
                 // permission model): a hop to another host must be its own,
                 // gated call. The model gets the target to fetch explicitly.
-                // Same-host hops (http -> https, another port or path) follow.
+                // Same-host hops (another scheme, port or path) follow, https
+                // -> http included: the host is what was approved.
                 if (HostOf(*next) != HostOf(url)) {
                     return Error("web_fetch: redirected (HTTP " +
                                  std::to_string(response.status) + ") to another host: " + *next +

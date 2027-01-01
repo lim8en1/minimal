@@ -235,3 +235,15 @@ TEST_CASE("host model: a rule names the host alone, never a port or IPv6 bracket
     }
     CHECK_NOTHROW(web.models.Bind({{"tools-web", {{"hosts", {{"::1", "allow"}}}}}}, nullptr, true));
 }
+
+TEST_CASE("host model: a rule ending in the FQDN dot is refused", "[tools_web][hosts]") {
+    // Regression: `example.com.` loaded but never matched, since a URL's
+    // host is judged with its trailing dot dropped.
+    Web web;
+    for (const char* glob : {"example.com.", "*.internal."}) {
+        CAPTURE(glob);
+        CHECK_THROWS_WITH(web.models.Bind({{"tools-web", {{"hosts", {{glob, "deny"}}}}}}, nullptr,
+                                          true),
+                          Catch::Matchers::ContainsSubstring("trailing dot"));
+    }
+}
