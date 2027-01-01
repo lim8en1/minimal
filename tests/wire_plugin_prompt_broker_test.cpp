@@ -13,6 +13,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "deadline.hpp"
+#include "minimal/llm/json_policy.hpp"
 #include "minimal/rpc/wire_plugin_prompt_broker.hpp"
 
 using namespace minimal;
@@ -110,6 +111,10 @@ TEST_CASE("an answer the broker cannot read is a dismissal, never an answer",
     SECTION("unparseable") { json = "{not json"; }
     SECTION("over the size cap") {
         json = std::string("\"") + std::string(rpc::kMaxPluginPromptAnswerBytes, 'x') + "\"";
+    }
+    SECTION("nested past the depth limit, though well inside the size cap") {
+        json.assign(llm::kMaxJsonDepth + 1, '[');
+        json.append(llm::kMaxJsonDepth + 1, ']');
     }
     harness->pending.Resolve(event->plugin_prompt().request_id(),
                              Reply(tools::PromptOutcome::Answered, json));
