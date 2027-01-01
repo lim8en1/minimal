@@ -137,7 +137,8 @@ std::optional<std::int64_t> RetentionSweeper::ExpiresAt(
     return updated_at_unix_ms + span;
 }
 
-RetentionSweeper::PurgeOutcome RetentionSweeper::PurgeUnit(const std::vector<std::string>& ids) {
+RetentionSweeper::PurgeOutcome RetentionSweeper::PurgeUnit(const std::vector<std::string>& ids,
+                                                           std::vector<std::string>& purged) {
     if (ids.empty()) return PurgeOutcome::kGone;
     if (!registry_.try_reserve(ids)) return PurgeOutcome::kLive;
     std::vector<session::PurgeTarget> marked;
@@ -160,25 +161,29 @@ RetentionSweeper::PurgeOutcome RetentionSweeper::PurgeUnit(const std::vector<std
     }
     registry_.release(ids);
     if (marked.empty()) return PurgeOutcome::kGone;
+    purged = IdsOf(marked);
     return PurgeOutcome::kPurged;
 }
 
-void RetentionSweeper::FinishUnfinishedPurges() {
-    const auto listed = db_.UnfinishedPurges();
-    if (listed.empty()) return;
+void RetentionSweeper::FinishUnfinishedPurges(const std::optional<std::string>& project_root) {
     // Under the claim, as PurgeUnit: a delete of the same row racing this
-    // would tell the plugins twice. Refused (one is held), the next pass
-    // finds the rows again. Listed again once claimed: a delete that
-    // finished between the listing and the claim already told them.
-    const auto claimed = IdsOf(listed);
-    if (!registry_.try_reserve(claimed)) return;
+    // would tell the plugins twice. Claimed row by row -- each one's finish
+    // stands alone -- so one held row leaves the rest to finish; a refused
+    // one is found again by the next pass. Listed again once claimed: a
+    // delete that finished between the listing and the claim already told
+    // them. A project-scoped prune finishes its own project's only.
+    std::vector<std::string> claimed;
+    for (const auto& target : db_.UnfinishedPurges()) {
+        if (project_root && target.project_root != *project_root) continue;
+        if (registry_.try_reserve({target.session_id})) claimed.push_back(target.session_id);
+    }
+    if (claimed.empty()) return;
+    const std::unordered_set<std::string> held(claimed.begin(), claimed.end());
     std::vector<session::PurgeTarget> unfinished;
     std::vector<std::string> ids;
     try {
         for (auto& target : db_.UnfinishedPurges()) {
-            if (std::find(claimed.begin(), claimed.end(), target.session_id) == claimed.end()) {
-                continue;
-            }
+            if (!held.contains(target.session_id)) continue;
             ids.push_back(target.session_id);
             unfinished.push_back(std::move(target));
         }
@@ -270,11 +275,14 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
             filter.before_id = request.after.substr(colon + 1);
         }
         // One probe row past the page: whether more remain is the store's
-        // answer.
-        if (request.page_size > 0) filter.limit = static_cast<int>(request.page_size) + 1;
+        // answer. Always a page: no page size is the automatic batch, as
+        // the purge pass bounds itself, never every row at once.
+        const std::size_t page =
+            request.page_size > 0 ? request.page_size : kPurgeSessionsPerPass;
+        filter.limit = static_cast<int>(page) + 1;
         auto rows = db_.ListSessions(filter);
-        if (request.page_size > 0 && rows.size() > request.page_size) {
-            rows.resize(request.page_size);
+        if (rows.size() > page) {
+            rows.resize(page);
             report.next = std::to_string(rows.back().updated_at_unix_ms) + ":" +
                           rows.back().session_id;
         }
@@ -316,7 +324,7 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
 
     // Once per prune, not per page: a later page would only repeat them.
     const bool first_page = request.after.empty();
-    if (!request.dry_run && first_page) FinishUnfinishedPurges();
+    if (!request.dry_run && first_page) FinishUnfinishedPurges(request.project_root);
     // The request's project only: a project-scoped prune touches no other.
     if (first_page) {
         report.closed_groups = CloseAbandonedGroups(request.project_root, request.dry_run);
@@ -381,10 +389,17 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
     }
     // A group goes as a unit: finished, and every member expired. Its status
     // came with its members' rows (one query, not a GetGroup per group);
-    // none means no group row.
+    // none means no group row. A dry run closed nothing, so the groups a real
+    // run would close count as finished here, as they would be by now.
+    std::unordered_set<std::string> closing;
+    if (request.dry_run) {
+        const auto ids = first_page ? report.closed_groups
+                                    : CloseAbandonedGroups(request.project_root, /*dry_run=*/true);
+        closing.insert(ids.begin(), ids.end());
+    }
     for (const auto& [group_id, members] : groups) {
         const auto& status = members.front()->group_status;
-        if (!status || *status == "running") continue;
+        if (!status || (*status == "running" && !closing.contains(group_id))) continue;
         if (!std::all_of(members.begin(), members.end(),
                          [&](const auto* member) { return expired(*member); })) {
             continue;
@@ -441,9 +456,12 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
             report.purged.insert(report.purged.end(), unit.begin(), unit.end());
             continue;
         }
-        switch (PurgeUnit(unit)) {
+        std::vector<std::string> marked;
+        switch (PurgeUnit(unit, marked)) {
             case PurgeOutcome::kPurged:
-                report.purged.insert(report.purged.end(), unit.begin(), unit.end());
+                // What was marked, not the whole unit: a member deleted
+                // meanwhile was not purged.
+                report.purged.insert(report.purged.end(), marked.begin(), marked.end());
                 break;
             case PurgeOutcome::kLive:
                 report.skipped_live.insert(report.skipped_live.end(), unit.begin(), unit.end());

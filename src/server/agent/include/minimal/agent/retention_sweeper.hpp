@@ -61,7 +61,8 @@ struct PruneRequest {
     // root alone, or a group's members together -- purged or skipped, in
     // unit order after `after`; in records mode, this many rows scanned
     // after it. The report's `next` is where the next page starts. 0: the
-    // automatic pass's rule (stop after kPurgeSessionsPerPass purged).
+    // automatic pass's rule (stop after kPurgeSessionsPerPass purged; in
+    // records mode, a page of kPurgeSessionsPerPass rows).
     std::size_t page_size = 0;
     // A PruneReport::next of the same request; "" starts at the beginning.
     // Records mode refuses one it did not write (std::invalid_argument).
@@ -128,8 +129,9 @@ public:
 
 private:
     void ThreadMain();
-    // Finishes purges a crash cut short (marked, transcript not yet gone).
-    void FinishUnfinishedPurges();
+    // Finishes purges a crash cut short (marked, transcript not yet gone), in
+    // `project_root` (nullopt: every project).
+    void FinishUnfinishedPurges(const std::optional<std::string>& project_root);
     // Groups left running with nothing live, in `project_root` (nullopt:
     // every project), closed as done.
     std::vector<std::string> CloseAbandonedGroups(const std::optional<std::string>& project_root,
@@ -139,7 +141,8 @@ private:
     // when something in it is (or went) live; kGone when it was deleted
     // meanwhile and there was nothing to purge.
     enum class PurgeOutcome { kPurged, kLive, kGone };
-    PurgeOutcome PurgeUnit(const std::vector<std::string>& ids);
+    // `purged`: the ids it marked (kPurged only).
+    PurgeOutcome PurgeUnit(const std::vector<std::string>& ids, std::vector<std::string>& purged);
 
     session::SessionDatabase& db_;
     const config::RetentionSettings retention_;

@@ -2346,6 +2346,15 @@ TEST_CASE("an abandoned running group is closed as done, then its retention appl
 
     Backdate(db.path(), "sessions", member.session_id, std::chrono::hours(48));
     Backdate(db.path(), "groups", group.group_id, std::chrono::hours(48));
+    // A dry run previews both halves: the close, and the purge it enables.
+    agent::PruneRequest preview;
+    preview.dry_run = true;
+    const auto previewed = sweeper->Run(preview);
+    CHECK(previewed.closed_groups == std::vector<std::string>{group.group_id});
+    CHECK(previewed.purged == std::vector<std::string>{member.session_id});
+    CHECK(db.GetGroup(group.group_id)->status == "running");
+    CHECK_FALSE(Pruned(db, member.session_id));
+
     const auto report = sweeper->Run(agent::PruneRequest{});
     CHECK(report.closed_groups == std::vector<std::string>{group.group_id});
     CHECK(db.GetGroup(group.group_id)->status == "done");
@@ -2386,6 +2395,34 @@ TEST_CASE("a prune dry run changes nothing; records mode deletes run records",
     CHECK_FALSE(db.SessionExists(kept.session_id));
 }
 
+
+TEST_CASE("records mode with no page size still deletes one batch and says where next",
+          "[session_registry][retention]") {
+    testing::TempDir dir;
+    session::SessionDatabase db(dir.path() / "sessions.db");
+    std::vector<std::string> ids;
+    for (std::size_t i = 0; i <= agent::kPurgeSessionsPerPass; ++i) {
+        ids.push_back(
+            db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("keep")).session_id);
+    }
+    db.MarkPruned(ids);
+    agent::RetentionSweeper::Registry hooks;
+    hooks.is_live = [](const std::string&) { return false; };
+    hooks.try_reserve = [](const std::vector<std::string>&) { return true; };
+    hooks.release = [](const std::vector<std::string>&) {};
+    agent::RetentionSweeper sweeper(db, config::RetentionSettings{}, std::move(hooks),
+                                    common::DefaultLogger(), std::chrono::hours(1), nullptr);
+
+    agent::PruneRequest records;
+    records.records = true;
+    const auto first = sweeper.Run(records);
+    CHECK(first.deleted.size() == agent::kPurgeSessionsPerPass);
+    REQUIRE_FALSE(first.next.empty());
+    records.after = first.next;
+    const auto second = sweeper.Run(records);
+    CHECK(second.deleted.size() == 1);
+    CHECK(second.next.empty());
+}
 
 TEST_CASE("a resume's release keeps the sweeper off the session until it reopens",
           "[session_registry][retention][regression]") {
@@ -2560,6 +2597,81 @@ TEST_CASE("an unfinished purge tells the plugins before the transcript goes",
 
     REQUIRE(messages_when_told.size() == 1);
     CHECK(messages_when_told.front() == 1);
+    CHECK(db.UnfinishedPurges().empty());
+}
+
+TEST_CASE("a group member deleted before the mark is not reported purged",
+          "[session_registry][retention][groups]") {
+    testing::TempDir dir;
+    session::SessionDatabase db(dir.path() / "sessions.db");
+    session::NewGroup request;
+    request.name = "nightly";
+    request.project_root = "/p";
+    const auto group = db.CreateGroup(request);
+    const auto kept = db.CreateSession("", "/p", "node", std::nullopt,
+                                       RetentionLinks("scratch", group.group_id));
+    const auto gone = db.CreateSession("", "/p", "node", std::nullopt,
+                                       RetentionLinks("scratch", group.group_id));
+    db.AppendMessage(kept.session_id, UserText("ran"));
+    db.AppendMessage(gone.session_id, UserText("ran"));
+    db.FinishGroup(group.group_id, "ok", "");
+
+    agent::RetentionSweeper::Registry hooks;
+    hooks.is_live = [](const std::string&) { return false; };
+    // A delete lands between the candidate listing and the mark.
+    hooks.try_reserve = [&](const std::vector<std::string>& ids) {
+        if (ids.size() == 2) db.DeleteSessions({gone.session_id});
+        return true;
+    };
+    hooks.release = [](const std::vector<std::string>&) {};
+    agent::RetentionSweeper sweeper(db, config::RetentionSettings{}, std::move(hooks),
+                                    common::DefaultLogger(), std::chrono::hours(1), nullptr);
+    const auto report = sweeper.Run(agent::PruneRequest{});
+
+    CHECK(report.purged == std::vector<std::string>{kept.session_id});
+}
+
+TEST_CASE("unfinished purges finish row by row, in the prune's project only",
+          "[session_registry][retention][session_deleted]") {
+    // One held row no longer holds back the others, and a project-scoped
+    // prune leaves another project's rows to a prune of that one.
+    testing::TempDir dir;
+    session::SessionDatabase db(dir.path() / "sessions.db");
+    const auto held_row = db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("keep"));
+    const auto free_row = db.CreateSession("", "/p", "build", std::nullopt, RetentionLinks("keep"));
+    const auto other = db.CreateSession("", "/q", "build", std::nullopt, RetentionLinks("keep"));
+    for (const auto* row : {&held_row, &free_row, &other}) {
+        db.AppendMessage(row->session_id, UserText("ran a turn"));
+    }
+    db.MarkPruned({held_row.session_id, free_row.session_id, other.session_id});
+    REQUIRE(db.UnfinishedPurges().size() == 3);
+
+    std::vector<std::string> told;
+    bool held = true;
+    agent::RetentionSweeper::Registry hooks;
+    hooks.is_live = [](const std::string&) { return false; };
+    hooks.try_reserve = [&](const std::vector<std::string>& ids) {
+        return !(held && std::find(ids.begin(), ids.end(), held_row.session_id) != ids.end());
+    };
+    hooks.release = [](const std::vector<std::string>&) {};
+    hooks.removed = [&](const std::vector<std::string>& ids) {
+        told.insert(told.end(), ids.begin(), ids.end());
+    };
+    agent::RetentionSweeper sweeper(db, config::RetentionSettings{}, std::move(hooks),
+                                    common::DefaultLogger(), std::chrono::hours(1), nullptr);
+    agent::PruneRequest scoped;
+    scoped.project_root = "/p";
+    sweeper.Run(scoped);
+    CHECK(told == std::vector<std::string>{free_row.session_id});
+    CHECK(db.UnfinishedPurges().size() == 2);
+
+    held = false;
+    told.clear();
+    sweeper.Run(agent::PruneRequest{});
+    std::sort(told.begin(), told.end());
+    std::vector<std::string> rest{held_row.session_id, other.session_id};
+    std::sort(rest.begin(), rest.end());
+    CHECK(told == rest);
     CHECK(db.UnfinishedPurges().empty());
 }
 
