@@ -36,11 +36,14 @@ std::string GenerateUlid() {
     // benefit -- the object is stateless in the sense that matters here, so one
     // per thread is enough. Still random_device itself, never a seeded engine,
     // for the reason above.
+    // Every byte of each 32-bit draw is used: three draws cover the 10 random
+    // bytes (the last two bytes of the third are spare).
     thread_local std::random_device device;
-    for (int i = 0; i < 10; i += 2) {
-        const std::uint32_t word = device();
-        buf[6 + i] = static_cast<std::uint8_t>(word >> 8);
-        buf[7 + i] = static_cast<std::uint8_t>(word);
+    std::uint32_t word = 0;
+    for (int i = 0; i < 10; ++i) {
+        if (i % 4 == 0) word = device();
+        buf[6 + i] = static_cast<std::uint8_t>(word >> 24);
+        word <<= 8;
     }
 
     // 26 digits x 5 bits = 130, so encoding 128 bits leaves 2 spare. The spec

@@ -21,7 +21,9 @@ public:
     // nullopt starts at the most recent message. Not a sentinel value, because
     // seq starts at 0 and any in-range sentinel would mean "before the first
     // message" to one caller and "no cursor" to another. limit must be > 0 (the
-    // RPC layer applies settings.sessions.scrollback_page_size as its default).
+    // RPC layer applies settings.sessions.scrollback_page_size as its default)
+    // and is capped at kMaxHistoryPageSize here, not only by the callers, since
+    // plugins hold this reader too.
     MessagePage GetMessages(const std::string& session_id, std::optional<std::int64_t> before_seq,
                             int limit) const;
 
@@ -42,7 +44,8 @@ public:
 
     // Keyset page, ASCENDING: every active row with seq > after_seq -- the
     // delta-fetch path. has_more means more NEWER rows remain, not older
-    // pages (see SessionDatabase::GetMessagesPageAfter).
+    // pages (see SessionDatabase::GetMessagesPageAfter). limit is capped as
+    // GetMessages' is.
     MessagePage GetMessagesAfter(const std::string& session_id, std::int64_t after_seq,
                                  int limit) const;
 

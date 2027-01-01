@@ -662,7 +662,9 @@ std::vector<RawRow> CollectRows(sqlite3_stmt* stmt, sqlite3* db, const std::stri
 StoredMessage DecodeRow(RawRow&& row) {
     StoredMessage stored;
     stored.seq = row.seq;
-    stored.message = JsonToMessage(nlohmann::json::parse(std::move(row.json)));
+    nlohmann::json doc = nlohmann::json::parse(row.json);
+    row.json = std::string();  // freed before the decode, not with the caller's row batch
+    stored.message = JsonToMessage(std::move(doc));
     stored.token_count = row.token_count;
     stored.created_at_unix_ms = row.created_at;
     stored.attribution = std::move(row.attribution);
@@ -2117,6 +2119,9 @@ GroupRecord SessionDatabase::CreateGroup(const NewGroup& group, bool* created) {
             ThrowSqliteError(db_, "failed to create group");
         }
         auto stored = read_by("g.id = ?1", id, "");
+        // The row was inserted a statement ago in this transaction, so empty
+        // means a broken store -- thrown, and rolled back, not dereferenced.
+        if (!stored) throw std::runtime_error("failed to read back created group " + id);
         ExecChecked(db_, "COMMIT;", "failed to commit group create");
         if (created != nullptr) *created = true;
         return *stored;
@@ -2186,20 +2191,21 @@ std::map<std::string, int> SessionDatabase::CountGroupMembersAmong(
     const std::vector<std::string>& group_ids, const std::vector<std::string>& session_ids) const {
     std::map<std::string, int> counts;
     if (group_ids.empty() || session_ids.empty()) return counts;
-    std::lock_guard lock(mu_);
-    // JSON arrays, so a set of any size binds as one parameter (json_each).
+    // JSON arrays, so a set of any size binds as one parameter (json_each);
+    // encoded before the lock, like ListSessions'.
     const auto json_array = [](const std::vector<std::string>& values) {
         return nlohmann::json(values).dump(-1, ' ', false,
                                            nlohmann::json::error_handler_t::replace);
     };
+    const std::string groups = json_array(group_ids);
+    const std::string ids = json_array(session_ids);
+    std::lock_guard lock(mu_);
     Stmt query(db_,
                "SELECT s.group_id, COUNT(*) FROM sessions s"
                " WHERE s.group_id IN (SELECT value FROM json_each(?1))"
                "   AND s.id IN (SELECT value FROM json_each(?2))"
                " GROUP BY s.group_id;",
                "failed to count group members");
-    const std::string groups = json_array(group_ids);
-    const std::string ids = json_array(session_ids);
     sqlite3_bind_text(query.stmt, 1, groups.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(query.stmt, 2, ids.c_str(), -1, SQLITE_TRANSIENT);
     int rc = SQLITE_OK;
@@ -2562,6 +2568,23 @@ bool SessionDatabase::SessionExists(const std::string& session_id) const {
 }
 
 std::vector<SessionSummary> SessionDatabase::ListSessions(const ListSessionsFilter& filter) const {
+    // JSON arrays, so a set of any size binds as one parameter (json_each
+    // expands it); nlohmann escapes ids and preset names exactly. Invalid
+    // UTF-8 is replaced, not thrown: such a name matches nothing either way.
+    // Encoded before the lock: an id set can run to thousands.
+    const auto json_array = [](const std::vector<std::string>& values) {
+        return nlohmann::json(values).dump(-1, ' ', false,
+                                           nlohmann::json::error_handler_t::replace);
+    };
+    std::optional<std::string> ids_in;
+    std::optional<std::string> ids_or_not_in;
+    if (filter.ids) {
+        ids_in = json_array(filter.ids->in);
+        if (filter.ids->or_not_in) ids_or_not_in = json_array(*filter.ids->or_not_in);
+    }
+    std::optional<std::string> presets;
+    if (!filter.agent_presets.empty()) presets = json_array(filter.agent_presets);
+
     std::lock_guard lock(mu_);
     // kSessionsPageSql (in the header) carries the full story of the cursor:
     // a PAIR, because the sort key is, and a `<= COALESCE` ceiling the planner
@@ -2591,19 +2614,6 @@ std::vector<SessionSummary> SessionDatabase::ListSessions(const ListSessionsFilt
     BindOptionalText(query.stmt, 6, filter.children_of);
     BindOptionalText(query.stmt, 7, filter.group_id);
     sqlite3_bind_int(query.stmt, 8, filter.include_pruned ? 1 : 0);
-    // JSON arrays, so a set of any size binds as one parameter (json_each
-    // expands it); nlohmann escapes ids and preset names exactly. Invalid
-    // UTF-8 is replaced, not thrown: such a name matches nothing either way.
-    const auto json_array = [](const std::vector<std::string>& values) {
-        return nlohmann::json(values).dump(-1, ' ', false,
-                                           nlohmann::json::error_handler_t::replace);
-    };
-    std::optional<std::string> ids_in;
-    std::optional<std::string> ids_or_not_in;
-    if (filter.ids) {
-        ids_in = json_array(filter.ids->in);
-        if (filter.ids->or_not_in) ids_or_not_in = json_array(*filter.ids->or_not_in);
-    }
     BindOptionalText(query.stmt, 9, ids_in);
     BindOptionalText(query.stmt, 10, ids_or_not_in);
     // kSessionsPageSql spells each class's bit as a literal (1, 2, 4, 8):
@@ -2618,8 +2628,6 @@ std::vector<SessionSummary> SessionDatabase::ListSessions(const ListSessionsFilt
         outcome_bits |= 1 << static_cast<int>(outcome);
     }
     sqlite3_bind_int(query.stmt, 11, outcome_bits);
-    std::optional<std::string> presets;
-    if (!filter.agent_presets.empty()) presets = json_array(filter.agent_presets);
     BindOptionalText(query.stmt, 12, presets);
     BindOptionalText(query.stmt, 13, filter.root_session_id);
 

@@ -48,7 +48,14 @@ nlohmann::json BlockToJson(const llm::ContentBlock& block) {
         block);
 }
 
-llm::ContentBlock BlockFromJson(const nlohmann::json& j, const std::string& ctx) {
+// Takes the DOM mutably and moves every string and json body out of it: the
+// decoded message is the only copy that outlives the call, and copying would
+// hold a large tool result in memory twice over until the DOM dies.
+std::string TakeString(nlohmann::json& j, const char* key) {
+    return std::move(j.at(key).get_ref<std::string&>());
+}
+
+llm::ContentBlock BlockFromJson(nlohmann::json& j, const std::string& ctx) {
     if (!j.is_object() || !j.contains("type") || !j.at("type").is_string()) {
         throw std::runtime_error(ctx + ": block is not an object with a string 'type'");
     }
@@ -58,7 +65,7 @@ llm::ContentBlock BlockFromJson(const nlohmann::json& j, const std::string& ctx)
         if (!j.contains("text") || !j.at("text").is_string()) {
             throw std::runtime_error(ctx + ": text block missing string 'text'");
         }
-        return llm::TextBlock{j.at("text").get<std::string>()};
+        return llm::TextBlock{TakeString(j, "text")};
     }
 
     if (type == "thinking") {
@@ -66,14 +73,14 @@ llm::ContentBlock BlockFromJson(const nlohmann::json& j, const std::string& ctx)
             throw std::runtime_error(ctx + ": thinking block missing string 'text'");
         }
         llm::ThinkingBlock b;
-        b.text = j.at("text").get<std::string>();
+        b.text = TakeString(j, "text");
         for (const char* key : {"producer", "provider_data"}) {
             if (j.contains(key) && !j.at(key).is_string()) {
                 throw std::runtime_error(ctx + ": thinking block '" + key + "' must be a string");
             }
         }
-        if (j.contains("producer")) b.producer = j.at("producer").get<std::string>();
-        if (j.contains("provider_data")) b.provider_data = j.at("provider_data").get<std::string>();
+        if (j.contains("producer")) b.producer = TakeString(j, "producer");
+        if (j.contains("provider_data")) b.provider_data = TakeString(j, "provider_data");
         return b;
     }
 
@@ -89,7 +96,7 @@ llm::ContentBlock BlockFromJson(const nlohmann::json& j, const std::string& ctx)
         if (!j.contains("input")) {
             throw std::runtime_error(ctx + ": tool_use block missing 'input'");
         }
-        b.input = j.at("input");
+        b.input = std::move(j.at("input"));
         return b;
     }
 
@@ -116,7 +123,7 @@ llm::ContentBlock BlockFromJson(const nlohmann::json& j, const std::string& ctx)
                 throw std::runtime_error(ctx + ": tool_result block 'content' must be an array");
             }
             int i = 0;
-            for (const auto& inner : j.at("content")) {
+            for (auto& inner : j.at("content")) {
                 // Refused before the recursion, not after it: a corrupt row
                 // nesting tool_results deeply would otherwise overflow the
                 // stack before the check below could see the first one.
@@ -137,9 +144,11 @@ llm::ContentBlock BlockFromJson(const nlohmann::json& j, const std::string& ctx)
         }
         // Lenient, unlike the fields above: display is presentation-only, and
         // a malformed payload must never cost the row (and resume) its text.
-        if (j.contains("display") && j.at("display").is_object()) b.display = j.at("display");
+        if (j.contains("display") && j.at("display").is_object()) {
+            b.display = std::move(j.at("display"));
+        }
         if (j.contains("summary") && j.at("summary").is_string()) {
-            b.summary = j.at("summary").get<std::string>();
+            b.summary = TakeString(j, "summary");
         }
         return b;
     }
@@ -169,7 +178,7 @@ nlohmann::json MessageToJson(const llm::Message& message) {
     return doc;
 }
 
-llm::Message JsonToMessage(const nlohmann::json& doc) {
+llm::Message JsonToMessage(nlohmann::json doc) {
     try {
         if (!doc.is_object()) throw std::runtime_error("message is not an object");
         if (!doc.contains("role") || !doc.at("role").is_string()) {
@@ -189,7 +198,7 @@ llm::Message JsonToMessage(const nlohmann::json& doc) {
         }
         llm::Message message{role, {}};
         int i = 0;
-        for (const auto& block : doc.at("content")) {
+        for (auto& block : doc.at("content")) {
             message.content.push_back(BlockFromJson(block, "content[" + std::to_string(i++) + "]"));
         }
         return message;
