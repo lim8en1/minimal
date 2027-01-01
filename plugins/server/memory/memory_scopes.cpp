@@ -49,6 +49,10 @@ public:
         return rules.Reads(global ? Scope::kGlobal : Scope::kProject);
     }
 
+    bool SeesAny(const config::PresetStates& preset_states) const override {
+        return ScopeRulesOf(config::PresetStateOf(preset_states, kPluginName)).ReadsAny();
+    }
+
 private:
     std::shared_ptr<MemoryRuntime> runtime_;
 };

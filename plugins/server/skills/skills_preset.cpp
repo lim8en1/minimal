@@ -20,6 +20,17 @@ const LearnedVisibility* VisibilityIn(const plugins::ServiceRegistry* services) 
                : nullptr;
 }
 
+// Whether the writer hides `meta` from a preset whose plugin states are
+// `states`: a learned skill, or one that failed to load where learned skills
+// are written -- its frontmatter cannot say it is not one -- in a scope the
+// preset does not read. Asked before anything about the skill is reported,
+// its load error included.
+bool Hidden(const LearnedVisibility& visibility, const config::PresetStates& states,
+            const SkillMeta& meta) {
+    const bool maybe_learned = meta.learned || (!meta.loaded && meta.learned_root);
+    return maybe_learned && !visibility.Sees(states, meta.body_path);
+}
+
 }  // namespace
 
 SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry& registry,
@@ -30,9 +41,7 @@ SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry
     const auto* visibility = VisibilityIn(services);
     if (visibility == nullptr) return resolved;
     for (const auto& meta : merged) {
-        if (meta.learned && !visibility->Sees(ctx.preset.plugin_states, meta.body_path)) {
-            resolved.erase(meta.name);
-        }
+        if (Hidden(*visibility, ctx.preset.plugin_states, meta)) resolved.erase(meta.name);
     }
     return resolved;
 }
@@ -42,13 +51,11 @@ std::optional<SkillMeta> FindSeen(const SkillRegistry& registry,
                                   const std::filesystem::path& project_root, std::string_view name,
                                   const config::PresetStates* states) {
     auto meta = registry.FindFor(project_root, name);
-    if (!meta || !meta->learned) return meta;
+    if (!meta) return meta;
     const auto* visibility = VisibilityIn(services);
     if (visibility == nullptr) return meta;
     static const config::PresetStates kNone;
-    if (!visibility->Sees(states != nullptr ? *states : kNone, meta->body_path)) {
-        return std::nullopt;
-    }
+    if (Hidden(*visibility, states != nullptr ? *states : kNone, *meta)) return std::nullopt;
     return meta;
 }
 
@@ -58,8 +65,15 @@ namespace {
 // it yet, so ModeFor falls through to `@learned`, then `*` -- the lookup the
 // gate makes once the skill exists (an empty name matches no entry:
 // ParseSkillAccess refuses one). A preload refuses the load ("already in your
-// context"). Allow or Ask when the load would pass, else Deny.
-SkillMode SavedSkillMode(const agent::PresetToolContext& ctx) {
+// context"). Allow or Ask when the load would pass, else Deny -- and Deny
+// when the writer says the preset sees no learned skill at all (every scope
+// of its memory off): none saved, here or elsewhere, would be the session's.
+SkillMode SavedSkillMode(const agent::PresetToolContext& ctx,
+                         const plugins::ServiceRegistry* services) {
+    if (const auto* visibility = VisibilityIn(services);
+        visibility != nullptr && !visibility->SeesAny(ctx.preset.plugin_states)) {
+        return SkillMode::Deny;
+    }
     const auto mode_in = [](const tools::PermissionModels& models) {
         const auto* layer = FindSkillsLayer(models);
         return layer != nullptr ? layer->ModeOf(std::string(), /*learned=*/true)
@@ -79,7 +93,7 @@ agent::PresetToolDefinitionBuilder MakeSkillDefinitionBuilder(
     return [&registry, services](const agent::PresetToolContext& ctx) {
         std::string listing = RenderListing(ResolvedFor(ctx, registry, services),
                                             registry.AllFor(ctx.project_root));
-        const SkillMode saved = SavedSkillMode(ctx);
+        const SkillMode saved = SavedSkillMode(ctx, services);
         llm::ToolDefinition def;
         // Nothing listed and nothing a session could save would load: withhold
         // the tool. With learned skills allowed it stays, listing or not -- a

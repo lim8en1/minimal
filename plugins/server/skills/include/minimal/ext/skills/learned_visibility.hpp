@@ -21,6 +21,11 @@
 //
 // Abstract and header-only (docs/EXTENSIBILITY.md §2.2): the object lives in
 // the writer's .so, reached only through virtual calls. Thread-safe.
+//
+// Asked of every learned skill, and of every skill that failed to load where
+// learned skills are written (SkillMeta::learned_root): its frontmatter
+// could not say whether it is one, and a load error must not name a skill
+// the preset does not see.
 
 #include <filesystem>
 #include <string_view>
@@ -39,6 +44,12 @@ public:
     // scope of its own.
     virtual bool Sees(const config::PresetStates& preset_states,
                       const std::filesystem::path& skill_md) const = 0;
+
+    // Whether a session on that preset sees any learned skill at all -- the
+    // writer reads some scope of its own there. False: no learned skill, saved
+    // before or during the session, is the session's, so the skill tool
+    // speaks of none.
+    virtual bool SeesAny(const config::PresetStates& preset_states) const = 0;
 
 protected:
     ~LearnedVisibility() = default;

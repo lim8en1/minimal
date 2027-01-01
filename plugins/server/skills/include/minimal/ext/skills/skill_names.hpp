@@ -19,6 +19,8 @@
 #include <optional>
 #include <string_view>
 
+#include "minimal/config/preset_state.hpp"
+
 namespace minimal::skills {
 
 inline constexpr std::string_view kSkillNamesServiceName = "skills.names";
@@ -32,8 +34,14 @@ public:
     // still taken, and the path is where its SKILL.md would be -- a value
     // means "taken" even when no file exists there (a stray file or a
     // directory without SKILL.md in a skill root).
-    virtual std::optional<std::filesystem::path> Find(const std::filesystem::path& project_root,
-                                                      std::string_view name) const = 0;
+    //
+    // As a session on a preset whose plugin states are `preset_states` sees
+    // it (null: every skill is seen): a declaration the writer says that
+    // preset does not see (learned_visibility.hpp) is none, so the answer
+    // says nothing of a scope the preset does not read.
+    virtual std::optional<std::filesystem::path> Find(
+        const std::filesystem::path& project_root, std::string_view name,
+        const config::PresetStates* preset_states) const = 0;
 
 protected:
     ~SkillNames() = default;

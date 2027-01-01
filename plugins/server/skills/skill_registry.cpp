@@ -322,6 +322,7 @@ void ScanGlobal(const std::filesystem::path& config_dir, std::vector<SkillMeta>&
     if (!is_dir) return;
     std::string error;
     if (!ScanSkillsDir(skills_dir, skills, stamps, error, nullptr)) scan_error = error;
+    for (auto& meta : skills) meta.learned_root = true;
     std::sort(skills.begin(), skills.end(), ByName);
 }
 
@@ -405,8 +406,9 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
             // `learned: true` is the memory plugin's mark, and it writes only
             // to .minimal/skills/: a skill elsewhere in the repository claiming
             // it is one the repository shipped, and gets no `@learned` access.
-            if (skills_dir != skills_dirs.front()) {
-                for (auto& meta : found) meta.learned = false;
+            for (auto& meta : found) {
+                meta.learned_root = skills_dir == skills_dirs.front();
+                if (!meta.learned_root) meta.learned = false;
             }
             for (auto& meta : found) {
                 auto [it, inserted] = index.try_emplace(meta.name, overlay.size());
