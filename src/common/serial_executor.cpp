@@ -21,6 +21,9 @@ SerialExecutor::SerialExecutor(std::string name, std::size_t capacity, Logger& l
             } catch (...) {
                 logger_.warn("{} task threw a non-standard exception", name_);
             }
+            // The closure first: WaitForIdle's caller may then tear down
+            // what its captured state's destructors still touch.
+            task.reset();
             Finished();
         }
         worker_id_.store(std::thread::id{});
@@ -38,7 +41,12 @@ bool SerialExecutor::TryPost(std::function<void()> task) {
         std::lock_guard<std::mutex> lock(mutex_);
         ++outstanding_;
     }
-    if (tasks_.TryPush(std::move(task))) return true;
+    try {
+        if (tasks_.TryPush(std::move(task))) return true;
+    } catch (...) {
+        Finished();  // a failed allocation: never queued, as below
+        throw;
+    }
     Finished();  // never queued, so never finishes on its own
     return false;
 }

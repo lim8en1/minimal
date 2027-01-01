@@ -25,8 +25,11 @@ public:
 
     void Set(T next) {
         auto replacement = std::make_shared<const T>(std::move(next));
+        // Released after the unlock: the old snapshot's last owner runs T's
+        // destructor, which must not hold up readers or re-enter Get/Set.
+        std::shared_ptr<const T> previous;
         std::lock_guard<std::mutex> lock(mutex_);
-        current_ = std::move(replacement);
+        previous = std::exchange(current_, std::move(replacement));
     }
 
 private:

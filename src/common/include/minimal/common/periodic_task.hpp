@@ -67,6 +67,12 @@ private:
     void RunLoop() {
         std::chrono::milliseconds interval = kPeriodicTaskFallbackInterval;
         while (true) {
+            {
+                // Before asking: a Stop during the tick (the tick's own
+                // included) must not run interval() once more.
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (stopping_) return;
+            }
             Guarded("interval", [&] {
                 // Not positive: no period at all, and waiting it would spin.
                 const auto asked = interval_();
