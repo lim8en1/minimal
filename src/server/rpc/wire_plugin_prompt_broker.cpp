@@ -2,6 +2,7 @@
 
 #include <utility>
 
+#include "minimal/llm/json_depth.hpp"
 #include "minimal/rpc/policy.hpp"
 
 namespace minimal::rpc {
@@ -34,7 +35,9 @@ tools::PromptResult WirePluginPromptBroker::Prompt(const tools::PromptRequest& r
     // it is "not answered", the same rule an unoffered option gets in
     // WireConfirmationBroker.
     const std::string& json = reply.answer->answer_json;
-    if (json.size() > kMaxPluginPromptAnswerBytes) {
+    // The byte cap does not bound nesting, and 256 KiB of `[` overflows the
+    // stack (see JsonDepthWithinLimit): a client's answer is wire JSON too.
+    if (json.size() > kMaxPluginPromptAnswerBytes || !llm::JsonDepthWithinLimit(json)) {
         result.outcome = tools::PromptOutcome::Dismissed;
         return result;
     }
