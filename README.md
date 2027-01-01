@@ -172,7 +172,8 @@ line and the `turn_completed` line carry the same `"stop_code":
 contract, listed in docs/CONFIGURATION.md "Plugin stop codes".
 
 ```sh
-id=$(minimal run "refactor the parser" --output-format jsonl | head -1 | jq -r .session_id)
+# jq reads the whole stream: a reader that stops early (head -1) makes the run exit 74
+id=$(minimal run "refactor the parser" --output-format jsonl | jq -rs '.[0].session_id')
 minimal --resume "$id"    # open the session (and its live subagents), watching until you type
 minimal watch "$id"       # follow it read-only; Ctrl-C leaves it running
 minimal run --resume "$id" "now the tests"   # continue it, even while another client has it open

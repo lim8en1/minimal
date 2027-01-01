@@ -54,7 +54,9 @@ void ToolExecutionFields(const v1::ToolExecutionEvent& tool, nlohmann::json& lin
     line["tool_use_id"] = tool.tool_use_id();
     line["tool_name"] = tool.tool_name();
     line["started"] = tool.started();
-    if (tool.has_input()) line["input"] = proto::StructToJson(tool.input());
+    // On the start line only: the server sends the input on the finish event
+    // too, and a script already has it from the start.
+    if (tool.started() && tool.has_input()) line["input"] = proto::StructToJson(tool.input());
     if (tool.has_is_error()) line["is_error"] = tool.is_error();
     if (!tool.summary().empty()) line["summary"] = tool.summary();
     if (!tool.started()) line["duration_ms"] = tool.duration_ms();

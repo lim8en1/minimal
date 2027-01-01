@@ -53,7 +53,8 @@ constexpr const char* kSessionsUsage =
     "                              [--preset NAME]... [--all-dirs] [--records] [--yes]\n"
     "       minimal sessions delete SESSION_ID [--keep-launched] [--yes]\n"
     "\n"
-    "Stored sessions of the current project (--all-dirs: every project). A run\n"
+    "Stored sessions of the current project (--all-dirs: every project;\n"
+    "--records: the run records of purged ones too). A run\n"
     "another session launched, and a run group's members, are listed under\n"
     "their launcher or group. Each session is kept by its retention class\n"
     "(settings.json sessions.retention_classes; keep is built in): once a class\n"
@@ -97,6 +98,7 @@ constexpr const char* kGroupUsage =
     "GROUP` (or --group new:NAME to create it with its first session); a\n"
     "session started by a member's process joins on its own. `add` joins\n"
     "existing sessions (root sessions, any project, all or nothing).\n"
+    "`minimal sessions list` lists the groups with the sessions.\n"
     "--plugin-option gives every member's run a plugin option, as `minimal run\n"
     "--plugin-option` gives one run (a group-wide spend cap, say); a run's\n"
     "own option for the same PLUGIN.KEY wins. `options` sets more,\n"
@@ -183,7 +185,8 @@ Args ParseSubArgs(const std::vector<std::string>& args, std::size_t from,
             out.flags.emplace_back(name, "");
         } else if (is(valued)) {
             if (inline_value) {
-                if (inline_value->empty()) {
+                // --title= is --title "": an empty title clears it.
+                if (inline_value->empty() && name != "--title") {
                     out.error = name + "= needs a value";
                     return out;
                 }
@@ -432,6 +435,12 @@ void PrintSessionRow(const v1::SessionSummary& row, const std::string& current,
 int SessionsList(SessionClient& client, const Args& args) {
     const bool all_dirs = args.Has("--all-dirs");
     const std::string current = CurrentProjectRootOrEmpty();
+    if (!all_dirs && current.empty()) {
+        // The server needs a project to list: none to name, said here.
+        std::fprintf(stderr, "minimal: the current directory cannot be read; --all-dirs lists "
+                             "every project\n");
+        return kUsage;
+    }
     SessionClient::ListSessionsOptions options;
     options.include_all_dirs = all_dirs;
     if (!all_dirs) options.project_root = current;
@@ -454,7 +463,7 @@ int SessionsList(SessionClient& client, const Args& args) {
         return kOk;
     }
     if (sessions.sessions.empty() && groups.response.groups().empty()) {
-        if (all_dirs || current.empty()) {
+        if (all_dirs) {
             std::fprintf(stderr, "no stored sessions\n");
         } else {
             std::fprintf(stderr, "no stored sessions for %s\n", current.c_str());
@@ -818,7 +827,9 @@ int GroupOptions(SessionClient& client, const Args& args) {
         PrintJson(PluginOptionsJson(group));
         return kOk;
     }
-    for (const auto& line : PluginOptionLines(group)) std::printf("%s\n", line.c_str());
+    const auto lines = PluginOptionLines(group);
+    if (lines.empty()) std::fprintf(stderr, "no plugin options\n");   // stdout stays the list
+    for (const auto& line : lines) std::printf("%s\n", line.c_str());
     return kOk;
 }
 
@@ -831,8 +842,12 @@ int GroupShow(SessionClient& client, const Args& args) {
     options.group_id = group.response.group_id();
     options.include_all_dirs = true;
     options.include_pruned = true;
-    const auto members = client.ListAllSessions(options);
+    auto members = client.ListAllSessions(options);
     if (!members.status.ok()) return Refused(members.status, "could not list the members");
+    // The group's members are its top-level sessions, what member_count
+    // counts: the listing also carries their subagents (which inherit the
+    // group), and those are the members' own, shown by `sessions show`.
+    std::erase_if(members.sessions, [](const v1::SessionSummary& row) { return row.depth() > 0; });
     if (args.Has("--json")) {
         nlohmann::json out = GroupJson(group.response, current);
         out["sessions"] = nlohmann::json::array();

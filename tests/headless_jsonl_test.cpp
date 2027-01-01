@@ -115,6 +115,8 @@ TEST_CASE("tool_execution carries the input when started and the outcome when do
     end->set_is_error(true);
     end->set_summary("exit 2");
     end->set_duration_ms(40);
+    // The server sends the input on the finish event too: not repeated.
+    (*end->mutable_input()->mutable_fields())["command"].set_string_value("ls");
     const auto end_line = ServerEventToJsonLine(finished);
     CHECK(end_line.at("started") == false);
     CHECK(end_line.at("is_error") == true);

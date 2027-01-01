@@ -19,7 +19,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <optional>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -49,7 +51,12 @@ std::optional<std::filesystem::path> SocketPathOf(const std::string& target) {
     // would bind under / while the client probes the same string resolved
     // against its own cwd -- the two could never meet. Anchor relative paths
     // to the client's cwd here, once, so spawn and probe agree.
-    if (socket.is_relative()) socket = std::filesystem::absolute(socket);
+    // The error_code form: a deleted cwd must not throw out of a probe.
+    if (socket.is_relative()) {
+        std::error_code ec;
+        auto anchored = std::filesystem::absolute(socket, ec);
+        if (!ec) socket = std::move(anchored);
+    }
     return socket;
 }
 
@@ -94,6 +101,22 @@ int SpawnDetached(const std::filesystem::path& binary, const std::filesystem::pa
 
     int status_pipe[2] = {-1, -1};
     if (::pipe(status_pipe) != 0) return -1;
+    // A client started with stdio closed gets pipe ends among fds 0-2, which
+    // the grandchild's stdio dup2s below would overwrite: moved above.
+    for (int& end : status_pipe) {
+        if (end > STDERR_FILENO) continue;
+        const int moved = ::fcntl(end, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+        const int saved_errno = errno;
+        ::close(end);
+        end = moved;
+        if (moved < 0) {
+            for (const int other : status_pipe) {
+                if (other >= 0) ::close(other);
+            }
+            errno = saved_errno;
+            return -1;
+        }
+    }
     // Both ends CLOEXEC in the client (another thread's fork+exec must not
     // inherit them); the grandchild's dup2 below makes its copy inheritable.
     ::fcntl(status_pipe[0], F_SETFD, FD_CLOEXEC);
@@ -102,8 +125,10 @@ int SpawnDetached(const std::filesystem::path& binary, const std::filesystem::pa
     common::PrepareForFork();   // the client's RPC/render threads may be running
     const pid_t middle = ::fork();
     if (middle < 0) {
+        const int fork_errno = errno;
         ::close(status_pipe[0]);
         ::close(status_pipe[1]);
+        errno = fork_errno;
         return -1;
     }
     if (middle == 0) {
@@ -171,6 +196,13 @@ int SpawnDetached(const std::filesystem::path& binary, const std::filesystem::pa
     ::close(status_pipe[1]);  // only the server holds the write end now
     int status = 0;
     while (::waitpid(middle, &status, 0) < 0 && errno == EINTR) {
+    }
+    // The intermediate child exits non-zero only when its setsid or second
+    // fork failed: no server was started. errno 0 says "no errno to name".
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        ::close(status_pipe[0]);
+        errno = 0;
+        return -1;
     }
     return status_pipe[0];
 }
@@ -346,7 +378,7 @@ ServerBuildCheck CheckServerBuild(const grpc::Status& status, const v1::ServerIn
         const bool overridden = common::LookupEnv("MINIMAL_SERVER_BIN").has_value();
         message += "this client just started it from " + LocateServerBinary() +
                    ", which is that other build: rebuild or reinstall minimal-server" +
-                   (overridden ? ", or point MINIMAL_SERVER_BIN at this build's" : "");
+                   (overridden ? ", or point MINIMAL_SERVER_BIN at this build's minimal-server" : "");
         // With no pid (a server older than GetServerInfo, or one that did
         // not say) the caller cannot stop the one it started: left running,
         // it answers the next run too. Say how.
@@ -373,7 +405,11 @@ std::string SpawnedServerLogPath() { return (common::DataDir() / "server-spawn.l
 std::string LocateServerBinary() {
     // LookupEnv, not raw getenv: set-but-empty must not resolve to "".
     if (const auto override_bin = common::LookupEnv("MINIMAL_SERVER_BIN")) {
-        return *override_bin;
+        // Anchored here: the spawned child chdirs to / before its exec, so a
+        // relative path (`build/src/server/minimal-server`) named nothing.
+        std::error_code error;
+        const auto absolute = std::filesystem::absolute(*override_bin, error);
+        return error ? *override_bin : absolute.string();
     }
 
     // Installed layout: <prefix>/bin holds both binaries side by side.
@@ -441,19 +477,30 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     // and the socket's before the spawn lock beside it: the server would
     // create both anyway, but these opens happen first -- a missing directory
     // would silently swallow the child's diagnostics entirely.
+    // Owner-only, as the server makes them (rpc/server.cpp): made here
+    // first, they are the ones it keeps.
     {
-        std::error_code ec;
-        std::filesystem::create_directories(common::DataDir(), ec);
-        std::filesystem::create_directories(socket_path->parent_path(), ec);
+        const std::filesystem::path dirs[] = {common::DataDir(), socket_path->parent_path()};
+        std::error_code errors[std::size(dirs)];
+        const mode_t previous_umask = ::umask(S_IRWXG | S_IRWXO);
+        for (std::size_t i = 0; i < std::size(dirs); ++i) {
+            std::filesystem::create_directories(dirs[i], errors[i]);
+        }
+        ::umask(previous_umask);
+        for (std::size_t i = 0; i < std::size(dirs); ++i) {
+            if (errors[i]) say("could not create " + dirs[i].string() + ": " + errors[i].message());
+        }
     }
 
     common::SpawnLock spawn_lock(*socket_path);
     bool waited = false;   // on another client's start: what a spent budget went to
     if (!spawn_lock.TryAcquire()) {
         waited = true;
-        say("another minimal client is starting a server at " + target + "; waiting for it");
+        // The lock is held by a client starting a server or by a server
+        // shutting down (it takes the lock for its teardown).
+        say("a server is starting or shutting down at " + target + "; waiting for it");
         if (!spawn_lock.AcquireBy(deadline, kServerSpawnPollInterval)) {
-            say("the other client's server start did not finish within " + budget_text() +
+            say("the server start or shutdown there did not finish within " + budget_text() +
                 "s; see " + SpawnedServerLogPath());
             return false;
         }
@@ -471,8 +518,8 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
         // Only a wait on another client's start is that client's to answer
         // for: without one, the budget went to probing a server that never
         // answered, and none was started.
-        say(waited ? "the other client's server start did not finish within " + budget_text() +
-                         "s; see " + SpawnedServerLogPath()
+        say(waited ? "the server start or shutdown there did not finish within " +
+                         budget_text() + "s; see " + SpawnedServerLogPath()
                    : "no server answered at " + target + " within the startup budget (" +
                          budget_text() + "s); none was started");
         return false;
@@ -486,7 +533,9 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
                                 : std::uintmax_t{0};
     const int status_fd = SpawnDetached(binary, *socket_path, log_path);
     if (status_fd < 0) {
-        say("failed to spawn minimal-server");
+        const int spawn_errno = errno;
+        say(spawn_errno != 0 ? "failed to spawn minimal-server: " + std::string(std::strerror(spawn_errno))
+                             : std::string("failed to spawn minimal-server: its detached start failed"));
         return false;
     }
     if (spawned != nullptr) *spawned = true;
@@ -513,10 +562,19 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
         }
         if (ServerExited(status_fd, kServerSpawnPollInterval)) {
             // It is gone: say why now, instead of after the whole timeout.
-            say("minimal-server exited during startup:");
             const std::string tail = NewLogTail(log_path, size_ec ? 0 : log_offset);
-            if (!tail.empty()) {
-                if (progress) progress(tail.substr(0, tail.size() - 1));
+            if (tail.empty()) {
+                say("minimal-server exited during startup before it logged a reason");
+            } else {
+                say("minimal-server exited during startup:");
+                // One progress line per log line: each gets the caller's prefix.
+                std::size_t start = 0;
+                while (start < tail.size()) {
+                    const auto end = tail.find('\n', start);
+                    say(tail.substr(start, end == std::string::npos ? end : end - start));
+                    if (end == std::string::npos) break;
+                    start = end + 1;
+                }
             }
             say("(full log: " + log_path + "; or run `minimal-server --check`)");
             return false;
@@ -603,8 +661,8 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
         // lock is ours, the socket names nothing or the next server, and
         // EnsureServerRunning reaches or starts it.
         out.client.reset();
-        say("the server at " + target +
-            (IsServerDraining(out.hold) ? " is shutting down" : " went away") +
+        const bool draining = IsServerDraining(out.hold);
+        say("the server at " + target + (draining ? " is shutting down" : " went away") +
             "; waiting to reach the next one");
         common::SpawnLock lock(*socket_path);
         if (!lock.AcquireBy(deadline, kServerSpawnPollInterval)) return shutdown_timed_out();
@@ -619,6 +677,11 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
                    ProbeSocket(*socket_path) == SocketState::kAccepting;
         };
         if (still_exiting()) {
+            // Not refused as draining: a server that is not leaving (its
+            // connect or hold failed on the transport) keeps listening, and
+            // waiting for it to close spent the whole budget under the spawn
+            // lock. Probed again instead, within kMaxServerHandovers.
+            if (!draining) continue;
             say("the server at " + target + " still listens; waiting for it to close");
         }
         while (still_exiting()) {

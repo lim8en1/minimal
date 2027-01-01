@@ -31,7 +31,8 @@ bool TryReadConfigFile(const std::filesystem::path& path, std::string* out,
 // in full, then renamed over `path`. A crash or a second process's write
 // mid-write leaves at most a harmless .tmp file behind, never a truncated or
 // torn target. Returns false on any failure (the temp write, or the
-// rename); the caller logs its own domain-specific warning.
+// rename), having logged the writer's reason; the caller logs its own
+// domain-specific warning.
 bool WriteConfigFileAtomic(const std::filesystem::path& path, std::string_view contents);
 
 }  // namespace minimal::client

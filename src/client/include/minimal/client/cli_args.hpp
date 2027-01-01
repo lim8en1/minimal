@@ -143,7 +143,9 @@ std::optional<SubcommandLine> FindSubcommand(int argc, const char* const* argv);
 // and having the two halves of the same pair disagree is a trap: --listen
 // /tmp/x.sock pairs with --server unix:///tmp/x.sock, and getting it wrong
 // produced a gRPC resolver error naming neither flag. A value that already has a
-// scheme, or that looks like host:port, is passed through untouched.
+// scheme, or that looks like host:port, is passed through untouched. Throws
+// std::runtime_error, with a message for the user, for a bare word: it is
+// neither a path nor a target (gRPC would resolve it as DNS).
 std::string ResolveServerTarget(std::string_view value);
 
 // The default endpoint when --server is absent: <data dir>/server.sock. Matches
