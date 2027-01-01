@@ -68,8 +68,16 @@ void minimal_plugin_describe_project_content(
         std::lock_guard<std::mutex> lock(g_settings_mu);
         settings = g_settings;
     }
-    if (minimal::project_context::LoadProjectContext(project_root, settings)) {
-        out.push_back({"instructions file", "instructions files", 1});
+    if (const auto found = minimal::project_context::LoadProjectContext(project_root, settings)) {
+        // With search_ancestors the file may sit above the project (a
+        // ~/AGENTS.md): trusting the project loads it all the same, but it is
+        // not the repository's own.
+        if (found->relative_path.starts_with("../")) {
+            out.push_back({"instructions file in a parent directory",
+                           "instructions files in a parent directory", 1});
+        } else {
+            out.push_back({"instructions file", "instructions files", 1});
+        }
     }
 }
 

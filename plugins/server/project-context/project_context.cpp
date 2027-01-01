@@ -79,7 +79,8 @@ std::optional<ProjectContext> LoadProjectContext(const std::filesystem::path& pr
                                                  const ProjectContextSettings& settings,
                                                  std::string* error) {
     if (error) error->clear();
-    if (settings.files.empty()) return std::nullopt;
+    // No root is no project: weakly_canonical("") may be the server's cwd.
+    if (settings.files.empty() || project_root.empty()) return std::nullopt;
 
     // Walk from the real root: a symlinked project_root must not make the
     // ancestor search start somewhere its project_root does not actually sit.
@@ -127,7 +128,12 @@ std::optional<ProjectContext> LoadProjectContext(const std::filesystem::path& pr
             }
             // An empty (or whitespace-only) file carries no instructions; skip
             // it and keep looking rather than rendering a section of nothing.
-            if (context.body.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+            // A cut one is not empty: its kept head may be blank, but the
+            // marker says there is more.
+            if (!context.truncated &&
+                context.body.find_first_not_of(" \t\r\n") == std::string::npos) {
+                continue;
+            }
             return context;
         }
         if (!settings.search_ancestors) break;
@@ -173,7 +179,8 @@ ProjectContextSettings ParseProjectContextSettings(const nlohmann::json& config)
             // project_root (and, with search_ancestors, its ancestors). A
             // separator would silently redefine the search, and an absolute
             // path would not follow the session at all.
-            if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos) {
+            if (name.find('/') != std::string::npos || name.find('\\') != std::string::npos ||
+                name == "." || name == "..") {
                 reader.Fail("files", "entries must be plain file names, not paths ('" + name + "')");
             }
         }
