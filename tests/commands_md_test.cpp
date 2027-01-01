@@ -198,6 +198,10 @@ TEST_CASE("ParseCommandFile: frontmatter that is not a map, or a wrongly typed f
     // Every typed position binds by its number, 10 as much as 1.
     CHECK_THAT(message("ten.md", "---\nargs: [\"10\"]\n---\n{10}\n"),
                ContainsSubstring("reserved"));
+    CHECK_THAT(message("captwice.md",
+                       "---\nsources:\n  s:\n    sh: \"echo\"\n    output_cap: {max: 5, max: 9}\n"
+                       "---\n{s}\n"),
+               ContainsSubstring("output_cap.max is given more than once"));
     // An empty frontmatter, or an empty description, still loads.
     CHECK(message("empty.md", "---\n---\nGo.\n").empty());
     CHECK(message("blank.md", "---\ndescription:\n---\nGo.\n").empty());
@@ -587,9 +591,10 @@ TEST_CASE("commands-md: brace-bearing prose (JSON, awk) renders verbatim",
     auto commands = WriteAndLoad(
         files.path(), "prose.md",
         "---\nargs: [name]\n---\n"
-        "Send {name} this JSON: {\"type\": \"object\", \"n\": {print {2}}}.\n");
+        "Send {name} this JSON: {\"type\": \"object\", \"n\": {print {2}}}{10}.\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
+    // Past 9 too: every all-digit name is a position.
     const auto result = DispatchOne(registry, fixture, "prose", {"ada"});
     CHECK(result.status == commands::CommandResult::Status::kOk);
     REQUIRE_FALSE(fixture.submitted_turns().empty());
@@ -975,7 +980,8 @@ TEST_CASE("commands-md: a sh: placeholder inside a command substitution is quote
         "  tick: {sh: \"printf '%s' \\\"`printf '%s' '{1}'`\\\"\"}\n"
         "  deep: {sh: \"printf '%s' \\\"$( (printf '%s' '{1}') )\\\"\"}\n"
         "  math: {sh: \"printf '%s:%s' $((1 << 2)) \\\"{1}\\\"\"}\n"
-        "---\nsq={sq}|dq={dq}|tick={tick}|deep={deep}|math={math}\n");
+        "  doc: {sh: \"cat <<EOF\\n$(printf '%s' '{1}')|$(printf '%s' {1})\\nEOF\\n\"}\n"
+        "---\nsq={sq}|dq={dq}|tick={tick}|deep={deep}|math={math}|doc={doc}\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
     const std::string value = "a  b * 'c' \"d\" $HOME";
@@ -992,6 +998,11 @@ TEST_CASE("commands-md: a sh: placeholder inside a command substitution is quote
     expected += "|deep=";
     expected += value;
     expected += "|math=4:";
+    expected += value;
+    // In an unquoted heredoc body a substitution is a context of its own too.
+    expected += "|doc=";
+    expected += value;
+    expected += "|";
     expected += value;
     expected += "\n";
     CHECK(fixture.submitted_turns().front() == expected);

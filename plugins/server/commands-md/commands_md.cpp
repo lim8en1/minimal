@@ -489,22 +489,87 @@ ScriptSubstitution SubstituteScript(const std::string& script,
         bool strip_tabs = false;
     };
     std::vector<Heredoc> pending;
-    // One quoting context per open substitution, the script's own first.
+    // One quoting context per open substitution, the script's own (or an
+    // unquoted heredoc body's) first.
     enum class Nest { kTop, kParen, kBacktick, kArith };
     struct Context {
         Nest nest = Nest::kTop;
         ShellQuoting quoting = ShellQuoting::kNone;
-        int parens = 0;  // unquoted '(' open inside it
+        int parens = 0;      // unquoted '(' open inside it
+        bool body = false;   // a heredoc body: read as if double-quoted, no quotes parsed
+    };
+    // One step of the scan at `at` in `stack`'s innermost context: an
+    // escape, a substitution opened or closed, a quote, a placeholder (one
+    // that closes before `limit`), or one byte. Returns where the next
+    // step starts.
+    const auto step = [&](std::vector<Context>& stack, std::size_t at,
+                          std::size_t limit) -> std::size_t {
+        Context& context = stack.back();
+        ShellQuoting& quoting = context.quoting;
+        const bool arith = context.nest == Nest::kArith;
+        const char c = script[at];
+        if (c == '\\' && quoting != ShellQuoting::kSingle && at + 1 < limit) {
+            out.append(script, at, 2);
+            return at + 2;
+        }
+        if (quoting != ShellQuoting::kSingle) {
+            std::size_t opened = 0;
+            Nest nest = Nest::kParen;
+            if (script.compare(at, 3, "$((") == 0) {
+                opened = 3;
+                nest = Nest::kArith;
+            } else if (script.compare(at, 2, "$(") == 0) {
+                opened = 2;
+            } else if (c == '`' && context.nest != Nest::kBacktick) {
+                opened = 1;
+                nest = Nest::kBacktick;
+            }
+            if (opened != 0) {
+                out.append(script, at, opened);
+                stack.push_back({nest, ShellQuoting::kNone, 0, false});
+                return at + opened;
+            }
+            // What closes the innermost substitution; a quote left open
+            // inside it does not survive it.
+            std::size_t closed = 0;
+            if (c == '`' && context.nest == Nest::kBacktick) {
+                closed = 1;
+            } else if (quoting == ShellQuoting::kNone && c == '(' && context.nest != Nest::kTop) {
+                ++context.parens;
+            } else if (quoting == ShellQuoting::kNone && c == ')' && context.parens > 0) {
+                --context.parens;
+            } else if (quoting == ShellQuoting::kNone && c == ')' && context.nest == Nest::kParen) {
+                closed = 1;
+            } else if (arith && script.compare(at, 2, "))") == 0) {
+                closed = 2;
+            }
+            if (closed != 0) {
+                out.append(script, at, closed);
+                stack.pop_back();
+                return at + closed;
+            }
+        }
+        std::size_t close = 0;
+        const bool quotes = !arith && !context.body;
+        if (c == '\'' && quoting != ShellQuoting::kDouble && quotes) {
+            quoting = quoting == ShellQuoting::kSingle ? ShellQuoting::kNone : ShellQuoting::kSingle;
+        } else if (c == '"' && quoting != ShellQuoting::kSingle && quotes) {
+            quoting = quoting == ShellQuoting::kDouble ? ShellQuoting::kNone : ShellQuoting::kDouble;
+        } else if (const auto n = placeholder(at, close); n && close < limit) {
+            // An arithmetic expression is read as if double-quoted.
+            out += ShellVarRef(*n, arith ? ShellQuoting::kDouble : quoting);
+            return close + 1;
+        }
+        out += c;
+        return at + 1;
     };
     std::vector<Context> contexts(1);
     std::size_t i = 0;
     while (i < script.size() && !result.omitted && result.error.empty()) {
         const char c = script[i];
         std::size_t close = 0;
-        Context& context = contexts.back();
-        ShellQuoting& quoting = context.quoting;
-        const bool arith = context.nest == Nest::kArith;
-        if (quoting == ShellQuoting::kNone && !arith) {
+        const Context& context = contexts.back();
+        if (context.quoting == ShellQuoting::kNone && context.nest != Nest::kArith) {
             if (c == '#' && (i == 0 || IsShellBreak(script[i - 1]))) {
                 const std::size_t end = std::min(script.find('\n', i), script.size());
                 out.append(script, i, end - i);
@@ -553,8 +618,11 @@ ScriptSubstitution SubstituteScript(const std::string& script,
             if (c == '\n' && !pending.empty()) {
                 out += script[i++];
                 // The bodies follow, one after another, each up to a line
-                // that is exactly its delimiter.
+                // that is exactly its delimiter. An unquoted one expands
+                // substitutions too, each a context of its own.
                 for (const Heredoc& doc : pending) {
+                    std::vector<Context> body(1, Context{Nest::kTop, ShellQuoting::kDouble, 0,
+                                                         /*body=*/true});
                     bool ended = false;
                     while (i < script.size() && !ended) {
                         const std::size_t nl = script.find('\n', i);
@@ -566,20 +634,19 @@ ScriptSubstitution SubstituteScript(const std::string& script,
                         }
                         ended = bare == doc.delimiter;
                         for (std::size_t at = i; at < end;) {
-                            const auto n = ended ? std::nullopt : placeholder(at, close);
-                            if (n && close < end) {
-                                if (doc.quoted) {
-                                    result.error = "a placeholder in a quoted heredoc body "
-                                                   "('<<\'" + doc.delimiter +
-                                                   "\'') is never expanded; leave the delimiter "
-                                                   "unquoted";
-                                    return result;
-                                }
-                                out += ShellVarRef(*n, ShellQuoting::kDouble);
-                                at = close + 1;
-                                continue;
+                            if (ended) {
+                                out += script[at++];
+                            } else if (!doc.quoted) {
+                                at = step(body, at, end);
+                            } else if (placeholder(at, close) && close < end) {
+                                result.error = "a placeholder in a quoted heredoc body "
+                                               "('<<\'" + doc.delimiter +
+                                               "\'') is never expanded; leave the delimiter "
+                                               "unquoted";
+                                return result;
+                            } else {
+                                out += script[at++];
                             }
-                            out += script[at++];
                         }
                         if (nl != std::string::npos) out += '\n';
                         i = nl == std::string::npos ? script.size() : nl + 1;
@@ -589,61 +656,7 @@ ScriptSubstitution SubstituteScript(const std::string& script,
                 continue;
             }
         }
-        if (c == '\\' && quoting != ShellQuoting::kSingle && i + 1 < script.size()) {
-            out += script[i++];
-            out += script[i++];
-            continue;
-        }
-        if (quoting != ShellQuoting::kSingle) {
-            std::size_t opened = 0;
-            Nest nest = Nest::kParen;
-            if (script.compare(i, 3, "$((") == 0) {
-                opened = 3;
-                nest = Nest::kArith;
-            } else if (script.compare(i, 2, "$(") == 0) {
-                opened = 2;
-            } else if (c == '`' && context.nest != Nest::kBacktick) {
-                opened = 1;
-                nest = Nest::kBacktick;
-            }
-            if (opened != 0) {
-                out.append(script, i, opened);
-                i += opened;
-                contexts.push_back({nest, ShellQuoting::kNone, 0});
-                continue;
-            }
-            // What closes the innermost substitution; a quote left open
-            // inside it does not survive it.
-            std::size_t closed = 0;
-            if (c == '`' && context.nest == Nest::kBacktick) {
-                closed = 1;
-            } else if (quoting == ShellQuoting::kNone && c == '(' && context.nest != Nest::kTop) {
-                ++context.parens;
-            } else if (quoting == ShellQuoting::kNone && c == ')' && context.parens > 0) {
-                --context.parens;
-            } else if (quoting == ShellQuoting::kNone && c == ')' && context.nest == Nest::kParen) {
-                closed = 1;
-            } else if (arith && script.compare(i, 2, "))") == 0) {
-                closed = 2;
-            }
-            if (closed != 0) {
-                out.append(script, i, closed);
-                i += closed;
-                contexts.pop_back();
-                continue;
-            }
-        }
-        if (c == '\'' && quoting != ShellQuoting::kDouble && !arith) {
-            quoting = quoting == ShellQuoting::kSingle ? ShellQuoting::kNone : ShellQuoting::kSingle;
-        } else if (c == '"' && quoting != ShellQuoting::kSingle && !arith) {
-            quoting = quoting == ShellQuoting::kDouble ? ShellQuoting::kNone : ShellQuoting::kDouble;
-        } else if (const auto n = placeholder(i, close)) {
-            // An arithmetic expression is read as if double-quoted.
-            out += ShellVarRef(*n, arith ? ShellQuoting::kDouble : quoting);
-            i = close + 1;
-            continue;
-        }
-        out += script[i++];
+        i = step(contexts, i, script.size());
     }
     if (!result.values.empty()) {
         std::string header;
@@ -747,8 +760,25 @@ public:
         values["args"] = joined;
         // A position the invocation did not supply renders EMPTY: `{2}` left
         // in the prompt as a literal was neither the argument nor nothing.
-        // (Positions are the single digits the reserved-name check knows.)
-        for (char digit = '1'; digit <= '9'; ++digit) values.emplace(std::string(1, digit), "");
+        // Every all-digit name is a position (the reserved-name check), so
+        // every one the file writes is bound.
+        const auto bind_positions = [&values](const std::string& text) {
+            for (auto at = text.find('{'); at != std::string::npos; at = text.find('{', at + 1)) {
+                const auto close = text.find('}', at);
+                if (close == std::string::npos) return;
+                const std::string_view token(text.data() + at + 1, close - at - 1);
+                if (!token.empty() && std::all_of(token.begin(), token.end(), [](char c) {
+                        return c >= '0' && c <= '9';
+                    })) {
+                    values.emplace(std::string(token), "");
+                }
+            }
+        };
+        bind_positions(spec.body);
+        for (const auto& source : spec.sources) {
+            bind_positions(source.script);
+            for (const auto& entry : source.argv) bind_positions(entry);
+        }
 
         for (std::size_t i = 0; i < spec.args.size(); ++i) {
             if (i >= args.positional.size()) {
