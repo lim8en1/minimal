@@ -79,6 +79,16 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
         return llm::ToolResultBlock{
             tool_use_id, {llm::TextBlock{"not run: the user stopped the turn"}}, true};
     };
+    // A plugin tool's flag, read like Summary() and backgroundable() are: a
+    // throw is the conservative answer (false), never an unwind out of the
+    // round that leaves the assistant's tool_use blocks unanswered.
+    const auto guarded = [](const auto& read) {
+        try {
+            return static_cast<bool>(read());
+        } catch (...) {
+            return false;
+        }
+    };
     for (std::size_t i = 0; i < tool_uses.size(); ++i) {
         const auto* use = tool_uses[i];
         // Aggregate-built around its context: ToolContext holds a Logger
@@ -215,7 +225,7 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
                 use->id, {llm::TextBlock{use->name + " is not available in this session"}}, true};
             denied_for_input = true;
         } else if (const auto tool = refuse_unless_ends_turn ? registry_.Find(use->name) : nullptr;
-                   tool != nullptr && !tool->ends_turn()) {
+                   tool != nullptr && !guarded([&] { return tool->ends_turn(); })) {
             // Not gated, not run: the turn's budget is spent, and only a
             // call that ends it may still run. Before the malformed-call
             // check, whose "send it again" would be false advice here. An
@@ -280,7 +290,7 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
         // Unknown tools arrive here with no resolved tool; they execute as
         // their denial result and have no exclusivity to protect.
         call.to_pool = !denied_for_input && prepared.tool &&
-                       prepared.tool->parallel_safe();
+                       guarded([&] { return prepared.tool->parallel_safe(); });
         call.prepared = std::move(prepared);
         calls.push_back(std::move(call));
     }
@@ -305,6 +315,9 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
     // stable prompt-cache prefix.
     std::vector<llm::ContentBlock> results;
     results.resize(tool_uses.size());
+    // Read here, on the worker: RequestBuilder is worker-thread only, and
+    // the calls below may run on pool threads.
+    const std::int64_t result_byte_cap = request_.ToolResultByteCap();
     // Wire-event failure must never take the tool result down: the sinks
     // end in the session's EventQueue, the transcript is the authoritative
     // record, and a throw here would otherwise unwind through a pool task.
@@ -337,6 +350,9 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
                 std::chrono::system_clock::now().time_since_epoch())
                 .count();
         emit_lifecycle(lifecycle);
+        // Only the started event carries the input (see the finish below):
+        // released now, not held through the whole call.
+        lifecycle.input = {};
 
         const auto tool_started = std::chrono::steady_clock::now();
         llm::ToolResultBlock tool_result;
@@ -368,13 +384,16 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
         // THE GLOBAL TOOL-RESULT CEILING (see CapToolResult): applies
         // regardless of which tool produced this, including MCP tools and
         // any third-party plugin tool that caps nothing on its own.
-        {
+        // The spill (two scans of the text, a stat) only for a result the
+        // ceiling cuts.
+        if (result_byte_cap > 0 &&
+            ResultTextBytes(tool_result) > static_cast<std::size_t>(result_byte_cap)) {
             // A tool that spilled already (bash) keeps the full stream under
             // <tool_use_id>.txt: the cut names that file rather than saving
             // the tool's already-cut text as "the full output".
             tools::ToolOutputSpill spill =
                 ResultSpill(call.ctx.project_root, call.ctx.session_id, tool_result);
-            CapToolResult(tool_result, request_.ToolResultByteCap(), &spill);
+            CapToolResult(tool_result, result_byte_cap, &spill);
         }
         if (const std::size_t dropped =
                 CapToolDisplay(tool_result, config_.max_tool_display_bytes)) {
@@ -397,7 +416,6 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
         // row could only show the raw input JSON.
         tool_result.summary = lifecycle.summary;
         lifecycle.started = false;
-        lifecycle.input = {};
         lifecycle.is_error = tool_result.is_error;
         lifecycle.duration = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now() - tool_started);
@@ -423,6 +441,10 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
         }
         results[call.index] = llm::ToolResultBlock{
             use->id, {llm::TextBlock{"tool execution failed unexpectedly"}}, true};
+        // The model is answered with an error: the turn must not then end on
+        // the payload the tool's Execute returned before the failure.
+        call.turn_result.reset();
+        call.turn_failure.reset();
     };
 
     // Parallel-safe calls go to the pool first, so the serial ones below
