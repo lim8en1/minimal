@@ -1975,6 +1975,15 @@ TEST_CASE("glob translation: a `**` after an escape or brace stays in its segmen
     CHECK(Matches(*negated, "ax"));
     CHECK_FALSE(Matches(*negated, "7x"));
     CHECK_FALSE(Matches(*negated, "/x"));
+    // A `[:` that opens no POSIX class is two members, and the class still
+    // ends at its own `]` -- not at a `:]` further on.
+    const auto literal = tools_search::GlobToRegex("[[:]x", GlobFlags::kNone);
+    REQUIRE(literal);
+    CHECK(Matches(*literal, ":x"));
+    CHECK(Matches(*literal, "[x"));
+    const auto later = tools_search::GlobToRegex("[[:]a:]", GlobFlags::kNone);
+    REQUIRE(later);
+    CHECK(Matches(*later, "[a:]"));
 }
 
 TEST_CASE("glob: a partial walk states its total as `at least`, even with every match shown",

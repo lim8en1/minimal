@@ -31,21 +31,27 @@ void EmitEscaped(std::string& out, char c) {
 
 // Translates one brace-free stretch of pattern. `out` accumulates. Returns
 // false on an unterminated `[`.
+// The `]` ending a POSIX class (`[:alpha:]`) opening at glob[j] == '[', or
+// npos when none opens there. git's wildmatch has them, and so does RE2. The
+// name is letters only: a `[:` that starts no class is literal, and must not
+// reach past the enclosing class's `]` for a `:]`.
+std::size_t PosixClassEnd(std::string_view glob, std::size_t j) {
+    if (glob[j] != '[' || j + 1 >= glob.size() || glob[j + 1] != ':') {
+        return std::string_view::npos;
+    }
+    std::size_t end = j + 2;
+    while (end < glob.size() && std::isalpha(static_cast<unsigned char>(glob[end])) != 0) ++end;
+    if (end == j + 2 || end + 1 >= glob.size() || glob[end] != ':' || glob[end + 1] != ']') {
+        return std::string_view::npos;
+    }
+    return end + 1;
+}
+
 // Returns the index of the `]` that terminates the class starting at
 // glob[i] == '[', honoring POSIX first-position literals and backslash
 // escapes; npos when unterminated. Shared by TranslateBody and the outer
 // segment scanner -- the scanner must not split a segment at a backslash
 // that lives INSIDE a class.
-// The `]` ending a POSIX class (`[:alpha:]`) opening at glob[j] == '[', or
-// npos when none opens there. git's wildmatch has them, and so does RE2.
-std::size_t PosixClassEnd(std::string_view glob, std::size_t j) {
-    if (glob[j] != '[' || j + 1 >= glob.size() || glob[j + 1] != ':') {
-        return std::string_view::npos;
-    }
-    const std::size_t end = glob.find(":]", j + 2);
-    return end == std::string_view::npos ? end : end + 1;
-}
-
 std::size_t FindClassClose(std::string_view glob, std::size_t i) {
     const std::size_t n = glob.size();
     std::size_t j = i + 1;
