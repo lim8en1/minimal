@@ -41,8 +41,9 @@ bool HasArgumentsToken(const std::string& body) {
 // --- frontmatter decode ----------------------------------------------------------
 
 std::string RequireScalar(const YAML::Node& node, const std::string& what) {
-    if (!node || !node.IsScalar()) {
-        throw std::runtime_error("command file: " + what + " is required");
+    if (!node || node.IsNull()) throw std::runtime_error("command file: " + what + " is required");
+    if (!node.IsScalar()) {
+        throw std::runtime_error("command file: " + what + " must be a single value");
     }
     return node.as<std::string>();
 }
@@ -63,7 +64,12 @@ std::vector<std::string> ScalarList(const YAML::Node& node, const std::string& w
     if (!node.IsSequence()) {
         throw std::runtime_error("command file: " + what + " must be a list");
     }
-    for (const auto& item : node) out.push_back(item.as<std::string>());
+    for (const auto& item : node) {
+        if (!item.IsScalar()) {
+            throw std::runtime_error("command file: " + what + " must be a list of single values");
+        }
+        out.push_back(item.as<std::string>());
+    }
     return out;
 }
 
@@ -75,6 +81,7 @@ constexpr std::array<std::string_view, 6> kCommandKeys = {"description", "args",
                                                           "model", "agent", "sources"};
 constexpr std::array<std::string_view, 5> kSourceKeys = {"run", "sh", "output", "timeout",
                                                          "output_cap"};
+constexpr std::array<std::string_view, 2> kOutputKeys = {"type", "fields"};
 
 // A map key as written: a scalar's text, else its YAML (`? [a, b]` is a key
 // too, and an unknown one).
@@ -85,8 +92,14 @@ std::string KeyText(const YAML::Node& key) {
 template <std::size_t N>
 void RefuseUnknownKeys(const YAML::Node& map, const std::array<std::string_view, N>& known,
                        const std::string& where) {
+    std::set<std::string> seen;
     for (const auto& entry : map) {
         const std::string key = KeyText(entry.first);
+        // yaml-cpp keeps both of a repeated key, and a lookup reads the
+        // first: the second would be dropped without a word.
+        if (!seen.insert(key).second) {
+            throw std::runtime_error(where + " key '" + key + "' is given more than once");
+        }
         if (std::find(known.begin(), known.end(), key) != known.end()) continue;
         std::string list;
         for (const auto known_key : known) {
@@ -133,6 +146,7 @@ Source DecodeSourceFields(const std::string& name, const YAML::Node& node,
             throw std::runtime_error("command file: source '" + name +
                                      "' output must be a map of type and fields");
         }
+        RefuseUnknownKeys(output, kOutputKeys, command + ": source '" + name + "' output");
         const std::string type = RequireScalar(output["type"], "source '" + name + "' output.type");
         if (type == "json") {
             source.output = SourceOutput::kJson;
@@ -144,6 +158,9 @@ Source DecodeSourceFields(const std::string& name, const YAML::Node& node,
         } else if (type != "text") {
             throw std::runtime_error("command file: source '" + name +
                                      "' output.type must be text or json");
+        } else if (output["fields"]) {
+            throw std::runtime_error("command file: source '" + name +
+                                     "' output.fields applies to json output only");
         }
     }
 
@@ -226,14 +243,18 @@ Source DecodeSource(const std::string& name, const YAML::Node& node, const std::
 // declared name equal to a built-in one, would silently overwrite one value
 // with another in `{name}`.
 void CheckNames(const MdCommandSpec& spec) {
+    // Every typed position binds by its number, past 9 too.
     const auto reserved = [](const std::string& name) {
-        return name == "args" || (name.size() == 1 && name[0] >= '1' && name[0] <= '9');
+        return name == "args" ||
+               (!name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
+                   return c >= '0' && c <= '9';
+               }));
     };
     std::set<std::string> seen;
     const auto claim = [&](const std::string& name, const char* what) {
         if (reserved(name)) {
             throw std::runtime_error("command '" + spec.name + "': " + what + " '" + name +
-                                     "' is reserved ({args} and {1}..{9} are the typed "
+                                     "' is reserved ({args} and {1}, {2}, ... are the typed "
                                      "arguments) -- rename it");
         }
         if (name.empty() || name.find_first_of("{}") != std::string::npos) {
@@ -268,12 +289,18 @@ MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatte
     spec.trusted = trusted;
     const YAML::Node& node = parsed.frontmatter;
 
+    // A list or a scalar there is frontmatter all the same: loaded without
+    // it, the command would run with every declaration dropped.
+    if (node && !node.IsNull() && !node.IsMap()) {
+        throw std::runtime_error("command '" + spec.name + "' (" + path.string() +
+                                 "): the frontmatter must be a map of keys");
+    }
     if (node && node.IsMap()) {
         const std::string command = "command '" + spec.name + "' (" + path.string() + ")";
         RefuseUnknownKeys(node, kCommandKeys, command + ": frontmatter");
-        spec.summary = node["description"] && node["description"].IsScalar()
-                           ? node["description"].as<std::string>()
-                           : "";
+        if (node["description"] && !node["description"].IsNull()) {
+            spec.summary = ScalarField(node["description"], spec.name, "description");
+        }
         spec.args = ScalarList(node["args"], "args");
         spec.optional = ScalarList(node["optional"], "optional");
 

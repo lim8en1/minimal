@@ -31,8 +31,9 @@ different registries:
    rebuilt when the dirs' or files' mtimes change
    (`minimal_plugin_project_commands_fingerprint`) — no restart.
    Untrusted: working-tree-supplied content, treated accordingly by the
-   command surface (disclose-and-confirm before every run — see
-   COMMANDS_HOWTO.md §2).
+   command surface (a command that runs sources or sets `agent:`/`model:`
+   is disclosed and confirmed before every run; one that is only a
+   template submits its text — see COMMANDS_HOWTO.md §2).
 
 A project command may shadow a global markdown command of the same name for
 sessions rooted there, but never a built-in or plugin command (`/secret`,
