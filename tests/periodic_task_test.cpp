@@ -40,3 +40,24 @@ TEST_CASE("a tick may stop its own task", "[periodic_task]") {
     std::this_thread::sleep_for(20ms);
     CHECK(ticks.load() == 1);
 }
+
+TEST_CASE("concurrent Stops from other threads all return with the task stopped",
+          "[periodic_task]") {
+    // Stop() read thread_'s id while another Stop() joined it -- a data race
+    // on the std::thread (the id now lives in an atomic the worker owns).
+    // Here two callers race to stop and both must return; the race itself
+    // is a thread-sanitizer build's to see.
+    PeriodicTask task([] { return 1ms; }, [] {});
+    std::atomic<bool> go{false};
+    auto stopper = [&] {
+        while (!go.load()) std::this_thread::yield();
+        task.Stop();
+    };
+    std::thread first(stopper);
+    std::thread second(stopper);
+    go = true;
+    first.join();
+    second.join();
+    task.Stop();  // idempotent: the worker is joined, nothing left to wait on
+    SUCCEED();
+}
