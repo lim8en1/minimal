@@ -186,10 +186,10 @@ agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRe
             auto& task_text = def.input_schema["properties"]["task"]["description"];
             task_text = task_text.get<std::string>() +
                         (forms.empty()
-                             ? " For a preset marked JSON task, the task is a JSON object's text "
-                               "instead of a brief."
-                             : " For a preset marked JSON task, the task is a JSON object instead "
-                               "of a brief: the object, or its JSON as text.");
+                             ? " For a preset marked JSON task, the task is JSON text instead "
+                               "of a brief."
+                             : " For a preset marked JSON task, the task is JSON instead of a "
+                               "brief: the value, or its JSON as text.");
         }
         if (!forms.empty()) {
             // anyOf ON THE PROPERTY, never at the schema's root: a provider

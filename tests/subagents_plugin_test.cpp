@@ -666,7 +666,7 @@ TEST_CASE("the spawn builder makes a node preset's input schema a form of `task`
                                      "schema titled `review-node`] [answers in JSON]"));
         const auto& task = def.input_schema["properties"]["task"];
         CHECK_THAT(task["description"].get<std::string>(),
-                   ContainsSubstring("For a preset marked JSON task, the task is a JSON object instead of a brief"));
+                   ContainsSubstring("For a preset marked JSON task, the task is JSON instead of a brief"));
         // anyOf ON THE PROPERTY, never at the schema's root.
         CHECK_FALSE(def.input_schema.contains("anyOf"));
         CHECK_FALSE(task.contains("type"));
@@ -710,7 +710,7 @@ TEST_CASE("the spawn builder's task forms stop at their budget, and say how to g
                                  "with its schema]"));
     // With no form, the schema takes only text: the task says so.
     CHECK_THAT(def.input_schema["properties"]["task"]["description"].get<std::string>(),
-               ContainsSubstring("the task is a JSON object's text instead of a brief"));
+               ContainsSubstring("the task is JSON text instead of a brief"));
 }
 
 TEST_CASE("the spawn builder inlines only object schemas without references as task forms",
@@ -750,18 +750,29 @@ TEST_CASE("spawn_subagent validates its input before anything starts", "[subagen
     // The preset is always named: it is the one that runs the task.
     CHECK_THAT(fx.Run({{"task", "x"}}).content_text, ContainsSubstring("requires \"agent_preset\""));
     CHECK(fx.Run({{"agent_preset", "w"}}).is_error);
-    CHECK(fx.Run({{"agent_preset", "w"}, {"task", 42}}).is_error);
-    CHECK(fx.Run({{"agent_preset", "w"}, {"task", nlohmann::json::array()}}).is_error);
     CHECK(fx.Run({{"agent_preset", "w"}, {"task", "   \n"}}).is_error);
     CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"blocking", "yes"}}).is_error);
     CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"max_turns", -1}}).is_error);
     CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"max_turns", 1.5}}).is_error);
+    // Past int64: refused in the tool's words, not a conversion error.
+    CHECK_THAT(fx.Run({{"agent_preset", "w"},
+                       {"task", "x"},
+                       {"max_turns", std::uint64_t{9223372036854775808ULL}}})
+                   .content_text,
+               ContainsSubstring("\"max_turns\" must be a non-negative integer"));
     CHECK(fx.Run({{"agent_preset", 3}, {"task", "x"}}).is_error);
     CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"model", 3}}).is_error);
     CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"model", "no-slash"}}).is_error);
     CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"session_id", ""}}).is_error);
     CHECK(fx.Run({{"agent_preset", "w"}, {"task", "x"}, {"session_id", 7}}).is_error);
     CHECK(fx.children.starts == 0);
+    CHECK(fx.tree->LiveForTesting() == 0);
+    // JSON for a preset that takes a brief: refused once the preset is known.
+    CHECK_THAT(fx.Run({{"agent_preset", "w"}, {"task", 42}}).content_text,
+               ContainsSubstring("takes a brief as its task"));
+    CHECK_THAT(fx.Run({{"agent_preset", "w"}, {"task", nlohmann::json::array()}}).content_text,
+               ContainsSubstring("takes a brief as its task"));
+    CHECK(fx.Run({{"agent_preset", "w"}, {"task", nullptr}}).is_error);
     CHECK(fx.tree->LiveForTesting() == 0);
 }
 
@@ -933,6 +944,16 @@ TEST_CASE("spawn_subagent continues a child: core's continue, a slot, the child'
         CHECK_THAT(deep.content_text, ContainsSubstring("sits deeper than subagents may nest"));
         CHECK(fx.children.starts == asked);
     }
+    SECTION("another unit's session is not this one's, whatever its depth") {
+        fx.children.places["stranger"] = agent::LaunchPlace{"elsewhere", 5};
+        const int asked = fx.children.starts;
+        const auto other =
+            fx.Run({{"agent_preset", "worker"}, {"task", "x"}, {"session_id", "stranger"}});
+        CHECK(other.is_error);
+        CHECK_THAT(other.content_text, ContainsSubstring("was not started by you"));
+        CHECK(fx.children.starts == asked);
+        CHECK(fx.tree->LiveForTesting() == 0);
+    }
     SECTION("a non-blocking continue is a background task of its own") {
         std::vector<tools::BackgroundTaskEvent> events;
         fx.ctx.emit_task_event = [&events](const tools::BackgroundTaskEvent& event) {
@@ -997,6 +1018,39 @@ TEST_CASE("a child's title and task label are the model's task, on one line and 
     CHECK(events[0].command == "worker: survey the callers");
 }
 
+TEST_CASE("spawn_subagent's task: a node preset whose schema is not an object takes its JSON",
+          "[subagents][tool][node][regression]") {
+    // Listed as "JSON task, as text", such a preset was never spawnable:
+    // only an object, or text holding one, was read as its task.
+    ToolFixture fx;
+    const nlohmann::json node_options = {
+        {"input_schema", {{"type", "array"}, {"items", {{"type", "string"}}}}}};
+    fx.children.plan_preset.plugin_states["node"] =
+        node::MakeNodeBinder(std::make_shared<node::SchemaCache>())(
+            agent::PresetStateContext{"list-node", &node_options});
+    const auto run = [&fx](nlohmann::json task) {
+        return fx.Run({{"agent_preset", "list-node"}, {"task", std::move(task)}});
+    };
+    const nlohmann::json files = nlohmann::json::array({"a.cpp", "b.cpp"});
+    SECTION("as text") {
+        const auto result = run("[\"a.cpp\", \"b.cpp\"]");
+        CAPTURE(result.content_text);
+        CHECK_FALSE(result.is_error);
+        CHECK(nlohmann::json::parse(fx.children.seeded_task) == files);
+    }
+    SECTION("as the value") {
+        const auto result = run(files);
+        CAPTURE(result.content_text);
+        CHECK_FALSE(result.is_error);
+        CHECK(nlohmann::json::parse(fx.children.seeded_task) == files);
+    }
+    SECTION("checked against the schema all the same") {
+        const auto result = run(nlohmann::json::array({1, 2}));
+        CHECK(result.is_error);
+        CHECK_THAT(result.content_text, ContainsSubstring("does not match"));
+    }
+}
+
 TEST_CASE("spawn_subagent's task: a JSON object for a node preset, checked; a brief otherwise",
           "[subagents][tool][node]") {
     ToolFixture fx;
@@ -1034,7 +1088,7 @@ TEST_CASE("spawn_subagent's task: a JSON object for a node preset, checked; a br
     SECTION("prose for a node preset: refused, quoting the schema") {
         const auto result = run("review a.cpp please");
         CHECK(result.is_error);
-        CHECK_THAT(result.content_text, ContainsSubstring("takes a JSON object as its task"));
+        CHECK_THAT(result.content_text, ContainsSubstring("takes JSON as its task"));
         CHECK_THAT(result.content_text, ContainsSubstring("\"required\":[\"path\"]"));
         CHECK(fx.tree->LiveForTesting() == 0);
     }
@@ -1110,6 +1164,11 @@ TEST_CASE("spawn_subagent disclosure names the preset, shows a node's input, and
     const auto escaped =
         fx.tool->Disclose({{"agent_preset", "w"}, {"task", "go\x1b[2Jnow"}}, fx.ctx).summary;
     CHECK(escaped == "spawn subagent (w): go [2Jnow");
+    // A C1 control (U+009B, a one-character CSI) as much as a C0 one.
+    const auto c1 = fx.tool->Disclose({{"agent_preset", "w\xc2\x9b"}, {"task", "go\xc2\x9bnow"}},
+                                      fx.ctx)
+                        .summary;
+    CHECK(c1 == "spawn subagent (w ): go now");
 }
 
 TEST_CASE("spawn_subagent's call reads as its target and task, not as JSON",

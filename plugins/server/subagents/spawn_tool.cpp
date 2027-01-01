@@ -220,10 +220,10 @@ struct SpawnRequest {
     std::optional<common::ModelRef> model;
 };
 
-// A node preset's task handed over as text: the JSON object it holds, read
-// the way a model writes one -- surrounding blanks, a markdown code fence,
-// comments. nullopt when it holds no object.
-std::optional<nlohmann::json> LenientObject(const std::string& text) {
+// A node preset's task handed over as text: the JSON it holds, read the way
+// a model writes it -- surrounding blanks, a markdown code fence, comments.
+// nullopt when it holds none.
+std::optional<nlohmann::json> LenientJson(const std::string& text) {
     std::string_view body = text;
     const auto trim = [](std::string_view& view) {
         while (!view.empty() && std::isspace(static_cast<unsigned char>(view.front())) != 0) {
@@ -253,7 +253,15 @@ std::optional<nlohmann::json> LenientObject(const std::string& text) {
     }
     nlohmann::json value = nlohmann::json::parse(body, nullptr, /*allow_exceptions=*/false,
                                                  /*ignore_comments=*/true);
-    if (!value.is_object()) return std::nullopt;
+    if (value.is_discarded()) return std::nullopt;
+    return value;
+}
+
+// The JSON object a task's text holds: what reads as a JSON task, not a
+// brief, for its label.
+std::optional<nlohmann::json> LenientObject(const std::string& text) {
+    auto value = LenientJson(text);
+    if (!value || !value->is_object()) return std::nullopt;
     return value;
 }
 
@@ -348,6 +356,13 @@ public:
         if (!request.session_id.empty()) {
             const auto there = children->PlaceOf(request.session_id);
             if (!there) return Answer(true, UnknownChild(request.session_id));
+            // What this session or its subagents started shares its root:
+            // another unit's subagent is refused as core would refuse it,
+            // before it is counted against that unit's limits. (A session
+            // that is no subagent at all is core's to name.)
+            if (there->depth > 0 && there->root_session_id != here->root_session_id) {
+                return Answer(true, NotLaunchedHere(request.session_id));
+            }
             root_id = there->root_session_id;
             child_depth = there->depth;
             // Deeper than subagents nest now (the limit was lowered since).
@@ -568,10 +583,8 @@ public:
                                     text.find_first_not_of(" \t\r\n", newline) !=
                                         std::string::npos;
             if (newline != std::string::npos) text.resize(newline);
-            for (char& c : text) {
-                const auto byte = static_cast<unsigned char>(c);
-                if (byte < 0x20 || byte == 0x7f) c = ' ';  // NOLINT(readability-magic-numbers): C0 and DEL
-            }
+            // C1 too (U+009B is a one-character CSI), as TitleOf folds.
+            text = common::FoldControls(text);
             if (common::CountCodePoints(text) > agent::kPermissionPreviewChars) {
                 text = common::TruncateCodePoints(text, agent::kPermissionPreviewChars) + "...";
             } else if (more_lines) {
@@ -611,9 +624,9 @@ private:
                 std::string::npos) {
                 return "spawn_subagent requires a non-empty \"task\"";
             }
-        } else if (!request.task.is_object()) {
-            return "spawn_subagent \"task\" must be a brief (a string), or a JSON object for a "
-                   "preset that takes one";
+        } else if (request.task.is_null()) {
+            return "spawn_subagent \"task\" must be a brief (a string), or JSON for a preset "
+                   "that takes it";
         }
         // A null optional is an omitted one: some models send every field,
         // and a type error would not tell them to leave it out.
@@ -636,7 +649,11 @@ private:
         if (given("max_turns")) {
             // Read wide first: a huge value must be refused, not wrap.
             const auto& value = input.at("max_turns");
-            if (!value.is_number_integer() || value.get<std::int64_t>() < 0 ||
+            // An unsigned value past int64 would throw reading it signed.
+            const bool too_big = value.is_number_unsigned() &&
+                                 value.get<std::uint64_t>() >
+                                     static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+            if (!value.is_number_integer() || too_big || value.get<std::int64_t>() < 0 ||
                 value.get<std::int64_t>() > std::numeric_limits<int>::max()) {
                 return "spawn_subagent \"max_turns\" must be a non-negative integer";
             }
@@ -658,29 +675,31 @@ private:
 
     // The child's seed turn, once its preset is known: a node preset with an
     // input schema gets its JSON task alone (its prompt is a document, and
-    // the schema is its contract) -- an object, or text holding one -- checked
-    // first; any other preset gets its brief with its round budget.
+    // the schema is its contract) -- the value, or text holding it (any JSON
+    // its schema admits, an array as much as an object) -- checked first; any
+    // other preset gets its brief with its round budget.
     static std::string Seed(const SpawnRequest& request, const agent::ChildPlan& plan,
                             const node::ContractService* contracts, std::string& task) {
         const auto contract =
             contracts != nullptr ? contracts->ContractOf(plan.preset.plugin_states) : std::nullopt;
         if (contract && contract->input_schema) {
-            const std::string schema = QuotedSchema(*contract->input_schema);
+            // Quoted only by a refusal.
+            const auto schema = [&contract] { return QuotedSchema(*contract->input_schema); };
             std::optional<nlohmann::json> input;
-            if (request.task.is_object()) {
+            if (!request.task.is_string()) {
                 input = request.task;
             } else {
-                input = LenientObject(request.task.get<std::string>());
+                input = LenientJson(request.task.get<std::string>());
             }
             if (!input) {
                 return "agent preset '" + plan.preset_key +
-                       "' takes a JSON object as its task, matching its input schema:\n" + schema;
+                       "' takes JSON as its task, matching its input schema:\n" + schema();
             }
             if (std::string violations = contracts->CheckInput(*contract->input_schema, *input);
                 !violations.empty()) {
                 return "the task does not match the input schema of agent preset '" +
                        plan.preset_key + "' -- fix it and call again:\n" + violations +
-                       "\nThe schema: " + schema;
+                       "\nThe schema: " + schema();
             }
             // JSON only, no budget line: the child's prompt is its input
             // document, exactly as a `minimal run` of the node gets it.
@@ -822,8 +841,13 @@ private:
     // No session with this id, as the model reads it.
     static std::string UnknownChild(const std::string& id) {
         return "no session " + id +
-               " -- `session_id` must be a subagent you started, by the id the call that started "
-               "it returned; omit it to start a new one";
+               " -- `session_id` must be a subagent you or a subagent of yours started, by the "
+               "id the call that started it returned; omit it to start a new one";
+    }
+
+    static std::string NotLaunchedHere(const std::string& id) {
+        return "subagent " + id +
+               " was not started by you or by a subagent of yours -- you can continue only those";
     }
 
     // A start core refused, in the words the model can act on. Why is the
@@ -848,10 +872,7 @@ private:
                 return "session " + id +
                        " is not a subagent -- only a subagent can be continued; omit "
                        "`session_id` to start one";
-            case agent::ChildStartError::kNotLaunchedHere:
-                return "subagent " + id +
-                       " was not started by you or by a subagent of yours -- you can continue "
-                       "only those";
+            case agent::ChildStartError::kNotLaunchedHere: return NotLaunchedHere(id);
             case agent::ChildStartError::kBusy:
                 return "subagent " + id +
                        " is still running a task -- wait for its result, then continue it";
