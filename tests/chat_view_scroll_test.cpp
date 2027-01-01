@@ -525,6 +525,18 @@ TEST_CASE("chat view: a throwing message renderer degrades to the plain row, twi
     CHECK(RenderElement(view.Render(snap), 80, 24).find("line-00") != std::string::npos);
 }
 
+TEST_CASE("chat view: a throwing message renderer leaves a just-sent message in view",
+          "[regression]") {
+    ChatViewFixture fx;
+    plugins::MessageRendererRegistry messages;
+    messages.Register(ChatRowKind::UserText, std::make_unique<ThrowingUserText>());
+    minimal_test::RegisterPlainChatRenderers(messages);
+    minimal_test::ChatViewHarness view(fx.theme, messages, fx.tool_renderers, fx.display_renderers);
+    auto snap = SnapshotWithNumberedLines("s", 1, 1);
+    snap.pending_user_messages.push_back({.turn_id = 3, .text = "queued words"});
+    CHECK(RenderElement(view.Render(snap), 80, 24).find("queued words") != std::string::npos);
+}
+
 TEST_CASE("chat view: a live reply with no markdown stream shows its raw text") {
     ChatViewFixture fx;
     minimal_test::ChatViewHarness view(fx.theme, fx.messages, fx.tool_renderers, fx.display_renderers);
@@ -803,4 +815,57 @@ TEST_CASE("chat view: with no signal renderer, the row still says where it came 
     CHECK(shown.find("↯ scheduler · prompt · schedule sch-1") != std::string::npos);
     CHECK(shown.find("run the tests") != std::string::npos);
     CHECK(shown.find("↯ scheduler · cancelled · schedule sch-2") != std::string::npos);
+}
+
+TEST_CASE("chat view: a resize or a stamp toggle re-measures every row before windowing again",
+          "[chat_view][windowing][regression]") {
+    // Review: only a collapse toggle re-measured; rows outside the window
+    // kept the spans of the old width, which the filler math trusted.
+    ChatViewFixture fx;
+    minimal_test::ChatViewHarness view(fx.theme, fx.messages, fx.tool_renderers, fx.display_renderers);
+    SessionState::Snapshot snap;
+    snap.session_id = "s";
+    snap.transcript_version = 1;
+    std::vector<v1::StoredMessage> page;   // newest first
+    for (int seq = 40; seq >= 1; --seq) page.push_back(StoredUserText(seq, "row " + std::to_string(seq)));
+    snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(page);
+    for (int i = 0; i < 3; ++i) (void)RenderElement(view.Render(snap), 80, 24);
+    REQUIRE_FALSE(view.last_assembly_full_for_test());   // windowed by now
+
+    (void)RenderElement(view.Render(snap), 50, 24);   // laid out at the new width
+    (void)RenderElement(view.Render(snap), 50, 24);   // the width seen: every row again
+    CHECK(view.last_assembly_full_for_test());
+    (void)RenderElement(view.Render(snap), 50, 24);
+    CHECK_FALSE(view.last_assembly_full_for_test());
+
+    view.ToggleTimestamps();
+    (void)RenderElement(view.Render(snap), 50, 24);
+    CHECK(view.last_assembly_full_for_test());
+}
+
+TEST_CASE("chat view: a row cursor onto a row the last window left out reveals it",
+          "[chat_view][windowing][row_cursor][regression]") {
+    // Review: the reveal read the row's box, which a windowed layout had not
+    // refreshed since another scroll offset -- not its measured span.
+    ChatViewFixture fx;
+    minimal_test::ChatViewHarness view(fx.theme, fx.messages, fx.tool_renderers, fx.display_renderers);
+    SessionState::Snapshot snap;
+    snap.session_id = "s";
+    snap.transcript_version = 1;
+    std::vector<v1::StoredMessage> page;   // newest first
+    for (int seq = 60; seq >= 1; --seq) {
+        page.push_back(StoredUserText(seq, "row-" + std::to_string(seq)));
+    }
+    snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(page);
+    for (int i = 0; i < 3; ++i) (void)RenderElement(view.Render(snap), 80, 24);
+    view.ScrollBy(1000);   // to the oldest rows, windowed there
+    for (int i = 0; i < 3; ++i) (void)RenderElement(view.Render(snap), 80, 24);
+    REQUIRE(RenderElement(view.Render(snap), 80, 24).find("row-60") == std::string::npos);
+    REQUIRE_FALSE(view.last_assembly_full_for_test());
+    view.MoveRowFocus(-1);   // nothing focused: the newest row, far below
+    // The first frame with the cursor already shows it: its head on the last
+    // line, the row before it just above.
+    const std::string frame = RenderElement(view.Render(snap), 80, 24);
+    INFO(frame);
+    CHECK(frame.find("row-59") != std::string::npos);
 }

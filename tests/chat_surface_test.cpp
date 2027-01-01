@@ -367,6 +367,51 @@ TEST_CASE("chat pane: a double-click copies the row under it", "[chat_surface]")
     // A third starts a new pair rather than copying again.
     CHECK_FALSE(pane->OnMouse(ftxui::Event::Mouse("", click)));
     CHECK(host.copied.size() == 1);
+    // A wheel tick between two clicks moved the rows: the next is a first.
+    ftxui::Mouse wheel = click;
+    wheel.button = ftxui::Mouse::WheelUp;
+    CHECK(pane->OnMouse(ftxui::Event::Mouse("", wheel)));
+    CHECK_FALSE(pane->OnMouse(ftxui::Event::Mouse("", click)));
+    CHECK(host.copied.size() == 1);
+}
+
+TEST_CASE("chat pane: chat.copy_code cycles a reply still streaming", "[chat_surface][regression]") {
+    // Review: the cycle was keyed on the text too, which every delta changes.
+    FakeChatHost host;
+    chat_view::Surface surface({}, nullptr, nullptr, host.Copier());
+    auto pane = surface.Make(host, "tab-a", TestTheme());
+    plugins::ChatFrame frame = FrameOf({UserText(1, "go")});
+    plugins::ChatLiveSegment live;
+    live.segment_id = 7;
+    live.text = std::make_shared<const std::string>("```\na\n```\n```\nb\n```\n");
+    frame.live_segments.push_back(live);
+    frame.turn_busy = true;
+    RenderElement(pane->Render(frame), 60, 20);
+    pane->OnAction("chat.copy_code");
+    frame.live_segments[0].text =
+        std::make_shared<const std::string>("```\na\n```\n```\nb\n```\nand more");
+    RenderElement(pane->Render(frame), 60, 20);
+    pane->OnAction("chat.copy_code");
+    CHECK(host.copied == std::vector<std::string>{"a", "b"});
+}
+
+TEST_CASE("chat pane: a live reply capped mid-stream shows the cap's marker whole",
+          "[chat_surface][regression]") {
+    FakeChatHost host;
+    chat_view::Surface surface({}, nullptr, nullptr, host.Copier());
+    auto made = surface.Make(host, "tab-a", TestTheme());
+    plugins::ChatFrame frame = FrameOf({UserText(1, "go")});
+    plugins::ChatLiveSegment live;
+    live.segment_id = 7;
+    live.text = std::make_shared<const std::string>("abcdef");
+    frame.live_segments.push_back(live);
+    frame.turn_busy = true;
+    RenderElement(made->Render(frame), 60, 20);
+    // The cap cut before what the stream had already seen, then its marker.
+    frame.live_segments[0].text = std::make_shared<const std::string>("abcd[CUT-MARK]");
+    frame.live_segments[0].text_truncated = true;
+    const auto drawn = RenderElement(made->Render(frame), 60, 20);
+    CHECK(drawn.find("abcd[CUT-MARK]") != std::string::npos);
 }
 
 TEST_CASE("chat pane: a click beside the chat's columns is not the chat's", "[chat_surface]") {

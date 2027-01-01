@@ -39,7 +39,8 @@ drawing. `/copy` does the same; `/copy N` copies the N-th newest reply.
 -- the first, then the next on each press, wrapping -- without its fences and
 without a final newline, so a paste into a shell does not run it; `/copy code
 N` takes the N-th. A double-click copies the row under the pointer (a
-collapsible row's click toggles it instead; use `alt+y` there). A notice says
+collapsible row's click toggles it instead; put the row cursor on it with
+`chat.row_up`/`chat.row_down` and use `alt+y` there). A notice says
 what was copied, and when it went to the terminal (OSC 52) rather than to a
 clipboard command.
 

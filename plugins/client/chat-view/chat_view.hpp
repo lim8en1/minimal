@@ -60,6 +60,9 @@ struct LiveTextStreamSlot {
     std::unique_ptr<plugins::MarkdownEngine::Stream> view{};
     std::size_t seen = 0;             // bytes of THIS segment's text already appended
     bool finalized_for_turn = false;
+    // The segment's text was capped after `seen` was counted: the cap cuts at
+    // a UTF-8 boundary, possibly before `seen`, so the stream replays it.
+    bool truncated = false;
 };
 
 class ChatView {
@@ -157,7 +160,12 @@ public:
     // chat.toggle_timestamps: per-row clock display, layout-level (drawn by
     // this view directly, not a MessageRenderer concern -- see
     // ChatRow::created_at_unix_ms).
-    void ToggleTimestamps() { show_timestamps_ = !show_timestamps_; }
+    // Row heights change with it (a stamp narrows the row it sits on), so the
+    // measured spans are taken again before windowing resumes.
+    void ToggleTimestamps() {
+        show_timestamps_ = !show_timestamps_;
+        InvalidateSpans();
+    }
 
     // chat.row_up/chat.row_down: moves the row cursor by `delta` rows
     // (positive = toward older, matching ScrollBy's sign convention).
@@ -187,8 +195,9 @@ public:
     // and clear every per-row override and the global collapse choice -- the
     // newer, more specific intent wins (the toggle would otherwise be
     // invisible while collapse-all was set). kFoldDefaultAuto is never set
-    // in-session: a toggle moves to expanded/collapsed, the "auto" reading
-    // comes back only from the config at the next launch. The kind default is
+    // by a toggle: it moves to expanded/collapsed, and the plugin keeps that
+    // across restarts while the configured value is the one it was made over
+    // (Surface::LoadSavedFolds); a config edited since wins. The kind default is
     // one value per VIEW (per tab) in memory -- every tab shows the same
     // configured startup value; Surface::ToggleFold saves the returned state
     // and hands it to every other tab through SetThinkingFold/SetToolFold
@@ -255,6 +264,8 @@ public:
     }
     // Test seam: the persistent row box-slot pool's size (one per row key).
     std::size_t row_box_slot_count_for_test() const { return row_box_slots_.size(); }
+    // Test seam: whether the last frame assembled every row (not a window).
+    bool last_assembly_full_for_test() const { return last_assembly_full_; }
 
     // Registers the handler a click on a QUEUED (pending) message row
     // invokes: AppState::SendCancelQueuedTurn for the owning session. A
@@ -309,7 +320,19 @@ private:
     // viewport bottom when below, no movement while already visible.
     // nullopt when there is nothing to compute from (cursor unset, no row
     // boxes yet, or the first frame's zero-size viewport).
-    std::optional<int> RowCursorOffsetFromBottom() const;
+    // The rows the last layout held (the boxes' and spans' layout). Render
+    // passes the ones it began with: by the reveal it has chosen its own
+    // window, which no box was laid out under yet.
+    struct LaidRows {
+        bool full = true;
+        std::size_t first = 0;
+        std::size_t last = 0;
+    };
+    std::optional<int> RowCursorOffsetFromBottom() const {
+        return RowCursorOffsetFromBottom(
+            LaidRows{last_assembly_full_, last_window_first_, last_window_last_});
+    }
+    std::optional<int> RowCursorOffsetFromBottom(const LaidRows& laid) const;
     // Retires the row cursor into the line offset (ScrollWheelBy's first
     // duty): the wheel takes over from exactly where the cursor sat. A
     // no-op when there is no cursor or nothing to measure it against.
@@ -536,6 +559,11 @@ private:
     // changes row heights wholesale, so an epoch mismatch forces one full-
     // assembly (re-measuring) frame before windowing resumes.
     uint64_t spans_epoch_ = 0;
+    // Row heights changed with no collapse toggle (the stamps, the width):
+    // the spans no longer match any epoch, so the next frame re-measures.
+    void InvalidateSpans() { spans_epoch_ = collapse_epoch_ - 1; }
+    // The viewport width the spans were measured at: a resize rewraps rows.
+    int spans_width_ = 0;
     // One-shot force-includes: rows the next selection must render even if
     // their span sits outside the viewport (a just-toggled row must be
     // visible while its span is re-measured). Cleared every selection.
