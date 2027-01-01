@@ -258,38 +258,39 @@ TEST_CASE("no bundled tool has a conditionally required field", "[tool_conforman
     }
 }
 
-TEST_CASE("the reshaped tools cost about what they did", "[tool_conformance]") {
-    // The definitions the tool-shape change split or reworded, before and
-    // after. Before: name + description + compact schema of checklist,
-    // wait_tasks, python_exec/_output/_interrupt/_input, grep, glob, bash,
-    // memory_save/_read/_forget, ask_user, search_sessions and write, as
-    // origin/main df59e6fd built them (22320 bytes, ~5580 tokens at bytes/4).
-    // A split repeats some context in each new tool; the whole may grow only
-    // a few percent.
-    constexpr std::size_t kBytesBefore = 22320;
-    const std::vector<std::string> after = {
+TEST_CASE("the reshaped tools cost no more than they do", "[tool_conformance]") {
+    // The definitions the tool-shape change split or reworded: name +
+    // description + compact schema. That change kept their total near the
+    // 22320 bytes origin/main df59e6fd built (~5580 tokens at bytes/4); the
+    // review of all model-visible text (after 79f09111) cut repetition,
+    // self-evident and "for completeness" wording from 23624 bytes to 20563.
+    // The cap is that total: new wording earns its bytes by cutting others.
+    constexpr std::size_t kMaxBytes = 20563;
+    const std::vector<std::string> reshaped = {
         "checklist_set", "checklist_update", "checklist_view", "wait_tasks", "wait_task",
         "python_exec", "python_tasks", "python_output", "python_interrupt", "python_restart",
         "python_input", "grep", "grep_files", "glob", "bash", "memory_save", "memory_read",
         "memory_forget", "ask_user", "search_sessions", "write"};
     std::size_t total = 0;
-    for (const auto& name : after) {
+    for (const auto& name : reshaped) {
         INFO(name);
         const auto* definition = Find(name);
         REQUIRE(definition != nullptr);
         total += DefinitionBytes(*definition);
     }
-    // Wording added since that no split repeats, approved for what it tells
-    // the model: ask_user's stated caps, memory_save's type and body rules,
-    // search_sessions' fold scope (89, net, as dumped); and the pre-1.3
-    // review's corrections (124, net): glob's trailing-`/` rule and its
-    // file-valued path, what case_insensitive does (grep and grep_files),
-    // python_exec's safety limit killing like a timeout, python_output's
-    // loop advice narrowed to polling for a result (less grep's `--` wording,
-    // one byte shorter).
-    constexpr std::size_t kWordingAddedSince = 89 + 124;
-    INFO("after: " << total << " bytes, before: " << kBytesBefore);
-    CHECK(total * 100 <= kBytesBefore * 105 + kWordingAddedSince * 100);
+    INFO("total: " << total << " bytes, cap: " << kMaxBytes);
+    CHECK(total <= kMaxBytes);
+}
+
+TEST_CASE("the bundled tools cost no more than they do", "[tool_conformance]") {
+    // Every bundled definition this load registers (web_search needs a
+    // search API, so it is not among them), capped at its total after the
+    // review of all model-visible text (34450 bytes before, ~8600 tokens).
+    constexpr std::size_t kMaxBytes = 30482;
+    std::size_t total = 0;
+    for (const auto& definition : BundledDefinitions()) total += DefinitionBytes(definition);
+    INFO("total: " << total << " bytes, cap: " << kMaxBytes);
+    CHECK(total <= kMaxBytes);
 }
 
 TEST_CASE("dump the bundled tool definitions", "[.tool_dump]") {
