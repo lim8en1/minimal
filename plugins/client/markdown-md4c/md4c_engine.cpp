@@ -59,7 +59,8 @@ private:
 
         void AppendDelta(std::string_view text) override {
             // Text after a Finalize re-arms the stream (StreamingMarkdownView).
-            if (!text.empty()) finalize_pending_ = false;
+            // A Finalize still pending stays so: its reparse at the next
+            // Render covers this text too, and the one after it debounces.
             view_.AppendDelta(text);
         }
         // The authoritative reparse runs at the next Render, under the theme

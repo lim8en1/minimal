@@ -153,6 +153,19 @@ std::string DecodeEntity(std::string_view entity) {
     return out;
 }
 
+// A link target or image source as printed: md4c leaves its entities as
+// source text too ("a?x=1&amp;y=2"), marked in the attribute's substrings.
+std::string AttributeText(const MD_ATTRIBUTE& attribute) {
+    std::string out;
+    if (attribute.substr_offsets == nullptr) return std::string(attribute.text, attribute.size);
+    for (int i = 0; attribute.substr_offsets[i] < attribute.size; ++i) {
+        const MD_OFFSET begin = attribute.substr_offsets[i];
+        const std::string_view piece(attribute.text + begin, attribute.substr_offsets[i + 1] - begin);
+        out += attribute.substr_types[i] == MD_TEXT_ENTITY ? DecodeEntity(piece) : std::string(piece);
+    }
+    return out;
+}
+
 // The decorators `style` stands for, around one word: each colour wraps
 // the ones after it, so the last is innermost and shows (CellStyle).
 Element Decorate(Element element, const CellStyle& style) {
@@ -385,14 +398,14 @@ public:
                 break;
             case MD_SPAN_A: {
                 const auto* d = static_cast<const MD_SPAN_A_DETAIL*>(detail);
-                block.link_href.assign(d->href.text, d->href.size);
+                block.link_href = AttributeText(d->href);
                 block.link_text.clear();
                 style.underline = true;
                 break;
             }
             case MD_SPAN_IMG: {
                 const auto* d = static_cast<const MD_SPAN_IMG_DETAIL*>(detail);
-                block.img_src.assign(d->src.text, d->src.size);
+                block.img_src = AttributeText(d->src);
                 break;
             }
             case MD_SPAN_LATEXMATH:
@@ -415,8 +428,10 @@ public:
         if (type == MD_SPAN_A) {
             // The target is appended only when it adds information: an autolink
             // renders its URL as the text already, and models emit bare URLs
-            // constantly.
-            if (block.link_text != block.link_href) {
+            // constantly. An e-mail autolink's target is its text behind
+            // "mailto:"; an empty one names nothing.
+            if (!block.link_href.empty() && block.link_text != block.link_href &&
+                block.link_href != "mailto:" + block.link_text) {
                 PushMuted(block, " <" + block.link_href + ">");
             }
             block.link_href.clear();
@@ -519,6 +534,10 @@ private:
     // `glue` false: the text is an annotation the caller mutes (PushMuted)
     // -- an HTML tag, a link target -- never part of a word.
     void PushStyledText(Block& block, std::string text, InlineStyle style, bool glue = true) {
+        // A tab or a newline inside a run (a tab in prose, a newline inside
+        // inline HTML) is a word break: FTXUI draws neither, so the words on
+        // either side fused ("<span\nclass" read "<spanclass").
+        std::replace_if(text.begin(), text.end(), [](char c) { return c == '\t' || c == '\n'; }, ' ');
         if (!block.link_href.empty()) block.link_text += text;
         if (block.type == MD_BLOCK_TH || block.type == MD_BLOCK_TD) block.cell_text += text;
         if (text.empty()) {
@@ -688,8 +707,12 @@ private:
         if (indent_source_.empty() || top.type != MD_BLOCK_P || in_container_ > 0) return;
         const MD_CHAR* begin = indent_source_.data();
         if (data < begin || data > begin + indent_source_.size()) return;
+        // The text can open behind the markup of a span the line starts
+        // with (**, `, [, ![, <): the indent is in front of that.
+        const MD_CHAR* p = data;
+        while (p > begin && std::string_view("*_`~[!<").find(p[-1]) != std::string_view::npos) --p;
         std::size_t width = 0;
-        for (const MD_CHAR* p = data; p > begin && p[-1] != '\n'; --p) {
+        for (; p > begin && p[-1] != '\n'; --p) {
             if (p[-1] != ' ') return;   // something else opens the line: not an indent
             ++width;
         }
@@ -996,14 +1019,18 @@ ftxui::Element MarkdownRenderer::Render(std::string_view markdown_text,
         nullptr,  // syntax
     };
     // md_parse reports allocation failure only; malformed markdown still parses
-    // (it is plain text at worst), so there is no error path to surface.
+    // (it is plain text at worst).
     if (markdown_text.size() > static_cast<std::size_t>(std::numeric_limits<MD_SIZE>::max())) {
         // MD_SIZE is 32-bit: a message beyond 4 GiB cannot reach md_parse in
         // one piece (theoretical for a TUI, but the truncation would be silent).
         return ftxui::text("message too large to render");
     }
-    md_parse(markdown_text.data(), static_cast<MD_SIZE>(markdown_text.size()), &parser,
-             &renderer);
+    // A failed parse (out of memory) drew nothing of the message: its text,
+    // unformatted, is the honest fallback.
+    if (md_parse(markdown_text.data(), static_cast<MD_SIZE>(markdown_text.size()), &parser,
+                 &renderer) != 0) {
+        return ftxui::paragraph(std::string(markdown_text));
+    }
     return renderer.Finish();
 }
 

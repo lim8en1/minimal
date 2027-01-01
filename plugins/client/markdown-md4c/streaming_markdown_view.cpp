@@ -37,11 +37,13 @@ void StreamingMarkdownView::AppendDelta(std::string_view text) {
 }
 
 void StreamingMarkdownView::Finalize() {
-    finalized_ = true;
+    // Finalized only once the reparse succeeded: a render that throws must
+    // not leave the old element frozen as the final one.
     cached_render_ = render_(accumulated_text_);
     rendered_length_ = accumulated_text_.size();
     last_reparse_ = clock_();
     has_rendered_ = true;
+    finalized_ = true;
 }
 
 ftxui::Element StreamingMarkdownView::Render() const {
@@ -49,7 +51,9 @@ ftxui::Element StreamingMarkdownView::Render() const {
     const auto now = clock_();
     const bool dirty = accumulated_text_.size() != rendered_length_;
     const auto debounce = EffectiveDebounce(accumulated_text_.size());
-    if (!has_rendered_ || (dirty && now - last_reparse_ >= debounce)) {
+    // Nothing drawn yet (an empty first render) is no reason to hold the
+    // first text back for a whole debounce.
+    if (!has_rendered_ || (dirty && (rendered_length_ == 0 || now - last_reparse_ >= debounce))) {
         cached_render_ = render_(accumulated_text_);
         rendered_length_ = accumulated_text_.size();
         // Timed from the parse's end: one slower than the debounce would
