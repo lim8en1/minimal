@@ -46,7 +46,9 @@ and the model's way to wait for them inside its turn. The client half is
     hour (policy.hpp); `0` returns what has finished without waiting. It is
     a wait, never a kill: on timeout the call returns what finished and
     names what still runs; the tasks keep running and report on their own.
-    With nothing pending `wait_tasks` returns at once.
+    With nothing pending `wait_tasks` returns once the index has had up to
+    250 ms (`kIndexSettle`) to catch up with a task started a moment before,
+    whatever `wait_s` says.
   - A turn cancel or the session's end ends the wait at once (it waits on
     the turn's cancel token), so it never holds up a shutdown.
 

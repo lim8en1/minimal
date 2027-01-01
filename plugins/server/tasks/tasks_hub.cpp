@@ -1,6 +1,7 @@
 #include "tasks_hub.hpp"
 
 #include <algorithm>
+#include <system_error>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -17,10 +18,17 @@ bool TasksHub::AddSink(std::shared_ptr<plugins::PluginSubscriptionSink> sink) {
     {
         std::lock_guard<std::mutex> lock(mtx_);
         if (stop_ || sink == nullptr) return false;
-        sinks_.push_back(std::move(sink));
         // Started here, not in the constructor: a server nobody subscribes to
-        // never pays for the thread.
-        if (!worker_.joinable()) worker_ = std::thread([this] { Run(); });
+        // never pays for the thread. Before the sink is kept: a failed start
+        // refuses this one, not strands it.
+        if (!worker_.joinable()) {
+            try {
+                worker_ = std::thread([this] { Run(); });
+            } catch (const std::system_error&) {
+                return false;
+            }
+        }
+        sinks_.push_back(std::move(sink));
     }
     cv_.notify_all();  // a worker parked with no sinks wakes
     return true;

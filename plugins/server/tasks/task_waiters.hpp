@@ -2,8 +2,9 @@
 
 // Wakes wait_tasks calls when the index changes. A waiter parks on its turn's
 // CancelToken cv -- so a turn cancel or the session's end wakes it with no
-// second mechanism -- and registers that token here; the observer calls
-// Notify() after every change it folds into the index.
+// second mechanism -- and registers that token here, with its session; the
+// observer calls Notify(session) after every change it folds into the index,
+// which wakes that session's waiters only.
 //
 // Lost wakeups: Notify bumps the generation BEFORE notifying, and a waiter
 // snapshots the generation before it reads the index and parks with the
@@ -32,15 +33,17 @@ public:
     class Registration {
     public:
         Registration(TaskWaiters& waiters, std::string session_id, tools::CancelTokenPtr token)
-            : waiters_(waiters), token_(std::move(token)) {
+            : waiters_(waiters), session_id_(std::move(session_id)), token_(std::move(token)) {
             std::lock_guard<std::mutex> lock(waiters_.mu_);
-            waiters_.tokens_.emplace_back(std::move(session_id), token_);
+            waiters_.tokens_.emplace_back(session_id_, token_);
         }
         ~Registration() {
             std::lock_guard<std::mutex> lock(waiters_.mu_);
-            const auto it =
-                std::find_if(waiters_.tokens_.begin(), waiters_.tokens_.end(),
-                             [this](const auto& entry) { return entry.second == token_; });
+            // The pair this registered: one token may wait for two sessions.
+            const auto it = std::find_if(
+                waiters_.tokens_.begin(), waiters_.tokens_.end(), [this](const auto& entry) {
+                    return entry.first == session_id_ && entry.second == token_;
+                });
             if (it != waiters_.tokens_.end()) waiters_.tokens_.erase(it);
         }
         Registration(const Registration&) = delete;
@@ -48,6 +51,7 @@ public:
 
     private:
         TaskWaiters& waiters_;
+        std::string session_id_;
         tools::CancelTokenPtr token_;
     };
 

@@ -561,6 +561,32 @@ TEST_CASE("wait_tasks sees a task the index learns of during its settle window",
     CHECK(result.content_text.find("it ran") != std::string::npos);
 }
 
+TEST_CASE("wait_tasks: another session's task events do not answer the wait",
+          "[tasks][wait][regression]") {
+    // Waiters are woken per session now: the caller's own task still wakes
+    // its wait (the fixture's token has no poll backstop, so a wrong filter
+    // would run out the 10 s), and s2's start, end and session end neither
+    // answer it nor reach its result.
+    WaitFixture fixture;
+    fixture.Start("bg-1");
+    tools::ToolResult result;
+    {
+        Later events(30ms, [&] {
+            fixture.observer.OnBackgroundTask(Info("s2"),
+                                              Event("bg-9", State::kStarted, "bash", "other"));
+            fixture.observer.OnBackgroundTask(Info("s2"), Event("bg-9", State::kCompleted));
+            fixture.observer.OnSessionEnded(Info("s2"));
+            std::this_thread::sleep_for(30ms);
+            fixture.Finish("bg-1", "mine");
+        });
+        result = fixture.Wait({{"until", "all"}, {"wait_s", 10}});
+    }
+    INFO(result.content_text);
+    CHECK(result.content_text.find("mine") != std::string::npos);
+    CHECK(result.content_text.find("bg-9") == std::string::npos);
+    CHECK(result.content_text.find("Timed out") == std::string::npos);
+}
+
 TEST_CASE("wait_tasks with wait_s 0 still lets the index catch up", "[tasks][wait][regression]") {
     // The settle grace was cut by the deadline: wait_s 0 answered "Nothing
     // pending" while the task's start was still on its way to the index.
