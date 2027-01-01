@@ -226,6 +226,7 @@ class ScriptedSessionSupport final : public agent::SessionSupportService {
 public:
     std::vector<agent::SessionListing> sessions;
     agent::SessionListQuery last_query;
+    bool fold_launched = false;  // apply roots_only as the store does
 
     std::optional<agent::SessionLlm> LlmForSession(const std::string&) override { return {}; }
     std::optional<agent::SessionLlm> ResolveModelRef(const std::string&) override { return {}; }
@@ -240,6 +241,9 @@ public:
         for (const auto& s : sessions) {
             if (query.live_only && !s.live) continue;
             if (query.project_root && s.project_root != *query.project_root) continue;
+            // As the store does, when asked: the fold applies to every row,
+            // live ones too.
+            if (fold_launched && query.roots_only && !s.launched_by_session_id.empty()) continue;
             if (query.limit > 0 && out.size() >= static_cast<std::size_t>(query.limit)) break;
             out.push_back(s);
         }
@@ -434,4 +438,21 @@ TEST_CASE("search_sessions: the stored scan asks for root sessions only",
     const auto live = f.Search(nlohmann::json::object());
     CHECK_FALSE(f.support.last_query.roots_only);
     CHECK_FALSE(HasLine(live.content_text, "are not listed"));
+}
+
+TEST_CASE("search_sessions: a stored search still lists live launched sessions",
+          "[signals][search_sessions][regression]") {
+    // The fold is for stored runs: it dropped live children and siblings --
+    // and the caller itself, a subagent -- from active=false, though the
+    // default listing shows them.
+    DirectoryFixture f;
+    f.support.fold_launched = true;
+    f.support.sessions.push_back(Listing("done-run", "boss", "finished run", false));
+    const auto stored = f.Search({{"active", false}});
+    REQUIRE_FALSE(stored.is_error);
+    CHECK(HasLine(stored.content_text, "me  self  live"));
+    CHECK(HasLine(stored.content_text, "kid  child  live"));
+    CHECK(HasLine(stored.content_text, "peer  sibling  live"));
+    CHECK(HasLine(stored.content_text, "old  other  stored"));
+    CHECK_FALSE(HasLine(stored.content_text, "done-run"));  // stored and launched: folded
 }

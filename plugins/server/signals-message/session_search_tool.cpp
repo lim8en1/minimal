@@ -1,9 +1,11 @@
 #include "session_search_tool.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <optional>
 #include <regex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -47,7 +49,8 @@ public:
         spec_.definition.description =
             "List sessions on this server with their ids, newest activity first. By default "
             "only live sessions in your project. One line per session: id, relation to you "
-            "(self, parent, child, sibling, other), live or stored, agent preset, name -- and, "
+            "(self, parent, child, sibling = launched by the same session as you, other), live or "
+            "stored, agent preset, name -- and, "
             "when project is false, the session's project root in parentheses. At most " +
             std::to_string(kMaxSessionsListed) +
             " lines; a footer counts the rest. {tool:message_session} needs a live session other "
@@ -60,7 +63,7 @@ public:
                 {"description", "Case-insensitive regex (ECMAScript), at most " +
                                     std::to_string(kMaxPatternChars) +
                                     " characters, matched against each session's name and id. "
-                                    "Omitted: no name filter."}}},
+                                    "Omitted: no filter."}}},
               {"project",
                {{"type", "boolean"},
                 {"description", "true (default): only sessions in your project. false: every "
@@ -72,9 +75,9 @@ public:
                  "the " +
                      std::to_string(kStoredSessionScanLimit) +
                      " most recently active are searched, before the pattern applies; the result "
-                     "says when older ones went unchecked. Stored runs another session started "
-                     "in its own project, and run-group members, are not listed: the session "
-                     "that started them is."}}}}}};
+                     "says when older ones went unchecked. A stored session that another session "
+                     "launched, or that belongs to a run group, is not listed when its launcher "
+                     "or group is in the same project; live sessions always are."}}}}}};
         spec_.definition.input_schema["additionalProperties"] = false;
     }
 
@@ -115,8 +118,11 @@ public:
         if (!self) return Error("search_sessions could not find the calling session");
 
         agent::SessionListQuery query;
-        query.live_only = *active;
+        query.live_only = true;
         if (*project) query.project_root = self->project_root;
+        std::vector<agent::SessionListing> live;
+        if (!*active) live = support->ListSessions(query);
+        query.live_only = *active;
         // One row past the window: a store holding exactly the window's worth
         // must not be told that older sessions went unchecked.
         if (!*active) query.limit = kStoredSessionScanLimit + 1;
@@ -131,6 +137,19 @@ public:
         const bool scan_capped =
             !*active && sessions.size() > static_cast<std::size_t>(kStoredSessionScanLimit);
         if (scan_capped) sessions.erase(sessions.begin() + kStoredSessionScanLimit, sessions.end());
+        // The fold is for stored rows: the store applies it to every row, so
+        // a live child, launched run or group member -- the caller itself,
+        // when it is a subagent -- comes back from the live listing.
+        if (!live.empty()) {
+            std::unordered_set<std::string> listed;
+            for (const auto& session : sessions) listed.insert(session.session_id);
+            for (auto& session : live) {
+                if (!listed.contains(session.session_id)) sessions.push_back(std::move(session));
+            }
+            std::stable_sort(sessions.begin(), sessions.end(), [](const auto& a, const auto& b) {
+                return a.updated_at_unix_ms > b.updated_at_unix_ms;
+            });
+        }
         const std::string scan_note =
             scan_capped ? "(the scan stopped at the " + std::to_string(kStoredSessionScanLimit) +
                               " most recently active sessions; older ones were not searched, "
@@ -167,8 +186,8 @@ public:
         // read as "no such run" when the run was folded under its launcher.
         const std::string fold_note =
             *active ? std::string()
-                    : "(stored runs another session started in its own project, and run-group "
-                      "members, are not listed; search for the session that started them)\n";
+                    : "(stored runs another session launched, and stored run-group members, are "
+                      "not listed when their launcher or group is in the same project)\n";
         if (lines.empty()) {
             return tools::ToolResult{false, "no " + std::string(*active ? "live " : "") +
                                                 "sessions match" +
