@@ -842,8 +842,7 @@ public:
             "interpreter: a running request's live buffer, or a finished one's final capture. "
             "Returns its state, the stream's total size, the slice and the next offset; "
             "output a running request's buffer no longer holds shows as a '[..., N bytes lost "
-            "...]' marker. The result arrives on its own: call this only for a mid-run value, "
-            "never in a loop.";
+            "...]' marker. Do not poll it in a loop for a result: that arrives on its own.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
             {"properties",

@@ -230,9 +230,11 @@ def _main():
     proto_out = os.fdopen(os.dup(3), "w", encoding="utf-8")
     os.close(3)
     stream_out = 4
-    # Kept from the processes executed code starts (os.system, a fork): a
-    # child holding fd 4 writes into the live stream and keeps it open past
-    # the driver, and one reading fd 5 takes input meant for this code.
+    # Kept from the programs executed code runs (os.system, subprocess:
+    # close-on-exec): a child holding fd 4 writes into the live stream and
+    # keeps it open past the driver, and one reading fd 5 takes input meant
+    # for this code. A bare os.fork() child is this code itself, and keeps
+    # every fd the driver has.
     os.set_inheritable(stream_out, False)
     os.set_inheritable(5, False)
     user_stdin = os.fdopen(5, "r", encoding="utf-8", errors="replace")

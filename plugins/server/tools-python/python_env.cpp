@@ -138,7 +138,8 @@ std::string EnsureEnvironment(const EnvPlan& plan, const PythonSettings& setting
         // interpreter existing: `python -m venv` without ensurepip (Debian
         // without python3-venv) and a uv run cut short both leave
         // bin/python behind, and reading that as success dropped the reason.
-        // The stdlib runs over whatever a failed uv left, completing it.
+        // The stdlib runs over whatever a failed uv left, completing it. Both
+        // are needed: an exit 0 that left no interpreter is no venv either.
         std::string create_error;
         bool created = false;
         const auto helper_env = BuildChildEnv(plan, settings);
@@ -146,7 +147,7 @@ std::string EnsureEnvironment(const EnvPlan& plan, const PythonSettings& setting
             const auto run = RunCaptured({uv, "venv", plan.venv.string()}, plan.project_root,
                                          helper_env, settings.install_timeout,
                                          kVenvCreateOutputBytes);
-            if (run.ok && run.exit_status == 0) {
+            if (run.ok && run.exit_status == 0 && std::filesystem::exists(plan.venv_python, ec)) {
                 note = "created .venv (uv)";
                 created = true;
             } else {
@@ -160,7 +161,7 @@ std::string EnsureEnvironment(const EnvPlan& plan, const PythonSettings& setting
             const auto run = RunCaptured({settings.python, "-m", "venv", plan.venv.string()},
                                          plan.project_root, helper_env, settings.install_timeout,
                                          kVenvCreateOutputBytes);
-            if (run.ok && run.exit_status == 0) {
+            if (run.ok && run.exit_status == 0 && std::filesystem::exists(plan.venv_python, ec)) {
                 note = "created .venv (python -m venv)";
                 created = true;
             } else {
