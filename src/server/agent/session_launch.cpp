@@ -808,6 +808,12 @@ session::SessionSummary Fork(const LaunchContext& context, const ForkRequest& re
     }
     std::optional<std::string> agent_preset;
     if (!request.agent_preset.empty()) agent_preset = request.agent_preset;
+    // No such source is NOT_FOUND, as on Resume: the store's own refusal
+    // below is a plain error, which reads as a precondition. A delete racing
+    // this check still gets that refusal, as any other concurrent change.
+    if (!ReadRow(context, request.source_session_id)) {
+        throw LaunchError(Code::kNotFound, "no such session: " + request.source_session_id);
+    }
 
     std::shared_ptr<Session> session;
     try {
@@ -815,7 +821,7 @@ session::SessionSummary Fork(const LaunchContext& context, const ForkRequest& re
                                                request.instruction, model, agent_preset,
                                                request.run_mode);
     } catch (const std::exception& e) {
-        // Store refusals (no such top-level session) and
+        // Store refusals (a pruned source, one being deleted) and
         // preset/model resolution failures alike; the registry already rolled
         // a minted row back on the latter.
         context.logger.warn("ForkSession failed: {}", e.what());
