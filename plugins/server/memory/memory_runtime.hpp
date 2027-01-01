@@ -84,6 +84,7 @@ inline constexpr const char* kMemoryForgetToolName = "memory_forget";
 // The skills plugin's tool, which loads a saved skill. Named here rather than
 // included: plugins share only the SDK.
 inline constexpr const char* kSkillToolName = "skill";
+inline constexpr const char* kSkillsPluginName = "skills";
 
 std::unique_ptr<tools::Tool> MakeMemorySaveTool(std::shared_ptr<MemoryRuntime> runtime);
 std::unique_ptr<tools::Tool> MakeMemoryReadTool(std::shared_ptr<MemoryRuntime> runtime);

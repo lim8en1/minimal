@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,7 +35,12 @@ struct Entry {
     Scope scope = Scope::kProject;
     std::string name;
     std::string description;
+    // Kept by a scan only where the section shows it (a pinned fact's):
+    // another entry's is read when asked for (ReadBody), and `preview` is
+    // its first line.
     std::string body;
+    bool body_loaded = true;
+    std::string preview;
     bool pinned = false;  // facts only
     std::filesystem::path path;  // the fact's .md, or the skill's SKILL.md
     // Non-empty: the file could not be read or parsed. Such an entry is not
@@ -95,6 +101,10 @@ std::vector<Entry> ScanScope(Scope scope, const Locations& where,
 std::vector<Entry> ScanVisible(const Locations& where, std::size_t* not_loaded = nullptr);
 std::vector<Entry> ScanVisible(const Locations& where, const ScopeRules& rules,
                                std::size_t* not_loaded = nullptr);
+// Whether the folder an entry of `type` in `scope` is saved to already holds
+// as many candidates as a scan reads (kMaxEntriesScanned): a new entry there
+// would be written and never loaded, or push a loaded one out.
+bool FolderFull(EntryType type, Scope scope, const Locations& where);
 // The project's saved facts whatever its trust, counted by file name and
 // never read (an untrusted project's files are not parsed): the trust
 // prompt's inventory and the "not loaded" notice. Learned skills are the
@@ -121,5 +131,9 @@ bool DeleteEntry(const Entry& entry, std::string& error);
 
 // The first kPreviewChars of the body on one line.
 std::string Preview(const std::string& body);
+
+// An entry's body: the one held, or its file's read again where a scan did
+// not keep it. nullopt when the file no longer reads.
+std::optional<std::string> ReadBody(const Entry& entry);
 
 }  // namespace minimal::memory

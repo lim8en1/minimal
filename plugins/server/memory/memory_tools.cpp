@@ -291,6 +291,12 @@ std::optional<std::string> SkillNameTaken(const MemoryRuntime& rt, const Entry& 
 
 // --- memory_save -----------------------------------------------------------------
 
+// A field of a call as an approval prompt shows it, before the call is
+// validated: on one line, no control characters, no longer than a name may be.
+std::string DisclosedWord(const nlohmann::json& input, const char* key) {
+    return common::TruncateCodePoints(OneLine(StringField(input, key)), kMaxNameChars);
+}
+
 class MemorySaveTool final : public tools::Tool {
 public:
     explicit MemorySaveTool(std::shared_ptr<MemoryRuntime> runtime) : runtime_(std::move(runtime)) {
@@ -307,8 +313,10 @@ public:
                                          const tools::ToolContext& ctx) const override {
         (void)ctx;
         tools::PermissionDisclosure disclosure;
-        disclosure.summary = "remember " + StringField(input, "type") + " " +
-                             StringField(input, "name") + " (" + StringField(input, "scope") +
+        // Before validation: the model's words, each one bounded line for a
+        // terminal.
+        disclosure.summary = "remember " + DisclosedWord(input, "type") + " " +
+                             DisclosedWord(input, "name") + " (" + DisclosedWord(input, "scope") +
                              (PinnedField(input).value_or(false) ? ", pinned" : "") +
                              "): " +
                              common::TruncateCodePoints(OneLine(StringField(input, "description")),
@@ -317,9 +325,10 @@ public:
         // The text that will be saved -- a pinned fact's becomes a standing
         // rule in every later session: approving it blind approves anything.
         // Bounded like the body execute accepts: a longer one is refused.
-        disclosure.preview = common::TruncateUtf8Bytes(
-            StringField(input, "body"),
-            static_cast<std::size_t>(runtime_->Settings()->max_body_bytes));
+        const auto max_body = static_cast<std::size_t>(runtime_->Settings()->max_body_bytes);
+        disclosure.preview = common::FoldControls(
+            common::TruncateUtf8Bytes(StringField(input, "body"), max_body),
+            /*keep_newlines=*/true);
         return disclosure;
     }
 
@@ -414,6 +423,14 @@ public:
         // In words that say nothing of the other scope: one the preset does
         // not read must not learn of its file from the refusal.
         if (SharedWithUnwritableScope(entry, where, *rules)) return Error(NameTaken(entry));
+        std::error_code exists_ec;
+        if (!replaced && !std::filesystem::exists(entry.path, exists_ec) &&
+            FolderFull(entry.type, entry.scope, where)) {
+            return Error(std::string("not saved: this scope already holds as many ") +
+                         TypeName(entry.type) + "s as a session loads (" +
+                         std::to_string(kMaxEntriesScanned) + "); forget one first" +
+                         ctx.ResolveToolReferences(" ({tool:memory_forget}, if you have it)"));
+        }
         if (entry.type == EntryType::kSkill) {
             if (auto taken =
                     SkillNameTaken(rt, entry, replaced, ctx.project_root, ctx.preset_states)) {
@@ -485,11 +502,13 @@ public:
         if (!entry->error.empty()) {
             return Error("the entry " + name + " cannot be read: " + entry->error);
         }
+        const auto body = ReadBody(*entry);
+        if (!body) return Error("the entry " + name + " cannot be read");
         nlohmann::json result{{"name", entry->name},
                               {"type", TypeName(entry->type)},
                               {"scope", ScopeName(entry->scope)},
                               {"description", entry->description},
-                              {"body", entry->body}};
+                              {"body", *body}};
         if (entry->pinned) result["pinned"] = true;
         return Ok(result);
     }
@@ -515,10 +534,11 @@ public:
                                          const tools::ToolContext& ctx) const override {
         (void)ctx;
         tools::PermissionDisclosure disclosure;
-        const std::string type = StringField(input, "type");
-        const std::string scope = StringField(input, "scope");
+        const std::string type = DisclosedWord(input, "type");
+        const std::string scope = DisclosedWord(input, "scope");
         disclosure.summary = "forget " + (type.empty() ? std::string("entry") : type) + " " +
-                             StringField(input, "name") + (scope.empty() ? "" : " (" + scope + ")");
+                             DisclosedWord(input, "name") +
+                             (scope.empty() ? "" : " (" + scope + ")");
         disclosure.complete = true;
         return disclosure;
     }

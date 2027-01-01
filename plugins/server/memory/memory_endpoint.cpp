@@ -35,7 +35,7 @@ nlohmann::json Summary(const Entry& entry) {
                      {"pinned", entry.pinned},
                      {"tokens", CostTokens(entry)},
                      {"description", entry.description},
-                     {"preview", Preview(entry.body)}};
+                     {"preview", entry.preview}};
     if (!entry.error.empty()) j["error"] = entry.error;
     return j;
 }
@@ -119,7 +119,7 @@ private:
         const auto entry = Named(where, payload);
         if (!entry) return Dump({{"error", "no such entry"}});
         nlohmann::json j = Summary(*entry);
-        j["body"] = entry->body;
+        j["body"] = ReadBody(*entry).value_or("");
         j["path"] = entry->path.string();
         return Dump({{"entry", j}});
     }

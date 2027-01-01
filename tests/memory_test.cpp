@@ -543,6 +543,66 @@ TEST_CASE("a memory scan reads a bounded number of entries and counts the rest",
     CHECK(listed.at("not_loaded") == extra);
 }
 
+TEST_CASE("memory_save refuses a new entry in a folder a scan reads only in part",
+          "[memory][regression]") {
+    // Regression: an entry past the scan cap was written and reported saved,
+    // though no session loads it and no tool can read or forget it.
+    MemorySettings roomy;
+    roomy.budget_tokens = 1000000;
+    Fixture f(roomy);
+    const fs::path facts = f.rt->config_dir / "memory";
+    for (std::size_t i = 0; i < kMaxEntriesScanned; ++i) {
+        char name[16];
+        std::snprintf(name, sizeof(name), "f%04zu", i);
+        f.WriteFile(facts / (std::string(name) + ".md"), "---\ndescription: d\n---\nbody\n");
+    }
+    auto save = MakeMemorySaveTool(f.rt);
+    const auto refused = f.Run(*save, Fact("zzz-late", "a late fact", "x", "global"));
+    CHECK(refused.is_error);
+    CHECK_THAT(refused.content_text, ContainsSubstring("forget one first"));
+    CHECK_FALSE(fs::exists(facts / "zzz-late.md"));
+    // Replacing one that loads is no new entry; the project's folder has room.
+    CHECK_FALSE(f.Run(*save, Fact("f0003", "replaced", "x", "global")).is_error);
+    CHECK_FALSE(f.Run(*save, Fact("zzz-late", "a late fact", "x", "project")).is_error);
+}
+
+TEST_CASE("a memory scan keeps only the bodies the section shows", "[memory][regression]") {
+    // Regression: every scan held every entry's whole body, though only a
+    // pinned fact's is shown; the rest are read when asked for.
+    Fixture f;
+    const fs::path facts = f.rt->config_dir / "memory";
+    f.WriteFile(facts / "plain.md", "---\ndescription: d\n---\nthe plain body\n");
+    f.WriteFile(facts / "pin.md", "---\ndescription: d\npinned: true\n---\nthe pinned body  \n\n");
+    const auto entries = ScanVisible(f.rt->LocationsFor(f.session_root));
+    REQUIRE(entries.size() == 2);
+    const Entry& pin = entries[0];
+    const Entry& plain = entries[1];
+    REQUIRE(plain.name == "plain");
+    CHECK(plain.body.empty());
+    CHECK(plain.preview == "the plain body");
+    CHECK(ReadBody(plain) == std::optional<std::string>("the plain body\n"));
+    CHECK(pin.body_loaded);
+    CHECK(ReadBody(pin) == std::optional<std::string>("the pinned body  \n\n"));
+    // The cost is counted, not rendered, and matches the rendering.
+    CHECK(CostBytes(pin) == RenderPinned(pin).size());
+    CHECK(CostBytes(plain) == RenderLine(plain).size());
+    Entry skill = plain;
+    skill.type = EntryType::kSkill;
+    CHECK(CostBytes(skill) == RenderLine(skill).size());
+
+    auto read = MakeMemoryReadTool(f.rt);
+    const auto got = f.Run(*read, {{"name", "plain"}, {"scope", "global"}, {"type", "fact"}});
+    REQUIRE_FALSE(got.is_error);
+    CHECK(Parse(got)["body"] == "the plain body\n");
+    auto endpoint = MakeMemoryEndpoint(f.rt);
+    const auto listed = nlohmann::json::parse(endpoint->Call("list", "{}"));
+    bool previewed = false;
+    for (const auto& entry : listed.at("entries")) {
+        if (entry.at("name") == "plain") previewed = entry.at("preview") == "the plain body";
+    }
+    CHECK(previewed);
+}
+
 TEST_CASE("a hand-made entry's long description is cut to one listing line",
           "[memory][regression]") {
     // Regression: only memory_save capped a description; a file written by
@@ -667,6 +727,12 @@ TEST_CASE("the Memory section names only the tools the session is offered", "[me
         CHECK(all.read);
         CHECK(all.save);
         CHECK(all.skill);
+        // A name another plugin declares too is keyed by its plugin.
+        const auto qualified =
+            OfferedFrom({"memory.memory_read", "skills.skill", "other.memory_save"});
+        CHECK(qualified.read);
+        CHECK(qualified.skill);
+        CHECK_FALSE(qualified.save);
     }
 
     SECTION("no memory tools and no skill tool: the facts, no pointers") {
@@ -959,7 +1025,7 @@ TEST_CASE("the Memory section's legend describes only what it shows", "[memory][
     REQUIRE_FALSE(f.Run(*save, Fact("ci", "CI runs on buildkite")).is_error);
     std::string section = RenderMemorySection(*f.rt, f.session_root);
     CHECK(section.find("Pinned facts") == std::string::npos);
-    CHECK_THAT(section, ContainsSubstring("Each fact is shown as its one-line summary"));
+    CHECK_THAT(section, ContainsSubstring("Each fact is shown as its one-line description"));
 
     Fixture pinned_only;
     auto pin = MakeMemorySaveTool(pinned_only.rt);
@@ -968,5 +1034,5 @@ TEST_CASE("the Memory section's legend describes only what it shows", "[memory][
     REQUIRE_FALSE(pinned_only.Run(*pin, rule).is_error);
     section = RenderMemorySection(*pinned_only.rt, pinned_only.session_root);
     CHECK_THAT(section, ContainsSubstring("Pinned facts are standing rules"));
-    CHECK(section.find("one-line summary") == std::string::npos);
+    CHECK(section.find("one-line description") == std::string::npos);
 }

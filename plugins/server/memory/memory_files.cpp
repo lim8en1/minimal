@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <string_view>
 #include <system_error>
 #include <tuple>
 
@@ -58,7 +59,8 @@ std::optional<config::ParsedFrontmatter> ReadMarkdown(const std::filesystem::pat
         }
         return parsed;
     } catch (const std::exception& e) {
-        error = std::string("frontmatter parse error: ") + e.what();
+        error = "frontmatter parse error: " +
+                common::TruncateCodePoints(OneLine(e.what()), kMaxDescriptionChars);
         return std::nullopt;
     }
 }
@@ -94,7 +96,11 @@ void ParseCommon(Entry& entry, const config::ParsedFrontmatter& parsed) {
     }
     const std::string declared = Field(parsed.frontmatter, "name");
     if (!declared.empty() && declared != entry.name) {
-        entry.error = "frontmatter name '" + declared + "' does not match the file name";
+        // Shown in the view and to the model: one bounded line, as the
+        // description is.
+        entry.error = "frontmatter name '" +
+                      common::TruncateCodePoints(OneLine(declared), kMaxNameChars) +
+                      "' does not match the file name";
         return;
     }
     // To the length memory_save allows: a hand-made file's description is
@@ -106,6 +112,16 @@ void ParseCommon(Entry& entry, const config::ParsedFrontmatter& parsed) {
         return;
     }
     entry.body = parsed.body;
+}
+
+// A scan keeps only the bodies the section shows, a pinned fact's: 512
+// entries a folder, each up to the read cap, are not held for a listing.
+void DropUnshownBody(Entry& entry) {
+    if (!entry.error.empty()) return;
+    entry.preview = Preview(entry.body);
+    if (entry.type == EntryType::kFact && entry.pinned) return;
+    std::string().swap(entry.body);
+    entry.body_loaded = false;
 }
 
 Entry LoadFact(const std::filesystem::path& path, Scope scope) {
@@ -121,6 +137,7 @@ Entry LoadFact(const std::filesystem::path& path, Scope scope) {
     if (const auto pinned = BoolField(parsed->frontmatter, "pinned", entry.error)) {
         entry.pinned = *pinned;
     }
+    DropUnshownBody(entry);
     return entry;
 }
 
@@ -146,6 +163,7 @@ std::optional<Entry> LoadLearnedSkill(const std::filesystem::path& dir, Scope sc
     const auto learned = BoolField(parsed->frontmatter, "learned", error);
     if (!learned || !*learned) return std::nullopt;
     ParseCommon(entry, *parsed);
+    DropUnshownBody(entry);
     return entry;
 }
 
@@ -191,13 +209,19 @@ std::vector<std::filesystem::path> Candidates(const std::filesystem::path& dir, 
     return paths;
 }
 
+bool IsFactFile(const std::filesystem::path& path) {
+    std::error_code ec;
+    return path.extension() == ".md" && std::filesystem::is_regular_file(path, ec);
+}
+
+bool IsSkillDir(const std::filesystem::path& path) {
+    std::error_code ec;
+    return std::filesystem::is_directory(path, ec);
+}
+
 void ScanFacts(const std::filesystem::path& dir, Scope scope, std::vector<Entry>& out,
                std::size_t& not_loaded) {
-    const auto is_fact = [](const std::filesystem::path& path) {
-        std::error_code ec;
-        return path.extension() == ".md" && std::filesystem::is_regular_file(path, ec);
-    };
-    for (const auto& path : Candidates(dir, scope, is_fact, not_loaded)) {
+    for (const auto& path : Candidates(dir, scope, IsFactFile, not_loaded)) {
         out.push_back(LoadFact(path, scope));
     }
 }
@@ -206,11 +230,7 @@ void ScanFacts(const std::filesystem::path& dir, Scope scope, std::vector<Entry>
 // learned one, so a curated skill past the cap counts as not loaded too.
 void ScanSkills(const std::filesystem::path& dir, Scope scope, std::vector<Entry>& out,
                 std::size_t& not_loaded) {
-    const auto is_dir = [](const std::filesystem::path& path) {
-        std::error_code ec;
-        return std::filesystem::is_directory(path, ec);
-    };
-    for (const auto& path : Candidates(dir, scope, is_dir, not_loaded)) {
+    for (const auto& path : Candidates(dir, scope, IsSkillDir, not_loaded)) {
         if (auto entry = LoadLearnedSkill(path, scope)) out.push_back(std::move(*entry));
     }
 }
@@ -299,6 +319,16 @@ std::vector<Entry> ScanVisible(const Locations& where, const ScopeRules& rules,
     return out;
 }
 
+bool FolderFull(EntryType type, Scope scope, const Locations& where) {
+    const bool fact = type == EntryType::kFact;
+    std::size_t count = 0;
+    ForEachEntryIn(fact ? FactsDir(scope, where) : SkillsDir(scope, where), scope,
+                   [&](const std::filesystem::path& path) {
+                       if (fact ? IsFactFile(path) : IsSkillDir(path)) ++count;
+                   });
+    return count >= kMaxEntriesScanned;
+}
+
 std::size_t CountProjectEntries(const std::filesystem::path& project_root) {
     // Counted by name, never read: the project is not trusted yet, and its
     // files must not reach the frontmatter parser before it is.
@@ -314,27 +344,53 @@ std::size_t CountProjectEntries(const std::filesystem::path& project_root) {
     return count;
 }
 
+namespace {
+
+constexpr std::string_view kGlobalMark = " (global)";
+
+// The body as a pinned fact shows it: without its trailing blanks.
+std::string_view PinnedBody(const Entry& entry) {
+    std::string_view body = entry.body;
+    while (!body.empty() && (body.back() == '\n' || body.back() == ' ')) body.remove_suffix(1);
+    return body;
+}
+
+std::string_view GlobalMark(const Entry& entry) {
+    return entry.scope == Scope::kGlobal ? kGlobalMark : std::string_view();
+}
+
+}  // namespace
+
 std::string RenderPinned(const Entry& entry) {
-    std::string body = entry.body;
-    while (!body.empty() && (body.back() == '\n' || body.back() == ' ')) body.pop_back();
-    return "### " + entry.name + (entry.scope == Scope::kGlobal ? " (global)" : "") + "\n" +
-           body + "\n";
+    std::string out = "### " + entry.name;
+    out += GlobalMark(entry);
+    out += "\n";
+    out += PinnedBody(entry);
+    return out + "\n";
 }
 
 std::string RenderLine(const Entry& entry) {
     if (entry.type == EntryType::kSkill) {
         return "- " + entry.name + ": " + entry.description + "\n";  // the skill listing's form
     }
-    return "- " + entry.name + (entry.scope == Scope::kGlobal ? " (global)" : "") + ": " +
-           entry.description + "\n";
+    std::string out = "- " + entry.name;
+    out += GlobalMark(entry);
+    return out + ": " + entry.description + "\n";
 }
 
 // An entry's own lines, not the section's scaffolding (headings, legend):
 // the budget counts what entries cost, and bytes/4 is a heuristic anyway.
+// Counted, not rendered: a sort by cost asks for it per comparison, and a
+// pinned body is up to the read cap.
 std::size_t CostBytes(const Entry& entry) {
     if (!entry.error.empty()) return 0;
-    return entry.type == EntryType::kFact && entry.pinned ? RenderPinned(entry).size()
-                                                         : RenderLine(entry).size();
+    if (entry.type == EntryType::kFact && entry.pinned) {
+        return std::string_view("### ").size() + entry.name.size() + GlobalMark(entry).size() +
+               1 + PinnedBody(entry).size() + 1;
+    }
+    const std::size_t mark = entry.type == EntryType::kSkill ? 0 : GlobalMark(entry).size();
+    return std::string_view("- ").size() + entry.name.size() + mark +
+           std::string_view(": ").size() + entry.description.size() + 1;
 }
 
 int EstimateTokens(std::size_t bytes) {
@@ -402,6 +458,14 @@ std::string Preview(const std::string& body) {
     std::string line = OneLine(body);
     if (common::CountCodePoints(line) <= kPreviewChars) return line;
     return common::TruncateCodePoints(line, kPreviewChars) + "...";
+}
+
+std::optional<std::string> ReadBody(const Entry& entry) {
+    if (entry.body_loaded) return entry.body;
+    std::string error;
+    auto parsed = ReadMarkdown(entry.path, error);
+    if (!parsed) return std::nullopt;
+    return std::move(parsed->body);
 }
 
 }  // namespace minimal::memory

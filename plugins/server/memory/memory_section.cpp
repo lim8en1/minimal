@@ -47,12 +47,18 @@ private:
 }  // namespace
 
 OfferedMemoryTools OfferedFrom(const std::vector<std::string>& tool_keys) {
-    const auto offers = [&](std::string_view key) {
-        return std::find(tool_keys.begin(), tool_keys.end(), key) != tool_keys.end();
+    // A permission key is the tool's name, or "<plugin>.<name>" when another
+    // plugin declares that name too.
+    const auto offers = [&](std::string_view plugin, std::string_view name) {
+        return std::any_of(tool_keys.begin(), tool_keys.end(), [&](const std::string& key) {
+            return key == name || (key.size() == plugin.size() + 1 + name.size() &&
+                                   key.starts_with(plugin) && key[plugin.size()] == '.' &&
+                                   key.ends_with(name));
+        });
     };
-    return {.read = offers(kMemoryReadToolName),
-            .save = offers(kMemorySaveToolName),
-            .skill = offers(kSkillToolName)};
+    return {.read = offers(kPluginName, kMemoryReadToolName),
+            .save = offers(kPluginName, kMemorySaveToolName),
+            .skill = offers(kSkillsPluginName, kSkillToolName)};
 }
 
 namespace {
@@ -84,8 +90,8 @@ std::string Preamble(const std::vector<Piece>& shown, const OfferedMemoryTools& 
     // is pinned.
     if (pinned) out += " Pinned facts are standing rules: follow them unless the user says otherwise.";
     if (facts) {
-        out += !pinned ? " Each fact is shown as its one-line summary"
-                       : " Every other fact is shown as its one-line summary";
+        out += !pinned ? " Each fact is shown as its one-line description"
+                       : " Every other fact is shown as its one-line description";
         out += offered.read ? "; when one bears on what you are doing and you need its details, "
                               "read the full text with memory_read."
                             : ".";
