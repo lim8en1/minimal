@@ -1,5 +1,8 @@
 #pragma once
 
+#include <string>
+#include <vector>
+
 #include <nlohmann/json.hpp>
 
 #include "minimal/llm/chat.hpp"
@@ -75,9 +78,18 @@ namespace minimal::provider_anthropic {
 // /v1/messages/count_tokens, without what only a response needs --
 // max_tokens (not required then), stream, the top-level cache breakpoint,
 // and every parameter but `thinking`, which is sent as given.
+//
+// THINKING WINS OVER SAMPLING. With thinking on (the body carries a
+// `thinking` that is not "disabled" -- an @effort variant's), the API takes
+// temperature only at 1, top_p only from 0.95 to 1, and no top_k; a preset's
+// other values would fail every request, so they are left out of it.
 enum class BodyFor { kChat, kCountTokens };
 std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
                              BodyFor purpose = BodyFor::kChat);
+
+// The `parameters` keys BuildRequestBody leaves out of a chat body because
+// thinking is on (above), in key order; empty when none are.
+std::vector<std::string> SamplingDroppedForThinking(const llm::ChatRequest& request);
 
 // SESSION ROUTING (default-on): the effective `x-session-id` header value for
 // the request ("" = omit). OpenRouter accepts the header on every endpoint

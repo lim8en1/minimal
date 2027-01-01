@@ -1,9 +1,12 @@
 #include "anthropic_provider.hpp"
 
 #include <exception>
+#include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include "anthropic_error_mapping.hpp"
 #include "anthropic_request.hpp"
@@ -13,6 +16,7 @@
 #include "minimal/net/sse_parser.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/common/http_status.hpp"
+#include "minimal/common/logger.hpp"
 #include "minimal/llm/policy.hpp"
 
 namespace minimal::provider_anthropic {
@@ -52,6 +56,27 @@ std::string GuardedBuildRequestBody(const llm::ChatRequest& request, bool stream
         throw llm::LlmError(llm::LlmErrorCategory::RequestError,
                             "failed to build request body: " + std::string(error.what()));
     }
+}
+
+// The body leaves out the sampling values thinking refuses (anthropic_request.hpp):
+// said once per endpoint and model, so an operator whose preset sets them
+// learns why they have no effect there. Process-wide, as the provider holds
+// no mutable state; one entry per endpoint and model a request names.
+void WarnSamplingDroppedOnce(const std::string& base_url, const llm::ChatRequest& request) {
+    const std::vector<std::string> dropped = SamplingDroppedForThinking(request);
+    if (dropped.empty()) return;
+    static std::mutex mutex;
+    static std::set<std::pair<std::string, std::string>> warned;
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (!warned.emplace(base_url, request.model).second) return;
+    }
+    std::string keys;
+    for (const auto& key : dropped) keys += (keys.empty() ? "" : ", ") + key;
+    common::DefaultLogger().warn(
+        "anthropic ({}): model {} runs with thinking on, which the API takes only with "
+        "temperature {}, top_p {}-{} and no top_k; left out of its requests: {}",
+        base_url, request.model, kThinkingTemperature, kThinkingMinTopP, kThinkingMaxTopP, keys);
 }
 
 // Every thinking block in the response is this request's model's: the
@@ -103,6 +128,7 @@ llm::ChatResponse AnthropicProvider::Complete(const llm::ChatRequest& request) {
     const std::string session_id = SessionIdHeaderValue(request);
     net::HttpRequest http_request = BuildHttpRequest(
         GuardedBuildRequestBody(request, /*stream=*/false), /*streaming=*/false, session_id);
+    WarnSamplingDroppedOnce(config_.base_url, request);
     http_request.should_abort = request.should_abort;
 
     net::HttpResponse http_response;
@@ -141,6 +167,7 @@ llm::ChatResponse AnthropicProvider::StreamComplete(const llm::ChatRequest& requ
     const std::string session_id = SessionIdHeaderValue(request);
     net::HttpRequest http_request = BuildHttpRequest(
         GuardedBuildRequestBody(request, /*stream=*/true), /*streaming=*/true, session_id);
+    WarnSamplingDroppedOnce(config_.base_url, request);
     http_request.should_abort = request.should_abort;
 
     AnthropicStreamReassembler reassembler;

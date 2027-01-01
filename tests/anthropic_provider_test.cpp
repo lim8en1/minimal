@@ -15,6 +15,7 @@
 #include "anthropic_provider.hpp"
 #include "anthropic_request.hpp"
 #include "anthropic_thinking.hpp"
+#include "log_capture.hpp"
 #include "loopback_http_server.hpp"
 #include "minimal/llm/json_policy.hpp"
 #include "minimal/llm/policy.hpp"
@@ -333,4 +334,30 @@ TEST_CASE("AnthropicProvider::StreamComplete: a sink throwing while blocks close
         CHECK_THROWS_AS(ProviderFor(server).StreamComplete(fixture.request, throwing_late_stop),
                         llm::LlmError);
     }
+}
+
+TEST_CASE("AnthropicProvider: sampling left out for thinking is said once per model",
+          "[anthropic_provider]") {
+    const std::string reply =
+        R"({"id":"msg_1","type":"message","role":"assistant","model":"served",)"
+        R"("content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn",)"
+        R"("usage":{"input_tokens":1,"output_tokens":1}})";
+    LoopbackHttpServer server({HttpResponseOf(200, "OK", "application/json", reply),
+                               HttpResponseOf(200, "OK", "application/json", reply),
+                               HttpResponseOf(200, "OK", "application/json", reply)});
+    auto provider = ProviderFor(server);
+    minimal::testing::LogCapture log;
+    Request fixture;
+    fixture.request.model = "claude-sampling-warned";
+    fixture.request.parameters = {{"thinking", {{"type", "adaptive"}}}, {"temperature", 0.3}};
+    provider.Complete(fixture.request);
+    provider.Complete(fixture.request);
+    CHECK(log.Count("claude-sampling-warned") == 1);
+    CHECK(log.Count("left out of its requests: temperature") == 1);
+
+    // No thinking: nothing is left out, nothing said.
+    fixture.request.model = "claude-sampling-kept";
+    fixture.request.parameters = {{"temperature", 0.3}};
+    provider.Complete(fixture.request);
+    CHECK(log.Count("claude-sampling-kept") == 0);
 }

@@ -117,7 +117,53 @@ std::optional<nlohmann::json> FitThinking(const nlohmann::json& thinking, int ma
     return Fitted(std::in_place, std::move(fitted));
 }
 
+// A request that forces a tool call goes without `thinking`: the API refuses
+// the pair. A `tool_choice: final` preset forces only the reminder after a
+// prose ending and the yank at a `steps` limit, and those requests are
+// cheaper unthought than failed.
+bool ForcesCall(const llm::ChatRequest& request) {
+    return !request.tools.empty() &&
+           (request.tool_choice.kind == llm::ToolChoiceKind::Required ||
+            request.tool_choice.kind == llm::ToolChoiceKind::Specific);
+}
+
+// Whether a chat body for `request` carries thinking: a `thinking` object
+// the builder writes (not dropped for a forced call or an output cap too
+// small for a budget) whose type is not "disabled".
+bool ThinkingOn(const llm::ChatRequest& request) {
+    if (!request.parameters.is_object() || ForcesCall(request)) return false;
+    const auto it = request.parameters.find("thinking");
+    if (it == request.parameters.end() || !it->is_object()) return false;
+    if (request.max_tokens && !FitThinking(*it, *request.max_tokens)) return false;
+    const auto type = it->find("type");
+    return type == it->end() || !type->is_string() || type->get<std::string>() != "disabled";
+}
+
+// Whether `key: value` may go with thinking on (see the header).
+bool SamplingFitsThinking(std::string_view key, const nlohmann::json& value) {
+    if (key == "top_k") return false;
+    if (key == "temperature") {
+        return value.is_number() && value.get<double>() == kThinkingTemperature;
+    }
+    if (key == "top_p") {
+        return value.is_number() && value.get<double>() >= kThinkingMinTopP &&
+               value.get<double>() <= kThinkingMaxTopP;
+    }
+    return true;
+}
+
 }  // namespace
+
+std::vector<std::string> SamplingDroppedForThinking(const llm::ChatRequest& request) {
+    std::vector<std::string> dropped;
+    if (!ThinkingOn(request)) return dropped;
+    for (const auto& [key, value] : request.parameters.items()) {
+        if (StructuralKeys().count(key) == 0 && !SamplingFitsThinking(key, value)) {
+            dropped.push_back(key);
+        }
+    }
+    return dropped;
+}
 
 std::string SessionIdHeaderValue(const llm::ChatRequest& request) {
     if (request.session_id.empty()) return {};
@@ -190,19 +236,18 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream, BodyF
     //    real API rejects. A string value passes through verbatim -- a static
     //    routing key the user chose to put on the body (OpenRouter's body
     //    form takes precedence over the header there).
-    //    A request that forces a tool call goes without `thinking`: the API
-    //    refuses the pair. A `tool_choice: final` preset forces only the
-    //    reminder after a prose ending and the yank at a `steps` limit, and
-    //    those requests are cheaper unthought than failed.
-    const bool forces_call = !request.tools.empty() &&
-                             (request.tool_choice.kind == llm::ToolChoiceKind::Required ||
-                              request.tool_choice.kind == llm::ToolChoiceKind::Specific);
+    //    A request that forces a tool call goes without `thinking`
+    //    (ForcesCall), and one with thinking on without the sampling values
+    //    thinking refuses (the header).
+    const bool forces_call = ForcesCall(request);
+    const bool thinking_on = !count && ThinkingOn(request);
     if (request.parameters.is_object()) {
         for (const auto& [key, value] : request.parameters.items()) {
             if (StructuralKeys().count(key) != 0) continue;
             if (key == "session_id" && value.is_boolean()) continue;
             if (key == "thinking" && forces_call) continue;
             if (count && key != "thinking") continue;
+            if (thinking_on && !SamplingFitsThinking(key, value)) continue;
             std::optional<nlohmann::json> fitted;
             if (key == "thinking" && request.max_tokens) {
                 fitted = FitThinking(value, *request.max_tokens);
