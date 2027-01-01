@@ -1,8 +1,11 @@
 # mcp
 
 The MCP client. Each `mcps.json` server is a member of the tool source `mcp`:
-a preset that lists it (`tool_sources: {mcp: [github]}`) gets its tools as
-`mcp__<server>__<tool>`. `channels.json` channels are external signal
+a preset that lists it (`plugins: {mcp: {options: {servers: [github]}}}`)
+gets its tools as `mcp__<server>__<tool>`. Without `servers` a preset gets
+none; another key in the options, or a server that is not a name, fails its
+resolve, and a server `mcps.json` does not define warns at startup. The
+`mcp` entry takes no `enabled_tools`: its tools are its servers'. `channels.json` channels are external signal
 channels delivered through core's signal router. Also `/mcp`, and the
 `mcp.endpoint` the `mcp-view` picker reads. Limits are in
 `plugins.d/mcp.json` (`connect_timeout_ms`, `request_timeout_ms`,
@@ -40,12 +43,13 @@ narrow what the defaults give.
 
 ```yaml
 plugins:
-  - mcp: { servers: { github: allow }, tools: { mcp__github__merge_pr: ask } }
+  mcp:
+    options: { servers: [github] }
+    permissions: { servers: { github: allow }, tools: { mcp__github__merge_pr: ask } }
 ```
 
 The first block is `plugins.d/mcp.json` (the defaults); the second a preset's
-entry. MCP tools take their rules on the plugin entry only: `tools: -
-mcp__github__get_issue: allow` in a preset is an error. Default:
+entry: which servers it gets (`options`), and their rules (`permissions`). Default:
 [permission.hpp](permission.hpp); resolution:
 [mcp_permission_model.hpp](include/minimal/mcp/mcp_permission_model.hpp);
 how presets and defaults combine: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).

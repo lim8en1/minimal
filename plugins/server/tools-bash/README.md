@@ -187,13 +187,14 @@ read a file list, run a program or read a file of their own
 
 Plugin-level `default`/`allow`/`ask`/`deny` are `bash`'s; `bash_redirect`
 takes only its own keys (and `out_of_workdir` from either level). So under a
-preset's `tools-bash: {default: deny, allow: [...]}` a redirect no
+preset's `tools-bash: {permissions: {default: deny, allow: [...]}}` a redirect no
 `bash_redirect` pattern allows is denied, and one it allows passes. To let a
 pipeline save its output:
 
 ```yaml
 plugins:
-  - tools-bash:
+  tools-bash:
+    permissions:
       default: deny
       allow: ["jq *", "sort *"]
       bash_redirect: {allow: ["**/out/**"]}   # jq -r '.[].name' in.json > out/names.txt
@@ -227,7 +228,8 @@ elsewhere, when `bash` denies something, that a deny on any stage denies the
 whole command. It names no config key or file.
 
 Set per
-preset (`plugins: - tools-bash: {...}`, or `tools: - bash: {...}`).
+preset (`plugins: {tools-bash: {permissions: {...}}}`, a rule for one tool
+under its name: `permissions: {bash: {...}}`).
 Defaults: [permission.hpp](permission.hpp), which `plugins.d/tools-bash.json` `"permissions"` can
 redefine (rarely needed); stage matching and normalized spellings: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 

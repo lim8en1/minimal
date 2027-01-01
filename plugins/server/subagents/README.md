@@ -99,13 +99,14 @@ parent reads.
 
 ## Which presets a preset may spawn
 
-A preset's `tool_config.subagents.allowed` (agent preset KEYS, the
+A preset's `subagents` entry's `options.allowed` (agent preset KEYS, the
 `agents/<name>.md` file stems):
 
 ```yaml
-tool_config:
+plugins:
   subagents:
-    allowed: [explore, general]
+    options:
+      allowed: [explore, general]
 ```
 
 Absent, or `["*"]`: every preset may be named -- but with no list each
@@ -114,10 +115,10 @@ without asking. A list: exactly those. An empty list: no spawns at all, and
 the tool is not offered. There is no default: a call names the preset
 that runs its task, the caller's own included, and each is checked the same
 way. A preset that is not allowed is refused before any child exists. An entry naming no preset warns when the preset resolves; a
-malformed slice fails it.
+malformed list fails it.
 
-A preset gets the tool by listing it (`tools: [spawn_subagent]`) or the
-plugin (`plugins: [subagents]`).
+A preset gets the tool through its `subagents` entry (`subagents: {}`, or
+`enabled_tools: [spawn_subagent]`).
 
 ## The child
 
@@ -132,7 +133,7 @@ plugin (`plugins: [subagents]`).
   prefix. Absent: no prefix; unreadable: the spawn is refused.
 - **Seed**: the task, plus a line stating its round budget when it has one
   (a child that cannot see its limit cannot pace itself).
-- **A node preset** (one whose `tool_config.node` declares an
+- **A node preset** (one whose `node` options declare an
   `input_schema`, read through the node plugin's exported contract,
   `node.contracts`): its `task` is a JSON object, checked against the schema
   before anything starts; prose, or an object breaking it, is refused at
@@ -200,15 +201,14 @@ The plugin's own permission model, per **target preset** (the call's
 {"permissions": {"default": "allow", "targets": {"general": "ask", "build": "deny"}}}
 ```
 
-or a mode alone, the default. A preset's rule goes on its entry (`plugins:
-[{subagents: {targets: {general: ask}}}]`; a `tools:` entry cannot carry
-it) and, for the same target (or default), replaces the default;
+or a mode alone, the default. A preset's rule goes in its entry's `permissions`
+(`plugins: {subagents: {permissions: {targets: {general: ask}}}}`) and, for the same target (or default), replaces the default;
 `plugins.d/subagents.json` `"permissions"` can redefine the default itself
 (rarely needed). A project-local preset can only narrow what the defaults
 give.
 
 - Unset, a spawn from a **trusted** preset (your own or a bundled one)
-  of a target its explicit `tool_config.subagents.allowed` names (`["*"]`
+  of a target its explicit `options.allowed` names (`["*"]`
   included) is **allowed**: the list is your own word on what it
   may start.
 - A trusted preset with **no list** vouches for nothing: each start

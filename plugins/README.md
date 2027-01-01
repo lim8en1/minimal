@@ -73,11 +73,11 @@ names. Configured in providers.json, not plugins.json
 | config-view | `/config [plugin]`: every plugin's `plugins.d` settings as an editable form (live/restart, pending changes), over core's `plugins` endpoint | [README](client/config-view/README.md) |
 | cost-tracker | `/cost`, startup auto-refresh + `minimal plugin call cost-tracker refresh_rates` (pricing snapshots), `cost-tracker.rpc` (token usage and cost) | [README](server/cost-tracker/README.md) |
 | auto-naming | LLM-generated session titles after turn 1, and run-group display titles. **Ships disabled** — enable in plugins.json | [README](server/auto-naming/README.md) |
-| sdk-tools | tools served by a connected SDK client: toolsets as tool source `sdk` (`tool_sources: {sdk: [...]}`) | [README](server/sdk-tools/README.md) |
+| sdk-tools | tools served by a connected SDK client: toolsets as tool source `sdk` (a preset's `sdk-tools: {options: {toolsets: [...]}}`) | [README](server/sdk-tools/README.md) |
 | signals-message | `message_session` and `search_sessions` tools (cross-session talk) | [README](server/signals-message/README.md) |
 | scheduler | `schedule_prompt_after`, `schedule_prompt_at`, `schedule_recurring_prompt`, `list_schedules`, `cancel_schedule` tools; `/schedules`, `/unschedule` (a prompt back to the session later) | [README](server/scheduler/README.md) |
-| skills | `skill` tool + per-skill permission model (a preset's `plugins: - skills: ...` entry), per-preset listing and preloads | [README](server/skills/README.md) |
+| skills | `skill` tool + per-skill permission model (a preset's `skills: {permissions: ...}` entry), per-preset listing and preloads | [README](server/skills/README.md) |
 | project-context | AGENTS.md / CLAUDE.md as the first context section of every session | [README](server/project-context/README.md) |
 | compaction-structured | the `structured` compaction strategy (`record_summary` tool call → typed summary sections) | [README](server/compaction-structured/README.md) |
-| node | pipeline nodes: a preset's `tool_config.node` JSON contracts -- an input gate on the prompt, and `submit_result` whose valid call is the turn's structured result | [README](server/node/README.md) |
+| node | pipeline nodes: a preset's `node: {options: ...}` JSON contracts -- an input gate on the prompt, and `submit_result` whose valid call is the turn's structured result | [README](server/node/README.md) |
 | decision-advisor | Decision-model permission advisor: TypeSafe Jev, or Clef on a local llama-server (auto-allow/auto-deny with abstain-to-human). **Ships disabled** — enable in plugins.json + settings.json `permissions.advisor` | [README](server/decision-advisor/README.md) |

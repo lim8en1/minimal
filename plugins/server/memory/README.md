@@ -100,20 +100,22 @@ length.
 | `memory_forget` | Deletes an entry, named by the same three fields. Returns its name, type and scope, and the budget used. |
 
 All three run without a prompt by default (see Permissions). The bundled `build`/`helper` presets take all three
-(`plugins: [memory]`); `general`/`plan`/`review`/`explore` take `memory_read`.
+(`memory: {}`); `general`/`plan`/`review`/`explore` take `memory_read`
+(`memory: {enabled_tools: [memory_read]}`).
 A preset can narrow each scope ([Scopes per preset](#scopes-per-preset)).
 
 ## Scopes per preset
 
-A preset can narrow what its sessions do with each scope, in its own
-frontmatter under `tool_config`:
+A preset can narrow what its sessions do with each scope, in its `memory`
+entry's `options`:
 
 ```yaml
-tool_config:
+plugins:
   memory:
-    scopes:
-      global: read        # off | read | read_write
-      project: read_write
+    options:
+      scopes:
+        global: read        # off | read | read_write
+        project: read_write
 ```
 
 | Value | The scope's facts and learned skills |
@@ -151,8 +153,8 @@ Some things stay per project, not per preset:
   learned skills out entirely, deny `@learned` in the preset's `skills` slice.
 - **`/memory`** is the user's view of everything, whatever the preset.
 
-A malformed slice (an unknown key or scope, a value other than the three)
-fails the preset's resolve with an error naming the preset and the key.
+Malformed options (an unknown key or scope, a value other than the three)
+fail the preset's resolve with an error naming the preset and the key.
 
 ## Trust
 
@@ -217,5 +219,5 @@ without a prompt. Its patterns -- an `ask` or `deny` written for it -- still
 apply, and writes are untouched. Disabled, the roots go too.
 
 Set per preset
-(`plugins: - memory: {...}`, or `tools: - memory_save: allow`). Defaults:
+(`plugins: {memory: {permissions: {memory_save: allow}}}`). Defaults:
 [permission.hpp](permission.hpp), which `plugins.d/memory.json` `"permissions"` can redefine (rarely needed); the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).

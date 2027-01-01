@@ -153,8 +153,8 @@ would be now. What it adds is a turn later -- as a non-blocking
 its target. Here the preset listing this plugin is that word, and the bounds
 cap how much one session can set up. Listing and cancelling a session's own
 schedules change nothing else. An operator who wants each schedule confirmed
-sets the scheduling tools to `ask` (`plugins: - scheduler:
-{schedule_recurring_prompt: ask}`, or `tools:`). Defaults:
+sets the scheduling tools to `ask` (`plugins: {scheduler: {permissions:
+{schedule_recurring_prompt: ask}}}`). Defaults:
 [permission.hpp](permission.hpp), which `plugins.d/scheduler.json`
 `"permissions"` can redefine; the slice shape:
 [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
