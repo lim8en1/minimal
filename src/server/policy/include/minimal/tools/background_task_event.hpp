@@ -12,7 +12,9 @@ namespace minimal::tools {
 // Core-neutral on purpose: the plugin that runs the task knows nothing about
 // gRPC, and the session maps this onto a wire event the same way it maps
 // ToolLifecycleEvent. `tool_use_id` is the ORIGINAL invocation -- output deltas
-// keep streaming under it, and a client correlates the two.
+// keep streaming under it, and a client correlates the two. A task reports
+// kStarted once, before its one terminal state: the session counts its live
+// tasks from that order and does not reorder what a producer sends.
 struct BackgroundTaskEvent {
     enum class State { kStarted, kCompleted, kFailed, kTimedOut, kKilled };
     std::string task_id;

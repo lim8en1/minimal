@@ -67,10 +67,10 @@ public:
 
 class SessionRegistry {
 public:
-    // S5 lifetime policy, settable after construction (main reads settings
-    // once and wires the idle-exit halves it owns). Every duration here is a
-    // settings.json value (SessionSettings / ServerSettings) with a
-    // documented default; nothing at the use site is hardcoded.
+    // S5 lifetime policy, fixed at construction (Options::reaper). Every
+    // duration here is a settings.json value (SessionSettings /
+    // ServerSettings) with a documented default; nothing at the use site is
+    // hardcoded.
     struct ReaperConfig {
         // The never-attach guard (sessions.initial_attach_guard_seconds).
         std::chrono::milliseconds initial_attach_guard = config::kDefaultInitialAttachGuard;
@@ -78,7 +78,10 @@ public:
         // flight, no live background tasks, no subagent children) is
         // terminated after being quiescent this long. Collecting a quiescent
         // session is lossless: the transcript stays in SQLite, and re-attach
-        // becomes resume. 0 = never reap detached sessions.
+        // becomes resume. 0 = never reap detached sessions -- except a
+        // subagent's session whose task has finished, unpaused, which goes
+        // initial_attach_guard after the last client let it go, whatever
+        // this says.
         std::chrono::seconds detached_idle_ttl = config::kDefaultDetachedIdleTtl;
     };
 
