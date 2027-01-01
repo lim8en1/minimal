@@ -893,6 +893,22 @@ TEST_CASE("/secret writes secrets.json 0600, never group/other-readable",
     struct stat st {};
     REQUIRE(::stat(secrets_path.c_str(), &st) == 0);
     CHECK((st.st_mode & 07777) == 0600);
+
+    // An existing store found wider is replaced by a 0600 one: the new
+    // inode never carries the old mode.
+    REQUIRE(::chmod(secrets_path.c_str(), 0644) == 0);
+    REQUIRE(fixture.Run("secret", {"set", "other", "sk-test-456"}).status == Status::kOk);
+    REQUIRE(::stat(secrets_path.c_str(), &st) == 0);
+    CHECK((st.st_mode & 07777) == 0600);
+}
+
+TEST_CASE("/secret delete of a name not stored writes no store", "[commands][secret]") {
+    CommandFixture fixture;
+    testing::TempDir data;
+    ScopedEnv data_env("XDG_DATA_HOME", data.path().string().c_str());
+    const auto secrets_path = data.path() / "minimal" / "secrets.json";
+    CHECK(fixture.Run("secret", {"delete", "nothing"}).status == Status::kError);
+    CHECK_FALSE(std::filesystem::exists(secrets_path));
 }
 
 TEST_CASE("/secret reports a failed save as a save failure, not a lock failure",
@@ -1213,6 +1229,24 @@ TEST_CASE("/trust-directory explains modes where there is nothing to grant", "[c
     SECTION("no gate configured") {
         CommandFixture fixture;
         CHECK(fixture.Run("trust-directory").status == Status::kError);
+    }
+}
+
+TEST_CASE("/untrust-directory does not claim a change its mode overrides", "[commands][trust]") {
+    SECTION("all: project content loads whatever is recorded") {
+        CommandFixture fixture;
+        auto& trust = fixture.UseProjectTrust(config::ProjectLocalMode::kAll);
+        const auto result = fixture.Run("untrust-directory");
+        CHECK(result.status == Status::kError);
+        CHECK(result.message.find("\"all\"") != std::string::npos);
+        CHECK(trust.Decision(fixture.project_root()) == config::TrustDecision::kUndecided);
+    }
+    SECTION("none: nothing loads to stop") {
+        CommandFixture fixture;
+        fixture.UseProjectTrust(config::ProjectLocalMode::kNone);
+        const auto result = fixture.Run("untrust-directory");
+        CHECK(result.status == Status::kOk);
+        CHECK(result.message.find("never loads") != std::string::npos);
     }
 }
 
