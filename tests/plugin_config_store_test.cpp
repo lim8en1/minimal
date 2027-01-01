@@ -440,6 +440,29 @@ TEST_CASE("minimal-server plugin lists a settings-free plugin's stray key as the
     CHECK_FALSE(clean.contains("error"));
 }
 
+TEST_CASE("minimal-server plugin: a module's load error is kept beside its config's",
+          "[plugin_cli]") {
+    // The config file's read error overwrote the module's, hiding why the
+    // plugin would not load at all.
+    TempDir dir;
+    std::filesystem::create_directories(dir.path() / "plugins");
+    std::filesystem::create_directories(dir.path() / "plugins.d");
+    std::ofstream(dir.path() / "plugins" / "broken.so") << "not a shared object";
+    std::ofstream(dir.path() / "plugins.d" / "broken.json") << "{ not json";
+
+    const auto result = RunCli(dir.path(), "--json");
+    REQUIRE(result.code == 0);
+    bool found = false;
+    for (const auto& row : json::parse(result.output)) {
+        if (row.at("name") != "broken") continue;
+        found = true;
+        const std::string error = row.at("error").get<std::string>();
+        CHECK(error.find("broken.so") != std::string::npos);        // the module's
+        CHECK(error.find("broken.json") != std::string::npos);      // and the file's
+    }
+    CHECK(found);
+}
+
 TEST_CASE("minimal-server plugin --json: list and show are machine-readable", "[plugin_cli]") {
     TempDir dir;
     REQUIRE(RunCli(dir.path(), "set tools-bash shell /bin/zsh").code == 0);

@@ -151,7 +151,11 @@ int List(const std::filesystem::path& config_dir, bool as_json) {
                 if (!refused.empty()) row["error"] = refused;
             }
         } catch (const std::exception& error) {
-            row["error"] = error.what();
+            // After the module's own error, never over it: that one says why
+            // the plugin will not load at all.
+            row["error"] = row.contains("error")
+                               ? row.at("error").get<std::string>() + "; " + error.what()
+                               : std::string(error.what());
         }
         width = std::max(width, plugin.name.size());
         rows.push_back(std::move(row));
