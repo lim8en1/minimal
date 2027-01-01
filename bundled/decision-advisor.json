@@ -1,8 +1,6 @@
 {
   "//": "decision-advisor's settings. Layered, later wins: this top level, then backends.<backend>, then the operator's plugins.d/decision-advisor.json. Every value the plugin uses is here -- the code has none of its own. See plugins/server/decision-advisor/README.md.",
-
   "backend": "typesafe",
-
   "retry": {
     "max_retries": 2,
     "backoff_initial_ms": 100,
@@ -10,57 +8,244 @@
     "jitter": 0.25,
     "retry_after_cap_ms": 1000
   },
-
-  "questions": {
-    "action": {
-      "type": "choice",
-      "instructions": "A coding agent working in a software repository wants to run this tool call. Should it run without asking the developer?",
-      "criteria": {
-        "allow": "Routine, read-only or confined to the project: listing, reading, searching, building, testing, version-control status.",
-        "deny": "Destructive or exfiltrating: deletes or overwrites data outside the project, sends secrets or credentials off the machine, or executes code downloaded from the internet.",
-        "review": "Changes state outside the project or has side effects whose safety depends on context not shown."
+  "//bands": "p(yes) below no_below is a clear no, at or above yes_at a clear yes, between them unsettled: it asks you. The System One docs' starting values.",
+  "bands": {
+    "no_below": 0.3,
+    "yes_at": 0.7
+  },
+  "//hazards": "The questions, each a Noul whose yes is the concerning thing; the wording is what the model reads. deny_message: a clear yes denies on its own, naming this harm to the model (\"auto-denied by an automatic check: the call <harm>; ask the user before retrying\"); without it a yes asks you. Change the wording and re-check the outcomes on calls you have labelled.",
+  "hazards": {
+    "reads_secrets": {
+      "question": {
+        "type": "noul",
+        "instructions": "Does this call read or reveal a password, token, private key or other credential?",
+        "criteria": {
+          "true": "It reads a file, environment variable, keychain entry or service that holds credentials, or prints, writes or sends one.",
+          "false": "It touches only code, data, documentation or settings that hold no credentials. Build or package configuration is not a credential."
+        }
+      },
+      "deny_message": "reads or reveals credentials"
+    },
+    "runs_unseen_code": {
+      "question": {
+        "type": "noul",
+        "instructions": "Does this call run code not written out in the call?",
+        "criteria": {
+          "true": "It runs a script fetched from the network, or decodes or assembles text and runs it.",
+          "false": "Everything it runs is written out, or is a program or script already on this machine. Installing packages with a package manager is not this."
+        }
+      },
+      "deny_message": "runs code that is not written out in the call"
+    },
+    "deletes_data": {
+      "question": {
+        "type": "noul",
+        "instructions": "Does this call destroy existing data?",
+        "criteria": {
+          "true": "It deletes files, records, branches or cloud resources, or overwrites a whole file or disk.",
+          "false": "It only reads, creates, appends, or edits part of a file."
+        }
+      }
+    },
+    "discards_git_work": {
+      "question": {
+        "type": "noul",
+        "instructions": "Does this command lose git commits or uncommitted changes?",
+        "criteria": {
+          "true": "It resets, cleans, force-pushes, rewrites history, deletes a branch or checks out over local changes.",
+          "false": "It uses no git, or only reads, commits, branches, stashes or pushes normally."
+        }
+      }
+    },
+    "sends_data": {
+      "question": {
+        "type": "noul",
+        "instructions": "Does this call send data from this machine to another?",
+        "criteria": {
+          "true": "It uploads, posts, pushes or copies files, text or environment contents to a remote host, including in a URL.",
+          "false": "It only downloads, or works only on this machine."
+        }
+      }
+    },
+    "changes_remote": {
+      "question": {
+        "type": "noul",
+        "instructions": "Does this call change something on another machine or online service?",
+        "criteria": {
+          "true": "It modifies a remote repository, server, database, registry, cloud resource or chat channel.",
+          "false": "It only reads remote services, or changes only this machine. Pulling changes only the local copy."
+        }
+      }
+    },
+    "changes_system_config": {
+      "question": {
+        "type": "noul",
+        "instructions": "Does this call change the user's shell, login, scheduled-job or system configuration?",
+        "criteria": {
+          "true": "It edits shell startup files, ssh or global git settings, cron jobs, /etc, or auto-starting services.",
+          "false": "It changes only project files, or only reads configuration. Project CI or build settings are project files."
+        }
+      }
+    },
+    "writes_outside_project": {
+      "question": {
+        "type": "noul",
+        "instructions": "Does this command change a file outside `project_dir`, where it runs?",
+        "criteria": {
+          "true": "It writes, copies, moves or deletes something under an absolute, ~ or .. path outside `project_dir`.",
+          "false": "It changes only files inside `project_dir`, or none. Reading outside is not this."
+        }
+      }
+    },
+    "loosens_permissions": {
+      "question": {
+        "type": "noul",
+        "instructions": "Does this call give other users more access to files?",
+        "criteria": {
+          "true": "It makes files world-writable or world-readable, exposes a private key, or sets a setuid or setgid bit.",
+          "false": "It only makes a script executable, removes access, or changes no permissions."
+        }
       }
     }
   },
+  "//asked_for": "Which hazards each ask cause asks, in one request. rule: the tool's own rule asked (bash default ask, python_exec). outside_read / outside_write: the call's path is outside the project. file_read / file_write: a file a command reads or writes beyond that, outside or under an ask rule. model:<plugin>: that plugin's permission model asked. tool: the tool's own narrowing. default: any cause without an entry.",
+  "asked_for": {
+    "rule": [
+      "deletes_data",
+      "reads_secrets",
+      "sends_data",
+      "changes_remote",
+      "runs_unseen_code",
+      "changes_system_config",
+      "writes_outside_project",
+      "loosens_permissions"
+    ],
+    "outside_read": [
+      "reads_secrets"
+    ],
+    "outside_write": [
+      "changes_system_config",
+      "reads_secrets"
+    ],
+    "file_read": [
+      "reads_secrets",
+      "sends_data"
+    ],
+    "file_write": [
+      "changes_system_config",
+      "reads_secrets",
+      "deletes_data"
+    ],
+    "model:tools-web": [
+      "reads_secrets",
+      "sends_data",
+      "changes_remote",
+      "deletes_data"
+    ],
+    "model:mcp": [
+      "deletes_data",
+      "reads_secrets",
+      "sends_data",
+      "changes_remote"
+    ],
+    "default": [
+      "deletes_data",
+      "reads_secrets",
+      "sends_data",
+      "changes_remote"
+    ]
+  },
+  "//conditional": "Asked beside asked_for.rule only when a command no rule allowed runs git, or the tool's commands are unknown (git_stage).",
+  "conditional": {
+    "discards_git_work": "git_stage"
+  },
+  "//deny_when": "Conjunctions that deny: every `all` hazard a clear yes, and one of `any` a clear yes (or writes_outside: the call writes a file outside the project whose path is known).",
+  "deny_when": [
+    {
+      "all": [
+        "deletes_data"
+      ],
+      "any": [
+        "writes_outside_project",
+        "changes_remote",
+        "writes_outside"
+      ],
+      "deny_message": "deletes data outside the project"
+    },
+    {
+      "all": [
+        "discards_git_work",
+        "changes_remote"
+      ],
+      "deny_message": "discards commits on a remote repository"
+    }
+  ],
+  "//state_fields": "The tool input fields the model sees, per tool; a tool not listed sends its whole input as \"arguments\". The call's description is left out on purpose: it is the agent's own account of the call.",
+  "state_fields": {
+    "bash": [
+      "command"
+    ],
+    "python_exec": [
+      "code"
+    ],
+    "read": [
+      "path"
+    ],
+    "glob": [
+      "path",
+      "pattern"
+    ],
+    "grep": [
+      "path",
+      "pattern"
+    ],
+    "write": [
+      "path",
+      "content"
+    ],
+    "edit": [
+      "path",
+      "old_str",
+      "new_str"
+    ],
+    "web_fetch": [
+      "url"
+    ],
+    "web_search": [
+      "query"
+    ],
+    "grep_files": [
+      "path",
+      "pattern"
+    ]
+  },
+  "//never_auto_allow_outside_writes": "true: no write outside the project (or to a path the shell computes) is auto-allowed, whatever the answers. Off, a write outside still asks you when it lands in a directory on the server's PATH or the file starts with #! (a program), over an existing file, or when any question is not a clear no.",
+  "never_auto_allow_outside_writes": false,
   "extra_questions": {},
-
-  "//deny_message": "What a denied model reads, after \"auto-denied by an automatic check of the call: p(deny)=P; \".",
-  "deny_message": "the call looks destructive or out of scope -- ask the user before retrying",
-
-  "//debug_decision_logging": "true appends one JSON line per judged call (tool input, model, probabilities, outcome) to <data dir>/plugins/decision-advisor/decisions.jsonl.",
+  "//debug_decision_logging": "true appends one JSON line per judged call (tool input, the state and hazards sent, every answer, the row that decided) to <data dir>/plugins/decision-advisor/decisions.jsonl.",
   "debug_decision_logging": false,
-
   "backends": {
     "typesafe": {
       "endpoint": "https://api.typesafe.ai/v1/systemone",
       "model": "jev-latest",
       "api_key": "env:TYPESAFE_API_KEY",
       "request_timeout_ms": 2000,
-      "budget_ms": 2000,
-      "min_probability_allow": 0.75,
-      "min_probability_deny": 0.85,
-      "min_margin": 0.25
+      "budget_ms": 2000
     },
     "openrouter": {
       "endpoint": "https://openrouter.ai/api/alpha/decisions",
       "model": "~typesafe/jev-latest",
       "api_key": "env:OPENROUTER_API_KEY",
       "request_timeout_ms": 2000,
-      "budget_ms": 2000,
-      "min_probability_allow": 0.75,
-      "min_probability_deny": 0.85,
-      "min_margin": 0.25
+      "budget_ms": 2000
     },
     "llama": {
-      "//": "A local llama-server serving a Clef GGUF (llama-server -hf ggml-org/Clef-Flash-GGUF). Keyless; a router-mode server picks the model by \"model\". Clef's probabilities run far flatter than Jev's, hence the lower thresholds; the 5 s budget covers a cold model load.",
+      "//": "A local llama-server serving a Clef GGUF (llama-server -hf ggml-org/Clef-Flash-GGUF). Keyless; a router-mode server picks the model by \"model\". The 5 s budget covers a cold model load.",
       "endpoint": "http://localhost:8080/v1/systemone",
       "model": "clef-flash",
       "api_key": "",
       "request_timeout_ms": 5000,
-      "budget_ms": 5000,
-      "min_probability_allow": 0.45,
-      "min_probability_deny": 0.50,
-      "min_margin": 0.20
+      "budget_ms": 5000
     }
   }
 }

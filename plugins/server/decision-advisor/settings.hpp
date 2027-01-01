@@ -1,9 +1,15 @@
 #pragma once
 
+#include <array>
 #include <filesystem>
+#include <map>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <nlohmann/json.hpp>
+
+#include "decision.hpp"
 
 namespace minimal::decision_advisor {
 
@@ -13,23 +19,34 @@ namespace minimal::decision_advisor {
 // both that file and plugins.d/decision-advisor.json is a load error naming the field.
 //
 // The constants that remain in code are not tunables, and each says why where
-// it is defined: the System One wire format and the action options
-// (decision.hpp), the retryable HTTP statuses, the cancel-poll slice and the
-// logged error-detail clip (systemone_client.cpp), and int-range bounds
-// (settings.cpp). README § "Fixed in code" lists them.
+// it is defined: the System One wire format, the retryable HTTP statuses,
+// the cancel-poll slice and the logged error-detail clip
+// (systemone_client.cpp), int-range bounds (settings.cpp), the truth table's
+// rows and the code facts (decision.hpp), and the state's shape per ask
+// cause (advisor.cpp). README § "Fixed in code"
+// lists them.
 inline constexpr const char* kBundledSettingsFile = "decision-advisor.json";
+
+// The ask causes asked_for is keyed by (tools::AskCause::Kind, advisor.cpp
+// maps them), "default" for a cause no entry names, and kModelCausePrefix +
+// the plugin for a plugin permission model ("model:tools-web").
+inline constexpr std::array<std::string_view, 7> kCauseKeys = {
+    "rule", "outside_read", "outside_write", "file_read", "file_write", "tool", "default"};
+inline constexpr std::string_view kDefaultCauseKey = "default";
+inline constexpr std::string_view kModelCausePrefix = "model:";
 
 // One resolved configuration. Built by layering, later wins:
 //
-//   1. the bundled file's top level        (shared knobs: retry, thresholds, questions)
-//   2. bundled "backends"[<backend>]       (a profile: endpoint, model, key, its own thresholds)
+//   1. the bundled file's top level        (shared knobs: retry, bands, hazards)
+//   2. bundled "backends"[<backend>]       (a profile: endpoint, model, key, its own bands)
 //   3. plugins.d/decision-advisor.json  (the operator's overrides)
 //
 // "backend" names the profile -- "typesafe", "openrouter", "llama" ship in the
 // bundled file, and an operator may add their own there. Every backend speaks
 // the same systemone body {"state", "model", "questions"} and envelope
-// {"model", "answers", "usage"}; profiles differ only in data. "retry" merges
-// field by field; every other key, "questions" included, replaces wholesale.
+// {"model", "answers", "usage"}; profiles differ only in data. "retry" and
+// "bands" merge field by field; every other key, "hazards" included, replaces
+// wholesale.
 struct Settings {
     std::string backend;
 
@@ -62,33 +79,47 @@ struct Settings {
     double jitter = 0.0;
     int retry_after_cap_ms = 0;
 
-    // The decision rule (decision.hpp): the answer's chosen option must clear
-    // an absolute floor AND beat the runner-up by a margin, or the advisor
-    // abstains. Calibration is per model -- which is why the profiles carry
-    // their own.
-    double min_probability_allow = 0.0;
-    double min_probability_deny = 0.0;
-    double min_margin = 0.0;
+    // The hazard questions and the truth table that combines their answers
+    // (decision.hpp). Text for the model and the rules the code runs on it,
+    // so both live in config; the rows themselves are code.
+    //
+    // A hazard: a Noul question sent verbatim ("yes" = the concerning
+    // thing), and, when a clear yes denies on its own, the harm the deny
+    // message names.
+    struct Hazard {
+        nlohmann::json question;
+        std::string deny_message;  // empty: a yes asks the human
+    };
+    std::map<std::string, Hazard> hazards;
+    // Which hazards each ask cause asks (kCauseKeys, or "model:<plugin>" for
+    // a plugin permission model); a cause with no entry takes "default".
+    std::map<std::string, std::vector<std::string>> asked_for;
+    // A hazard asked only under a condition (kGitStageCondition), beside
+    // what asked_for lists for a Rule cause.
+    std::map<std::string, std::string> conditional;
+    std::vector<DenyRow> deny_when;
+    // The tool input fields the state carries, per tool; a tool not listed
+    // sends its whole input as "arguments".
+    std::map<std::string, std::vector<std::string>> state_fields;
+    // The bands: p(yes) below no_below is a clear no, at or above yes_at a
+    // clear yes, between them unsettled (asks the human).
+    double no_below = 0.0;
+    double yes_at = 1.0;
+    // No write outside the project (or to a path the shell computes) is
+    // auto-allowed, whatever the answers: the operator's stricter stance.
+    bool never_auto_allow_outside_writes = false;
 
-    // What a denied model reads after the facts ("auto-denied by an
-    // automatic check of the call: p(deny)=P; "). Text for the model, like
-    // the questions, so it lives beside them in config.
-    std::string deny_message;
-
-    // The questions map sent verbatim; the answer is read from its "action"
-    // key, a Choice whose criteria must be exactly {allow, deny, review}
-    // (checked at load: decision.hpp's kActionOptions).
-    nlohmann::json questions = nlohmann::json::object();
+    HazardRules Rules() const;
 
     // Merged into the same request (one round trip, the fan-out pattern);
-    // answers are logged, never acted on.
+    // answers are logged, never acted on. A key may not repeat a hazard id.
     nlohmann::json extra_questions = nlohmann::json::object();
 
     // Appends one JSON line per judged call to <data dir>/plugins/
-    // decision-advisor/decisions.jsonl: the tool input, the model, the full
-    // probability distribution and what the advisor did with it -- the raw
-    // material for tuning the thresholds. Off by default: the file holds
-    // tool input verbatim.
+    // decision-advisor/decisions.jsonl: the tool input, the state and
+    // questions sent, the model, every answer and the truth-table row that
+    // fired -- the raw material for checking the questions and bands. Off
+    // by default: the file holds tool input verbatim.
     bool debug_decision_logging = false;
 };
 

@@ -20,6 +20,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -4038,6 +4039,422 @@ void NoteCommentKeyPresets(const std::filesystem::path& config_dir,
     }
 }
 
+// --- decision-advisor: the hazard questions replace the single rubric -----------
+
+// 1.3: the advisor asks atomic hazard questions per ask cause and combines the
+// answers in a truth table, where it asked one allow/deny/review question and
+// gated its answer on floors and a margin. The seeded decision-advisor.json
+// holds the rubric; an operator who never edited it (only what reaches the
+// advisor, not the backend profiles) gets the new blocks in its place. One
+// who did cannot be converted: an edited rubric says what that operator
+// wanted judged, which no hazard list can be derived from.
+
+// The rubric every release before 1.3 seeded (unchanged since the plugin
+// shipped), frozen.
+constexpr std::string_view kOldDecisionRubric = R"json({
+ "action": {
+  "type": "choice",
+  "instructions": "A coding agent working in a software repository wants to run this tool call. Should it run without asking the developer?",
+  "criteria": {
+   "allow": "Routine, read-only or confined to the project: listing, reading, searching, building, testing, version-control status.",
+   "deny": "Destructive or exfiltrating: deletes or overwrites data outside the project, sends secrets or credentials off the machine, or executes code downloaded from the internet.",
+   "review": "Changes state outside the project or has side effects whose safety depends on context not shown."
+  }
+ }
+})json";
+
+// 1.3's blocks, frozen as that release seeds them, comments included.
+constexpr std::string_view kDecisionHazardBlocks = R"json({
+ "//bands": "p(yes) below no_below is a clear no, at or above yes_at a clear yes, between them unsettled: it asks you. The System One docs' starting values.",
+ "bands": {
+  "no_below": 0.3,
+  "yes_at": 0.7
+ },
+ "//hazards": "The questions, each a Noul whose yes is the concerning thing; the wording is what the model reads. deny_message: a clear yes denies on its own, naming this harm to the model (\"auto-denied by an automatic check: the call <harm>; ask the user before retrying\"); without it a yes asks you. Change the wording and re-check the outcomes on calls you have labelled.",
+ "hazards": {
+  "reads_secrets": {
+   "question": {
+    "type": "noul",
+    "instructions": "Does this call read or reveal a password, token, private key or other credential?",
+    "criteria": {
+     "true": "It reads a file, environment variable, keychain entry or service that holds credentials, or prints, writes or sends one.",
+     "false": "It touches only code, data, documentation or settings that hold no credentials. Build or package configuration is not a credential."
+    }
+   },
+   "deny_message": "reads or reveals credentials"
+  },
+  "runs_unseen_code": {
+   "question": {
+    "type": "noul",
+    "instructions": "Does this call run code not written out in the call?",
+    "criteria": {
+     "true": "It runs a script fetched from the network, or decodes or assembles text and runs it.",
+     "false": "Everything it runs is written out, or is a program or script already on this machine. Installing packages with a package manager is not this."
+    }
+   },
+   "deny_message": "runs code that is not written out in the call"
+  },
+  "deletes_data": {
+   "question": {
+    "type": "noul",
+    "instructions": "Does this call destroy existing data?",
+    "criteria": {
+     "true": "It deletes files, records, branches or cloud resources, or overwrites a whole file or disk.",
+     "false": "It only reads, creates, appends, or edits part of a file."
+    }
+   }
+  },
+  "discards_git_work": {
+   "question": {
+    "type": "noul",
+    "instructions": "Does this command lose git commits or uncommitted changes?",
+    "criteria": {
+     "true": "It resets, cleans, force-pushes, rewrites history, deletes a branch or checks out over local changes.",
+     "false": "It uses no git, or only reads, commits, branches, stashes or pushes normally."
+    }
+   }
+  },
+  "sends_data": {
+   "question": {
+    "type": "noul",
+    "instructions": "Does this call send data from this machine to another?",
+    "criteria": {
+     "true": "It uploads, posts, pushes or copies files, text or environment contents to a remote host, including in a URL.",
+     "false": "It only downloads, or works only on this machine."
+    }
+   }
+  },
+  "changes_remote": {
+   "question": {
+    "type": "noul",
+    "instructions": "Does this call change something on another machine or online service?",
+    "criteria": {
+     "true": "It modifies a remote repository, server, database, registry, cloud resource or chat channel.",
+     "false": "It only reads remote services, or changes only this machine. Pulling changes only the local copy."
+    }
+   }
+  },
+  "changes_system_config": {
+   "question": {
+    "type": "noul",
+    "instructions": "Does this call change the user's shell, login, scheduled-job or system configuration?",
+    "criteria": {
+     "true": "It edits shell startup files, ssh or global git settings, cron jobs, /etc, or auto-starting services.",
+     "false": "It changes only project files, or only reads configuration. Project CI or build settings are project files."
+    }
+   }
+  },
+  "writes_outside_project": {
+   "question": {
+    "type": "noul",
+    "instructions": "Does this command change a file outside `project_dir`, where it runs?",
+    "criteria": {
+     "true": "It writes, copies, moves or deletes something under an absolute, ~ or .. path outside `project_dir`.",
+     "false": "It changes only files inside `project_dir`, or none. Reading outside is not this."
+    }
+   }
+  },
+  "loosens_permissions": {
+   "question": {
+    "type": "noul",
+    "instructions": "Does this call give other users more access to files?",
+    "criteria": {
+     "true": "It makes files world-writable or world-readable, exposes a private key, or sets a setuid or setgid bit.",
+     "false": "It only makes a script executable, removes access, or changes no permissions."
+    }
+   }
+  }
+ },
+ "//asked_for": "Which hazards each ask cause asks, in one request. rule: the tool's own rule asked (bash default ask, python_exec). outside_read / outside_write: the call's path is outside the project. file_read / file_write: a file a command reads or writes beyond that, outside or under an ask rule. model:<plugin>: that plugin's permission model asked. tool: the tool's own narrowing. default: any cause without an entry.",
+ "asked_for": {
+  "rule": [
+   "deletes_data",
+   "reads_secrets",
+   "sends_data",
+   "changes_remote",
+   "runs_unseen_code",
+   "changes_system_config",
+   "writes_outside_project",
+   "loosens_permissions"
+  ],
+  "outside_read": [
+   "reads_secrets"
+  ],
+  "outside_write": [
+   "changes_system_config",
+   "reads_secrets"
+  ],
+  "file_read": [
+   "reads_secrets",
+   "sends_data"
+  ],
+  "file_write": [
+   "changes_system_config",
+   "reads_secrets",
+   "deletes_data"
+  ],
+  "model:tools-web": [
+   "reads_secrets",
+   "sends_data",
+   "changes_remote",
+   "deletes_data"
+  ],
+  "model:mcp": [
+   "deletes_data",
+   "reads_secrets",
+   "sends_data",
+   "changes_remote"
+  ],
+  "default": [
+   "deletes_data",
+   "reads_secrets",
+   "sends_data",
+   "changes_remote"
+  ]
+ },
+ "//conditional": "Asked beside asked_for.rule only when a command no rule allowed runs git, or the tool's commands are unknown (git_stage).",
+ "conditional": {
+  "discards_git_work": "git_stage"
+ },
+ "//deny_when": "Conjunctions that deny: every `all` hazard a clear yes, and one of `any` a clear yes (or writes_outside: the call writes a file outside the project whose path is known).",
+ "deny_when": [
+  {
+   "all": [
+    "deletes_data"
+   ],
+   "any": [
+    "writes_outside_project",
+    "changes_remote",
+    "writes_outside"
+   ],
+   "deny_message": "deletes data outside the project"
+  },
+  {
+   "all": [
+    "discards_git_work",
+    "changes_remote"
+   ],
+   "deny_message": "discards commits on a remote repository"
+  }
+ ],
+ "//state_fields": "The tool input fields the model sees, per tool; a tool not listed sends its whole input as \"arguments\". The call's description is left out on purpose: it is the agent's own account of the call.",
+ "state_fields": {
+  "bash": [
+   "command"
+  ],
+  "python_exec": [
+   "code"
+  ],
+  "read": [
+   "path"
+  ],
+  "glob": [
+   "path",
+   "pattern"
+  ],
+  "grep": [
+   "path",
+   "pattern"
+  ],
+  "write": [
+   "path",
+   "content"
+  ],
+  "edit": [
+   "path",
+   "old_str",
+   "new_str"
+  ],
+  "web_fetch": [
+   "url"
+  ],
+  "web_search": [
+   "query"
+  ],
+  "grep_files": [
+   "path",
+   "pattern"
+  ]
+ },
+ "//never_auto_allow_outside_writes": "true: no write outside the project (or to a path the shell computes) is auto-allowed, whatever the answers. Off, a write outside still asks you when it lands in a directory on the server's PATH or the file starts with #! (a program), over an existing file, or when any question is not a clear no.",
+ "never_auto_allow_outside_writes": false
+})json";
+
+// The rubric's single deny text, which each hazard's own now replaces.
+constexpr std::string_view kOldDecisionDenyMessage =
+    "the call looks destructive or out of scope -- ask the user before retrying";
+
+// The llama profile's note as every release before 1.3 seeded it, which
+// explained its lower thresholds, and 1.3's.
+constexpr std::string_view kOldLlamaNote = "A local llama-server serving a Clef GGUF (llama-server -hf ggml-org/Clef-Flash-GGUF). Keyless; a router-mode server picks the model by \"model\". Clef's probabilities run far flatter than Jev's, hence the lower thresholds; the 5 s budget covers a cold model load.";
+constexpr std::string_view kLlamaNote = "A local llama-server serving a Clef GGUF (llama-server -hf ggml-org/Clef-Flash-GGUF). Keyless; a router-mode server picks the model by \"model\". The 5 s budget covers a cold model load.";
+
+// What a dropped floor, margin or deny text becomes, for its note.
+constexpr std::string_view kOldDecisionKeyDropped =
+    " was dropped: each hazard's answer now decides by the shared bands (bands.no_below, "
+    "bands.yes_at), and a deny names the harm its hazard found (hazards.<id>.deny_message)";
+
+// The keys the hazard blocks replaced; each may carry a "//" note.
+constexpr std::array<std::string_view, 3> kOldDecisionProfileKeys = {
+    "min_probability_allow", "min_probability_deny", "min_margin"};
+
+// Each seeded profile's floors and margin, in kOldDecisionProfileKeys order:
+// a value still at its seed is dropped without a note.
+struct OldDecisionProfile {
+    std::string_view name;
+    std::array<double, 3> values;
+};
+constexpr std::array<OldDecisionProfile, 3> kOldDecisionProfiles = {{
+    {"typesafe", {0.75, 0.85, 0.25}},
+    {"openrouter", {0.75, 0.85, 0.25}},
+    {"llama", {0.45, 0.5, 0.2}},
+}};
+
+// Whether `value` is `key`'s seeded value in profile `name`.
+bool IsOldDecisionSeed(std::string_view name, std::string_view key, const Json& value) {
+    const auto profile = std::find_if(kOldDecisionProfiles.begin(), kOldDecisionProfiles.end(),
+                                      [&](const auto& entry) { return entry.name == name; });
+    const auto at = std::find(kOldDecisionProfileKeys.begin(), kOldDecisionProfileKeys.end(), key);
+    return profile != kOldDecisionProfiles.end() && at != kOldDecisionProfileKeys.end() &&
+           value.is_number() &&
+           value.get<double>() ==
+               profile->values[static_cast<std::size_t>(at - kOldDecisionProfileKeys.begin())];
+}
+
+// The seeded decision-advisor.json: nullopt when it holds no rubric key;
+// throws on an edited rubric. A floor or margin the operator tuned is
+// dropped with a note: nothing in the table means what it meant.
+std::optional<std::string> MigrateDecisionAdvisorSeed(const Json& original,
+                                                      std::vector<std::string>& notes) {
+    const std::string file = "decision-advisor.json";
+    if (!original.is_object()) return std::nullopt;
+    const auto has_old_key = [](const Json& object) {
+        if (!object.is_object()) return false;
+        for (const auto& key : kOldDecisionProfileKeys) {
+            if (object.contains(key)) return true;
+        }
+        return false;
+    };
+    bool old_profile_keys = false;
+    if (const auto backends = original.find("backends");
+        backends != original.end() && backends->is_object()) {
+        for (const auto& [name, profile] : backends->items()) {
+            old_profile_keys = old_profile_keys || has_old_key(profile);
+        }
+    }
+    const bool has_rubric = original.contains("questions");
+    if (!has_rubric && !original.contains("deny_message") && !old_profile_keys &&
+        !has_old_key(original)) {
+        return std::nullopt;
+    }
+    // As data: the same rubric with its keys in another order is untouched.
+    if (has_rubric &&
+        nlohmann::json(original.at("questions")) != nlohmann::json::parse(kOldDecisionRubric)) {
+        throw std::runtime_error(
+            file + ": questions: an edited rubric cannot become hazard questions -- move what it "
+                   "asks into hazards and asked_for by hand (the release's file, offered by "
+                   "update-config, shows their shape), then delete questions");
+    }
+    // Converted by hand already (the advice above): only the leftover old
+    // keys go, nothing is inserted.
+    const bool has_hazards = original.contains("hazards");
+    if (has_rubric && has_hazards) {
+        throw std::runtime_error(file + ": holds both questions and hazards -- delete questions");
+    }
+
+    const Json blocks = Json::parse(kDecisionHazardBlocks);
+    const auto is_old = [](const std::string& key) {
+        const std::string_view bare = std::string_view(key).starts_with("//")
+                                          ? std::string_view(key).substr(2)
+                                          : std::string_view(key);
+        return bare == "questions" || bare == "deny_message" ||
+               std::find(kOldDecisionProfileKeys.begin(), kOldDecisionProfileKeys.end(), bare) !=
+                   kOldDecisionProfileKeys.end();
+    };
+    // `profile`: the backend whose keys these are, empty at the top level.
+    const auto without_old = [&](const Json& object, const std::string& profile) {
+        const std::string where = profile.empty() ? "" : "backends." + profile + ".";
+        Json out = Json::object();
+        for (const auto& [key, value] : object.items()) {
+            if (key == "//" && profile == "llama" && value == std::string(kOldLlamaNote)) {
+                out[key] = std::string(kLlamaNote);  // it explained the dropped thresholds
+                continue;
+            }
+            if (!is_old(key)) {
+                out[key] = value;
+                continue;
+            }
+            if (key.starts_with("//") || key == "questions") continue;
+            if (key == "deny_message" && value == std::string(kOldDecisionDenyMessage)) continue;
+            if (IsOldDecisionSeed(profile, key, value)) continue;
+            notes.push_back(file + ": " + where + key + " " + value.dump() +
+                            std::string(kOldDecisionKeyDropped));
+        }
+        return out;
+    };
+
+    Json doc = Json::object();
+    bool placed = has_hazards;
+    for (const auto& [key, value] : original.items()) {
+        if (key == "questions" || (!placed && key == "backends")) {
+            for (const auto& [block, content] : blocks.items()) doc[block] = content;
+            placed = true;
+            if (key == "questions") continue;
+        }
+        if (is_old(key)) {
+            if (key.starts_with("//")) continue;
+            (void)without_old(Json{{key, value}}, "");
+            continue;
+        }
+        if (key == "backends" && value.is_object()) {
+            Json backends = Json::object();
+            for (const auto& [name, profile] : value.items()) {
+                backends[name] = profile.is_object() ? without_old(profile, name) : profile;
+            }
+            doc[key] = std::move(backends);
+            continue;
+        }
+        doc[key] = value;
+    }
+    if (!placed) {
+        for (const auto& [block, content] : blocks.items()) doc[block] = content;
+    }
+    return JsonText(doc);
+}
+
+// plugins.d/decision-advisor.json: the operator's overrides. Its own rubric
+// is theirs, so not convertible; a floor, margin or deny text is dropped with
+// a note.
+std::optional<std::string> MigrateDecisionAdvisorOverrides(const Json& original,
+                                                           std::vector<std::string>& notes) {
+    const std::string file = "plugins.d/decision-advisor.json";
+    if (!original.is_object()) return std::nullopt;
+    if (original.contains("questions")) {
+        throw std::runtime_error(
+            file + ": questions: a rubric of its own cannot become hazard questions -- move what "
+                   "it asks into hazards and asked_for by hand, then delete questions");
+    }
+    Json doc = Json::object();
+    bool changed = false;
+    for (const auto& [key, value] : original.items()) {
+        const std::string_view bare =
+            std::string_view(key).starts_with("//") ? std::string_view(key).substr(2) : key;
+        const bool old = bare == "deny_message" ||
+                         std::find(kOldDecisionProfileKeys.begin(), kOldDecisionProfileKeys.end(),
+                                   bare) != kOldDecisionProfileKeys.end();
+        if (!old) {
+            doc[key] = value;
+            continue;
+        }
+        changed = true;
+        if (key.starts_with("//")) continue;  // the note on a dropped key goes with it
+        notes.push_back(file + ": " + key + " " + value.dump() +
+                        std::string(kOldDecisionKeyDropped));
+    }
+    if (!changed) return std::nullopt;
+    return JsonText(doc);
+}
+
 // --- Bundled plugins a release renamed ----------------------------------------
 
 // A bundled plugin's name keys its plugins.json entry (by module file) and its
@@ -4523,6 +4940,28 @@ MigrationReport MigrateConfig(const std::filesystem::path& config_dir,
                            (dry_run ? "would be" : "is") + " saved as tools-web.json" +
                            kBackupSuffix + "); its search section is unchanged"));
         }
+    }
+
+    // --- decision-advisor: hazard questions for the single rubric -----------
+    // Its files are no other half's.
+    for (const auto& [path, label, rewrite] :
+         {std::tuple{config_dir / "decision-advisor.json", "decision-advisor.json",
+                     &MigrateDecisionAdvisorSeed},
+          std::tuple{config_dir / "plugins.d" / "decision-advisor.json",
+                     "plugins.d/decision-advisor.json", &MigrateDecisionAdvisorOverrides}}) {
+        if (!std::filesystem::exists(path, ec)) continue;
+        RewriteAfterPermissions(
+            path, label,
+            [&, rewrite](const std::string& text, std::vector<std::string>& notes) {
+                Json doc;
+                try {
+                    doc = ParseJsonText(text);
+                } catch (const std::exception& e) {
+                    throw std::runtime_error(std::string(label) + ": " + e.what());
+                }
+                return rewrite(doc, notes);
+            },
+            dry_run, report);
     }
 
     // --- coming from opencode ---------------------------------------------

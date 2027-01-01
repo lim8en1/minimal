@@ -1,7 +1,8 @@
 // decision-advisor -- auto-mode as a track-J permission advisor (docs/
-// EXTENSIBILITY.md §3): Jev answers the Ask-gated tool calls the substrate
-// resolved to "ask a human"; abstentions (review choice, below-threshold
-// probabilities, HTTP trouble, cancel) fall through to the wire checker.
+// EXTENSIBILITY.md §3): a decision model answers hazard questions about the
+// Ask-gated tool calls the substrate resolved to "ask a human", and a truth
+// table decides; abstentions (a hazard not ruled out, HTTP trouble, cancel)
+// fall through to the wire checker.
 //
 // Ships DISABLED (DefaultsDisabled in plugin_discovery.cpp): it sends tool
 // input to an external endpoint and auto-answers permission prompts, so
@@ -17,6 +18,8 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <string>
+#include <system_error>
 #include <memory>
 #include <utility>
 
@@ -95,8 +98,24 @@ void minimal_plugin_register_permission_advisor(
         }
     }
 
+    // The home directory as the host resolves paths (a symlinked home
+    // compares to the canonical paths of the ask causes). Unset: every path
+    // outside the project is "other".
+    std::filesystem::path home;
+    if (const char* value = std::getenv("HOME"); value != nullptr && *value != '\0') {
+        std::error_code ec;
+        home = std::filesystem::weakly_canonical(value, ec);
+        if (ec) home = value;
+    }
+    // The server's PATH, read once: where a file written outside the project
+    // is a program the shell would run.
+    const char* path_env = std::getenv("PATH");
+    minimal::decision_advisor::Machine machine(
+        std::move(home),
+        minimal::decision_advisor::PathDirs(path_env != nullptr ? path_env : ""));
     registry.Register(std::make_shared<minimal::decision_advisor::DecisionAdvisor>(
-        settings, std::move(api_key), minimal::net::HttpClient{}, std::move(decision_log)));
+        settings, std::move(api_key), minimal::net::HttpClient{}, std::move(machine),
+        std::move(decision_log)));
 }
 
 // One real call, as a tool call would make it, with no retries: the
@@ -132,11 +151,16 @@ void minimal_plugin_check_config(const nlohmann::json& config,
     settings.max_retries = 0;
     settings.request_timeout_ms = static_cast<int>(context.remaining().count());
     settings.budget_ms = settings.request_timeout_ms;
-    const nlohmann::json state = {{"tool_name", "read_file"},
-                                  {"summary", "read README.md"},
-                                  {"tool_input", {{"path", "README.md"}}}};
+    // The questions a cause no asked_for entry names asks, about a harmless
+    // call: the shape every ask takes.
+    const nlohmann::json state = {{"tool", "read"}, {"path", "README.md"}};
+    nlohmann::json questions = nlohmann::json::object();
+    for (const auto& id :
+         settings.asked_for.at(std::string(minimal::decision_advisor::kDefaultCauseKey))) {
+        questions[id] = settings.hazards.at(id).question;
+    }
     const auto outcome = minimal::decision_advisor::AskSystemOne(
-        minimal::net::HttpClient{}, settings, key, state, context.cancelled);
+        minimal::net::HttpClient{}, settings, key, state, questions, context.cancelled);
     if (outcome.ok) {
         report.Ok("endpoint", "answers (" + std::to_string(outcome.total.count()) + " ms)");
         if (!settings.api_key.empty()) report.Ok("api_key", "accepted");
@@ -155,7 +179,7 @@ void minimal_plugin_check_config(const nlohmann::json& config,
     } else if (reason == "budget exhausted") {
         report.Fail("endpoint", "no answer within " + std::to_string(std::chrono::duration_cast<std::chrono::seconds>(context.budget).count()) + " s");
     } else if (reason == "unparseable response body" ||
-               reason == "response carries no 'action' choice answer") {
+               reason == minimal::decision_advisor::kNoNoulAnswers) {
         report.Fail("endpoint", "answered, but not as a systemone API (" + reason + ") -- the wrong URL?");
     } else {
         report.Fail("endpoint", reason);

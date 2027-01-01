@@ -6,9 +6,10 @@
 // ("endpoint").
 //
 // Unlike fixture_advisor.cpp (a hand-rolled advisor proving the seam), the
-// advisor HERE is the shipped code: same parse, same thresholds, same retry
-// loop, same grant behavior. Only the endpoint points at the test's server.
+// advisor HERE is the shipped code: same parse, same questions, same truth
+// table, same retry loop, same grant behavior. Only the endpoint points at the test's server.
 #include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <utility>
 
@@ -52,9 +53,10 @@ void minimal_plugin_register_permission_advisor(
     settings.request_timeout_ms = 1000;
     settings.budget_ms = 1000;
 
+    // No home: the E2E's calls name no path.
     registry.Register(std::make_shared<minimal::decision_advisor::DecisionAdvisor>(
         settings, minimal::common::SecretHandle::Literal("fixture-key"),
-        minimal::net::HttpClient{}));
+        minimal::net::HttpClient{}, std::filesystem::path{}));
 }
 
 }  // extern "C"

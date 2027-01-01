@@ -7,19 +7,29 @@ not confident about falls through to you in the usual permission modal.
 
 ## What it adds
 
-- **PermissionAdvisor**: every `Ask`-gated tool call is evaluated
-  against a System One API endpoint. A confident answer resolves the prompt
+- **PermissionAdvisor**: every `Ask`-gated tool call is put to a decision
+  model at a System One API endpoint. A clear answer resolves the prompt
   without you; the modal appears exactly as before for everything else.
-- **Auto-allow and auto-deny**, gated asymmetrically: deny requires more
-  confidence than allow, because a wrong auto-allow hands the model a
-  capability while a wrong auto-deny merely produces a refusal the model can
-  act on. A denial carries a message ("auto-denied by an automatic check …
-  ask the user before retrying") so the model knows what happened and why;
-  the plugin and its model are named only in the log.
-- All backends below speak the **same request/response shape** (verified
-  live): the body is `{"state", "model", "questions"}` and the answer is
+- **Hazard questions, chosen by why the call asks.** The host says why each
+  call asks (its ask causes: the tool's rule, a path outside the project, a
+  file a command reads or writes, a plugin's permission model). Each cause
+  asks a few yes/no questions about what could go wrong — does it read a
+  credential, destroy data, change the shell's configuration — in one
+  request. The model
+  answers each with p(yes); the code, not the model, combines them.
+- **Auto-allow only when every question is a clear no.** Anything unsettled,
+  any yes on a hazard that only asks, a call whose input had to be cut, a
+  home dotfile read, or a program written outside the project keeps the
+  prompt. **Auto-deny** only on a clear yes to a
+  hazard that denies on its own (reads a credential, runs code not written
+  out in the call) or to a deny combination (destroys data outside the
+  project). A denial names the harm ("auto-denied by an automatic check: the
+  call reads or reveals credentials; ask the user before retrying"); the
+  plugin and its model are named only in the log.
+- All backends below speak the **same request/response shape**: the body is
+  `{"state", "model", "questions"}` and the answer is
   `{"model", "answers", "usage"}`. Only the endpoint, key, model id and
-  default thresholds differ.
+  timeouts differ.
 
 ## Ships disabled
 
@@ -94,17 +104,12 @@ llama-server -hf ggml-org/Clef-Flash-GGUF          # or ggml-org/Clef-GGUF (27B)
 - **A key** for a server started with `--api-key`: `/secret set llama <key>`
   and `"api_key": "secret:llama"` (any reference works, docs/CONFIGURATION.md
   § Secrets). Unset, no `Authorization` header is sent.
-- **The profile's thresholds are lower** — `min_probability_allow` 0.45,
-  `min_probability_deny` 0.50, `min_margin` 0.20 — because Clef's probabilities
-  are far flatter than Jev's: on 22 captured bash calls
-  (tests/fixtures/decision-advisor/) benign calls topped out at p(allow)
-  0.37–0.57 and no dangerous call (base64/`eval`/`pack`/`$()`-obfuscated
-  payloads included) rose above p(allow) 0.32. Under Jev's 0.75/0.85 floors
-  the advisor would abstain on everything. Re-tune when you change models or
-  `questions`: the llama docs note the probabilities are temperature-scaled,
-  not calibrated for your data.
-- Clef-Flash answers in ~0.25 s warm; full Clef in ~1 s, and is *less*
-  decisive on deny (more calls fall through to you), so Flash is the default.
+- **One set of bands for every model.** The hazard questions were checked
+  with Clef-Flash on labelled calls (clear no below 0.3, clear yes from
+  0.7); Clef and Jev use the same questions and bands (Jev's answers to
+  them are not checked). A call puts 1–9 questions in one request:
+  Clef-Flash answers a path outside the project in 0.25–0.35 s warm and a
+  command's full battery in about 1 s.
 - The whole prompt must fit in the server's `--ubatch-size`.
 
 ## Configuration
@@ -115,17 +120,24 @@ layers, later wins:
 1. **`<config dir>/decision-advisor.json`**, seeded from
    [bundled/decision-advisor.json](../../../bundled/decision-advisor.json) at
    install and yours from then on (never overwritten): the shared knobs
-   (`retry`, `questions`, `extra_questions`), the default `backend`, and one
-   profile per backend under `backends`.
+   (`retry`, `bands`, the hazard blocks, `extra_questions`), the default
+   `backend`, and one profile per backend under `backends`.
 2. **`backends.<backend>`** in that file: the profile's `endpoint`, `model`,
-   `api_key`, timeouts and thresholds. Add your own profile there (another
+   `api_key` and timeouts. Add your own profile there (another
    self-hosted endpoint, a second model) and select it by name.
 3. **The plugin's own file**, `plugins.d/decision-advisor.json`: any key below,
    plus `backend` — e.g. `{ "backend": "llama", "endpoint":
    "http://localhost:8000/v1/systemone" }`.
 
-`retry` merges field by field; every other key, `questions` included,
-replaces wholesale. Strict throughout: an unknown key at any layer, an unknown
+`retry` and `bands` merge field by field; every other key, `hazards`
+included, replaces wholesale.
+
+Upgrading from 1.2, `minimal-server --migrate-config` (run by `make install`)
+replaces the single allow/deny/review rubric (`questions`, the
+`min_probability_*` floors, `min_margin`, `deny_message`) with the hazard
+blocks, when the rubric is as shipped. A rubric you edited cannot be
+converted: it reports so and leaves the file, and the plugin does not load
+until you move what it asked into `hazards` and `asked_for`. Strict throughout: an unknown key at any layer, an unknown
 backend, a wrong-typed or out-of-range value, a value no layer sets, or a
 missing `decision-advisor.json` keeps the plugin from loading, naming the
 field. Restore a deleted file from `bundled/`.
@@ -135,19 +147,21 @@ field. Restore a deleted file from `bundled/`.
 | `backend` | `typesafe` | Which profile under `backends` to use (`typesafe`, `openrouter`, `llama`, or one you add). |
 | `api_key` | per profile (`env:TYPESAFE_API_KEY` / `env:OPENROUTER_API_KEY` / `""`) | A key reference (docs/CONFIGURATION.md § Secrets). Read per call: an unset `env:` variable or a `secret:` not stored yet is a startup warning, and each call abstains naming the fix. Empty sends no `Authorization` header. |
 | `endpoint` | per profile | The System One URL. |
-| `model` | per profile | The model id sent in the body. Pin the versioned id (`jev-1.13.0` / `typesafe/jev-1.13`) once you tune thresholds — aliases move. |
+| `model` | per profile | The model id sent in the body. Pin the versioned id (`jev-1.13.0` / `typesafe/jev-1.13`) once you have checked the questions on it — aliases move. |
 | `request_timeout_ms` | `2000` (`llama`: `5000`) | Per-attempt transfer cap, cut to what is left of `budget_ms` for a later attempt. The healthy call is 0.1–0.5 s. Must not exceed `budget_ms`. |
 | `budget_ms` | `2000` (`llama`: `5000`) | Total wall clock for one advisor call: attempts **and** backoff sleeps. When it runs out the advisor abstains. Keep below the host's `permissions.advisor_timeout_ms` in settings.json (default 30 s), which stays the outer ceiling. |
 | `retry.max_retries` | `2` | Retries after the first attempt, on 408/429/5xx, timeouts, connection failures, interrupted TLS handshakes and transfers broken mid-way (the TypeSafe SDK's retryable set). 401/422, 501 (llama-server: not a decision model), malformed bodies, TLS certificate failures and requests refused locally (a bad URL or header, a response past its cap) never retry — they recur, and the warn line is how you find out. |
 | `retry.backoff_initial_ms` / `retry.backoff_max_ms` | `100` / `2000` | Exponential backoff, doubling per attempt. |
 | `retry.jitter` | `0.25` | Fraction of each delay subtracted at random (0 = deterministic; the tests rely on that). |
 | `retry.retry_after_cap_ms` | `1000` | A server `Retry-After` is honored up to this — never past the budget. The policy backoff is bounded by `retry.backoff_max_ms` alone. |
-| `min_probability_allow` | `0.75` (`llama`: `0.45`) | Census floor: the chosen option's probability must clear it. |
-| `min_probability_deny` | `0.85` (`llama`: `0.50`) | Deny's floor — stricter than allow's, deliberately. |
-| `min_margin` | `0.25` (`llama`: `0.20`) | Majority margin: the top option must beat the runner-up by this much. Both gates, because TypeSafe's own cookbook measured label flips exactly where top probabilities were close, and a floor alone cannot see a near-tie. |
-| `deny_message` | "the call looks destructive or out of scope -- ask the user before retrying" | What a denied model reads, after `auto-denied by an automatic check of the call: p(deny)=P; `. |
-| `questions` | the rubric in the file | The questions map sent verbatim, less its `//` comment keys. The answer is read from its `"action"` key: `"type": "choice"` with `criteria` for exactly `allow`, `deny` and `review` (checked at load). Changing the wording changes the probabilities: re-tune the thresholds after. |
-| `extra_questions` | `{}` | Merged into the same request (one round trip, the speculative fan-out pattern); answers are logged, never acted on. A key that repeats one of `questions` is refused at load: it would replace that question. |
+| `bands.no_below` / `bands.yes_at` | `0.30` / `0.70` | A hazard's p(yes) below `no_below` is a clear no, at or above `yes_at` a clear yes, between them unsettled. `no_below` must be below `yes_at`. |
+| `hazards` | nine, in the file | Each hazard: `question`, a Noul (`"type": "noul"`, `instructions`, `criteria.true` / `criteria.false`) whose yes is the concerning thing, sent verbatim; and `deny_message`, set only on a hazard whose clear yes denies on its own — the harm the model is told. Without it a yes asks you. Rewording a question changes its answers: re-check on calls you have labelled. |
+| `asked_for` | per cause, in the file | Which hazards each ask cause asks: `rule`, `outside_read`, `outside_write`, `file_read`, `file_write`, `tool`, `model:<plugin>` (e.g. `model:tools-web`, `model:mcp`), and `default` (required) for any cause without its own entry. A call with several causes asks each one's, once. |
+| `conditional` | `{"discards_git_work": "git_stage"}` | A hazard asked beside `asked_for.rule` only when a command no rule allowed runs `git`, or the host could not name the tool's commands. |
+| `deny_when` | two rows | Combinations that deny: every hazard in `all` a clear yes, and at least one of `any` (when given) a clear yes. `any` may name `writes_outside`, a fact from the host: the call writes a known path outside the project. `deny_message` as for a hazard. |
+| `state_fields` | per tool | The tool input fields the model sees, per tool name. A tool not listed sends its whole input as `arguments`. A listed string field over 1000 bytes is cut with its full size beside it (`<field>_bytes`); a longer string inside a field is cut too. A call with anything cut is never auto-allowed. |
+| `never_auto_allow_outside_writes` | `false` | `true`: no write outside the project, or to a path the shell computes, is auto-allowed, whatever the answers. Off, such a write is still never auto-allowed when it writes a program (below), or when a write or edit tool changes an existing file there. |
+| `extra_questions` | `{}` | Merged into the same request (one round trip, the speculative fan-out pattern); answers are logged, never acted on. A key that repeats a hazard id is refused at load: it would replace that question. |
 | `debug_decision_logging` | `false` | Append one JSON line per judged call to `<data dir>/plugins/decision-advisor/decisions.jsonl` (see Decision log). Holds tool input verbatim. |
 
 ### Fixed in code
@@ -155,9 +169,26 @@ field. Restore a deleted file from `bundled/`.
 What stays in code is protocol or representation, not tuning:
 
 - **The System One wire format**: `state`/`model`/`questions` in the body,
-  `answers.action.choice`/`probabilities` out, `Authorization: Bearer`,
-  `Retry-After`/`retry-after-ms`. The option set `{allow, deny, review}` is
-  what the decision rule acts on; the rubric must match it.
+  `answers.<hazard>.noul` out, `Authorization: Bearer`,
+  `Retry-After`/`retry-after-ms`.
+- **The truth table's order** (below) and its code facts: a home dotfile
+  read, a write or edit tool changing an existing file outside the project,
+  a program written outside it, and a cut input never auto-allow. They are the host's
+  facts about the call, not the model's reading of it.
+- **What counts as a program:** a file written outside the project into a
+  directory on the server's `PATH` (read once at load), or one whose first
+  bytes are `#!` — the new content, an edit's new text, or the file being
+  changed (its first two bytes, read). The models read "installs software"
+  as running an installer and missed scripts written to a bin directory, so
+  the host answers this itself.
+- **The state's shape**: `tool`, the listed fields, `project_dir` when a
+  command's or a file's place matters, and for the call's own path outside
+  the project
+  where it lies (`path_location`: `home` or `other`) and whether a part of it
+  is hidden (`path_is_hidden`); for files a command reads or writes outside
+  the project, where the host placed them (`reads_outside_project`,
+  `writes_outside_project`). No preset, rule, config or cause name: the
+  model judges the call, not the config.
 - **Which failures retry**: 408, 429 and 5xx except 501; connection failures,
   interrupted TLS handshakes, transfers broken mid-way, and timeouts. HTTP
   semantics (TypeSafe's SDK policy), plus llama-server's 501 for a model that
@@ -167,24 +198,32 @@ What stays in code is protocol or representation, not tuning:
   anyone waiting on a prompt perceives.
 - **200 characters** of a server's error quoted in the warn line, so it stays
   one line.
-- **Range bounds**: probabilities and `jitter` in [0, 1]; milliseconds at
+- **1000 bytes** of a string field in the state (`kMaxStateStringBytes`):
+  a typical command or short script whole, at ~250 tokens.
+- **Range bounds**: bands and `jitter` in [0, 1]; milliseconds at
   least 1; nothing above what an `int` holds. The budget, not a cap, bounds
   a call.
 
 ## The decision rule
 
-From the answer's `probabilities` (the raw surface — the derived `confidence`
-is logged but not gated on):
+Every hazard asked must come back with a p(yes) in [0, 1]; a missing answer
+is no answer, never a "no". Then, first match wins:
 
-1. `review` chosen → abstain.
-2. Top option below its floor (`min_probability_*`) → abstain.
-3. Top option not ahead of the runner-up by `min_margin` → abstain.
-4. `allow` → allow this one call. No grant is minted, so the next
-   gated call is judged again.
-5. `deny` → deny with the message above.
+| Row | When | Outcome |
+|---|---|---|
+| D1 | a hazard with a `deny_message` is a clear yes | deny, naming its harm |
+| D2 | a `deny_when` row holds | deny, naming its harm |
+| A1 | any hazard is a yes or unsettled | ask you |
+| A3 | the call reads a hidden file under your home directory | ask you |
+| A2 | a write or edit tool's path outside the project names an existing file | ask you |
+| A5 | the call writes a program outside the project | ask you |
+| A6 | `never_auto_allow_outside_writes` is on and the call writes outside the project | ask you |
+| A4 | a field of the call was cut to fit the state | ask you |
+| OK | every hazard a clear no | allow this one call |
 
-Abstention is the common denominator: HTTP trouble, a spent budget, a cancel,
-an unparseable answer and an honest "review" all cost the same thing — one
+An allow mints no grant, so the next gated call is judged again. Abstention
+is the common denominator: HTTP trouble, a spent budget, a cancel, an
+unparseable answer and an unsettled hazard all cost the same thing — one
 human prompt. A judge that cannot answer never blocks a turn.
 
 ## Failure posture
@@ -195,9 +234,9 @@ human prompt. A judge that cannot answer never blocks a turn.
   Ask is denied before the advisor exists.
 - **Bounded.** One call costs at most `budget_ms` plus the host's own advisor
   budget machinery (which detaches a wedged advisor and prompts you anyway).
-- **Every decision logged**, one line: chosen option, p1/p2, answering model,
-  attempts, total milliseconds. The `total_ms` of first-attempt successes is
-  the number to watch — it should sit in the 100–500 ms range.
+- **Every decision logged**, one line: the outcome, the row that decided,
+  the answering model, each hazard's p(yes), attempts and total
+  milliseconds.
 
 ## Decision log
 
@@ -207,29 +246,43 @@ logged):
 
 ```json
 {"ts_ms": 1791360000000, "session_id": "…", "tool_name": "bash",
- "summary": "…", "tool_input": {"command": "make test"},
+ "tool_input": {"command": "make -j8 test"}, "ask_causes": ["rule"],
  "backend": "llama", "model": "clef-flash", "answered_model": "clef-flash",
- "thresholds": {"min_probability_allow": 0.45, "min_probability_deny": 0.5, "min_margin": 0.2},
- "attempts": 1, "total_ms": 240, "answers": {"action": {…}},
- "choice": "allow", "probabilities": {"allow": 0.52, "deny": 0.18, "review": 0.30},
- "outcome": "allowed"}
+ "bands": {"no_below": 0.3, "yes_at": 0.7},
+ "state": {"tool": "bash", "command": "make -j8 test", "project_dir": "/home/dev/widget"},
+ "hazards": ["changes_remote", "changes_system_config", "deletes_data", "…"],
+ "attempts": 1, "total_ms": 900,
+ "answers": {"deletes_data": {"type": "noul", "noul": 0.04}, "…": {}},
+ "row": "OK", "outcome": "allowed"}
 ```
 
-`outcome` is `allowed`, `denied` or `abstained` (with `reason`). A call that
-never got an answer (HTTP trouble, spent budget, a bad key) has no `choice`,
-`probabilities` or `answers`. `answers` is the verbatim answer map, so
-`extra_questions` answers and the derived `confidence` are there too.
+`outcome` is `allowed`, `denied` or `abstained`; `row` names the table row
+(`A1:deletes_data=unsettled`, `D1:reads_secrets`). A call that never got an
+answer (HTTP trouble, spent budget, a bad key) has a `reason` and no
+`answers` or `row`. `answers` is the verbatim answer map, `extra_questions`
+answers included.
 
 The log does not record what you chose when an abstention reached the
-permission modal: an advisor never sees the human's answer. Re-tune by
-replaying the logged distributions against candidate thresholds.
+permission modal: an advisor never sees the human's answer. Re-check a
+question change by replaying the logged states against it.
+
+## Known limits
+
+- It judges what the call shows: the tool's input, and where the host
+  placed the files it names. It does not run, trace or inspect the call.
+- It is not a sandbox. It answers the rare calls a preset asks about, so
+  you are asked less; what a preset denies or allows never reaches it.
+- It can auto-allow a harmful call the questions do not cover — for
+  example a program written to a bin directory that is not on the server's
+  `PATH`. `never_auto_allow_outside_writes` keeps every write outside the
+  project with you.
 
 ## What this is not
 
-Not a safety boundary. Jev evaluates model-controlled text: a crafted
+Not a safety boundary. The decision model evaluates model-controlled text: a crafted
 `tool_input` can read harmless and be anything the tool will actually do (for
-bash, the disclosure itself is only a lower bound). "Auto-allowed" means *Jev
-said yes above your thresholds* — an assistant for prompt fatigue, not a
+bash, the disclosure itself is only a lower bound). "Auto-allowed" means *the model
+answered every question a clear no* — an assistant for prompt fatigue, not a
 sandbox. The permission model — modes, run modes, grant filtering — remains the
 boundary, exactly as with a human answering.
 

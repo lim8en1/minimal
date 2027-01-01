@@ -5200,18 +5200,17 @@ TEST_CASE("an advisor answers Ask; abstention still reaches the human over the w
 // track-J path with the production plugin at the end of it: the same registration
 // attribution permissions.advisor selects on, the same composition in
 // FinishSessionWiring, the same thresholds, and the same grant behavior.
-TEST_CASE("the decision-advisor answers a confident Ask and abstains below the margin",
+TEST_CASE("the decision-advisor answers a clear Ask and abstains on an unsettled hazard",
           "[session_service][advisor][typesafe]") {
     ServiceFixture fixture;
     fixture.tools.Register(std::make_unique<testing::FakeTool>("auto_tool", "auto ran"));
     fixture.tools.Register(std::make_unique<testing::FakeTool>("manual_tool", "manual ran"));
 
-    // Two responses consumed in arrival order across the two tool calls:
-    // call 1 (auto_tool) -> confident allow (live-fixture shape, 0.91/0.09,
-    // both gates clear); call 2 (manual_tool) -> confident REVIEW (0.86, the
-    // captured abstain path).
-    JevStubServer stub({JevFixtureBody("allow-response.json"),
-                        JevFixtureBody("review-response.json")});
+    // Two responses consumed in arrival order across the two tool calls, each
+    // answering every hazard alike: call 1 (auto_tool) -> all a clear no,
+    // allowed; call 2 (manual_tool) -> all unsettled, the abstain path.
+    JevStubServer stub({JevFixtureBody("stub-clear-response.json"),
+                        JevFixtureBody("stub-unsettled-response.json")});
 
     // Load the REAL advisor through the REAL loader, with the stub URL riding
     // the config slice -- a plugins.d file in miniature.
@@ -5239,8 +5238,8 @@ TEST_CASE("the decision-advisor answers a confident Ask and abstains below the m
         if (event.has_permission_request()) {
             prompted = true;
             // The advisor auto-allowed auto_tool (the stub's first response);
-            // the ONLY prompt on this stream is manual_tool -- its review
-            // answer abstained and fell through to the wire checker, the
+            // the ONLY prompt on this stream is manual_tool -- its unsettled
+            // answers abstained and fell through to the wire checker, the
             // human, exactly as designed.
             CHECK(event.permission_request().tool_name() == "manual_tool");
             v1::ClientEvent answer;
