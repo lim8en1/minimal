@@ -24,8 +24,9 @@ const std::int64_t kMaxDelayMinutes = kMaxHorizon.count();
 
 // What every scheduling tool says about the prompt it sets.
 constexpr char kArrives[] =
-    " It arrives as <signal source=\"scheduler\" ... schedule=\"<id>\"> around your prompt and "
-    "wakes this session, even with nobody attached. The result names the schedule's id, for "
+    " It arrives as <signal source=\"scheduler\" ... schedule=\"<id>\"> around your prompt, "
+    "even with nobody attached: an idle session wakes for it, a busy one reads it between its "
+    "steps, a paused one when resumed. The result names the schedule's id, for "
     "{tool:cancel_schedule}.";
 
 nlohmann::json PromptField() {
@@ -131,7 +132,8 @@ private:
                          const std::string& prompt, std::string& error) override {
         const std::int64_t minutes = tools::IntegerArgument(input.at("delay_minutes"));
         if (minutes < 1 || minutes > kMaxDelayMinutes) {
-            error = "delay_minutes is 1 to " + std::to_string(kMaxDelayMinutes);
+            error = "delay_minutes is 1 to " + std::to_string(kMaxDelayMinutes) +
+                    " (a year), not " + std::to_string(minutes);
             return {};
         }
         const std::int64_t due =

@@ -116,9 +116,15 @@ void Scheduler::Stop() {
 Scheduler::Added Scheduler::AddOnce(const std::string& session_id, std::int64_t due_ms,
                                     const std::string& prompt) {
     const std::int64_t now = clock_.NowMillis();
-    if (due_ms <= now) return {std::nullopt, "that time is not in the future"};
+    // The local time now, so the model can correct a time without a call
+    // to ask for it.
+    if (due_ms <= now) {
+        return {std::nullopt, "that time is not in the future (local time now " +
+                                  FormatLocalMinute(now) + ")"};
+    }
     if (due_ms - now > Millis(kMaxHorizon)) {
-        return {std::nullopt, "that is more than a year away"};
+        return {std::nullopt,
+                "that is more than a year away (local time now " + FormatLocalMinute(now) + ")"};
     }
     Schedule schedule;
     schedule.session_id = session_id;
@@ -304,18 +310,22 @@ std::optional<std::int64_t> Scheduler::RunDue() {
                 return std::nullopt;
             }
         }
+        // Read per fire, not once a pass: a fire before it may have taken a
+        // while (a session reopened), and lateness, missed runs, the retry
+        // deadline and the next run are all measured from now.
+        const std::int64_t fire_now = clock_.NowMillis();
         // Everything that can throw is inside: the schedule must reach Apply,
         // which takes it out of firing_.
         FireResult result;
         try {
-            result = target_.Fire(schedule.session_id, Compose(schedule, now),
-                                  FireMeta(schedule, now));
+            result = target_.Fire(schedule.session_id, Compose(schedule, fire_now),
+                                  FireMeta(schedule, fire_now));
         } catch (const std::exception& e) {
             result = {FireOutcome::kLost, e.what()};
         } catch (...) {
             result = {FireOutcome::kLost, "an unknown error"};
         }
-        Apply(schedule, result, now);
+        Apply(schedule, result, fire_now);
     }
 
     std::lock_guard<std::mutex> lock(mu_);
@@ -494,6 +504,11 @@ void Scheduler::Loop() {
         if (changed_) continue;
         // Never longer than a slice: the wait is monotonic, the due times are
         // wall-clock, and the two part ways while the machine sleeps.
+        // With no schedule there is nothing to notice: an insert wakes it.
+        if (schedules_.empty()) {
+            wake_.wait(lock, [this] { return stop_ || changed_; });
+            continue;
+        }
         auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(kWakeSlice);
         if (next) wait = std::min(wait, std::chrono::milliseconds(*next));
         wake_.wait_for(lock, wait, [this] { return stop_ || changed_; });

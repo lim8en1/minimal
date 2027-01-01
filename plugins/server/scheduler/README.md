@@ -95,7 +95,8 @@ as a schedule exists -- the same hold a starting server's wait for its first
 client is. A schedule an hour or a week away keeps the server waiting that
 long. When the last one fires, the session it woke holds the server while
 it works. (When the last schedule goes any other way -- cancelled, or
-dropped with its session -- the hold goes with it.) after that the server exits by the normal idle rules
+dropped with its session -- the hold goes with it.) After that the server
+exits by the normal idle rules
 (`server.idle_grace_ms`). `minimal run` can schedule and exit: the server it
 leaves behind fires the prompt with no client attached.
 

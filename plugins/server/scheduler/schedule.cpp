@@ -61,7 +61,11 @@ std::string PromptPreview(const std::string& prompt) {
 
 std::string WhenLine(const Schedule& schedule) {
     const std::string when = FormatLocalMinute(schedule.due_ms);
-    if (schedule.recurring()) return "next " + when + ", cron \"" + schedule.cron + "\"";
+    // The cron text as the model or person wrote it, on one line: any
+    // whitespace separates its fields, a newline included.
+    if (schedule.recurring()) {
+        return "next " + when + ", cron \"" + common::FoldControls(schedule.cron) + "\"";
+    }
     return "at " + when + ", once";
 }
 
