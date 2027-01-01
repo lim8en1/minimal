@@ -189,8 +189,13 @@ Source DecodeSourceFields(const std::string& name, const YAML::Node& node,
             throw std::runtime_error("command file: source '" + name +
                                      "' output_cap must be a map of max and on_exceed");
         }
+        std::set<std::string> seen;
         for (const auto& key : cap) {
             const std::string field = key.first.as<std::string>();
+            if (!seen.insert(field).second) {
+                throw std::runtime_error("command file: source '" + name + "' output_cap." +
+                                         field + " is given more than once");
+            }
             if (field != "max" && field != "on_exceed") {
                 throw std::runtime_error("command file: source '" + name + "' output_cap." +
                                          field + " is not a field (max, on_exceed)");
