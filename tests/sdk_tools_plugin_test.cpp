@@ -948,12 +948,13 @@ TEST_CASE("sdk-tools: a serve that Shutdown drops after ready is refused", "[sdk
     Fixture f;
     struct ShutdownOnReady final : plugins::PluginSubscriptionSink {
         std::function<void()> on_ready;
+        bool delivered = true;  // what the ready push answers
         bool Push(std::string payload) override {
             if (on_ready && json::parse(payload).value("type", "") == "ready") {
                 auto hook = std::move(on_ready);
                 hook();
             }
-            return true;
+            return delivered;
         }
     };
     auto sink = std::make_shared<ShutdownOnReady>();
@@ -961,6 +962,15 @@ TEST_CASE("sdk-tools: a serve that Shutdown drops after ready is refused", "[sdk
     CHECK_THROWS_WITH(f.hub->Serve(CalcToolsets(), sink),
                       Catch::Matchers::ContainsSubstring("shutting down"));
     CHECK_FALSE(f.hub->IsServed("calc"));
+
+    // The same when the ready push fails because the shutdown ended the
+    // sink: not "the client left".
+    Fixture g;
+    auto closed = std::make_shared<ShutdownOnReady>();
+    closed->delivered = false;
+    closed->on_ready = [&] { g.hub->Shutdown(); };
+    CHECK_THROWS_WITH(g.hub->Serve(CalcToolsets(), closed),
+                      Catch::Matchers::ContainsSubstring("shutting down"));
 }
 
 TEST_CASE("sdk-tools: a sink that throws on ready leaves no connection", "[sdk-tools]") {

@@ -411,7 +411,10 @@ std::string Hub::Serve(const json& request, std::shared_ptr<plugins::PluginSubsc
         throw;
     }
     if (!pushed) {
+        // The sink may be closed because a Shutdown already ended it: that
+        // is the shutdown's refusal, not a client that left.
         Drop(token, "the SDK client disconnected");
+        if (ShuttingDown()) throw PluginRefusal("the server is shutting down");
         return token;
     }
 
@@ -463,7 +466,20 @@ std::string Hub::Serve(const json& request, std::shared_ptr<plugins::PluginSubsc
         Remember(name);
     }
     bound_cv_.notify_all();
+    // A Shutdown that began after the block above dropped this connection
+    // too: refused, as a Serve it caught earlier is.
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (shutting_down_ && connections_.count(token) == 0) {
+            throw PluginRefusal("the server is shutting down");
+        }
+    }
     return token;
+}
+
+bool Hub::ShuttingDown() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return shutting_down_;
 }
 
 Hub::Connection& Hub::ConnectionFor(const json& request) {

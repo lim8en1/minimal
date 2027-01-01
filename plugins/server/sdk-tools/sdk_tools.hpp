@@ -177,6 +177,7 @@ private:
     // unpublishes the toolsets it was the last server of.
     void Drop(const std::string& token, const std::string& why);
     void WatchLoop();
+    bool ShuttingDown() const;  // takes mu_
 
     tools::ToolRegistry& registry_;
     Settings settings_;
