@@ -142,9 +142,7 @@ gets other words than the line spells. A redirect that is not allowed
 outright always asks (or is denied): a grant on a program never
 covers where its output goes. The output files of the readers below count as
 writes too: `sort -o f`, `sort -T d`, `uniq in out`, `find -fprint f`, and find's
-`-delete` as a write of its start paths; an unquoted expansion given to `sort`,
-`uniq` or `find` (`sort $OPTS f`, `find . $ACTIONS`) may be one of those, so
-it is a write the shell computes.
+`-delete` as a write of its start paths.
 
 Reads are the other exception: a file a command names as a read is judged by
 **`bash_read`** as the `read` tool judges a path -- an input redirect's
@@ -262,7 +260,9 @@ the bash rules:
   read-only presets), a write to one asks (`bash_redirect`); so `cat "$F"`
   with `F=/etc/passwd` or `F=.env`, and `cat .e*`, run unasked in a working
   preset -- only a path the command names is judged, the dotenv deny
-  included;
+  included; likewise a write option, find action or uniq output a computed
+  word may carry (`sort $OPTS f`, `find . $ACTIONS`, `uniq f $OUT`) is not
+  seen;
 - what lies under a directory a recursive read is given;
 - a symlink: a path is judged where it resolves, so a link from a skill
   directory to elsewhere is outside the read root.

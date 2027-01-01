@@ -2760,31 +2760,18 @@ TEST_CASE("a recursive read is judged by its directory, not by what lies under i
     CHECK(mode("echo x > {.env,}") == PermissionMode::Ask);
 }
 
-TEST_CASE("a computed word given to a reader that writes is a write nobody can place",
+TEST_CASE("a computed word given to sort, uniq or find is no write",
           "[tools_bash][scanner][readers]") {
-    // Regression: `sort $OPTS in.txt` scanned complete with no write, so an
-    // allow on `sort *` ran `-o /anywhere` unasked and bash_redirect never
-    // judged it -- though the scan models sort's -o, uniq's output and
-    // find's writing actions.
-    for (const char* hidden : {"sort $OPTS in.txt", "sort -o$F in.txt", "uniq in.txt $OUT",
-                               "find . -name '*.o' $ACTIONS", "find . $ACTIONS", "find . -fprint$F",
-                               "ls | sort $(echo -o out)",
-                               // An option's value splits too: `K='1 -o /x'`.
-                               "sort -k $K in.txt", "sort -t $T in.txt", "uniq -f $N in.txt"}) {
-        CAPTURE(hidden);
-        const auto scan = ScanCommand(hidden);
+    // The bash rules judge what a command names: an expansion that may hide a
+    // write option is not guessed at, so everyday commands do not ask.
+    for (const char* everyday : {"find $D -name x", "sort -k $K f", "uniq -f $N f",
+                                 "sort $OPTS f", "find . $ACTIONS", "uniq f $OUT"}) {
+        CAPTURE(everyday);
+        const auto scan = ScanCommand(everyday);
         CHECK(scan.complete);
-        CHECK(scan.writes_files);
-        CHECK_FALSE(scan.write_targets_known);
-        CHECK_FALSE(scan.allow_eligible);
-        CHECK(scan.filter_stages.empty());
-    }
-    // A quoted expansion is the one word it is: a file, not a write option.
-    CHECK_FALSE(ScanCommand("sort \"$F\"").writes_files);
-    // A reader with no write of its own writes nothing, computed words or not.
-    for (const char* reading : {"cat $F", "grep x $FILES", "head -n $N f", "wc -l $F"}) {
-        CAPTURE(reading);
-        CHECK_FALSE(ScanCommand(reading).writes_files);
+        CHECK_FALSE(scan.writes_files);
+        CHECK(scan.write_targets_known);
+        CHECK(scan.allow_eligible);
     }
 }
 
@@ -2815,6 +2802,9 @@ TEST_CASE("find's -D takes its debug options as the next word",
     CHECK((ScanCommand("find -D tree -delete").write_targets == Targets{"."}));
     CHECK((ScanCommand("find -D tree src -delete").write_targets == Targets{"src"}));
     CHECK((ScanCommand("find -L src -delete").write_targets == Targets{"src"}));
+    // An expansion in its place may carry the start paths (`X='tree /etc'`).
+    CHECK_FALSE(ScanCommand("find -D $X").read_targets_known);
+    CHECK_FALSE(ScanCommand("find -D $X -delete").write_targets_known);
 }
 
 TEST_CASE("a process substitution glued to a word is no literal path",

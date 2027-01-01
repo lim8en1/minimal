@@ -698,11 +698,6 @@ private:
         }
         if (call.reads_unknown) out_.read_targets_known = false;
         // A reader's write flags are writes, judged like an output redirect.
-        if (call.writes_unknown) {
-            out_.writes_files = true;
-            out_.allow_eligible = false;
-            out_.write_targets_known = false;
-        }
         for (const auto& write : call.writes) {
             out_.writes_files = true;
             out_.allow_eligible = false;
