@@ -55,16 +55,19 @@ private:
     std::shared_ptr<common::LiveValue<RepetitionConfig>> config_;
 };
 
-// Folds `result` into `hash` with every occurrence of the call's id left out:
-// a capped result names its spill file after the id, which no two calls
-// share, so the same output would otherwise never compare equal.
+// Folds `result` into `hash` with the call's spill file name left out: a
+// capped result names its spill file after the id (`<id>.result.txt`), which
+// no two calls share, so the same output would otherwise never compare
+// equal. Only that name: a short id ("1") masked everywhere made different
+// results hash the same.
 std::uint64_t HashResult(std::string_view result, std::string_view id, std::uint64_t hash) {
     if (id.empty()) return common::Fnv1a64(result, hash);
+    const std::string spill = std::string(id) + ".result.txt";
     std::size_t from = 0;
-    for (std::size_t at = result.find(id); at != std::string_view::npos;
-         at = result.find(id, from)) {
+    for (std::size_t at = result.find(spill); at != std::string_view::npos;
+         at = result.find(spill, from)) {
         hash = common::Fnv1a64(result.substr(from, at - from), hash);
-        from = at + id.size();
+        from = at + spill.size();
     }
     return common::Fnv1a64(result.substr(from), hash);
 }
@@ -147,7 +150,8 @@ RepetitionConfig ParseRepetitionConfig(const nlohmann::json& config) {
                    static_cast<std::int64_t>(kMinRepeatsFloor),
                    static_cast<std::int64_t>(kMinRepeatsCeiling)));
     out.min_bytes = static_cast<std::size_t>(
-        reader.Int("min_bytes", static_cast<std::int64_t>(out.min_bytes), 1,
+        reader.Int("min_bytes", static_cast<std::int64_t>(out.min_bytes),
+                   static_cast<std::int64_t>(kMinBytesFloor),
                    static_cast<std::int64_t>(kMinBytesCeiling)));
     out.max_period_bytes = static_cast<std::size_t>(
         reader.Int("max_period_bytes", static_cast<std::int64_t>(out.max_period_bytes), 1,
@@ -168,12 +172,24 @@ std::optional<std::size_t> RepeatingTailPeriod(std::string_view text,
     // A span never exceeds the text: shorter than min_bytes, nothing can trip.
     if (n < config.min_bytes) return std::nullopt;
     const std::size_t longest = std::min(config.max_period_bytes, n / config.min_repeats);
+    // For each period, how far back from the end every byte equals the one a
+    // period earlier: the Z-function of the reversed text (at(k) is its k-th
+    // byte), z[p] being that run for period p. Walked afresh per period, a
+    // tail of one repeated byte just short of min_bytes cost every period the
+    // whole run -- O(longest * n) per check on the streaming path; the Z box
+    // [box_from, box_to) reuses earlier runs, so this is O(n + longest).
+    const auto at = [&](std::size_t k) { return text[n - 1 - k]; };
+    std::vector<std::size_t> z(longest + 1, 0);
+    std::size_t box_from = 0;
+    std::size_t box_to = 0;
     for (std::size_t period = 1; period <= longest; ++period) {
-        // How far back from the end every byte equals the one a period
-        // earlier. Ordinary text breaks this within a byte or two, so the walk
-        // costs little except on the repetition it is looking for.
-        std::size_t run = 0;
-        while (run + period < n && text[n - 1 - run] == text[n - 1 - run - period]) ++run;
+        std::size_t run = period < box_to ? std::min(box_to - period, z[period - box_from]) : 0;
+        while (run + period < n && at(run) == at(run + period)) ++run;
+        if (period + run > box_to) {
+            box_from = period;
+            box_to = period + run;
+        }
+        z[period] = run;
         const std::size_t span = run + period;
         if (span >= period * config.min_repeats && span >= config.min_bytes) return period;
     }
