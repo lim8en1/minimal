@@ -527,3 +527,24 @@ TEST_CASE("budget: a malformed run option refuses with its stop code",
     REQUIRE(refusal);
     CHECK(refusal->code == kGroupBudgetUncheckedCode);
 }
+
+TEST_CASE("budget: a model slice that reported nothing beside one that did is no unpriced turn",
+          "[cost_tracker][budget][regression]") {
+    // The running turn folded per model: a mid-turn model switch whose
+    // rounds went unreported made a slice of its own, unpriced, and the
+    // check refused though the turn's record would price at a floor.
+    Harness h;
+    h.options = {{"max_usd", 1}};
+    agent::RoundUsage other = Round(1000, /*estimated=*/true);
+    other.model = "m2";   // no price, and nothing reported for it
+    h.rounds = {Round(50000), other};   // $0.50 reported on m1
+    CHECK_FALSE(h.Ask("root", "", "root"));
+
+    InFlightUsage table;
+    for (const auto& round : h.rounds) table.RecordRound("s", round);
+    const auto records = table.Records("s");
+    REQUIRE(records.size() == 1);
+    CHECK(records[0].model == "m1");
+    CHECK(records[0].usage.usage_reported);
+    CHECK(records[0].usage.usage_partial);
+}

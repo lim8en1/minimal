@@ -84,6 +84,18 @@ std::map<std::string, Rate> FetchSource(const RateSourceSettings& source, int ti
     return rates;
 }
 
+// A source's failure, in words when there is memory for them: called from
+// the noexcept worker's handlers, where an allocation failing in turn must
+// not escape (std::terminate). Then the source fails unexplained.
+void FetchFailed(SourceFetchOutcome& result, const char* what) noexcept {
+    try {
+        result.error = result.name + " fetch failed";
+        if (what != nullptr) result.error += std::string(": ") + what;
+    } catch (...) {
+        result.error.clear();
+    }
+}
+
 // Unix seconds for the same kind of instant -- the snapshot's machine-usable
 // timestamp, the one the startup staleness gate reads (the ISO string above is
 // diagnostic only).
@@ -153,18 +165,18 @@ RatesFetchOutcome FetchAndUpdateRates(const CostSettings& settings, CostStore& s
                     result.error = "caching the " + result.name + " rates failed: " + err.what();
                 }
             } catch (const std::exception& err) {
-                result.error = result.name + " fetch failed: " + err.what();
+                FetchFailed(result, err.what());
             } catch (...) {
-                result.error = result.name + " fetch failed";
+                FetchFailed(result, nullptr);
             }
         };
         for (std::size_t i = 0; i < sources.size(); ++i) {
-            outcome.sources[i].name = sources[i].name;
             // A thread that cannot be started (EAGAIN under a thread limit,
             // or no memory for its state) fetches inline instead: unwinding
             // past the joinable workers already started would std::terminate
-            // the server.
+            // the server. The name's copy allocates too, so it is inside.
             try {
+                outcome.sources[i].name = sources[i].name;
                 workers.emplace_back(fetch, i);
             } catch (...) {
                 fetch(i);

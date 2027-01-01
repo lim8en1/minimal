@@ -2987,3 +2987,28 @@ TEST_CASE("rates refresh: a start with nothing to fetch says so", "[cost_tracker
     CHECK(sink->lines[0] == "cost-tracker: no rate_sources configured; not refreshing at startup");
     CHECK(sink->lines[1].find("no plugin storage") != std::string::npos);
 }
+
+TEST_CASE("totals: an unreadable history is read and logged again only once it is written",
+          "[cost_tracker][rpc][regression]") {
+    Harness harness;
+    RateTable rates(RateSources{}, &harness.storage);
+    harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "s1", "{nope");
+    CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
+                           harness.index);
+    auto sink = std::make_shared<LineSink>();
+    const auto previous = spdlog::default_logger();
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>("capture", sink));
+    (void)service.SubtreeTotalsMany({"s1"});   // the index's build warns too
+    const auto logged_once = sink->lines.size();
+    (void)service.SubtreeTotalsMany({"s1"});
+    const auto logged_twice = sink->lines.size();
+    harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "s1",
+                        R"({"turns": []})");
+    harness.store.AppendTurn("s1", "", "", Turn("m1", 1, 0));
+    const auto after = service.SubtreeTotalsMany({"s1"});
+    spdlog::set_default_logger(previous);
+    CHECK(logged_once > 0);
+    CHECK(logged_twice == logged_once);
+    REQUIRE(after.front().has_value());
+    CHECK(after.front()->at("turns") == 1);
+}

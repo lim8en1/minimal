@@ -63,9 +63,13 @@ public:
     // The session's provisional rounds as synthetic TurnRecords, ready to
     // merge into Aggregate()'s input -- every turn's but `except_turn`'s (0
     // leaves none out: turns count from 1). Keyed per turn by provider and
-    // model: a mid-turn /model switch keeps each round priced at its own rate. usage_partial
-    // follows the fully-reported rule above; seq bounds carry the -1 sentinel
-    // (this state is never stored, so the rewind classifier never sees it).
+    // model: a mid-turn /model switch keeps each round priced at its own
+    // rate. Reported and partial are the TURN's, as its record will be: a
+    // turn with any reported round prices its reported slices, all partial
+    // when any round went unreported, and leaves out a slice that reported
+    // nothing; only a turn with none reported is unpriced. Seq bounds carry
+    // the -1 sentinel (this state is never stored, so the rewind classifier
+    // never sees it).
     std::vector<TurnRecord> Records(const std::string& session_id,
                                     std::uint64_t except_turn = 0) const;
 

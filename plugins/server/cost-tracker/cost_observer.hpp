@@ -59,8 +59,9 @@ public:
                           std::int64_t truncated_to_seq) override;
 
     // A session cannot end mid-turn (the turn always completes or fails
-    // first, either path clearing the provisional total), but belt-and-braces:
-    // nothing in-flight may outlive its session.
+    // first), and a completion whose record is stored clears its rounds; one
+    // whose record could not be stored keeps them, so they count until here.
+    // Either way nothing in flight outlives its session.
     void OnSessionEnded(const agent::SessionInfo& info) override;
     // The backstop when that end was dropped: the session's in-flight rounds
     // go with it. Its stored history stays, the spend record.

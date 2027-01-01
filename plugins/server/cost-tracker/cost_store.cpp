@@ -226,6 +226,11 @@ TurnRecord DecodeTurn(const nlohmann::json& entry, const std::string& session_id
 namespace {
 
 constexpr const char* kChunkGenKey = "chunk_gen";
+// A head's chunk_gen and chunks stay at or under this, far below int64's
+// range: a write adds to both (the next generation, a sealed chunk), and
+// corrupt storage holding the maximum must refuse on read, not overflow on
+// write -- nor may a write store a count the next read refuses.
+constexpr std::int64_t kMaxStoredCount = std::numeric_limits<std::int32_t>::max();
 constexpr const char* kChunksKey = "chunks";
 
 // Replace, not throw, on invalid UTF-8: a project path is bytes, and a strict
@@ -264,11 +269,7 @@ std::optional<Head> ReadHead(const plugins::PluginStorage& storage,
     const auto count = [&](const char* key, std::int64_t& out) {
         const auto it = document.find(key);
         if (it == document.end()) return;
-        // Bounded far under int64's range: a write adds to both (the next
-        // generation, a sealed chunk), and corrupt storage holding the
-        // maximum must refuse here, not overflow there.
-        constexpr auto kMaxCount =
-            static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max());
+        constexpr auto kMaxCount = static_cast<std::uint64_t>(kMaxStoredCount);
         const bool fits = it->is_number_unsigned()
                               ? it->get<std::uint64_t>() <= kMaxCount
                               : it->is_number_integer() && it->get<std::int64_t>() >= 0 &&
@@ -412,7 +413,12 @@ void CostStore::AppendTurn(const std::string& session_id, const std::string& par
         // chunks as it fills.
         nlohmann::json newest = std::move(head.tail.back());
         head.tail.erase(head.tail.size() - 1);
-        for (auto& chunk : SplitIntoChunks(head.tail)) {
+        auto sealed = SplitIntoChunks(head.tail);
+        if (static_cast<std::int64_t>(sealed.size()) > kMaxStoredCount - head.chunks) {
+            throw std::runtime_error("cost-tracker: stored history for session " + session_id +
+                                     " has more chunks than a history can hold");
+        }
+        for (auto& chunk : sealed) {
             storage_->Set(kStorageNamespace, ChunkKey(session_id, head.chunk_gen, head.chunks),
                           chunk.value);
             ++head.chunks;
@@ -452,6 +458,13 @@ void CostStore::Save(const std::string& session_id, const SessionHistory& histor
     nlohmann::json turns = nlohmann::json::array();
     for (const auto& record : history.turns) turns.push_back(EncodeTurn(record));
     auto chunks = SplitIntoChunks(turns);
+    // Refused before anything is written: a head the next read refuses would
+    // lose the history it just committed.
+    if (head.chunk_gen > kMaxStoredCount ||
+        static_cast<std::int64_t>(chunks.size()) > kMaxStoredCount) {
+        throw std::runtime_error("cost-tracker: stored history for session " + session_id +
+                                 " has run out of chunk generations");
+    }
     // The last cut stays in the head as its tail; the others are sealed.
     const std::size_t tail_from = chunks.size() > 1 ? chunks.back().first_turn : 0;
     for (std::size_t i = 0; i + 1 < chunks.size(); ++i) {
@@ -493,7 +506,8 @@ SessionHistory CostStore::Load(const std::string& session_id) const {
         const std::shared_lock<FairSharedMutex> lock(shared_->mu);
         head = ReadHead(*storage_, session_id);
         if (!head) return {};
-        chunks.reserve(static_cast<std::size_t>(head->chunks));
+        // No reserve from the count: a corrupt one would ask for gigabytes
+        // before the first missing chunk refused it.
         for (std::int64_t i = 0; i < head->chunks; ++i) {
             auto chunk =
                 storage_->Get(kStorageNamespace, ChunkKey(session_id, head->chunk_gen, i));

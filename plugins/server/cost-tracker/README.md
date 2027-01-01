@@ -318,11 +318,12 @@ model request -- its round gate (`agent/round_gate.hpp`):
 - **Overshoot:** a response's output is only known once it is paid for, so a
   run can end above its budget by at most one response's output.
 - **Fails closed:** a budget that cannot be checked refuses -- a model with no
-  price, a round whose usage the backend did not report, an unreadable
+  price, a turn none of whose rounds the backend reported, an unreadable
   history, or a malformed option. The message says how to proceed: add the
-  model under `rates`, or run without a budget. A failed turn priced as a
-  lower bound (`partial_turns`) is not one of these: it counts at its floor,
-  since what it lacks is the failing request alone.
+  model under `rates`, or run without a budget. A turn priced as a lower
+  bound (`partial_turns`: a failed turn, or one with only some rounds
+  reported, running or recorded) is not one of these: it counts at its
+  floor.
 
 ### A group's budget
 

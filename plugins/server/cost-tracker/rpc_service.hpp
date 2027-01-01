@@ -154,8 +154,9 @@ private:
     struct FoldMemo {
         std::uint64_t session_generation = 0;  // CostStore::session_generation
         std::uint64_t rates_generation = 0;    // RateTable::generation
-        StoredMember member;
+        std::optional<StoredMember> member;    // nullopt: the history was unreadable
     };
+    void Remember(const std::string& id, FoldMemo memo);
 
     CostStore& store_;
     RateTable& rates_;

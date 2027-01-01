@@ -37,10 +37,11 @@
 // run_budget / group_budget when the spend reached the budget,
 // run_budget_unchecked / group_budget_unchecked when it could not be checked.
 //
-// FAILS CLOSED: a budget it cannot check (a model with no price, a round whose
-// usage the backend did not report, an unreadable history, no cost history
-// kept at all, a group it cannot list) refuses rather than lets spending
-// through, and says how to proceed.
+// FAILS CLOSED: a budget it cannot check (a model with no price, a turn none
+// of whose rounds the backend reported, an unreadable history, a malformed
+// run option, no cost history kept at all, a group it cannot list) refuses
+// rather than lets spending through, and says how to proceed. A turn with
+// some rounds reported counts at that floor, running or recorded.
 
 #include <atomic>
 #include <cstdint>
@@ -111,8 +112,8 @@ private:
     GroupDirectory groups_;
 
     // StoredSpend's memory: each session's spend with the stamps it was
-    // read at. At most kMaxRememberedFolds sessions; past it, it starts
-    // over.
+    // read at. At most kMaxRememberedFolds sessions; past it, one goes for
+    // each one added.
     struct SpendMemo {
         std::uint64_t session_generation = 0;
         std::uint64_t rates_generation = 0;
