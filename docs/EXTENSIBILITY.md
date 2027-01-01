@@ -251,7 +251,7 @@ The one OpenAI-shape catalog implementation (`GET <url>/models`) ships beside `p
 
 ### 3.1 Why the interface is ready and the wiring is not
 
-`PermissionChecker` is already a one-method virtual interface (`permission_checker.hpp`), consumed polymorphically by `ToolExecutor` (`tool_executor.cpp:47`) — the same shape as the fakes in `tests/support/`. The design explicitly anticipated alternative implementations.
+`PermissionChecker` is already a one-method virtual interface (`permission_checker.hpp`), consumed polymorphically by `ToolExecutor` (`tool_executor.cpp:47`) — the same shape as the permission fakes in the test SDK (`minimal/testing/server/permission_fakes.hpp`). The design explicitly anticipated alternative implementations.
 
 The blocker is one member declaration: `Session` holds `rpc::WirePermissionChecker checker_;` as a **concrete by-value member** (`session.hpp:276`), constructed in its member-init list (`session.cpp`). There is no seam.
 

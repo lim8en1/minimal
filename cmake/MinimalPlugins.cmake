@@ -268,38 +268,49 @@ endfunction()
 
 # At the end of the plugin's directory, what its CMakeLists added to <name>
 # after the call -- sources, compile settings, libraries -- moves onto
-# <name>_objects, so the module and its test build from the same objects
-# compiled alike. The test, when there is one, gets the same settings and
-# libraries: it includes the plugin's headers, and they may include those
-# libraries' headers.
+# <name>_objects, so the module and its test link the same objects compiled
+# alike.
+set(_MINIMAL_USER_PLUGIN_COPIED_PROPERTIES
+    INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS COMPILE_FEATURES
+    CXX_STANDARD CXX_STANDARD_REQUIRED CXX_EXTENSIONS)
+
 function(_minimal_user_plugin_settings name)
     get_target_property(_sources ${name} SOURCES)
     if(_sources)
         set_property(TARGET ${name} PROPERTY SOURCES "")
         target_sources(${name}_objects PRIVATE ${_sources})
     endif()
-    foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS
-                              COMPILE_FEATURES CXX_STANDARD CXX_STANDARD_REQUIRED
-                              CXX_EXTENSIONS)
+    foreach(property IN LISTS _MINIMAL_USER_PLUGIN_COPIED_PROPERTIES)
         get_target_property(_value ${name} ${property})
-        if(_value STREQUAL "_value-NOTFOUND")
-            continue()
-        endif()
-        set_property(TARGET ${name}_objects PROPERTY ${property} "${_value}")
-        if(TARGET ${name}-tests)
-            if(property MATCHES "^CXX_")
-                set_property(TARGET ${name}-tests PROPERTY ${property} "${_value}")
-            else()
-                set_property(TARGET ${name}-tests APPEND PROPERTY ${property} "${_value}")
-            endif()
+        if(NOT _value STREQUAL "_value-NOTFOUND")
+            set_property(TARGET ${name}_objects PROPERTY ${property} "${_value}")
         endif()
     endforeach()
     get_target_property(_libraries ${name} LINK_LIBRARIES)
     list(REMOVE_ITEM _libraries ${name}_objects minimal_plugin_abi_tag)
     target_link_libraries(${name}_objects PRIVATE ${_libraries})
-    if(TARGET ${name}-tests)
-        target_link_libraries(${name}-tests PRIVATE ${_libraries})
-    endif()
+endfunction()
+
+# The test's half, deferred to the end of the test's own directory: the
+# plugin's compile settings and libraries, added to the test's own, because
+# the test includes the plugin's headers and they may include those
+# libraries'. The core comes with the test SDK target.
+function(_minimal_user_plugin_test_settings name)
+    foreach(property IN LISTS _MINIMAL_USER_PLUGIN_COPIED_PROPERTIES)
+        get_target_property(_value ${name} ${property})
+        if(_value STREQUAL "_value-NOTFOUND")
+            continue()
+        endif()
+        if(property MATCHES "^CXX_")
+            set_property(TARGET ${name}-tests PROPERTY ${property} "${_value}")
+        else()
+            set_property(TARGET ${name}-tests APPEND PROPERTY ${property} "${_value}")
+        endif()
+    endforeach()
+    get_target_property(_libraries ${name} LINK_LIBRARIES)
+    list(REMOVE_ITEM _libraries ${name}_objects minimal_plugin_abi_tag
+                                minimal::server_core minimal::client_core)
+    target_link_libraries(${name}-tests PRIVATE ${_libraries})
 endfunction()
 
 # The USER twin of the bundled pair. One function for both kinds: the kind is
@@ -431,4 +442,6 @@ function(minimal_add_user_plugin_test name)
         TEST_PREFIX "${name}: "
         PROPERTIES LABELS user-plugin)
     add_dependencies(minimal_test_binaries ${name}-tests)
+    cmake_language(EVAL CODE
+        "cmake_language(DEFER CALL _minimal_user_plugin_test_settings [[${name}]])")
 endfunction()

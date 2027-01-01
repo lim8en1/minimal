@@ -866,8 +866,8 @@ tests use Catch2, as the harness's own do.
 | `minimal/testing/client/ftxui_harness.hpp` | `RenderFrame`, `SendEvent`, `RenderElement`, `ScreenLineOf`: a component driven and rendered without a terminal | client views |
 
 The `server/` headers include only server SDK headers, the `client/` ones
-only client SDK headers and FTXUI, and the others only the standard library
-(ctest `plugin_conformance` holds them to it).
+only client SDK headers, and the others no project header: the standard
+library and POSIX (ctest `plugin_conformance` holds them to it).
 
 **Registering a test.** One more line beside the plugin's, the same in a
 linked plugin repo:

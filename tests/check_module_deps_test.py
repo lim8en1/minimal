@@ -254,6 +254,13 @@ class CheckerTest(unittest.TestCase):
                                 '#pragma once\n#include "minimal/testing/server/fake.hpp"\n'})
         self.assert_fails("test SDK header includes the other side's test header")
 
+    def test_a_symlink_in_the_test_sdk_fails(self):
+        self.tree.test_sdk({"temp_dir.hpp": "#pragma once\n"})
+        os.symlink(os.path.join(self.tree.root, "src", "server", "net", "include", "minimal", "net"),
+                   os.path.join(self.tree.root, "tests", "sdk", "include", "minimal", "testing",
+                                "server"))
+        self.assert_fails("test SDK holds a symlink: tests/sdk/include/minimal/testing/server")
+
     def test_a_relative_include_in_the_test_sdk_fails(self):
         self.tree.test_sdk({"server/fake.hpp": '#pragma once\n#include "../temp_dir.hpp"\n',
                             "temp_dir.hpp": "#pragma once\n"})
