@@ -183,7 +183,9 @@ public:
     // public name, which never changes here. Once per group: false when the
     // group was ever titled (a generated title, or the user's own -- never
     // clobbered, the RenameSession rule), is unknown or deleted, or `title` is
-    // blank. Checked atomically with the write.
+    // blank or no valid title (common::NormalizeGroupTitle: one line of
+    // UTF-8, at most kGroupTitleMaxChars); stored trimmed. Checked
+    // atomically with the write.
     virtual bool SetGroupTitle(const std::string& group_id, const std::string& title) {
         (void)group_id;
         (void)title;

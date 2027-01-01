@@ -4,7 +4,7 @@
 #include <utility>
 
 #include "minimal/agent/session_launch.hpp"
-#include "minimal/common/utf8.hpp"
+#include "minimal/common/group_title.hpp"
 
 namespace minimal::agent {
 
@@ -209,15 +209,20 @@ std::optional<std::vector<std::string>> SessionSupport::GroupMembers(const std::
 bool SessionSupport::SetGroupTitle(const std::string& group_id, const std::string& title) {
     const Wiring w = Wired();
     if (w.db == nullptr) return false;
-    if (std::all_of(title.begin(), title.end(), common::IsAsciiSpace)) {
-        logger_.warn("group {}: refusing an empty title", group_id);
+    // The rule every title set over the wire meets: a generated one is no
+    // exception, since groups.title is shown in one list row.
+    std::string error;
+    const auto normalized = common::NormalizeGroupTitle(title, error);
+    if (!normalized || normalized->empty()) {
+        logger_.warn("group {}: refusing the title: {}", group_id,
+                     normalized ? std::string("it is blank") : error);
         return false;
     }
     // The guard is in the SQL (SetGroupTitleIfUntitled), not a read before
     // the write: a user's `group title` landing between the two must win.
     // Nothing live to update: lists read the row.
     try {
-        if (!w.db->SetGroupTitleIfUntitled(group_id, title)) {
+        if (!w.db->SetGroupTitleIfUntitled(group_id, *normalized)) {
             logger_.info("group {}: not titled (already titled, unknown or deleted)", group_id);
             return false;
         }
@@ -304,16 +309,23 @@ std::vector<SessionListing> SessionSupport::ListSessions(const SessionListQuery&
 std::vector<SessionListing> SessionSupport::ListSessionsUnguarded(const Wiring& w,
                                                                   const SessionListQuery& query) {
     std::vector<SessionListing> out;
-    const auto to_listing = [&w](const session::SessionSummary& row) {
+    // Terminated is not live, though it stays in the registry until the
+    // reaper's next sweep (ReopenSession's rule).
+    const auto is_live = [&w](const std::string& id) {
+        const auto session = w.sessions->Find(id);
+        return session != nullptr && !session->terminated();
+    };
+    const auto to_listing = [&](const session::SessionSummary& row) {
         return SessionListing{row.session_id,          row.launched_by_session_id.value_or(""),
                               row.name,                row.project_root,
                               row.agent_preset,        row.updated_at_unix_ms,
-                              w.sessions->Find(row.session_id) != nullptr};
+                              is_live(row.session_id)};
     };
     if (query.live_only) {
         // The open set, row by row: a live listing must not scan every stored
         // session to find the few that are open.
         for (const auto& id : w.sessions->LiveSessionIds()) {
+            if (!is_live(id)) continue;
             const auto row = w.db->GetSession(id);
             if (!row) continue;
             if (query.project_root && row->project_root != *query.project_root) continue;
