@@ -1049,7 +1049,8 @@ Saving rewrites the file: keys come back sorted, `//` comment keys first.
 ```
 
 Top level is exactly `{"providers": { "<name>": {...} }}` — the key is the
-provider name (no `/` allowed, in provider or model names). Provider and model
+provider name (no `/` allowed, in provider or model names, and no whitespace at
+either end of a provider, model or variant name). Provider and model
 names are addressed everywhere as `"<provider>/<model>"`. `{}` is valid (but
 then no model is usable). The schema is strict: an unknown field at any level
 (top, provider, model, `timeouts`, variant body) is a named startup error. `bundled/providers.example.json`

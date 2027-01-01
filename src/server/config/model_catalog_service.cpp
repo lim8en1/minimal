@@ -2,6 +2,7 @@
 
 #include "minimal/config/providers_internal.hpp"
 #include <algorithm>
+#include <iterator>
 #include <map>
 #include <stdexcept>
 #include <system_error>
@@ -23,6 +24,14 @@ bool SameVariantNames(const std::vector<ModelVariant>& a, const std::vector<Mode
     return std::equal(
         a.begin(), a.end(), b.begin(), b.end(),
         [](const ModelVariant& x, const ModelVariant& y) { return x.name == y.name; });
+}
+
+// The rungs of `ladder` a publish turns into variants (the rest warn and skip).
+std::vector<std::string> KnownEfforts(const std::vector<std::string>& ladder) {
+    std::vector<std::string> known;
+    std::copy_if(ladder.begin(), ladder.end(), std::back_inserter(known),
+                 [](const std::string& word) { return IsKnownEffortName(word); });
+    return known;
 }
 
 }  // namespace
@@ -502,13 +511,21 @@ void ModelCatalogService::RefillPendingListings(const std::function<bool()>& sto
                     outcome.catalog_efforts.emplace(id, std::move(ladder));
                 }
             }
+            // The published ladders, to tell an answer the fill replaced.
+            const auto published_efforts = outcome.catalog_efforts;
             FillFromMetadata(*entry, hooks, outcome);
-            // A ladder PublishLocked turns into variants: one rung it knows.
-            const auto ladder_publishes = [&outcome](const std::string& id) {
+            // A ladder PublishLocked turns into variants: one rung it knows,
+            // and not the one the listing already publishes.
+            const auto ladder_publishes = [&](const std::string& id) {
                 const auto it = outcome.catalog_efforts.find(id);
-                return it != outcome.catalog_efforts.end() &&
-                       std::any_of(it->second.begin(), it->second.end(),
-                                   [](const std::string& word) { return IsKnownEffortName(word); });
+                if (it == outcome.catalog_efforts.end() ||
+                    std::none_of(it->second.begin(), it->second.end(),
+                                 [](const std::string& word) { return IsKnownEffortName(word); })) {
+                    return false;
+                }
+                const auto was = published_efforts.find(id);
+                return was == published_efforts.end() || KnownEfforts(was->second) !=
+                                                             KnownEfforts(it->second);
             };
             // Still waiting, and nothing new: nothing to publish (a publish
             // drops what the provider's models built, and is announced).
@@ -518,8 +535,7 @@ void ModelCatalogService::RefillPendingListings(const std::function<bool()>& sto
                     if (was == record->models.end() ||
                         model.context_window_tokens != was->second.context_window_tokens ||
                         model.max_tokens != was->second.max_tokens ||
-                        (record->variants_by_model.count(model.id) == 0 &&
-                         ladder_publishes(model.id))) {
+                        ladder_publishes(model.id)) {
                         return true;
                     }
                 }
@@ -1488,15 +1504,16 @@ std::vector<std::string> ModelCatalogService::ModelRefs() const {
     // and a refresh evicts it, so walking the overlay alone dropped a twin's
     // ladder from the listing after every ctrl+r. A variant sibling
     // re-derives its base, which keeps a /think switch from changing the
-    // listing.
+    // listing. A static model whose ladder the metadata catalog answered
+    // lists it too: VariantsOf and a resolve serve it.
     const auto add_variants = [&](const std::string& key) {
         const auto slash = key.find('/');
         if (slash == std::string::npos) return;
         const std::string provider = key.substr(0, slash);
         const std::string model_id = SplitVariantSuffix(key.substr(slash + 1)).first;
         const auto record = runtime_.discovery_record(provider);
-        if (!record || !record->ok) return;
-        if (!record->models.count(model_id)) return;
+        const bool listed = record && record->ok && record->models.count(model_id) != 0;
+        if (!listed && runtime_.metadata_variants_.count(provider + "/" + model_id) == 0) return;
         for (const auto& name : VariantsOfLocked(provider, model_id)) {
             out.push_back(provider + "/" + model_id + "@" + name);
         }
@@ -1563,14 +1580,8 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Re
     // The evicted entries are kept until the publish succeeds: a publish
     // that throws must not leave the old record serving models whose
     // overlays are gone.
-    std::map<std::string, std::shared_ptr<const ResolvedModel>> evicted;
-    for (auto it = runtime_.overlay_.begin(); it != runtime_.overlay_.end();) {
-        if (it->second->ref.provider == entry.name) {
-            evicted.insert(runtime_.overlay_.extract(it++));
-        } else {
-            ++it;
-        }
-    }
+    // Every map is keyed "<provider>/<model>" (a provider name holds no
+    // '/'), so the provider's share is one prefix range.
     const std::string prefix = entry.name + "/";
     const auto extract_prefixed = [&prefix](auto& map) {
         std::remove_reference_t<decltype(map)> taken;
@@ -1580,6 +1591,7 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Re
         }
         return taken;
     };
+    auto evicted = extract_prefixed(runtime_.overlay_);
     auto evicted_ladders = extract_prefixed(runtime_.metadata_variants_);
     auto evicted_misses = extract_prefixed(runtime_.metadata_tombstones_);
     try {
@@ -1587,7 +1599,12 @@ std::shared_ptr<const CatalogRuntime::ProviderDiscovery> ModelCatalogService::Re
         ++runtime_.content_version_;
         return published;
     } catch (...) {
-        for (auto& [key, model] : evicted) runtime_.overlay_.insert_or_assign(key, std::move(model));
+        // What the publish inserted before it threw goes first: those models
+        // are from a listing the restored record never published.
+        (void)extract_prefixed(runtime_.overlay_);
+        (void)extract_prefixed(runtime_.metadata_variants_);
+        (void)extract_prefixed(runtime_.metadata_tombstones_);
+        runtime_.overlay_.merge(evicted);
         runtime_.metadata_variants_.merge(evicted_ladders);
         runtime_.metadata_tombstones_.merge(evicted_misses);
         throw;

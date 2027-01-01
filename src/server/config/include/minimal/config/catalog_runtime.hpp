@@ -152,6 +152,8 @@ struct CatalogRuntime {
     // hand-written assignment elsewhere. Moves happen only during config load,
     // before any thread can see either side; both mutexes are taken anyway.
     void MoveFrom(CatalogRuntime&& other) {
+        // Both locks on one non-recursive mutex would be UB.
+        if (this == &other) return;
         std::lock_guard<std::mutex> a(mutex_);
         std::lock_guard<std::mutex> b(other.mutex_);
         gates_ = std::move(other.gates_);

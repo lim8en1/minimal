@@ -12,7 +12,9 @@
 // THREAD-SAFETY: called from RPC threads (ListModels), session workers, the
 // command pool and the background discovery refresh at once. Everything mutable
 // lives behind CatalogRuntime::mutex_ plus the per-provider fetch gates (lock
-// order: gate -> mutex_). The discovery and metadata hooks run holding only
+// order: gate -> mutex_), except the coalesced refresh in flight (flight_),
+// which is refresh_mutex_'s (lock order: refresh_mutex_ -> mutex_, a stale
+// check; never a gate under it -- the fetches run unlocked). The discovery and metadata hooks run holding only
 // a gate, never mutex_ (they do network I/O); the variant-params hook runs
 // UNDER mutex_ (building a variant sibling), and the efforts hook both under
 // it (publishing a listing, enriching a static model) and with no config
@@ -80,7 +82,8 @@ public:
     void SetChangedHook(std::function<void()> hook);
 
     // Takes over `other`'s runtime state (the catalog binding is untouched).
-    // Config load only, before any thread can see either side.
+    // Config load only, before any thread can see either side. A self-move
+    // is a no-op (CatalogRuntime::MoveFrom).
     void MoveRuntimeFrom(ModelCatalogService&& other) {
         runtime_.MoveFrom(std::move(other.runtime_));
     }

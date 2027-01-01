@@ -227,13 +227,16 @@ common::SecretHandle SecretResolver::Bind(const std::string& ref,
 
     if (ref.rfind(kEnvPrefix, 0) == 0) {
         const std::string name = ref.substr(kEnvPrefix.size());
-        if (name.empty()) throw std::runtime_error("'" + ref + "' names no environment variable");
+        if (name.empty()) {
+            throw std::runtime_error("'" + QuotedForMessage(ref) +
+                                     "' names no environment variable");
+        }
         // Read once, here. Unset is not a load error: requests through this
         // reference fail naming the variable, and nothing else is affected.
         const auto value = common::LookupEnv(name);
         if (!value) {
             const std::string message =
-                "'" + ref + "' names an environment variable that is unset";
+                "'" + QuotedForMessage(ref) + "' names an environment variable that is unset";
             return common::SecretHandle(ref, "env " + name, [message]() -> common::SecretValue {
                 throw std::runtime_error(message);
             });
@@ -261,13 +264,15 @@ common::SecretHandle SecretResolver::Bind(const std::string& ref,
 
     const std::string name = ref.substr(kSecretPrefix.size());
     if (name.empty()) {
-        throw std::runtime_error("'" + ref + "' names no secret: expected secret:NAME");
+        throw std::runtime_error("'" + QuotedForMessage(ref) +
+                                 "' names no secret: expected secret:NAME");
     }
     // A stored name never holds ':' (/secret set refuses one). The form
     // "secret:<plugin>:NAME" once named a plugin's secret source; there are
     // none, and the store is the one place secrets live.
     if (name.find(':') != std::string::npos) {
-        throw std::runtime_error("'" + ref + "' is not a secret reference: expected secret:NAME, "
+        throw std::runtime_error("'" + QuotedForMessage(ref) +
+                                 "' is not a secret reference: expected secret:NAME, "
                                  "a name without ':' stored with /secret set");
     }
 
@@ -275,14 +280,15 @@ common::SecretHandle SecretResolver::Bind(const std::string& ref,
                 destination_url]() -> common::SecretValue {
         std::optional<SecretEntry> entry = ReadStoreEntry(store_path, name);
         if (!entry) {
-            throw std::runtime_error("secret '" + name + "' is not set (/secret set " + name +
+            const std::string shown = QuotedForMessage(name);
+            throw std::runtime_error("secret '" + shown + "' is not set (/secret set " + shown +
                                      " <value>)");
         }
-        if (entry->value.empty()) throw std::runtime_error("'" + ref + "' is empty");
+        // No empty value to refuse here: ParseSecretStore refuses the store.
         if (!HostAllowed(entry->hosts, destination_url)) {
             std::string bound;
             for (const auto& host : entry->hosts) bound += (bound.empty() ? "" : ", ") + host;
-            throw std::runtime_error("'" + ref + "' is bound to hosts [" + bound +
+            throw std::runtime_error("'" + QuotedForMessage(ref) + "' is bound to hosts [" + bound +
                                      "] and may not be sent to " +
                                      QuotedForMessage(DescribeHost(destination_url)));
         }

@@ -19,6 +19,7 @@
 #include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/config/secrets.hpp"
 #include "minimal/common/clock.hpp"
+#include "minimal/common/utf8.hpp"
 
 namespace minimal::config {
 namespace {
@@ -41,6 +42,13 @@ std::optional<nlohmann::json> MaybeParameters(Reader& reader) {
     return std::nullopt;
 }
 
+// A name with whitespace at either end: a model ref is trimmed before it is
+// looked up (common::SplitModelRef), so such a name could never be addressed.
+bool EdgeSpace(const std::string& name) {
+    return !name.empty() &&
+           (common::IsAsciiSpace(name.front()) || common::IsAsciiSpace(name.back()));
+}
+
 // --- variants parsing --------------------------------------------------------
 
 // The `variants` key on a model or provider, either spelling: an ARRAY of
@@ -57,9 +65,13 @@ std::optional<std::vector<ModelVariant>> MaybeVariants(Reader& owner) {
             }
             const std::string name = item.get<std::string>();
             if (!IsKnownEffortName(name)) {
-                owner.Fail("variants", "names '" + name +
-                                           "', which is not a known effort (known: low, medium, "
-                                           "high, xhigh, max, minimal, none)");
+                std::string known;
+                for (const auto& word : KnownEffortNames()) {
+                    if (!known.empty()) known += ", ";
+                    known += word;
+                }
+                owner.Fail("variants", "names '" + QuotedForMessage(name) +
+                                           "', which is not a known effort (known: " + known + ")");
             }
             // No parameters here: MakeVariantResolved derives the wire map from
             // the name at sibling-build time, where the base model's resolved
@@ -77,8 +89,9 @@ std::optional<std::vector<ModelVariant>> MaybeVariants(Reader& owner) {
     for (const auto& [name, body] : node->items()) {
         if (IsCommentKey(name)) continue;
         variants.Accept(name);
-        if (name.empty() || name.find('@') != std::string::npos) {
-            variants.Fail(name, "a variant name must be non-empty and must not contain '@'");
+        if (name.empty() || name.find('@') != std::string::npos || EdgeSpace(name)) {
+            variants.Fail(name, "a variant name must be non-empty, without '@' or whitespace "
+                                "at either end");
         }
         if (!body.is_object()) variants.Fail(name, "must be an object");
         Reader reader = variants.Child(body, name);
@@ -106,7 +119,7 @@ std::vector<std::pair<std::string, std::string>> ParseHeaders(Reader& provider) 
             return text.find_first_of("\r\n") != std::string::npos;
         };
         if (name.empty() || crlf(name) || crlf(value)) {
-            provider.Fail("headers", "header '" + name +
+            provider.Fail("headers", "header '" + QuotedForMessage(name) +
                                          "' must have a non-empty name and no CR/LF");
         }
         out.emplace_back(name, value);
@@ -121,7 +134,8 @@ std::vector<std::pair<std::string, std::string>> ParseHeaders(Reader& provider) 
             } else {
                 // The value's type, never the value: a header is where a
                 // credential goes, and this error reaches the log.
-                provider.Fail("headers", "header '" + name + "' must have a scalar value, got " +
+                provider.Fail("headers", "header '" + QuotedForMessage(name) +
+                                             "' must have a scalar value, got " +
                                              std::string("a ") + value.type_name());
             }
         }
@@ -436,6 +450,17 @@ std::string DescribeModels(const ProvidersConfig& providers) {
         // Discover-only entries list nothing until their catalog answers:
         // "empty" would send the operator to a file that is not.
         if (providers.provider_entries().empty()) {
+            // Entries whose backend no loaded plugin registers are left out
+            // of the parse: "empty" would send the operator to a full file.
+            std::string skipped;
+            for (const auto& [name, backend] : providers.unavailable_entries()) {
+                if (!skipped.empty()) skipped += ", ";
+                skipped += "'" + QuotedForMessage(name) + "' (backend '" +
+                           QuotedForMessage(backend) + "')";
+            }
+            if (!skipped.empty()) {
+                return "no models at all (no loaded plugin serves the backend of " + skipped + ")";
+            }
             return "no models at all (providers.json is empty)";
         }
         // Static models that are all filtered out of the listing are not a
@@ -475,9 +500,10 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
     for (const auto& [provider_name, provider_node] : provider_entries) {
         const std::string segment = "providers." + provider_name;
         if (provider_name.empty() || provider_name.find('/') != std::string::npos ||
-            provider_name.find('@') != std::string::npos) {
-            root.Fail(segment, "a provider name must be non-empty and contain no '/' or '@' "
-                               "(models are addressed as <provider>/<model>)");
+            provider_name.find('@') != std::string::npos || EdgeSpace(provider_name)) {
+            root.Fail(segment, "a provider name must be non-empty, contain no '/' or '@' and "
+                               "no whitespace at either end (models are addressed as "
+                               "<provider>/<model>)");
         }
         if (!provider_node->is_object()) root.Fail(segment, "must be an object");
         // An entry for a backend no loaded plugin registers (its plugin is
@@ -621,10 +647,11 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
             // the wire verbatim, so OpenRouter ids ("anthropic/claude-opus-5")
             // are expressible. Empty halves are a typo.
             if (const auto slash = model_name.find('/');
-                model_name.empty() || slash == 0 || slash + 1 == model_name.size()) {
+                model_name.empty() || slash == 0 || slash + 1 == model_name.size() ||
+                EdgeSpace(model_name)) {
                 provider.Fail(model_segment,
-                              "a model key must be non-empty, and both sides of its first '/' "
-                              "must be non-empty");
+                              "a model key must be non-empty, with no whitespace at either end, "
+                              "and both sides of its first '/' must be non-empty");
             }
             if (!model_node->is_object()) provider.Fail(model_segment, "must be an object");
             Reader model = provider.Child(*model_node, model_segment);
@@ -652,9 +679,13 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
             // becomes a SIBLING ResolvedModel -- same connection and wire id,
             // parameters overlaid -- addressable as <provider>/<model>@<name>.
             // Synthesized BEFORE the move below: a sibling is a copy of `resolved`.
-            const auto& variants = model_variants ? *model_variants
-                                                  : provider_variants.value_or(
-                                                        std::vector<ModelVariant>{});
+            // All three lvalues: a prvalue arm (value_or) made the whole
+            // expression a copy of the provider's list, per model.
+            static const std::vector<ModelVariant> kNoVariants;
+            const std::vector<ModelVariant>& variants =
+                model_variants      ? *model_variants
+                : provider_variants ? *provider_variants
+                                    : kNoVariants;
             claim(model_segment, model_name, "a model key");
             for (const auto& variant : variants) {
                 // A backend's parameter hook may refuse an effort (anthropic
