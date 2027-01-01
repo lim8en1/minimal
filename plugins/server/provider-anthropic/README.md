@@ -28,6 +28,10 @@ field — no core change, no enum to keep in sync.
     goes without `thinking`: the API refuses the pair. A `tool_choice: final`
     preset forces only its reminder request and, at a `steps` limit, the
     yank that follows a last round that did not end the turn.
+  - Thinking wins over sampling: with thinking on, the API takes
+    `temperature` only at 1, `top_p` only from 0.95 to 1, and no `top_k`.
+    A request with thinking on leaves any other value of those out, and the
+    server log warns once per endpoint and model, naming the keys left out.
 
   The plugin also reads the ladder itself from the capability report (core
   reads no metadata shape; a model the report says nothing about falls back

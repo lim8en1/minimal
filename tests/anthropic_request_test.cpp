@@ -153,6 +153,59 @@ TEST_CASE("BuildRequestBody: a request that forces a tool call goes without thin
     CHECK_FALSE(ParseBody(fixture.request).contains("thinking"));
 }
 
+TEST_CASE("BuildRequestBody: thinking wins over the sampling values it refuses",
+          "[anthropic_request]") {
+    // An @effort variant turns thinking on; the API then takes temperature
+    // only at 1, top_p only from 0.95 to 1, and no top_k -- a preset's other
+    // values would fail every request.
+    Fixture fixture = BaseRequest();
+    fixture.request.parameters = {{"thinking", {{"type", "adaptive"}}},
+                                  {"output_config", {{"effort", "high"}}},
+                                  {"temperature", 0.3},
+                                  {"top_p", 0.5},
+                                  {"top_k", 40}};
+    const nlohmann::json body = ParseBody(fixture.request);
+    CHECK(body["thinking"]["type"] == "adaptive");
+    CHECK(body["output_config"]["effort"] == "high");
+    CHECK_FALSE(body.contains("temperature"));
+    CHECK_FALSE(body.contains("top_p"));
+    CHECK_FALSE(body.contains("top_k"));
+    CHECK((SamplingDroppedForThinking(fixture.request) ==
+           std::vector<std::string>{"temperature", "top_k", "top_p"}));
+
+    // The values thinking takes stay.
+    fixture.request.parameters["temperature"] = 1;
+    fixture.request.parameters["top_p"] = 0.95;
+    const nlohmann::json allowed = ParseBody(fixture.request);
+    CHECK(allowed["temperature"] == 1);
+    CHECK(allowed["top_p"] == 0.95);
+    CHECK((SamplingDroppedForThinking(fixture.request) == std::vector<std::string>{"top_k"}));
+}
+
+TEST_CASE("BuildRequestBody: without thinking the sampling values pass through",
+          "[anthropic_request]") {
+    Fixture fixture = BaseRequest();
+    fixture.request.parameters = {{"temperature", 0.3}, {"top_p", 0.5}, {"top_k", 40}};
+    const auto check_kept = [&] {
+        const nlohmann::json body = ParseBody(fixture.request);
+        CHECK(body["temperature"] == 0.3);
+        CHECK(body["top_p"] == 0.5);
+        CHECK(body["top_k"] == 40);
+        CHECK(SamplingDroppedForThinking(fixture.request).empty());
+    };
+    check_kept();
+    // Thinking off, or left out for a forced call, is no thinking either.
+    fixture.request.parameters["thinking"] = {{"type", "disabled"}};
+    check_kept();
+    // A budget the output cap cannot fit is left out, and thinking with it.
+    fixture.request.parameters["thinking"] = {{"type", "enabled"}, {"budget_tokens", 4096}};
+    check_kept();
+    fixture.request.parameters["thinking"] = {{"type", "adaptive"}};
+    fixture.request.tools.push_back(llm::ToolDefinition{"submit", "d", nlohmann::json::object()});
+    fixture.request.tool_choice.kind = llm::ToolChoiceKind::Required;
+    check_kept();
+}
+
 TEST_CASE("BuildRequestBody: adaptive thinking passes through whatever max_tokens is",
           "[anthropic_request]") {
     Fixture fixture = BaseRequest();
