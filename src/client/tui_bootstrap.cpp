@@ -792,6 +792,11 @@ ClientNameResolution ResolveClientNames(const std::vector<NameFeed>& feeds,
                                       "' names a core registration, which cannot be aliased -- "
                                       "ignored");
     }
+    for (const auto& key : routing.ambiguous) {
+        resolution.fatal.push_back("client plugin alias '" + key +
+                                   "' names an identity two plugins compose (a plugin name "
+                                   "containing a dot) -- rename one of the plugins");
+    }
     for (const auto& key : routing.targets_slot) {
         resolution.warnings.push_back(
             "client plugin alias '" + key +
