@@ -30,6 +30,7 @@
 // the argument split and shell handling promote to a shared
 // header only when a second real consumer appears.
 
+#include <algorithm>
 #include <filesystem>
 #include <string>
 
@@ -77,10 +78,18 @@ std::vector<const minimal::commands::Command*>& GlobalCommands() {
 void LoadInto(minimal::commands::CommandRegistry& registry,
              const std::vector<minimal::commands_md::CommandDir>& dirs,
              std::vector<const minimal::commands::Command*>* loaded = nullptr) {
+    std::vector<const minimal::commands::Command*> offered;
     for (auto& command : minimal::commands_md::LoadCommands(dirs)) {
-        const minimal::commands::Command* registered = command.get();
+        offered.push_back(command.get());
         registry.Register(std::move(command));
-        if (loaded != nullptr) loaded->push_back(registered);
+    }
+    if (loaded == nullptr) return;
+    // Only what the registry kept: one it refused (a duplicate name) is
+    // destroyed by Register, and the refresh must not reach it.
+    for (const auto& entry : registry.All()) {
+        if (std::find(offered.begin(), offered.end(), entry.command) != offered.end()) {
+            loaded->push_back(entry.command);
+        }
     }
 }
 

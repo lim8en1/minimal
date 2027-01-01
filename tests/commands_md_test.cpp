@@ -158,6 +158,51 @@ TEST_CASE("ParseCommandFile: declaring run and sh together throws, and so does a
     CHECK_THROWS_AS(write("bad3.md", "---\nargs: 42\n---\nb\n"), std::runtime_error);
 }
 
+TEST_CASE("ParseCommandFile: frontmatter that is not a map, or a wrongly typed field, is "
+          "refused",
+          "[commands_md][regression]") {
+    // A list or scalar frontmatter once loaded with every declaration
+    // dropped; a repeated key kept only its first value; a field of the
+    // wrong type vanished or read as yaml-cpp's bare "bad conversion".
+    testing::TempDir dir;
+    const auto message = [&dir](const std::string& name, const std::string& contents) {
+        std::ofstream(dir.path() / name) << contents;
+        try {
+            (void)ParseCommandFile(dir.path() / name, /*trusted=*/true);
+        } catch (const std::runtime_error& error) {
+            return std::string(error.what());
+        }
+        return std::string();
+    };
+    using Catch::Matchers::ContainsSubstring;
+    CHECK_THAT(message("list.md", "---\n- description: x\n- args: [a]\n---\nGo.\n"),
+               ContainsSubstring("must be a map"));
+    CHECK_THAT(message("scalar.md", "---\njust text\n---\nGo.\n"),
+               ContainsSubstring("must be a map"));
+    CHECK_THAT(message("twice.md", "---\nmodel: p/a\nmodel: p/b\n---\nGo.\n"),
+               ContainsSubstring("more than once"));
+    CHECK_THAT(message("desc.md", "---\ndescription: [a, b]\n---\nGo.\n"),
+               ContainsSubstring("'description' must be a single value"));
+    CHECK_THAT(message("item.md", "---\nargs: [{a: b}]\n---\nGo.\n"),
+               ContainsSubstring("args must be a list of single values"));
+    CHECK_THAT(message("shlist.md", "---\nsources:\n  s: {sh: [a]}\n---\n{s}\n"),
+               ContainsSubstring("must be a single value"));
+    CHECK_THAT(message("outkey.md",
+                       "---\nsources:\n  s: {sh: \"echo\", output: {type: json, feilds: [a]}}\n"
+                       "---\n{s}\n"),
+               ContainsSubstring("'feilds'"));
+    CHECK_THAT(message("textfields.md",
+                       "---\nsources:\n  s: {sh: \"echo\", output: {type: text, fields: [a]}}\n"
+                       "---\n{s}\n"),
+               ContainsSubstring("json output only"));
+    // Every typed position binds by its number, 10 as much as 1.
+    CHECK_THAT(message("ten.md", "---\nargs: [\"10\"]\n---\n{10}\n"),
+               ContainsSubstring("reserved"));
+    // An empty frontmatter, or an empty description, still loads.
+    CHECK(message("empty.md", "---\n---\nGo.\n").empty());
+    CHECK(message("blank.md", "---\ndescription:\n---\nGo.\n").empty());
+}
+
 TEST_CASE("ParseCommandFile: a source sharing a name with a declared argument throws",
           "[commands_md]") {
     // Regression: a source's output lands in the render map under its own
@@ -912,6 +957,44 @@ TEST_CASE("commands-md: a sh: substitution is escaped for its quoting context",
     REQUIRE(fixture.submitted_turns().size() == 1);
     CHECK(fixture.submitted_turns().front() == "bare=" + value + " dq=" + value + " sq=" + value +
                                                    " mid=<" + value + ">\n");
+}
+
+TEST_CASE("commands-md: a sh: placeholder inside a command substitution is quoted for it",
+          "[commands_md][regression]") {
+    // A quote inside "$(...)" or `...` opens a context of its own: one
+    // top-level quoting state left '{1}' as literal text there, and "{1}"
+    // unquoted. `$((1 << 2))` is a shift, not a heredoc.
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    auto commands = WriteAndLoad(
+        files.path(), "nested.md",
+        "---\nsources:\n"
+        "  sq: {sh: \"printf '%s' \\\"$(printf '%s' '{1}')\\\"\"}\n"
+        "  dq: {sh: \"printf '%s' \\\"$(printf '%s' \\\"{1}\\\")\\\"\"}\n"
+        "  tick: {sh: \"printf '%s' \\\"`printf '%s' '{1}'`\\\"\"}\n"
+        "  deep: {sh: \"printf '%s' \\\"$( (printf '%s' '{1}') )\\\"\"}\n"
+        "  math: {sh: \"printf '%s:%s' $((1 << 2)) \\\"{1}\\\"\"}\n"
+        "---\nsq={sq}|dq={dq}|tick={tick}|deep={deep}|math={math}\n");
+    for (auto& command : commands) registry.Register(std::move(command));
+
+    const std::string value = "a  b * 'c' \"d\" $HOME";
+    const auto result = DispatchOne(registry, fixture, "nested", {value});
+    CAPTURE(result.message);
+    REQUIRE(result.status == commands::CommandResult::Status::kOk);
+    REQUIRE(fixture.submitted_turns().size() == 1);
+    std::string expected = "sq=";
+    expected += value;
+    expected += "|dq=";
+    expected += value;
+    expected += "|tick=";
+    expected += value;
+    expected += "|deep=";
+    expected += value;
+    expected += "|math=4:";
+    expected += value;
+    expected += "\n";
+    CHECK(fixture.submitted_turns().front() == expected);
 }
 
 TEST_CASE("commands-md: a sh: value cannot run as script from a heredoc body or a comment",

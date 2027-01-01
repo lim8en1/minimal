@@ -112,7 +112,9 @@ Review the uncommitted work with a focus on {focus}:
 
 - **`run:` is an argv list** — each entry reaches `execve()` directly, no
   shell ever parses it. Substituted values cannot be reinterpreted
-  regardless of their content.
+  regardless of their content — unless the program is itself a shell or
+  interpreter handed that entry as code (`run: [sh, -c, "... {x}"]`), which
+  is `sh:` without its protection: write `sh:` instead.
 - **`sh:` is a shell string** — run as `/bin/sh -c script sh value...`.
   Values never become script text: the script gets a first line copying
   each value from its positional parameter into a shell variable, and each

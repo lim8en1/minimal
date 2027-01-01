@@ -457,7 +457,10 @@ bool IsShellBreak(char c) {
 // The scan follows what decides a reference's form: '...', "..." and
 // backslash escapes; comments (left alone -- nothing there runs); heredocs
 // (`<<WORD`/`<<-WORD`: an unquoted body expands a bare ${v}, a quoted one
-// expands nothing, so a placeholder there is an error). Unknown {tokens}
+// expands nothing, so a placeholder there is an error); and `$(...)`/`...`
+// command substitutions, each a fresh quoting context (a quote inside one
+// belongs to it, even within "..."), and `$((...))`, whose expression sh
+// reads as if double-quoted (and where `<<` is a shift). Unknown {tokens}
 // pass through verbatim, as in an argv entry. For a `sh:` script that ALSO
 // covers a {sourcename}/{output:...} reference: those keys are deliberately
 // absent from the restricted map Execute() passes in.
@@ -486,12 +489,22 @@ ScriptSubstitution SubstituteScript(const std::string& script,
         bool strip_tabs = false;
     };
     std::vector<Heredoc> pending;
-    ShellQuoting quoting = ShellQuoting::kNone;
+    // One quoting context per open substitution, the script's own first.
+    enum class Nest { kTop, kParen, kBacktick, kArith };
+    struct Context {
+        Nest nest = Nest::kTop;
+        ShellQuoting quoting = ShellQuoting::kNone;
+        int parens = 0;  // unquoted '(' open inside it
+    };
+    std::vector<Context> contexts(1);
     std::size_t i = 0;
     while (i < script.size() && !result.omitted && result.error.empty()) {
         const char c = script[i];
         std::size_t close = 0;
-        if (quoting == ShellQuoting::kNone) {
+        Context& context = contexts.back();
+        ShellQuoting& quoting = context.quoting;
+        const bool arith = context.nest == Nest::kArith;
+        if (quoting == ShellQuoting::kNone && !arith) {
             if (c == '#' && (i == 0 || IsShellBreak(script[i - 1]))) {
                 const std::size_t end = std::min(script.find('\n', i), script.size());
                 out.append(script, i, end - i);
@@ -581,12 +594,52 @@ ScriptSubstitution SubstituteScript(const std::string& script,
             out += script[i++];
             continue;
         }
-        if (c == '\'' && quoting != ShellQuoting::kDouble) {
+        if (quoting != ShellQuoting::kSingle) {
+            std::size_t opened = 0;
+            Nest nest = Nest::kParen;
+            if (script.compare(i, 3, "$((") == 0) {
+                opened = 3;
+                nest = Nest::kArith;
+            } else if (script.compare(i, 2, "$(") == 0) {
+                opened = 2;
+            } else if (c == '`' && context.nest != Nest::kBacktick) {
+                opened = 1;
+                nest = Nest::kBacktick;
+            }
+            if (opened != 0) {
+                out.append(script, i, opened);
+                i += opened;
+                contexts.push_back({nest, ShellQuoting::kNone, 0});
+                continue;
+            }
+            // What closes the innermost substitution; a quote left open
+            // inside it does not survive it.
+            std::size_t closed = 0;
+            if (c == '`' && context.nest == Nest::kBacktick) {
+                closed = 1;
+            } else if (quoting == ShellQuoting::kNone && c == '(' && context.nest != Nest::kTop) {
+                ++context.parens;
+            } else if (quoting == ShellQuoting::kNone && c == ')' && context.parens > 0) {
+                --context.parens;
+            } else if (quoting == ShellQuoting::kNone && c == ')' && context.nest == Nest::kParen) {
+                closed = 1;
+            } else if (arith && script.compare(i, 2, "))") == 0) {
+                closed = 2;
+            }
+            if (closed != 0) {
+                out.append(script, i, closed);
+                i += closed;
+                contexts.pop_back();
+                continue;
+            }
+        }
+        if (c == '\'' && quoting != ShellQuoting::kDouble && !arith) {
             quoting = quoting == ShellQuoting::kSingle ? ShellQuoting::kNone : ShellQuoting::kSingle;
-        } else if (c == '"' && quoting != ShellQuoting::kSingle) {
+        } else if (c == '"' && quoting != ShellQuoting::kSingle && !arith) {
             quoting = quoting == ShellQuoting::kDouble ? ShellQuoting::kNone : ShellQuoting::kDouble;
         } else if (const auto n = placeholder(i, close)) {
-            out += ShellVarRef(*n, quoting);
+            // An arithmetic expression is read as if double-quoted.
+            out += ShellVarRef(*n, arith ? ShellQuoting::kDouble : quoting);
             i = close + 1;
             continue;
         }
@@ -878,15 +931,19 @@ public:
                     commands::ConfirmationRequest request;
                     request.kind = "command_confirmation";
                     request.title = "output cap exceeded";
+                    // Asked when this source stops: later sources have not
+                    // run yet, and nothing is composed.
                     request.detail = "Source '" + source.name + "' produced more than ~" +
                                      std::to_string(source.cap_tokens) +
-                                     " tokens. Submit the composed prompt anyway?";
+                                     " tokens and was stopped there. Go on with its output "
+                                     "cut at the cap?";
                     request.options = {"submit", "cancel"};
                     request.safe_option = "cancel";
                     const auto answer = context.confirmations().RequestConfirmation(request);
                     if (!answer.answered()) {
-                        return CommandResult::Error("output cap confirmed nothing; nothing was "
-                                                    "submitted");
+                        return CommandResult::Error("/" + spec.name +
+                                                    ": the output cap was not confirmed; "
+                                                    "nothing was submitted");
                     }
                     if (answer.chosen_option != "submit") {
                         return CommandResult::Cancelled("/" + spec.name +
