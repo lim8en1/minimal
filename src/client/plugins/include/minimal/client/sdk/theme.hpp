@@ -53,6 +53,8 @@ public:
     // look instead of dropping to the terminal default.
     ftxui::Color ColorForOr(std::string_view role, std::string_view fallback) const;
 
+    // Loaded: the file's name (<name>.json's <name>, what a theme is chosen
+    // by); parsed: the document's "name".
     const std::string& name() const { return name_; }
     // Number of roles the theme defines. Visible for tests.
     std::size_t size() const { return colors_.size(); }

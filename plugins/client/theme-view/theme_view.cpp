@@ -34,6 +34,8 @@ ftxui::Component ThemeView::component() {
     return ftxui::Make<client::RebuildingComponent>(stale_, [seams = seams_, theme = &theme_,
                                                              memory] {
         auto names = seams.ui->ThemeNames();
+        // No themes at all is not a filter matching none.
+        const char* empty = names.empty() ? " (no themes found)" : " (no themes match)";
         const auto close = [ui = seams.ui] { ui->CloseView(kViewId); };
         return seams.widgets->FilterableMenuModal(
             [names = std::move(names), current = theme->name()](const std::string& filter) {
@@ -41,7 +43,7 @@ ftxui::Component ThemeView::component() {
             },
             {.window_title = "switch theme",
              .hint_line = " enter: switch  ·  esc: close",
-             .empty_message = " (no themes match)",
+             .empty_message = empty,
              .status = {.memory = memory}},
             {.on_select =
                  [actions = seams.actions, close](const client::MenuRow& row) {

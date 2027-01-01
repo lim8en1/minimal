@@ -117,3 +117,16 @@ TEST_CASE("the theme picker: a reopen drops the old filter before its first fram
     view.OnShow();
     CHECK_FALSE(aware->WantsEscape());
 }
+
+TEST_CASE("the theme picker: no themes at all is not a filter matching none",
+          "[theme_view][regression]") {
+    FakeHost host;
+    host.names.clear();
+    theme_view::ThemeView view({&host, &host, &minimal_test::CoreWidgetKit()});
+    view.OnTheme(Named("dark"));
+    auto component = view.component();
+    view.OnShow();
+    const std::string frame = minimal::testing::RenderFrame(component, 80, 20);
+    CHECK(frame.find("(no themes found)") != std::string::npos);
+    CHECK(frame.find("match") == std::string::npos);
+}
