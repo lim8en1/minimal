@@ -16,6 +16,7 @@
 #include "fakes.hpp"
 #include "log_capture.hpp"
 #include "minimal/mcp/naming.hpp"
+#include "minimal/tools/path_confinement.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
@@ -1714,4 +1715,268 @@ TEST_CASE("a field a closed schema does not declare is refused before the call, 
             CHECK(tool->runs == 1);
         }
     }
+}
+
+// --- ask causes ----------------------------------------------------------------
+//
+// An ask carries every step of the gate that resolved to ask, as structure an
+// advisor can read (AskCause), and the project root the paths are outside of.
+
+namespace {
+
+using Kind = tools::AskCause::Kind;
+
+// A command tool that also names the files it writes and reads beyond its
+// subject, like bash's redirects and known readers: `writes`/`reads` are
+// placed paths, `computed_write` a write whose path the shell computes.
+class FileNamingTool : public FakeTool {
+public:
+    FileNamingTool() : FakeTool("shell") { set_command_subject(true); }
+    std::string_view write_rule() const override { return "shell_redirect"; }
+    std::string_view read_rule() const override { return "shell_read"; }
+    FileWrites WritesFiles(const nlohmann::json& input, const tools::ToolContext&) const override {
+        FileWrites writes;
+        for (const auto& p : input.value("writes", nlohmann::json::array())) {
+            writes.paths.emplace_back(p.get<std::string>());
+        }
+        writes.unresolved = input.value("computed_write", false);
+        return writes;
+    }
+    FileReads ReadsFiles(const nlohmann::json& input, const tools::ToolContext&) const override {
+        FileReads reads;
+        for (const auto& p : input.value("reads", nlohmann::json::array())) {
+            reads.paths.emplace_back(p.get<std::string>());
+        }
+        return reads;
+    }
+};
+
+// A tool whose own narrowing asks about every input.
+class NarrowingTool : public FakeTool {
+public:
+    NarrowingTool() : FakeTool("skill") {}
+    std::optional<PermissionMode> mode_override_for(const nlohmann::json&,
+                                                    const tools::ToolContext&) const override {
+        return PermissionMode::Ask;
+    }
+};
+
+// A project directory and a file beside it, outside the project.
+struct OutsideLayout {
+    TempDir dir;
+    std::filesystem::path root = dir.path() / "project";
+    std::filesystem::path outside = dir.path() / "elsewhere" / "notes.txt";
+    OutsideLayout() { std::filesystem::create_directories(root); }
+    // The outside file as the gate places it (symlinks resolved: /tmp on macOS).
+    std::filesystem::path placed() const {
+        return tools::confine(root, outside.string(), /*must_exist=*/false).absolute_path;
+    }
+};
+
+}  // namespace
+
+TEST_CASE("an ask by the tool's rule names it, with the stages no allow pattern won",
+          "[tool_executor][ask_cause]") {
+    Fixture f;
+    auto& bash = f.AddTool("bash");
+    bash.set_command_subject(true);
+    AlwaysAllowPermissionChecker checker;
+
+    tools::PermissionPolicy policy;
+    AddPatterns(policy, "bash", {{"git *", PermissionMode::AlwaysAllow}}, PermissionMode::Ask);
+    tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
+    auto ctx = f.Context();
+
+    const nlohmann::json input = {{"command", "git status && make -j8"},
+                                  {"stages", {"git status", "make -j8"}}};
+    CHECK_FALSE(executor.Run("t1", "bash", input, ctx).is_error);
+    REQUIRE(checker.seen.size() == 1);
+    const auto& request = checker.seen[0];
+    REQUIRE(request.ask_causes.size() == 1);
+    CHECK(request.ask_causes[0].kind == Kind::Rule);
+    CHECK(request.ask_causes[0].unallowed_stages == std::vector<std::string>{"make -j8"});
+    CHECK_FALSE(request.ask_causes[0].path.has_value());
+    // Resolved as the causes' paths are (the temp dir is a symlink on macOS).
+    CHECK(request.project_root == std::filesystem::weakly_canonical(ctx.project_root));
+    // The operator's text is still there, beside the structure.
+    CHECK(request.reason.find("no allow pattern matches `make -j8`") != std::string::npos);
+}
+
+TEST_CASE("an ask for a path outside the project names it and the tool's direction",
+          "[tool_executor][ask_cause]") {
+    OutsideLayout layout;
+    Fixture f;
+    f.AddTool("read").set_path_key("path");
+    f.AddTool("write").set_path_key("path");
+    UnreachablePermissionChecker checker;
+
+    tools::PermissionPolicy policy = Rules(
+        {{"read", PermissionMode::AlwaysAllow}, {"write", PermissionMode::AlwaysAllow}});
+    policy.tools["read"].reads_only = true;
+    tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
+    auto ctx = f.Context(layout.root);
+    const nlohmann::json input = {{"path", layout.outside.string()}};
+
+    const auto read = executor.Explain(*f.registry.Find("read"), input, ctx);
+    REQUIRE(read.mode == PermissionMode::Ask);
+    REQUIRE(read.ask_causes.size() == 1);
+    CHECK(read.ask_causes[0].kind == Kind::OutsideRead);
+    CHECK(read.ask_causes[0].path == layout.placed());
+
+    const auto write = executor.Explain(*f.registry.Find("write"), input, ctx);
+    REQUIRE(write.ask_causes.size() == 1);
+    CHECK(write.ask_causes[0].kind == Kind::OutsideWrite);
+    CHECK(write.ask_causes[0].path == layout.placed());
+
+    // Inside the project nothing asks, so nothing is named.
+    const auto inside = executor.Explain(*f.registry.Find("write"), {{"path", "src/a.cpp"}}, ctx);
+    CHECK(inside.mode == PermissionMode::AlwaysAllow);
+    CHECK(inside.ask_causes.empty());
+}
+
+TEST_CASE("every step that asks is named, not only the last",
+          "[tool_executor][ask_cause]") {
+    OutsideLayout layout;
+    Fixture f;
+    f.AddTool("write").set_path_key("path");
+    UnreachablePermissionChecker checker;
+
+    // The tool's own rule asks, and so does the outside fold.
+    const tools::PermissionPolicy policy = Rules({{"write", PermissionMode::Ask}});
+    tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
+    auto ctx = f.Context(layout.root);
+
+    const auto verdict =
+        executor.Explain(*f.registry.Find("write"), {{"path", layout.outside.string()}}, ctx);
+    REQUIRE(verdict.ask_causes.size() == 2);
+    CHECK(verdict.ask_causes[0].kind == Kind::Rule);
+    CHECK(verdict.ask_causes[1].kind == Kind::OutsideWrite);
+}
+
+TEST_CASE("an ask for a file the call writes or reads names it, placed or computed",
+          "[tool_executor][ask_cause]") {
+    OutsideLayout layout;
+    Fixture f;
+    auto owned = std::make_unique<FileNamingTool>();
+    FileNamingTool* shell = owned.get();
+    f.registry.Register(std::move(owned));
+    UnreachablePermissionChecker checker;
+
+    const tools::PermissionPolicy policy = Rules({{"shell", PermissionMode::AlwaysAllow},
+                                                  {"shell_redirect", PermissionMode::AlwaysAllow},
+                                                  {"shell_read", PermissionMode::AlwaysAllow}});
+    tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
+    auto ctx = f.Context(layout.root);
+
+    SECTION("a placed write outside") {
+        const auto verdict = executor.Explain(
+            *shell, {{"command", "x"}, {"writes", {layout.outside.string()}}}, ctx);
+        REQUIRE(verdict.ask_causes.size() == 1);
+        CHECK(verdict.ask_causes[0].kind == Kind::FileWrite);
+        CHECK(verdict.ask_causes[0].path == layout.placed());
+    }
+    SECTION("a write whose path the shell computes") {
+        const auto verdict =
+            executor.Explain(*shell, {{"command", "x"}, {"computed_write", true}}, ctx);
+        REQUIRE(verdict.ask_causes.size() == 1);
+        CHECK(verdict.ask_causes[0].kind == Kind::FileWrite);
+        CHECK_FALSE(verdict.ask_causes[0].path.has_value());
+    }
+    SECTION("a placed read outside") {
+        const auto verdict = executor.Explain(
+            *shell, {{"command", "x"}, {"reads", {layout.outside.string()}}}, ctx);
+        REQUIRE(verdict.ask_causes.size() == 1);
+        CHECK(verdict.ask_causes[0].kind == Kind::FileRead);
+        CHECK(verdict.ask_causes[0].path == layout.placed());
+    }
+    SECTION("a write and a read, both named") {
+        const auto verdict = executor.Explain(*shell,
+                                              {{"command", "x"},
+                                               {"writes", {layout.outside.string()}},
+                                               {"reads", {layout.outside.string()}}},
+                                              ctx);
+        REQUIRE(verdict.ask_causes.size() == 2);
+        CHECK(verdict.ask_causes[0].kind == Kind::FileWrite);
+        CHECK(verdict.ask_causes[1].kind == Kind::FileRead);
+    }
+    SECTION("files inside the project ask nothing") {
+        const auto verdict =
+            executor.Explain(*shell, {{"command", "x"}, {"writes", {"out.txt"}}}, ctx);
+        CHECK(verdict.mode == PermissionMode::AlwaysAllow);
+        CHECK(verdict.ask_causes.empty());
+    }
+}
+
+TEST_CASE("an ask by a plugin permission model names the model",
+          "[tool_executor][ask_cause]") {
+    Fixture f;
+    f.AddTool("mcp__search__query");
+    AlwaysAllowPermissionChecker checker;
+
+    mcp::McpPermissionPolicy mcp;
+    mcp.default_mode = PermissionMode::Ask;
+    tools::ToolExecutor executor(f.registry, checker, {},
+                                 tools::PermissionModels{mcp::BindMcpPermissionModel(mcp)},
+                                 PermissionRunMode::Normal);
+    auto ctx = f.Context();
+
+    CHECK_FALSE(executor.Run("t1", "mcp__search__query", nlohmann::json::object(), ctx).is_error);
+    REQUIRE(checker.seen.size() == 1);
+    REQUIRE(checker.seen[0].ask_causes.size() == 1);
+    CHECK(checker.seen[0].ask_causes[0].kind == Kind::Model);
+}
+
+TEST_CASE("an ask by the tool's own narrowing names the tool",
+          "[tool_executor][ask_cause]") {
+    Fixture f;
+    f.registry.Register(std::make_unique<NarrowingTool>());
+    UnreachablePermissionChecker checker;
+
+    const tools::PermissionPolicy policy = Rules({{"skill", PermissionMode::AlwaysAllow}});
+    tools::ToolExecutor executor(f.registry, checker, policy, {}, PermissionRunMode::Normal);
+    auto ctx = f.Context();
+
+    const auto verdict = executor.Explain(*f.registry.Find("skill"), nlohmann::json::object(), ctx);
+    REQUIRE(verdict.mode == PermissionMode::Ask);
+    REQUIRE(verdict.ask_causes.size() == 1);
+    CHECK(verdict.ask_causes[0].kind == Kind::Tool);
+}
+
+TEST_CASE("a verdict that does not ask names no cause", "[tool_executor][ask_cause]") {
+    OutsideLayout layout;
+    Fixture f;
+    f.AddTool("write").set_path_key("path");
+    UnreachablePermissionChecker checker;
+    auto ctx = f.Context(layout.root);
+    const nlohmann::json input = {{"path", layout.outside.string()}};
+
+    // The outside fold asks; a deny later in the fold, or a run mode, settles it.
+    const tools::PermissionPolicy asks = Rules({{"write", PermissionMode::AlwaysAllow}});
+    for (const auto run_mode : {PermissionRunMode::Bypass, PermissionRunMode::AllowOnly}) {
+        tools::ToolExecutor executor(f.registry, checker, asks, {}, run_mode);
+        const auto verdict = executor.Explain(*f.registry.Find("write"), input, ctx);
+        CHECK(verdict.mode != PermissionMode::Ask);
+        CHECK(verdict.ask_causes.empty());
+    }
+    const tools::PermissionPolicy denies =
+        Rules({{"write", PermissionMode::AlwaysAllow}}, PermissionMode::AlwaysDeny);
+    tools::ToolExecutor executor(f.registry, checker, denies, {}, PermissionRunMode::Normal);
+    CHECK(executor.Explain(*f.registry.Find("write"), input, ctx).ask_causes.empty());
+}
+
+TEST_CASE("a non-tool subject's ask names its owner's default as the rule",
+          "[tool_executor][ask_cause]") {
+    Fixture f;
+    AlwaysAllowPermissionChecker checker;
+    tools::ToolExecutor executor(f.registry, checker, {}, {}, PermissionRunMode::Normal);
+    auto ctx = f.Context();
+
+    const tools::SubjectCheck check{"signals", {.kind = "signal", .key = "deploy"}, "a signal",
+                                    PermissionMode::Ask};
+    CHECK(executor.CheckSubject(check, ctx).allowed);
+    REQUIRE(checker.seen.size() == 1);
+    REQUIRE(checker.seen[0].ask_causes.size() == 1);
+    // No model of the owner's answered: its default decided.
+    CHECK(checker.seen[0].ask_causes[0].kind == Kind::Rule);
+    CHECK(checker.seen[0].project_root == std::filesystem::weakly_canonical(ctx.project_root));
 }

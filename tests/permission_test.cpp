@@ -444,3 +444,67 @@ TEST_CASE("operator_only folds most-restrictively over an untrusted preset's rul
     CHECK(policy.ask_pattern_matches("bash", Stages("git push x", {"git push x"}), false));
 }
 
+
+TEST_CASE("mode_for names the stages no allow pattern won", "[permission][ask_cause]") {
+    PermissionPolicy policy;
+    AddPatterns(policy, "bash",
+                {{"git *", PermissionMode::AlwaysAllow}, {"git push *", PermissionMode::Ask}},
+                PermissionMode::Ask);
+
+    SECTION("a stage no pattern matches") {
+        PermissionReason why;
+        CHECK(policy.mode_for("bash", Stages("git status && make", {"git status", "make"}),
+                              false, &why) == PermissionMode::Ask);
+        CHECK(why.unallowed_stages == std::vector<std::string>{"make"});
+    }
+    SECTION("a stage an ask pattern won") {
+        PermissionReason why;
+        CHECK(policy.mode_for("bash", Stages("git push origin", {"git push origin"}), false,
+                              &why) == PermissionMode::Ask);
+        CHECK(why.unallowed_stages == std::vector<std::string>{"git push origin"});
+    }
+    SECTION("every stage allowed names none") {
+        PermissionReason why;
+        CHECK(policy.mode_for("bash", Stages("git status | git log", {"git status", "git log"}),
+                              false, &why) == PermissionMode::AlwaysAllow);
+        CHECK(why.unallowed_stages.empty());
+    }
+    SECTION("a decomposition no allow may vouch for leaves every stage unallowed") {
+        PatternSubjects subjects = Stages("git status > out", {"git status"});
+        subjects.allow_eligible = false;
+        PermissionReason why;
+        CHECK(policy.mode_for("bash", subjects, false, &why) == PermissionMode::Ask);
+        CHECK(why.unallowed_stages == std::vector<std::string>{"git status"});
+    }
+    SECTION("an unstaged subject names none") {
+        PermissionReason why;
+        CHECK(policy.mode_for("bash", Path("make"), false, &why) == PermissionMode::Ask);
+        CHECK(why.unallowed_stages.empty());
+    }
+}
+
+TEST_CASE("a project preset's narrowing names the floor's unallowed stages",
+          "[permission][ask_cause]") {
+    PermissionPolicy floor;
+    AddPatterns(floor, "bash", {{"git status", PermissionMode::AlwaysAllow}}, PermissionMode::Ask);
+    PermissionPolicy policy;
+    AddPatterns(policy, "bash", {{"git *", PermissionMode::AlwaysAllow}}, PermissionMode::Ask);
+    policy.operator_only = std::make_shared<const PermissionPolicy>(std::move(floor));
+
+    PermissionReason why;
+    CHECK(policy.mode_for("bash", Stages("git log", {"git log"}), false, &why) ==
+          PermissionMode::Ask);
+    CHECK(why.unallowed_stages == std::vector<std::string>{"git log"});
+}
+
+TEST_CASE("a call allowed by its rule's default names no unallowed stage",
+          "[permission][ask_cause]") {
+    PermissionPolicy policy;
+    AddPatterns(policy, "bash", {{"git *", PermissionMode::AlwaysAllow}},
+                PermissionMode::AlwaysAllow);
+
+    PermissionReason why;
+    CHECK(policy.mode_for("bash", Stages("git status && make", {"git status", "make"}), false,
+                          &why) == PermissionMode::AlwaysAllow);
+    CHECK(why.unallowed_stages.empty());
+}

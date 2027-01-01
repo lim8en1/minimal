@@ -200,6 +200,7 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
     std::string& model_why = reason.model;
     why = rule_text(rule.source, key, rule.mode);
     model_why = model_rule_text(model_subject, rule.mode);
+    reason.unallowed_stages.clear();
     if (rule.patterns.empty() ||
         (!subjects.whole && subjects.stages.empty() && subjects.restrict_only.empty())) {
         return rule.mode;
@@ -223,9 +224,14 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
     // The subjects no allow pattern won: what a fall to the rule's mode
     // names, so a denied or asked call says which part kept it there.
     std::vector<std::string> unmatched;
+    // Those an ask or deny won as well: every subject that was not allowed.
+    std::vector<std::string> unallowed;
     auto judge = [&](const std::string& subject, bool can_allow) {
         const PermissionPatternRule* winner = Winner(rule.patterns, subject, subject_is_path,
                                                      fold_ask, can_allow && subjects.allow_eligible);
+        if (can_allow && (winner == nullptr || winner->mode != PermissionMode::AlwaysAllow)) {
+            unallowed.push_back(subject);
+        }
         if (winner == nullptr) {
             if (can_allow) {
                 all_allowed = false;
@@ -268,10 +274,17 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
             note(winner->mode, winner->glob);
         }
     }
+    // Named only when the call is not allowed: they are what kept it so.
+    const auto name_unallowed = [&](PermissionMode mode) {
+        if (!subjects.stages.empty() && mode != PermissionMode::AlwaysAllow) {
+            reason.unallowed_stages = std::move(unallowed);
+        }
+        return mode;
+    };
     if (restrictive) {
         why = restrictive_why;
         model_why = restrictive_why;
-        return *restrictive;
+        return name_unallowed(*restrictive);
     }
     if (all_allowed && !allow_why.empty()) {
         why = allow_why;
@@ -298,7 +311,7 @@ PermissionMode Evaluate(const ModeRule& rule, std::string_view key,
         why += past;
         model_why += past;
     }
-    return rule.mode;
+    return name_unallowed(rule.mode);
 }
 
 const ToolRule* RuleFor(const PermissionPolicy& policy, std::string_view key) {
@@ -318,6 +331,7 @@ PermissionMode FoldOperatorOnly(const PermissionPolicy& policy, PermissionMode m
     if (floor < mode) {
         why.text = "project preset may only narrow: " + floor_why.text;
         why.model = std::move(floor_why.model);
+        why.unallowed_stages = std::move(floor_why.unallowed_stages);
         return floor;
     }
     return mode;

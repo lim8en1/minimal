@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -26,8 +27,18 @@ struct PermissionRequest {
     PermissionDisclosure disclosure;
     // WHY this call asks: the rule that resolved it to Ask ("preset:
     // bash=ask", "pattern `git push *`=ask", "outside the project:
-    // ..."). Shown in the prompt; an advisor may read it too.
+    // ..."). The operator's words, shown in the prompt: they may name the
+    // config a rule is written in, and their shape is no contract.
     std::string reason{};
+    // The same, as structure, for an advisor: every step of the gate that
+    // resolved to ask (PermissionVerdict::ask_causes), never empty. A
+    // non-tool subject (ToolExecutor::CheckSubject) carries one: Model when
+    // its owner's model answered, Rule when the owner's default did.
+    // Server-side only, like tool_input.
+    std::vector<AskCause> ask_causes{};
+    // The session's project root, resolved as the causes' paths are: what
+    // tells a path inside the project from one outside it.
+    std::filesystem::path project_root{};
 };
 
 // A decision, plus any grants the operator chose to remember for this session.
