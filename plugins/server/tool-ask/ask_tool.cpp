@@ -27,19 +27,16 @@ tools::ToolSpec MakeSpec() {
     spec.definition.name = "ask_user";
     spec.definition.description =
         "Ask the user 1-4 multiple-choice questions and wait for their "
-        "answers. Use when a decision is genuinely the user's to make -- "
+        "answers. Use when a decision is the user's to make -- "
         "ambiguous instructions, competing approaches, a destructive choice "
         "-- not for facts you can look up or choices you can reasonably "
-        "make yourself. Each question offers 1-5 labeled options; unless "
-        "allow_other is false, the user may type an answer instead. Returns "
-        "one line per question, numbered and named by its header as written, "
-        "control characters as spaces (or, without one, the start of the question "
-        "in quotes): `N. <name>: "
+        "make yourself. Each question offers 1-5 labeled options. Returns "
+        "one line per question, numbered and named by its header (or, without "
+        "one, the start of the question in quotes): `N. <name>: "
         "the user selected: <label>, "
         "<label>`, `N. <name>: the user answered: \"<typed text>\"` or "
-        "`N. <name>: the user did not answer`. If the user dismissed the "
-        "questions, did not answer in time, or no user can answer here, the "
-        "result says so and how to proceed.";
+        "`N. <name>: the user did not answer`. If the questions were dismissed, "
+        "timed out or cancelled, or no user can answer here, the result says so.";
     // Built with explicit object() + operator[] assignment, not nested
     // brace-init lists: nlohmann::json's initializer_list constructor
     // silently degrades a whole level to a JSON ARRAY the instant one
@@ -52,12 +49,11 @@ tools::ToolSpec MakeSpec() {
     option_schema["properties"]["label"]["type"] = "string";
     option_schema["properties"]["label"]["description"] =
         "The choice: one short line, at most " + std::to_string(kMaxLabelChars) +
-        " characters, unique within the question. Returned to you as written if picked, "
-        "control characters as spaces.";
+        " characters, unique within the question.";
     option_schema["properties"]["description"]["type"] = "string";
     option_schema["properties"]["description"]["description"] =
         "One line, at most " + std::to_string(kMaxDescriptionChars) +
-        " characters, on what choosing it means. May be empty.";
+        " characters, on what choosing it means.";
     option_schema["required"] = nlohmann::json::array({"label"});
 
     nlohmann::json question_schema = nlohmann::json::object();
@@ -80,8 +76,8 @@ tools::ToolSpec MakeSpec() {
         "true: several options may be selected. Default false.";
     question_schema["properties"]["allow_other"]["type"] = "boolean";
     question_schema["properties"]["allow_other"]["description"] =
-        "true (default): the user may type an answer instead of picking options. false: "
-        "the user can only pick from the options.";
+        "true (default): the user may type an answer instead of picking. false: only "
+        "the options.";
     question_schema["required"] = nlohmann::json::array({"question", "options"});
 
     nlohmann::json schema = nlohmann::json::object();
@@ -328,7 +324,7 @@ constexpr const char* kDismissedText =
     "The user dismissed the questions without answering. Do not re-ask the same thing; "
     "proceed with a sensible default or explain what you need in your reply.";
 constexpr const char* kTimedOutText =
-    "No answer arrived before the unattended-prompt timeout: the user is probably away. "
+    "No answer arrived in time: the user is probably away. "
     "Proceed with a sensible default and state the assumption you made in your reply.";
 constexpr const char* kCancelledText = "The questions were cancelled along with the turn.";
 constexpr const char* kUnavailableText =
