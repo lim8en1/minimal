@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "minimal/client/sdk/policy.hpp"
+#include "minimal/client/sdk/utf8.hpp"
 #include "session_status.hpp"
 
 namespace plugins = minimal::client::plugins;
@@ -199,9 +201,10 @@ TEST_CASE("the member segment says which sessions the shown member sits under",
     tab.member_path = {{"s-root", ""}, {"s-abcdefghij", "explore-api"}, {"s-c", "grep-callers"}};
     // The member's own name is {session}'s; an unnamed unit reads as the tab
     // and the tree name it, not by its id.
-    CHECK(Render(tab).at("member").text == "in new session › explore-api");
+    // (The root gives way inside the segment's 24 columns: the launcher stays.)
+    CHECK(Render(tab).at("member").text == "in new se… › explore-api");
     tab.member_path = {{"s-root", "auth-refactor"}, {"s-abcdefghij", ""}, {"s-c", "grep-callers"}};
-    CHECK(Render(tab).at("member").text == "in auth-refactor › s-abcdef");   // a member: its id
+    CHECK(Render(tab).at("member").text == "in auth-refa… › s-abcdef");   // a member: its id
     // {session} for an unnamed member below the top: as the breadcrumb
     // names it, never the unit's "new session".
     tab.display_name.clear();
@@ -213,6 +216,16 @@ TEST_CASE("the member segment says which sessions the shown member sits under",
     // Deeper: the root and the launcher, the rest elided.
     tab.member_path = {{"r", "root"}, {"a", "a"}, {"b", "b"}, {"c", "launcher"}, {"d", "shown"}};
     CHECK(Render(tab).at("member").text == "in root › … › launcher");
+    // A long root gives way to the launcher, which the cap used to cut.
+    tab.member_path = {{"r", "a-very-long-unit-name"}, {"a", "a"}, {"c", "explore"}, {"d", "x"}};
+    const std::string member = Render(tab).at("member").text;
+    INFO(member);
+    CHECK(member.find("› … › explore") != std::string::npos);
+    CHECK(member.rfind("in a-very", 0) == 0);
+    CHECK(minimal::client::Utf8ColumnWidth(member) <= minimal::client::kStatusSessionColumnCap);
+    // A title of only controls is unnamed, as the tab reads it.
+    tab.member_path = {{"r", "\x1b\n"}, {"c", "explore"}, {"d", "x"}};
+    CHECK(Render(tab).at("member").text == "in new session › explore");
 }
 
 TEST_CASE("the name segments keep the bar one row: a server-given name drops its controls",

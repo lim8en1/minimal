@@ -67,6 +67,8 @@ inline constexpr int kModelMetadataOrder = 5;
 // A member named nothing yet is shown by the start of its id: enough to
 // tell two apart in one unit.
 inline constexpr std::size_t kMemberIdChars = 8;
+// What {member} keeps of a long root name when it gives way to the launcher.
+inline constexpr std::size_t kMemberRootMinColumns = 4;
 
 // Context occupancy that tints the token segment: attention as compaction
 // nears, error when the window is all but full.

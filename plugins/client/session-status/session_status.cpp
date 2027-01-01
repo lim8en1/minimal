@@ -226,8 +226,11 @@ std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments(const plugins:
             value = {client::SpinnerFrame() + " thinking…", "thinking"};
         } else if (tab.state == "working") {
             value = {client::SpinnerFrame() + " " +
-                         (tab.running_tool.empty() ? "working…"
-                                                   : "running " + tab.running_tool + "…"),
+                         (tab.running_tool.empty()
+                              ? "working…"
+                              // A tool's name is a plugin's: a newline in
+                              // it made the one-row bar two.
+                              : "running " + client::StripControlChars(tab.running_tool) + "…"),
                      "working"};
         } else if (tab.state == "waiting") {
             value = {"waiting", "attention"};
@@ -282,17 +285,29 @@ std::string MemberSegmentText(const plugins::TabStatus& tab) {
         return title.empty() ? client::StripControlChars(crumb.session_id.substr(0, kMemberIdChars))
                              : title;
     };
-    // The unit's top reads as its tab does until it is named.
-    const auto top = [&label](const plugins::MemberCrumb& crumb) {
-        return crumb.title.empty() ? std::string(plugins::kUnnamedSessionLabel) : label(crumb);
+    // The unit's top reads as its tab does until it is named -- by what it
+    // shows: a title of nothing but controls is no name.
+    const auto top = [](const plugins::MemberCrumb& crumb) {
+        std::string title = client::StripControlChars(crumb.title);
+        return title.empty() ? std::string(plugins::kUnnamedSessionLabel) : title;
     };
-    // The root and the launcher, the ones between elided: the cap cuts the
-    // end, and the launcher is the nearest -- the one that matters.
+    // The root and the launcher, the ones between elided. The launcher is
+    // the nearest -- the one that matters -- so a long root name gives way
+    // to it: the segment's cap cut the end, and the launcher went first.
     const std::size_t launcher = tab.member_path.size() - 2;
-    std::string text = "in " + top(tab.member_path.front());
-    if (launcher > 1) text += " › …";
-    if (launcher > 0) text += " › " + label(tab.member_path[launcher]);
-    return text;
+    std::string tail;
+    if (launcher > 1) tail += " › …";
+    if (launcher > 0) tail += " › " + label(tab.member_path[launcher]);
+    constexpr std::string_view kLead = "in ";
+    std::string root = top(tab.member_path.front());
+    const std::size_t fixed = kLead.size() + client::Utf8ColumnWidth(tail);
+    if (fixed + client::Utf8ColumnWidth(root) > client::kStatusSessionColumnCap) {
+        const std::size_t room = client::kStatusSessionColumnCap > fixed + kMemberRootMinColumns
+                                     ? client::kStatusSessionColumnCap - fixed
+                                     : kMemberRootMinColumns;
+        root = client::TruncateUtf8Columns(root, room);
+    }
+    return std::string(kLead) + root + tail;
 }
 
 }  // namespace minimal::session_status
