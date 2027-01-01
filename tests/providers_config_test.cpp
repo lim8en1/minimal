@@ -30,7 +30,7 @@
 #include "minimal/config/provider_config_extensions.hpp"
 #include "deadline.hpp"
 #include "log_capture.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal::config;
 namespace testing = minimal::testing;

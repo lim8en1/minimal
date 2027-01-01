@@ -20,7 +20,7 @@
 #include "minimal/agent/session_support.hpp"
 #include "minimal/common/logger.hpp"
 #include "child_links.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;

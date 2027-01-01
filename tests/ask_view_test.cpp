@@ -20,7 +20,7 @@
 #include "ask_modal.hpp"
 #include "md4c_engine.hpp"
 #include "chat_renderers_fixture.hpp"
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "widget_kit_fixture.hpp"
 #include "minimal/client/sdk/chat_model.hpp"
 #include "minimal/client/sdk/key_event_parser.hpp"
@@ -32,6 +32,7 @@
 
 using namespace minimal::client;
 using namespace minimal_test;
+using namespace minimal::testing;
 using minimal::ask_view::AskQuestion;
 using minimal::ask_view::MakeAskModal;
 namespace ftx = ftxui;
@@ -458,7 +459,7 @@ TEST_CASE("ask modal: another member's question is marked under the title; the s
     CHECK(frame.find("research asks") != std::string::npos);
     CHECK(frame.find("⤷ from research › \"find callers\"") != std::string::npos);
     CHECK(frame.find("in auth-refactor › find callers") != std::string::npos);
-    CHECK(minimal_test::ScreenLineOf(frame, "⤷ from") < minimal_test::ScreenLineOf(frame, "which one?"));
+    CHECK(minimal::testing::ScreenLineOf(frame, "⤷ from") < minimal::testing::ScreenLineOf(frame, "which one?"));
 
     origin.elsewhere = false;
     auto own = MakeAskModal({Q("A", "which one?", {"one", "two"})}, "research", theme,

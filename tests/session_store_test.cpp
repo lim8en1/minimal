@@ -28,7 +28,7 @@
 #include "minimal/session/sqlite_history_store.hpp"
 #include "minimal/session/ulid.hpp"
 #include "child_links.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::session;

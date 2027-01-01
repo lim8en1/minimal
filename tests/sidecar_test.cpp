@@ -38,7 +38,7 @@
 #include "minimal/sidecar/task_registry.hpp"
 #include "minimal/common/logger.hpp"
 #include <spdlog/sinks/base_sink.h>
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace std::chrono_literals;
 using namespace minimal;

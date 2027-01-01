@@ -1,9 +1,26 @@
+# The test SDK (tests/sdk/include/minimal/testing/, listed in
+# scripts/test_sdk_headers.txt): the fakes and helpers a plugin's own tests
+# may use, header-only and framework-free. One target per plugin kind, each
+# with the core that kind builds against; minimal_add_user_plugin_test
+# (cmake/MinimalPlugins.cmake) links the one its kind needs. The client core
+# carries FTXUI's headers, and its code, whole (src/client/CMakeLists.txt).
+# Neither is installed nor exported, as the SDK is not.
+add_library(minimal_plugin_test_support INTERFACE)
+add_library(minimal::plugin_test_support ALIAS minimal_plugin_test_support)
+target_include_directories(minimal_plugin_test_support INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/sdk/include")
+target_link_libraries(minimal_plugin_test_support INTERFACE minimal::server_core)
+add_library(minimal_client_plugin_test_support INTERFACE)
+add_library(minimal::client_plugin_test_support ALIAS minimal_client_plugin_test_support)
+target_include_directories(minimal_client_plugin_test_support INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/sdk/include")
+target_link_libraries(minimal_client_plugin_test_support INTERFACE minimal::client_core)
+
 # tests/support is a target the in-tree tests link (fakes shared across suites,
-# server and plugin tests alike). It is neither installed nor exported.
+# server and plugin tests alike, over the test SDK). It is neither installed
+# nor exported.
 add_library(minimal_test_support INTERFACE)
 add_library(minimal::test_support ALIAS minimal_test_support)
 target_include_directories(minimal_test_support INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/support")
-target_link_libraries(minimal_test_support INTERFACE minimal::server_core)
+target_link_libraries(minimal_test_support INTERFACE minimal::plugin_test_support)
 
 # Test binaries are EXCLUDE_FROM_ALL: a plain build (`make build`) skips them.
 # `minimal_test_binaries` (below) builds them; `make test` does so before ctest.

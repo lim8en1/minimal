@@ -5,7 +5,7 @@
 #include <vector>
 
 #include "minimal/config/project_dirs.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::config;

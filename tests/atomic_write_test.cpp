@@ -8,7 +8,7 @@
 #include <sstream>
 
 #include "minimal/common/atomic_write.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using minimal::testing::TempDir;

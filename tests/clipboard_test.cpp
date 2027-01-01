@@ -15,7 +15,7 @@
 
 #include "clipboard.hpp"
 #include "minimal/client/sdk/host.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using minimal::client::chat_view::ClipboardCommands;
 using minimal::client::chat_view::ClipboardResult;

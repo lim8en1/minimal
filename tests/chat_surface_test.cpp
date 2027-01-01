@@ -13,7 +13,7 @@
 
 #include "chat_renderers_fixture.hpp"
 #include "chat_surface.hpp"
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 
 #include "minimal/client/plugins/core_registrations.hpp"
 #include "minimal/client/sdk/theme.hpp"
@@ -23,7 +23,7 @@ namespace plugins = minimal::client::plugins;
 namespace chat_view = minimal::client::chat_view;
 using minimal::client::ColorDepth;
 using minimal::client::Theme;
-using minimal_test::RenderElement;
+using minimal::testing::RenderElement;
 
 namespace {
 

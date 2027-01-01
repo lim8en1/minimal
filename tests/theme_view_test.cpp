@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "theme_view.hpp"
 #include "widget_kit_fixture.hpp"
 
@@ -63,11 +63,11 @@ TEST_CASE("the theme picker switches through the host and closes", "[theme_view]
     view.OnTheme(Named("dark"));
     auto component = view.component();
     view.OnShow();
-    const std::string frame = minimal_test::RenderFrame(component, 80, 20);
+    const std::string frame = minimal::testing::RenderFrame(component, 80, 20);
     CHECK(frame.find("● dark") != std::string::npos);
     CHECK(frame.find("solarized") != std::string::npos);
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     CHECK(host.switched == std::vector<std::string>{"light"});
     CHECK(host.closed == std::vector<std::string>{"theme"});
 }
@@ -89,13 +89,13 @@ TEST_CASE("the theme picker: Escape clears a typed filter before the host closes
     view.OnTheme(Named("dark"));
     auto component = view.component();
     view.OnShow();
-    minimal_test::RenderFrame(component, 80, 20);
+    minimal::testing::RenderFrame(component, 80, 20);
     const auto* aware = dynamic_cast<const client::EscapeAware*>(component.get());
     REQUIRE(aware != nullptr);
     CHECK_FALSE(aware->WantsEscape());
-    minimal_test::SendEvent(component, ftxui::Event::Character("s"));
+    minimal::testing::SendEvent(component, ftxui::Event::Character("s"));
     CHECK(aware->WantsEscape());
-    minimal_test::SendEvent(component, ftxui::Event::Escape);
+    minimal::testing::SendEvent(component, ftxui::Event::Escape);
     CHECK_FALSE(aware->WantsEscape());
     CHECK(host.closed.empty());
 }
@@ -109,10 +109,10 @@ TEST_CASE("the theme picker: a reopen drops the old filter before its first fram
     view.OnTheme(Named("dark"));
     auto component = view.component();
     view.OnShow();
-    minimal_test::RenderFrame(component, 80, 20);
+    minimal::testing::RenderFrame(component, 80, 20);
     const auto* aware = dynamic_cast<const client::EscapeAware*>(component.get());
     REQUIRE(aware != nullptr);
-    minimal_test::SendEvent(component, ftxui::Event::Character("s"));
+    minimal::testing::SendEvent(component, ftxui::Event::Character("s"));
     REQUIRE(aware->WantsEscape());
     view.OnShow();
     CHECK_FALSE(aware->WantsEscape());

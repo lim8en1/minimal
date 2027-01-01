@@ -17,8 +17,8 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 #include <nlohmann/json.hpp>
 
-#include "ftxui_harness.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "widget_kit_fixture.hpp"
 #include "export_method.hpp"
 #include "export_render.hpp"
@@ -398,7 +398,7 @@ TEST_CASE("session-export modal: a long path keeps its ends marked; once written
     ExportView view(&api, &host, &host, &minimal_test::CoreWidgetKit(), dir);
     view.OnShow();
     const auto modal = view.component();
-    const auto frame = [&] { return minimal_test::RenderFrame(modal, 70, 30); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(modal, 70, 30); };
     REQUIRE(Eventually([&] {
         const std::string f = frame();
         return f.find("waiting for the transcript") == std::string::npos &&
@@ -412,14 +412,14 @@ TEST_CASE("session-export modal: a long path keeps its ends marked; once written
     REQUIRE(field.find("…") != std::string::npos);
     CHECK(field.find("…") < field.find(".md"));
     // Moved to the start, the start shows, the tail is the one marked.
-    for (int i = 0; i < 200; ++i) minimal_test::SendEvent(modal, ftxui::Event::ArrowLeft);
+    for (int i = 0; i < 200; ++i) minimal::testing::SendEvent(modal, ftxui::Event::ArrowLeft);
     field = LineWith(frame(), temp.path().string().substr(0, 12));
     REQUIRE_FALSE(field.empty());
     CHECK(field.find("…") != std::string::npos);
     CHECK(field.find(".md") == std::string::npos);
-    minimal_test::SendEvent(modal, ftxui::Event::End);
+    minimal::testing::SendEvent(modal, ftxui::Event::End);
 
-    REQUIRE(minimal_test::SendEvent(modal, ftxui::Event::Return));
+    REQUIRE(minimal::testing::SendEvent(modal, ftxui::Event::Return));
     REQUIRE(Eventually([&] { return frame().find("exported ") != std::string::npos; }));
     CHECK(frame().find("any key: close") != std::string::npos);
     // The outcome names the whole path, wrapped rather than cut at the
@@ -452,7 +452,7 @@ TEST_CASE("session-export modal: a long path keeps its ends marked; once written
         CHECK(joined.find(name) != std::string::npos);
     }
     // The next key closes it -- and is not typed into the file name.
-    CHECK(minimal_test::SendEvent(modal, ftxui::Event::Character("x")));
+    CHECK(minimal::testing::SendEvent(modal, ftxui::Event::Character("x")));
     CHECK(host.Closed() == std::vector<std::string>{kExportViewId});
     CHECK(frame().find(".mdx") == std::string::npos);
     std::size_t written = 0;
@@ -507,9 +507,9 @@ TEST_CASE("session-export modal: a purged session says so, and Enter keeps the r
     ExportView view(&api, &host, &host, &minimal_test::CoreWidgetKit(), temp.path());
     view.OnShow();
     const auto modal = view.component();
-    const auto frame = [&] { return minimal_test::RenderFrame(modal, 100, 30); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(modal, 100, 30); };
     REQUIRE(Eventually([&] { return frame().find("transcript was purged") != std::string::npos; }));
-    REQUIRE(minimal_test::SendEvent(modal, ftxui::Event::Return));
+    REQUIRE(minimal::testing::SendEvent(modal, ftxui::Event::Return));
     CHECK(frame().find("transcript was purged") != std::string::npos);
     CHECK(frame().find("has not loaded yet") == std::string::npos);
 }

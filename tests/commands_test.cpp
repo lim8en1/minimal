@@ -15,8 +15,8 @@
 #include <nlohmann/json.hpp>
 
 #include "commands_core_fixture.hpp"
-#include "temp_dir.hpp"
 #include "minimal/plugins/name_resolution.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::testing;

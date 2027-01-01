@@ -35,9 +35,9 @@
 #include "minimal/config/settings_config.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 #include "minimal/plugins/service_registry.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "minimal/tools/tool_references.hpp"
-#include "temp_dir.hpp"
 
 using namespace minimal;
 using Catch::Matchers::ContainsSubstring;

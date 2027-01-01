@@ -13,7 +13,7 @@
 #include <string>
 
 #include "minimal/store/file_lock.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using minimal::store::ExclusiveFileLock;
 using minimal::testing::TempDir;

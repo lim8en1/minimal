@@ -17,9 +17,9 @@
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/screen.hpp>
 
+#include "minimal/testing/temp_dir.hpp"
 #include "prompt_editor_factory.hpp"
 #include "prompt_editor_fixture.hpp"
-#include "temp_dir.hpp"
 
 #include "minimal/client/ui_policy.hpp"
 #include "minimal/client/view/prompt_host.hpp"

@@ -10,7 +10,7 @@
 #include <string>
 #include <utility>
 
-namespace minimal::test {
+namespace minimal::testing {
 
 class ScopedEnv {
 public:
@@ -48,4 +48,4 @@ struct ProxyEnv {
     ScopedEnv no_proxy_upper{"NO_PROXY", nullptr};
 };
 
-}  // namespace minimal::test
+}  // namespace minimal::testing

@@ -20,9 +20,9 @@
 #include <sqlite3.h>
 
 #include "minimal/common/logger.hpp"
-#include "temp_dir.hpp"
 #include "minimal/plugins/plugin_refusal.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/tools/tool_registry.hpp"
 #include "permissions_brief.hpp"
 #include "sdk_tools.hpp"

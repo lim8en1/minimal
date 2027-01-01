@@ -18,8 +18,8 @@
 #include "cost_settings.hpp"
 #include "cost_store.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "spend.hpp"
-#include "temp_dir.hpp"
 
 #include "../plugins/server/cost-tracker/in_flight.hpp"
 #include "../plugins/server/cost-tracker/policy.hpp"

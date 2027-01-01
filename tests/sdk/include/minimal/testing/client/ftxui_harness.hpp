@@ -20,6 +20,7 @@
 // finding or a wrong-frame assertion instead of an EXC_BAD_ACCESS in the smoke
 // run.
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 
@@ -28,7 +29,7 @@
 #include <ftxui/dom/node.hpp>
 #include <ftxui/screen/screen.hpp>
 
-namespace minimal_test {
+namespace minimal::testing {
 
 // Render a component's current frame into a string. Deterministic; no terminal.
 inline std::string RenderFrame(const ftxui::Component& component, int width = 80,
@@ -64,4 +65,4 @@ inline int ScreenLineOf(std::string_view frame, std::string_view needle) {
     return -1;
 }
 
-}  // namespace minimal_test
+}  // namespace minimal::testing

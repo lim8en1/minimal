@@ -2,7 +2,7 @@
 #include "syntax_grammars.hpp"
 #include "minimal/client/sdk/wrapped_line.hpp"
 #include "minimal/client/ui_policy.hpp"
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 
 #include <algorithm>
 #include <optional>
@@ -427,7 +427,7 @@ TEST_CASE("a wrapped line that fits takes one row and draws no marker", "[syntax
     const std::string frame = screen.ToString();
     CHECK(frame.find("short") != std::string::npos);
     CHECK(frame.find(std::string(kWrapMarker)) == std::string::npos);
-    CHECK(minimal_test::ScreenLineOf(frame, "next") == 1);
+    CHECK(minimal::testing::ScreenLineOf(frame, "next") == 1);
 }
 
 TEST_CASE("The grammar tables name the node types the grammars emit", "[syntax]") {

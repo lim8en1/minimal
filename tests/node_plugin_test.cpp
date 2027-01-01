@@ -16,7 +16,7 @@
 #include "fakes.hpp"
 #include "log_capture.hpp"
 #include "session_events.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/preset_extensions.hpp"
 #include "minimal/agent/session.hpp"

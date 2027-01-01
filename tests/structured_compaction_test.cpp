@@ -13,8 +13,8 @@
 
 #include "fakes.hpp"
 #include "log_capture.hpp"
-#include "temp_dir.hpp"
 #include "minimal/agent/compaction_strategy.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "structured_compaction.hpp"
 
 using namespace minimal;

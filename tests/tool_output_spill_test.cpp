@@ -6,9 +6,9 @@
 #include <iterator>
 #include <string>
 
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/tools/policy.hpp"
 #include "minimal/tools/tool_output_spill.hpp"
-#include "temp_dir.hpp"
 
 using namespace minimal;
 using minimal::testing::TempDir;

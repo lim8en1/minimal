@@ -24,7 +24,7 @@
 #include "grep_tool.hpp"
 #include "ignore_rules.hpp"
 #include "search_settings.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "glob_tool.hpp"
 #include "tree_walker.hpp"
 #include "fakes.hpp"

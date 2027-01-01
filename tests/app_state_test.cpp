@@ -46,7 +46,7 @@
 #include "minimal/client/view/tab_activity.hpp"
 #include "minimal/client/view/tab_ui.hpp"
 #include "consent_prompts.hpp"
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "widget_kit_fixture.hpp"
 #include "minimal/client/unit_policy.hpp"
 #include "minimal/commands/command_registry.hpp"
@@ -2818,7 +2818,7 @@ struct PromptLayerFixture {
     // What the permission slot shows ("" nothing).
     std::string Shown() const {
         if (!show_permission || *permission_child == nullptr) return "";
-        return minimal_test::RenderFrame(*permission_child, 100, 60);
+        return minimal::testing::RenderFrame(*permission_child, 100, 60);
     }
     bool Send(const ftxui::Event& event) const {
         return *permission_child != nullptr && (*permission_child)->OnEvent(event);

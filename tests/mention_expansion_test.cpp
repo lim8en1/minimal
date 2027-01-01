@@ -13,7 +13,7 @@
 
 #include "minimal/agent/mention_expansion.hpp"
 #include "minimal/agent/policy.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using minimal::testing::TempDir;

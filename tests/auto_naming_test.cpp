@@ -29,7 +29,7 @@
 #include "minimal/session/session_reader.hpp"
 
 #include "fakes.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "auto_naming.hpp"
 
 using namespace minimal;

@@ -11,7 +11,7 @@
 #include <string>
 
 #include "minimal/common/plugin_config_store.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using minimal::testing::TempDir;

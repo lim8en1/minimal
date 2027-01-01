@@ -18,7 +18,7 @@
 #include <ftxui/screen/screen.hpp>
 #include <nlohmann/json.hpp>
 
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 namespace minimal::client {
 

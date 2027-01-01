@@ -44,7 +44,7 @@
 #include "minimal/lifetime/pending_tasks.hpp"
 #include "loopback_http_server.hpp"
 #include "minimal/net/body_pipe.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 // tests/ sits beside the include dirs of EVERY bundled plugin, and checklist
 // also ships an rpc_service.hpp -- quoted lookup finds that one first. This

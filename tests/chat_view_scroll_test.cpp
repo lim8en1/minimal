@@ -30,7 +30,7 @@
 
 #include "md4c_engine.hpp"
 #include "chat_renderers_fixture.hpp"
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 
 #include "minimal/client/sdk/chat_model.hpp"
 #include "minimal/client/plugins/core_registrations.hpp"
@@ -44,6 +44,7 @@
 
 using namespace minimal::client;
 using namespace minimal_test;
+using namespace minimal::testing;
 namespace ftx = ftxui;
 namespace v1 = minimal::v1;
 

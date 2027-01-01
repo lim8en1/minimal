@@ -24,8 +24,8 @@
 #include "minimal/rpc/session_service.hpp"
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/session/session_database.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/tools/tool_registry.hpp"
-#include "temp_dir.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;

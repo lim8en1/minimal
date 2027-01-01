@@ -46,9 +46,9 @@
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/client/sdk/chat_model.hpp"
 #include "minimal/client/sdk/rebuilding.hpp"
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "log_capture.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 #ifndef MINIMAL_FIXTURE_DIR
 #error "MINIMAL_FIXTURE_DIR must name the built fixture directory"
@@ -1915,7 +1915,7 @@ TEST_CASE("RebuildingComponent: a build that makes nothing draws nothing, takes 
     CHECK(builds == 1);   // built (to nothing): not run again until marked
     null = false;
     stale->store(true);
-    CHECK(minimal_test::RenderFrame(component, 20, 1).find("built") != std::string::npos);
+    CHECK(minimal::testing::RenderFrame(component, 20, 1).find("built") != std::string::npos);
     CHECK(builds == 2);
 }
 
@@ -1953,11 +1953,11 @@ TEST_CASE("RebuildingComponent: a build that throws keeps the mark, so the next 
     stale->store(true);
     fail = true;
     std::string drawn;
-    CHECK_NOTHROW(drawn = minimal_test::RenderFrame(component, 20, 1));
+    CHECK_NOTHROW(drawn = minimal::testing::RenderFrame(component, 20, 1));
     CHECK(drawn.find("built") != std::string::npos);
     CHECK(stale->load());
     fail = false;
-    CHECK(minimal_test::RenderFrame(component, 20, 1).find("built") != std::string::npos);
+    CHECK(minimal::testing::RenderFrame(component, 20, 1).find("built") != std::string::npos);
     CHECK(builds == 5);
     CHECK_FALSE(stale->load());
 }

@@ -40,7 +40,7 @@
 #include "fakes.hpp"
 #include "minimal/agent/round_gate.hpp"
 #include "child_links.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "../../plugins/server/commands-core/core_commands.hpp"
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/rpc/stream_attachment.hpp"

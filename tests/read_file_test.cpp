@@ -13,7 +13,7 @@
 #include <stdexcept>
 
 #include "minimal/common/read_file.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using minimal::common::ReadFileOrEmpty;
 

@@ -6,7 +6,7 @@
 
 #include "minimal/client/keybindings.hpp"
 #include "minimal/client/view/status_bar.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using minimal::testing::TempDir;

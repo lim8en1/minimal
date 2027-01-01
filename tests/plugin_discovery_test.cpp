@@ -12,7 +12,7 @@
 
 #include "minimal/common/plugin_config.hpp"
 #include "minimal/plugins/plugin_discovery.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using minimal::testing::TempDir;

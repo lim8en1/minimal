@@ -23,7 +23,7 @@
 #include "minimal/client/plugin_method_call.hpp"
 #include "minimal/client/tui_bootstrap.hpp"
 #include "log_capture.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal::client;
 

@@ -59,7 +59,7 @@
 #include "skills_model.hpp"
 #include "skills_preset.hpp"
 #include "tasks/permission.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "tool-ask/permission.hpp"
 #include "tools-bash/permission.hpp"
 #include "tools-fs/permission.hpp"

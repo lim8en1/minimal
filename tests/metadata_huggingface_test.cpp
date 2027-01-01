@@ -26,8 +26,8 @@
 #include <nlohmann/json.hpp>
 
 #include "log_capture.hpp"
-#include "temp_dir.hpp"
 #include "minimal/llm/metadata_catalog.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 // The plugin's own sources are compiled into the test binary; its headers
 // are reached by path, like metadata-modelsdev's.

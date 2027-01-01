@@ -9,7 +9,7 @@
 #include <thread>
 #include <vector>
 
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "selection_view.hpp"
 #include "widget_kit_fixture.hpp"
 #include "minimal/v1/session_service.pb.h"
@@ -133,10 +133,10 @@ TEST_CASE("the agents view lists the project's presets and chooses through the h
     auto component = view.component();
     view.OnShow();
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(component, 80, 20).find("plan") != std::string::npos;
+        return minimal::testing::RenderFrame(component, 80, 20).find("plan") != std::string::npos;
     }));
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     CHECK(host.calls == std::vector<std::string>{"agent plan"});
     CHECK(host.closed == std::vector<std::string>{"agents"});
 }
@@ -170,10 +170,10 @@ TEST_CASE("the agents view: back to the server's default agent", "[selection_vie
     auto component = view.component();
     view.OnShow();
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(component, 80, 20).find("default (plan)") !=
+        return minimal::testing::RenderFrame(component, 80, 20).find("default (plan)") !=
                std::string::npos;
     }));
-    minimal_test::SendEvent(component, ftxui::Event::Return);  // the default row
+    minimal::testing::SendEvent(component, ftxui::Event::Return);  // the default row
     CHECK(host.calls == std::vector<std::string>{"default agent plan"});
     CHECK(host.closed == std::vector<std::string>{"agents"});
 }
@@ -186,12 +186,12 @@ TEST_CASE("the models view: a model, or back to the server's default", "[selecti
     auto component = view.component();
     view.OnShow();
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(component, 80, 20).find("alpha") != std::string::npos;
+        return minimal::testing::RenderFrame(component, 80, 20).find("alpha") != std::string::npos;
     }));
-    minimal_test::SendEvent(component, ftxui::Event::Return);  // the default row
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // onto the "main" header...
-    (void)minimal_test::RenderFrame(component, 80, 20);           // ...a frame walks past it
-    minimal_test::SendEvent(component, ftxui::Event::Return);     // main/alpha
+    minimal::testing::SendEvent(component, ftxui::Event::Return);  // the default row
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // onto the "main" header...
+    (void)minimal::testing::RenderFrame(component, 80, 20);           // ...a frame walks past it
+    minimal::testing::SendEvent(component, ftxui::Event::Return);     // main/alpha
     CHECK(host.calls == std::vector<std::string>{"default main/alpha", "model main/alpha"});
 }
 
@@ -204,10 +204,10 @@ TEST_CASE("the subagent-models view sets the session's subagent model, or the pa
     auto component = view.component();
     view.OnShow();
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(component, 80, 20).find("same as parent") !=
+        return minimal::testing::RenderFrame(component, 80, 20).find("same as parent") !=
                std::string::npos;
     }));
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     CHECK(host.calls == std::vector<std::string>{"subagent inherit"});
     CHECK(host.closed == std::vector<std::string>{"subagent-models"});
 }
@@ -220,14 +220,14 @@ TEST_CASE("the agents view: Escape clears a typed filter before the host closes 
     auto component = view.component();
     view.OnShow();
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(component, 80, 20).find("plan") != std::string::npos;
+        return minimal::testing::RenderFrame(component, 80, 20).find("plan") != std::string::npos;
     }));
     const auto* aware = dynamic_cast<const client::EscapeAware*>(component.get());
     REQUIRE(aware != nullptr);
     CHECK_FALSE(aware->WantsEscape());
-    minimal_test::SendEvent(component, ftxui::Event::Character("p"));
+    minimal::testing::SendEvent(component, ftxui::Event::Character("p"));
     CHECK(aware->WantsEscape());
-    minimal_test::SendEvent(component, ftxui::Event::Escape);
+    minimal::testing::SendEvent(component, ftxui::Event::Escape);
     CHECK_FALSE(aware->WantsEscape());
     CHECK(host.closed.empty());
 }

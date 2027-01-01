@@ -20,7 +20,7 @@
 #include "skill_registry.hpp"
 #include "minimal/ext/skills/skill_names.hpp"
 #include "minimal/plugins/service_registry.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 #include "minimal/agent/agent_preset.hpp"
 #include "minimal/agent/session_support_service.hpp"

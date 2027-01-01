@@ -26,7 +26,7 @@
 #include "minimal/tools/tool_registry.hpp"
 #include "search_tool.hpp"
 #include "searxng_backend.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "../plugins/server/search-searxng/policy.hpp"
 
 using namespace minimal;

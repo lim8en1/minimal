@@ -15,7 +15,7 @@
 #include <sqlite3.h>
 
 #include "minimal/session/session_database.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 namespace {
 

@@ -11,7 +11,7 @@
 #include <fstream>
 #include <functional>
 
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 #include "fakes.hpp"
 #include "minimal/agent/session_observer_registry.hpp"

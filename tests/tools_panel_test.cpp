@@ -6,7 +6,7 @@
 #include <memory>
 #include <string>
 
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "tools_panel.hpp"
 
 #include "minimal/client/sdk/theme.hpp"
@@ -14,8 +14,8 @@
 namespace plugins = minimal::client::plugins;
 using minimal::client::ColorDepth;
 using minimal::client::Theme;
-using minimal_test::RenderElement;
-using minimal_test::RenderFrame;
+using minimal::testing::RenderElement;
+using minimal::testing::RenderFrame;
 
 namespace {
 
@@ -153,10 +153,10 @@ TEST_CASE("tools panel: a line break in a session name or summary keeps the tool
     snapshot.tabs = {tab};
     const auto frame = RenderElement(
         minimal::tools_panel::RenderPanel(snapshot, /*output_lines=*/2, TestTheme()), 100, 8);
-    const int row = minimal_test::ScreenLineOf(frame, "bash");
+    const int row = minimal::testing::ScreenLineOf(frame, "bash");
     REQUIRE(row >= 0);
-    CHECK(minimal_test::ScreenLineOf(frame, "next") == row);
-    CHECK(minimal_test::ScreenLineOf(frame, "all") == row);
+    CHECK(minimal::testing::ScreenLineOf(frame, "next") == row);
+    CHECK(minimal::testing::ScreenLineOf(frame, "all") == row);
 }
 
 TEST_CASE("tools panel: a session name of only control characters reads as unnamed",

@@ -40,7 +40,7 @@
 #include "bash_session_state.hpp"
 #include "bash_settings.hpp"
 #include "bash_tool.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using minimal::testing::TempDir;

@@ -14,12 +14,12 @@
 #include "minimal/common/plugin_config.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/plugins/plugin_loader.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/tools/permission_model.hpp"
 #include "skill_registry.hpp"
 #include "skill_tool.hpp"
 #include "skills_model.hpp"
 #include "skills_preset.hpp"
-#include "temp_dir.hpp"
 
 using namespace minimal;
 using agent::AgentPresetRegistry;

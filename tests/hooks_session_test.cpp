@@ -14,7 +14,7 @@
 #include "deadline.hpp"
 #include "fakes.hpp"
 #include "session_events.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/agent/session.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"

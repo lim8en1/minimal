@@ -20,7 +20,7 @@
 #include "minimal/session/policy.hpp"
 #include "minimal/session/session_database.hpp"
 #include "child_links.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::session;

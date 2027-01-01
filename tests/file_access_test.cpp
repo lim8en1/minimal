@@ -3,8 +3,8 @@
 #include <fstream>
 #include <string>
 
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/tools/file_access.hpp"
-#include "temp_dir.hpp"
 
 using namespace minimal;
 using minimal::testing::TempDir;

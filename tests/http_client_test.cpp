@@ -41,7 +41,7 @@
 
 #include "minimal/net/policy.hpp"
 #include "minimal/common/units.hpp"
-#include "env_guard.hpp"
+#include "minimal/testing/env_guard.hpp"
 #include "loopback_http_server.hpp"
 
 using namespace minimal::net;
@@ -189,8 +189,8 @@ TEST_CASE("a pinned request connects to its pin, not through an environment prox
     LoopbackServer server({SimpleResponse("pinned")});
     // Set for this test only; a no_proxy from the caller's environment,
     // which could exempt the host and pass the test unfixed, is cleared.
-    const minimal::test::ProxyEnv clean;
-    const minimal::test::ScopedEnv proxy("http_proxy", "http://127.0.0.1:1");
+    const minimal::testing::ProxyEnv clean;
+    const minimal::testing::ScopedEnv proxy("http_proxy", "http://127.0.0.1:1");
     HttpClient http;
     HttpRequest request;
     request.url = "http://pinned.invalid:" + std::to_string(server.port()) + "/";
@@ -215,8 +215,8 @@ TEST_CASE("a request naming a proxy goes through it, whatever no_proxy says",
     // the request direct (here, to a name that does not resolve at all).
     minimal::test::LoopbackHttpServer proxy_server(
         {minimal::test::HttpResponseOf(200, "OK", "text/plain", "proxied")});
-    const minimal::test::ProxyEnv clean;
-    const minimal::test::ScopedEnv no_proxy("no_proxy", "far.invalid");
+    const minimal::testing::ProxyEnv clean;
+    const minimal::testing::ScopedEnv no_proxy("no_proxy", "far.invalid");
     HttpClient http;
     HttpRequest request;
     request.url = "http://far.invalid/page";
@@ -246,27 +246,27 @@ TEST_CASE("a pinned request naming a proxy is refused unsent", "[http_client][pr
 }
 
 TEST_CASE("EnvironmentProxyFor follows libcurl's environment rules", "[http_client][proxy]") {
-    const minimal::test::ProxyEnv clean;
+    const minimal::testing::ProxyEnv clean;
     CHECK(EnvironmentProxyFor("https", "example.com").empty());
 
     SECTION("the scheme's own variable, never HTTP_PROXY") {
-        const minimal::test::ScopedEnv upper("HTTP_PROXY", "http://upper:1");
+        const minimal::testing::ScopedEnv upper("HTTP_PROXY", "http://upper:1");
         CHECK(EnvironmentProxyFor("http", "example.com").empty());
-        const minimal::test::ScopedEnv lower("http_proxy", "http://lower:1");
+        const minimal::testing::ScopedEnv lower("http_proxy", "http://lower:1");
         CHECK(EnvironmentProxyFor("http", "example.com") == "http://lower:1");
         CHECK(EnvironmentProxyFor("https", "example.com").empty());
-        const minimal::test::ScopedEnv https_upper("HTTPS_PROXY", "http://secure:1");
+        const minimal::testing::ScopedEnv https_upper("HTTPS_PROXY", "http://secure:1");
         CHECK(EnvironmentProxyFor("https", "example.com") == "http://secure:1");
     }
     SECTION("all_proxy is the fallback, and a set but empty variable means none") {
-        const minimal::test::ScopedEnv all("ALL_PROXY", "http://all:1");
+        const minimal::testing::ScopedEnv all("ALL_PROXY", "http://all:1");
         CHECK(EnvironmentProxyFor("https", "example.com") == "http://all:1");
-        const minimal::test::ScopedEnv empty("https_proxy", "");
+        const minimal::testing::ScopedEnv empty("https_proxy", "");
         CHECK(EnvironmentProxyFor("https", "example.com").empty());
     }
     SECTION("no_proxy: a domain with its subdomains, an address or range, or *") {
-        const minimal::test::ScopedEnv proxy("https_proxy", "http://proxy:1");
-        const minimal::test::ScopedEnv no_proxy("NO_PROXY",
+        const minimal::testing::ScopedEnv proxy("https_proxy", "http://proxy:1");
+        const minimal::testing::ScopedEnv no_proxy("NO_PROXY",
                                                 " .Corp.example, 10.0.0.0/8 ::1,192.0.2.7");
         CHECK(EnvironmentProxyFor("https", "corp.example").empty());
         CHECK(EnvironmentProxyFor("https", "git.corp.example").empty());
@@ -278,7 +278,7 @@ TEST_CASE("EnvironmentProxyFor follows libcurl's environment rules", "[http_clie
         CHECK(EnvironmentProxyFor("https", "192.0.2.7").empty());
         CHECK(EnvironmentProxyFor("https", "192.0.2.8") == "http://proxy:1");
         // The lowercase variable wins over the uppercase one.
-        const minimal::test::ScopedEnv lower("no_proxy", "*");
+        const minimal::testing::ScopedEnv lower("no_proxy", "*");
         CHECK(EnvironmentProxyFor("https", "anything.example").empty());
     }
 }

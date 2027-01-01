@@ -10,7 +10,6 @@
 #include <string>
 #include <vector>
 
-#include "env_guard.hpp"
 #include "fakes.hpp"
 #include "loopback_http_server.hpp"
 #include "minimal/agent/provider_resolver.hpp"
@@ -20,7 +19,8 @@
 #include "minimal/llm/provider_factory_registry.hpp"
 #include "minimal/plugins/config_check.hpp"
 #include "minimal/plugins/service_registry.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/env_guard.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using Catch::Matchers::ContainsSubstring;
@@ -174,7 +174,7 @@ TEST_CASE("model refs need the running host; programs are found or not", "[confi
 #include <optional>
 
 #include "minimal/plugins/plugin_loader.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 #ifndef MINIMAL_BUNDLED_SERVER_PLUGIN_DIR
 #error "MINIMAL_BUNDLED_SERVER_PLUGIN_DIR must name the built server plugins"
@@ -257,7 +257,7 @@ TEST_CASE("bundled checks: the advisor puts a refused key on api_key", "[config_
     std::filesystem::copy_file(std::filesystem::path(MINIMAL_BUNDLED_DIR) /
                                    "decision-advisor.json",
                                config_dir.path() / "decision-advisor.json");
-    const test::ScopedEnv config_env("MINIMAL_CONFIG_DIR", config_dir.path().c_str());
+    const testing::ScopedEnv config_env("MINIMAL_CONFIG_DIR", config_dir.path().c_str());
     test::LoopbackHttpServer server({Response(401, R"({"error": "invalid key"})")});
     const auto results = Run("decision-advisor",
                              {{"backend", "llama"}, {"endpoint", server.url("/v1/systemone")}}, 5s,

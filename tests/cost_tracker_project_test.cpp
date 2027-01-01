@@ -26,9 +26,9 @@
 #include "minimal/agent/session_support_service.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 #include "minimal/plugins/service_registry.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "project_scope.hpp"
 #include "spend.hpp"
-#include "temp_dir.hpp"
 
 #include "../plugins/server/cost-tracker/in_flight.hpp"
 #include "../plugins/server/cost-tracker/policy.hpp"

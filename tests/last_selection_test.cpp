@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 #include "minimal/client/last_selection.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using minimal::client::LastSelectionStore;
 

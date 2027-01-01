@@ -35,7 +35,7 @@
 #include "skill_registry.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "skill_tool.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "background_registry.hpp"
 #include "bash_session_state.hpp"
 #include "bash_settings.hpp"

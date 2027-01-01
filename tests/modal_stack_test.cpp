@@ -5,7 +5,7 @@
 #include <ftxui/component/component.hpp>
 #include <ftxui/dom/elements.hpp>
 
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "minimal/client/view/modal_reveal_gate.hpp"
 #include "minimal/client/view/modal_stack.hpp"
 #include "minimal/client/ui_policy.hpp"
@@ -39,13 +39,13 @@ TEST_CASE("modal stack: the permission prompt draws above everything else",
 
     stack.Flag(ModalId::kPluginModal) = true;
     stack.Flag(ModalId::kPermission) = true;
-    const auto frame = minimal_test::RenderFrame(tree);
+    const auto frame = minimal::testing::RenderFrame(tree);
     // Modal() centers the topmost layer over the rest; the permission prompt
     // must be visible while the lower plugin modal is also flagged.
     CHECK(frame.find("permission-prompt") != std::string::npos);
     // Events route to the topmost open layer only.
     stack.Flag(ModalId::kPermission) = false;
-    CHECK(minimal_test::RenderFrame(tree).find("plugin-modal") != std::string::npos);
+    CHECK(minimal::testing::RenderFrame(tree).find("plugin-modal") != std::string::npos);
 }
 
 TEST_CASE("modal reveal gate: a modal waits for typing to settle, then stays shown",

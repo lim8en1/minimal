@@ -52,7 +52,7 @@
 #include "minimal/config/advisor_policy.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/llm/turn_notices.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "skill_registry.hpp"
 #include "skill_tool.hpp"
 #include "skills_model.hpp"

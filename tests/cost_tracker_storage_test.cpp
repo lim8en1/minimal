@@ -23,8 +23,8 @@
 #include "cost_store.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 #include "minimal/plugins/policy.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "spend.hpp"
-#include "temp_dir.hpp"
 
 #include "../plugins/server/cost-tracker/fair_shared_mutex.hpp"
 #include "../plugins/server/cost-tracker/in_flight.hpp"

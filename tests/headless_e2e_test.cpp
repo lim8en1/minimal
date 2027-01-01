@@ -62,7 +62,7 @@
 #include "fakes.hpp"
 #include "ladder_efforts_hook.hpp"
 #include "log_capture.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/agent/policy.hpp"
 #include "minimal/agent/round_gate.hpp"
 #include "minimal/agent/round_guard.hpp"

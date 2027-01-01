@@ -8,7 +8,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 namespace minimal::client {
 

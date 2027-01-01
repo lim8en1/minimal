@@ -26,7 +26,7 @@
 #include "skills_model.hpp"
 #include "minimal/plugins/name_resolution.hpp"
 #include "minimal/tools/tool_source.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::testing;

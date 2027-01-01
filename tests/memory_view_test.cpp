@@ -12,7 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "memory_view.hpp"
 #include "memory_view_model.hpp"
 #include "minimal/client/sdk/json_fields.hpp"
@@ -202,7 +202,7 @@ public:
 std::string FrameWith(const ftxui::Component& component, const std::string& needle) {
     std::string frame;
     for (int i = 0; i < 500; ++i) {
-        frame = minimal_test::RenderFrame(component, 120, 30);
+        frame = minimal::testing::RenderFrame(component, 120, 30);
         if (frame.find(needle) != std::string::npos) break;
         std::this_thread::sleep_for(5ms);
     }
@@ -225,7 +225,7 @@ TEST_CASE("memory-view: the component lists, opens an entry and deletes after co
     CHECK(api.WaitFor(1)[0] == R"(memory list {"session_id":"s1"})");
 
     // Enter on the first row opens it; Escape steps back instead of closing.
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     frame = FrameWith(component, "Buildkite since 2025.");
     CHECK(frame.find("/p/.minimal/memory/ci.md") != std::string::npos);
     auto* aware = dynamic_cast<minimal::client::EscapeAware*>(component.get());
@@ -233,20 +233,20 @@ TEST_CASE("memory-view: the component lists, opens an entry and deletes after co
     CHECK(aware->WantsEscape());
     // The body is its lines: one line down leaves the first behind.
     CHECK(frame.find("Not GitHub Actions.") != std::string::npos);
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
-    frame = minimal_test::RenderFrame(component, 120, 30);
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
+    frame = minimal::testing::RenderFrame(component, 120, 30);
     CHECK(frame.find("Not GitHub Actions.") == std::string::npos);
     CHECK(frame.find("Buildkite since 2025.") != std::string::npos);
 
     // d asks; n goes back to the entry; d, y deletes and the list refreshes.
-    minimal_test::SendEvent(component, ftxui::Event::Character('d'));
-    CHECK(minimal_test::RenderFrame(component, 120, 30).find("delete memory entry?") !=
+    minimal::testing::SendEvent(component, ftxui::Event::Character('d'));
+    CHECK(minimal::testing::RenderFrame(component, 120, 30).find("delete memory entry?") !=
           std::string::npos);
-    minimal_test::SendEvent(component, ftxui::Event::Character('n'));
-    CHECK(minimal_test::RenderFrame(component, 120, 30).find("Buildkite since 2025.") !=
+    minimal::testing::SendEvent(component, ftxui::Event::Character('n'));
+    CHECK(minimal::testing::RenderFrame(component, 120, 30).find("Buildkite since 2025.") !=
           std::string::npos);
-    minimal_test::SendEvent(component, ftxui::Event::Character('d'));
-    minimal_test::SendEvent(component, ftxui::Event::Character('y'));
+    minimal::testing::SendEvent(component, ftxui::Event::Character('d'));
+    minimal::testing::SendEvent(component, ftxui::Event::Character('y'));
     const auto calls = api.WaitFor(4);  // list, get, delete, list
     REQUIRE(calls.size() >= 4);
     CHECK(calls[2] == R"(memory delete {"name":"ci","scope":"project","session_id":"s1","type":"fact"})");
@@ -297,12 +297,12 @@ TEST_CASE("memory-view: Escape clears a typed filter first; a filter matching no
     auto* aware = dynamic_cast<minimal::client::EscapeAware*>(component.get());
     REQUIRE(aware != nullptr);
     CHECK_FALSE(aware->WantsEscape());
-    minimal_test::SendEvent(component, ftxui::Event::Character("zzz"));
-    const auto frame = minimal_test::RenderFrame(component, 120, 30);
+    minimal::testing::SendEvent(component, ftxui::Event::Character("zzz"));
+    const auto frame = minimal::testing::RenderFrame(component, 120, 30);
     CHECK(frame.find("(no entry matches)") != std::string::npos);
     CHECK(aware->WantsEscape());
-    minimal_test::SendEvent(component, ftxui::Event::Escape);
-    (void)minimal_test::RenderFrame(component, 120, 30);
+    minimal::testing::SendEvent(component, ftxui::Event::Escape);
+    (void)minimal::testing::RenderFrame(component, 120, 30);
     CHECK_FALSE(aware->WantsEscape());
 }
 
@@ -521,7 +521,7 @@ TEST_CASE("memory-view: a list still loading claims no project facts", "[memory_
         MemoryView::MakeComponent(feed, &minimal_test::CoreWidgetKit(), &theme, nullptr);
     feed->Refresh();
     REQUIRE(api.WaitCalled(0));
-    const std::string frame = minimal_test::RenderFrame(component, 120, 30);
+    const std::string frame = minimal::testing::RenderFrame(component, 120, 30);
     CHECK(frame.find("no project") == std::string::npos);
     api.Release(0);
 }

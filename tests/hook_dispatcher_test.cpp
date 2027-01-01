@@ -19,7 +19,7 @@
 #include "minimal/sidecar/launch_context.hpp"
 #include "minimal/agent/hook_observer_bridge.hpp"
 #include "minimal/hooks/hook_shell.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using minimal::hooks::HookDispatcher;
 using minimal::hooks::HookPointSpec;
