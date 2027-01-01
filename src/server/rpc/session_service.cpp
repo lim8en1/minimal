@@ -271,11 +271,14 @@ grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext*,
         try {
             launched = agent::Launch(*launch_context_, attempts[i]);
         } catch (const agent::LaunchError& error) {
-            // Only a refusal can be the selection's (an unknown preset or
-            // model is invalid, an unusable one a precondition): a store
-            // failure retried would start a session on defaults instead.
-            const bool refusal = error.code() == agent::LaunchError::Code::kInvalidArgument ||
-                                 error.code() == agent::LaunchError::Code::kFailedPrecondition;
+            // Only a construction refusal can be the selection's (an unknown
+            // preset or model is invalid, an unusable one a precondition): a
+            // store failure, or a request check (max_steps, the project root,
+            // a group), retried would start a session on defaults instead --
+            // or fail the same way again.
+            const bool refusal = error.from_construction() &&
+                                 (error.code() == agent::LaunchError::Code::kInvalidArgument ||
+                                  error.code() == agent::LaunchError::Code::kFailedPrecondition);
             if (!refusal || i + 1 == attempts.size()) return ToStatus(error);
             continue;
         } catch (const std::exception& error) {

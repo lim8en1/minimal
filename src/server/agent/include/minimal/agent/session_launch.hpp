@@ -43,12 +43,17 @@ public:
         kAlreadyExists,       // the session is already open
         kInternal,            // the store failed
     };
-    LaunchError(Code code, const std::string& message)
-        : std::runtime_error(message), code_(code) {}
+    LaunchError(Code code, const std::string& message, bool from_construction = false)
+        : std::runtime_error(message), code_(code), from_construction_(from_construction) {}
     Code code() const { return code_; }
+    // The session's construction refused it -- where the preset and model
+    // resolve -- not a check of the request before it. What a remembered
+    // selection's fallback (CreateSession) may retry without it.
+    bool from_construction() const { return from_construction_; }
 
 private:
     Code code_;
+    bool from_construction_ = false;
 };
 
 struct LaunchContext {

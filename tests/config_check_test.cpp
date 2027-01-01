@@ -157,6 +157,10 @@ TEST_CASE("a model under an entry skipped for its backend names the backend",
 
     const std::string problem = resolver.ModelRefProblem("gone/m");
     CHECK_THAT(problem, ContainsSubstring("needs backend 'unloaded'"));
+    agent::ProviderResolver building(catalog, factories, common::DefaultLogger());
+    std::string error;
+    CHECK_FALSE(building.ResolveLlm("gone/m", error).has_value());
+    CHECK_THAT(error, ContainsSubstring("needs backend 'unloaded'"));
 }
 
 TEST_CASE("a provider factory's non-standard throw is ResolveLlm's error, not an exception",

@@ -64,6 +64,14 @@ std::optional<ResolvedLlm> ProviderResolver::ResolveLlm(std::string_view provide
     }
     auto model = catalog_.ResolveCached(*ref);  // during startup: never a fetch
     if (model == nullptr) {
+        // An entry left out at parse for its unregistered backend: named, as
+        // ModelRefProblem names it.
+        const auto& unavailable = catalog_.unavailable_entries();
+        if (const auto skipped = unavailable.find(ref->provider); skipped != unavailable.end()) {
+            error = "'" + std::string(provider_model) + "' needs backend '" + skipped->second +
+                    "', which no loaded plugin registers";
+            return std::nullopt;
+        }
         error = "'" + std::string(provider_model) + "' resolves to nothing in providers.json";
         return std::nullopt;
     }
