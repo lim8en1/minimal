@@ -300,9 +300,10 @@ What ships in the box, every piece of it removable or replaceable:
 endpoint to auto-answer permission prompts, so enabling it takes three
 deliberate edits (see its [README](plugins/server/decision-advisor/README.md)).
 
-Drop your own into `<config>/plugins/`, enable/disable any plugin in
-`plugins.json` (`client-plugins.json` for the client), configure it in
-`plugins.d/<name>.json`, and rename tools/commands via `plugins.json`'s
+Drop your own into `<config>/plugins/` (`<config>/client-plugins/` for the
+client), enable/disable any plugin in `plugins.json` (`client-plugins.json`),
+configure it in `plugins.d/<name>.json` (`client-plugins.d/<name>.json`), and
+rename tools/commands via `plugins.json`'s
 `"aliases"` map — see **[docs/PLUGINS.md](docs/PLUGINS.md)**; the full
 extension surface is in **[docs/EXTENSIBILITY.md](docs/EXTENSIBILITY.md)**.
 
