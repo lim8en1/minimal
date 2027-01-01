@@ -131,10 +131,10 @@ llm::ContentBlock BlockFromJson(nlohmann::json& j, const std::string& ctx) {
                     type != inner.end() && *type == "tool_result") {
                     throw std::runtime_error(ctx + ": tool_result content may only hold text blocks");
                 }
-                const llm::ContentBlock block =
+                llm::ContentBlock block =
                     BlockFromJson(inner, ctx + ".content[" + std::to_string(i++) + "]");
-                if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
-                    b.content.emplace_back(*text);
+                if (auto* text = std::get_if<llm::TextBlock>(&block)) {
+                    b.content.emplace_back(std::move(*text));
                 } else {
                     // The C++ model is a flat variant for exactly this reason:
                     // tool results never nest tool_use/tool_result on either wire.
@@ -178,7 +178,7 @@ nlohmann::json MessageToJson(const llm::Message& message) {
     return doc;
 }
 
-llm::Message JsonToMessage(nlohmann::json doc) {
+llm::Message JsonToMessage(nlohmann::json&& doc) {
     try {
         if (!doc.is_object()) throw std::runtime_error("message is not an object");
         if (!doc.contains("role") || !doc.at("role").is_string()) {

@@ -25,9 +25,11 @@ namespace minimal::session {
 // what the model or resume reads, and losing one must not cost the row its
 // text.
 //
-// JsonToMessage takes the DOM by value and moves its strings out, so a caller
-// handing it a temporary never holds a large body twice.
+// JsonToMessage takes the DOM as an rvalue and moves its strings out, so a
+// caller never holds a large body twice. An rvalue, not by value: a copy of
+// an lvalue would recurse through a corrupt, deeply nested row before the
+// decoder's depth guard ever saw it.
 nlohmann::json MessageToJson(const llm::Message& message);
-llm::Message JsonToMessage(nlohmann::json doc);
+llm::Message JsonToMessage(nlohmann::json&& doc);
 
 }  // namespace minimal::session
