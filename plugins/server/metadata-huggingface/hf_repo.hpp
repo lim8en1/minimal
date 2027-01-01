@@ -6,8 +6,9 @@
 // The hint (llm::MetadataQuery::artifact) names the weights a server runs: a
 // GGUF file's base name ("Qwen3.5-4B-IQ4_XS") or a repository of them
 // ("unsloth/Qwen3.5-4B-GGUF"). UpstreamName takes the repository part off
-// and the quantization labels a GGUF name carries ("-IQ4_XS", "-UD-Q6_K_XL",
-// ".Q4_K_M", "-GGUF", ...), leaving the model's own name ("Qwen3.5-4B").
+// a split file's shard suffix ("-00001-of-00002") and the quantization labels
+// a GGUF name carries ("-IQ4_XS", "-UD-Q6_K_XL", ".Q4_K_M", "-GGUF", ...),
+// leaving the model's own name ("Qwen3.5-4B").
 //
 // PickUpstream chooses among search results: only a repository whose name IS
 // that name (case aside) -- never one that merely contains it -- and not a

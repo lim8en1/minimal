@@ -25,9 +25,10 @@ name, and searching for every cloud model would be a guess per model.
 
 ## Finding the repository
 
-1. The hint loses its directory, `.gguf`, and the quantization labels a GGUF
-   name carries (`-IQ4_XS`, `-UD-Q6_K_XL`, `.Q4_K_M`, `-BF16`, `-mxfp4`,
-   `-GGUF`, `.i1`, ...): `Qwen3.5-4B`.
+1. The hint loses its directory, `.gguf`, a split file's shard suffix
+   (`-00001-of-00002`), and the quantization labels a GGUF name carries
+   (`-IQ4_XS`, `-UD-Q6_K_XL`, `.Q4_K_M`, `-BF16`, `-mxfp4`, `-GGUF`, `.i1`,
+   ...): `Qwen3.5-4B`.
 2. `GET https://huggingface.co/api/models?search=<name>&sort=downloads&direction=-1&limit=100`
    lists the repositories whose id contains the name, most downloaded first.
    The upstream is the most downloaded one whose name **is** the name (case
@@ -86,8 +87,8 @@ An attribute of the same name (`message.reasoning_effort`) and a `{% raw %}`
 section are not the variable. Neither is `enable_thinking` where the
 template binds it -- a `for` variable, a macro or call parameter, a `with`
 name, an import, a `set` target -- nor a read of it inside that `for`,
-macro, call or `with` block, or after a `set` of it (to the end of the
-block the `set` is in). The values such a tag reads (a loop's iterable or
+macro, call or `with` block (or a `block` or `filter` it is set in), or after a `set` or an import of it (to the end
+of the block it is in). The values such a tag reads (a loop's iterable or
 filter, a parameter's default, a `with` value) still count. A word
 outside the effort vocabulary (`none`, `minimal`, `low`,
 `medium`, `high`, `xhigh`, `max`) is dropped. A named list, dict or alias
