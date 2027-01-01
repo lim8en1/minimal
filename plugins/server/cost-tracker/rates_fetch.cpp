@@ -87,9 +87,9 @@ std::map<std::string, Rate> FetchSource(const RateSourceSettings& source, int ti
 // A source's failure, in words when there is memory for them: called from
 // the noexcept worker's handlers, where an allocation failing in turn must
 // not escape (std::terminate). Then the source fails unexplained.
-void FetchFailed(SourceFetchOutcome& result, const char* what) noexcept {
+void FetchFailed(SourceFetchOutcome& result, const std::string& name, const char* what) noexcept {
     try {
-        result.error = result.name + " fetch failed";
+        result.error = name + " fetch failed";
         if (what != nullptr) result.error += std::string(": ") + what;
     } catch (...) {
         result.error.clear();
@@ -149,6 +149,10 @@ RatesFetchOutcome FetchAndUpdateRates(const CostSettings& settings, CostStore& s
         // the server. Each result slot is its own source's.
         const auto fetch = [&](std::size_t i) noexcept {
             auto& result = outcome.sources[i];
+            // The source's own name, not the result's copy: that copy may be
+            // the allocation that failed and sent the fetch inline, and a
+            // snapshot cached under "" would be no source's.
+            const std::string& name = sources[i].name;
             try {
                 std::map<std::string, Rate> fetched = FetchSource(
                     sources[i], settings.rates_fetch_timeout_ms, result.error, stop);
@@ -159,15 +163,17 @@ RatesFetchOutcome FetchAndUpdateRates(const CostSettings& settings, CostStore& s
                     snapshot.fetched_at_unix = fetched_at_unix;
                     const int count = static_cast<int>(fetched.size());
                     snapshot.models = std::move(fetched);
-                    store.SetFetchedRates(result.name, snapshot);
+                    store.SetFetchedRates(name, snapshot);
                     result.updated = count;
                 } catch (const std::exception& err) {
-                    result.error = "caching the " + result.name + " rates failed: " + err.what();
+                    // Inside the outer try: should these words fail to
+                    // allocate, its handlers below take the throw.
+                    result.error = "caching the " + name + " rates failed: " + err.what();
                 }
             } catch (const std::exception& err) {
-                FetchFailed(result, err.what());
+                FetchFailed(result, name, err.what());
             } catch (...) {
-                FetchFailed(result, nullptr);
+                FetchFailed(result, name, nullptr);
             }
         };
         for (std::size_t i = 0; i < sources.size(); ++i) {
