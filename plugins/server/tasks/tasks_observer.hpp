@@ -4,7 +4,8 @@
 // (SessionObserver::OnBackgroundTask), folded into the index, plus session
 // end, which drops the session's records -- its tasks are being killed, and
 // no event for them follows. Each change marks the session dirty for the
-// push hub and wakes every waiting wait_tasks call. The destructor is the hub's teardown hook (the observer registry
+// push hub and wakes that session's waiting wait_tasks calls. The destructor
+// is the hub's teardown hook (the observer registry
 // releases observers at host shutdown, while the index is still alive).
 
 #include "minimal/agent/session_observer.hpp"
