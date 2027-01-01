@@ -22,6 +22,7 @@ class ProviderFactoryRegistry;
 class ModelCatalogRegistry;
 class MetadataCatalogRegistry;
 class VariantParamsRegistry;
+class TokenCounterRegistry;
 }  // namespace minimal::llm
 namespace minimal::commands {
 class CommandRegistry;
@@ -60,6 +61,8 @@ struct HostRegistries {
     llm::ModelCatalogRegistry* model_catalogs = nullptr;
     llm::MetadataCatalogRegistry* metadata_catalogs = nullptr;
     llm::VariantParamsRegistry* variant_params = nullptr;
+    // Input-token counters by name (token_counter.hpp).
+    llm::TokenCounterRegistry* token_counters = nullptr;
     agent::CompactionStrategyRegistry* compaction_strategies = nullptr;
     agent::ContextContributorRegistry* context_contributors = nullptr;
     agent::MentionResolverRegistry* mention_resolvers = nullptr;

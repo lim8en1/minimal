@@ -70,6 +70,7 @@ namespace minimal::llm {
 class MetadataCatalogRegistry;
 class ModelCatalogRegistry;
 class ProviderFactoryRegistry;
+class TokenCounterRegistry;
 class VariantParamsRegistry;
 }  // namespace minimal::llm
 namespace minimal::plugins {
@@ -413,6 +414,15 @@ void minimal_plugin_shutdown();
 // for the DeriveParameters contract.
 void minimal_plugin_register_variant_params(minimal::llm::VariantParamsRegistry&,
                                              const minimal::plugins::PluginRegistrationContext&);
+
+// OPTIONAL, additive: contributes TOKEN COUNTERS, keyed by name --
+// settings.json tokens.counter names the default, a providers.json entry or
+// model its own (token_counter). Core treats every counter alike: it asks the
+// model's, then the default, and knows nothing when neither counts. A counter
+// is asked from session workers, concurrently, within a deadline; see
+// token_counter.hpp for the contract. First registration of a name wins.
+void minimal_plugin_register_token_counters(minimal::llm::TokenCounterRegistry&,
+                                            const minimal::plugins::PluginRegistrationContext&);
 
 // OPTIONAL, additive: contributes a compaction strategy (S4), keyed by name --
 // compaction.compaction_strategy in settings.json selects one. Core registers its
