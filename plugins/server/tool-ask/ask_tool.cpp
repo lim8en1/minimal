@@ -95,8 +95,22 @@ tools::ToolSpec MakeSpec() {
     return spec;
 }
 
+// Nothing to show once folded: empty, or only whitespace and control
+// characters (which fold to spaces) -- a blank label the modal cannot draw.
+bool BlankOnceFolded(const std::string& text) {
+    return common::FoldControls(text).find_first_not_of(' ') == std::string::npos;
+}
+
 bool NonEmptyString(const nlohmann::json& value) {
-    return value.is_string() && !value.get<std::string>().empty();
+    return value.is_string() && !BlankOnceFolded(value.get<std::string>());
+}
+
+// A label as the modal draws it, for the uniqueness test: folded, and
+// without the surrounding spaces that do not show.
+std::string_view Drawn(const std::string& folded) {
+    const auto begin = folded.find_first_not_of(' ');
+    if (begin == std::string::npos) return {};
+    return std::string_view(folded).substr(begin, folded.find_last_not_of(' ') - begin + 1);
 }
 
 // Whether `text` is over a cap stated in characters: code points, not bytes.
@@ -104,17 +118,19 @@ bool LongerThan(const std::string& text, std::size_t max_chars) {
     return common::CountCodePoints(text) > max_chars;
 }
 
-// Reads an OPTIONAL string field: absent leaves `out` alone; present but not a
-// string, or longer than `max_chars`, is an error -- a wrong type is never
-// silently dropped.
+// Reads an OPTIONAL string field, folded (one line unless `keep_newlines`):
+// absent or null leaves `out` alone; present but not a string, or longer than
+// `max_chars` as folded -- the form shown, where each ill-formed byte is one
+// U+FFFD -- is an error: a wrong type is never silently dropped.
 std::optional<std::string> OptionalString(const nlohmann::json& object, const char* key,
-                                          std::size_t max_chars, std::string& out) {
-    if (!object.contains(key)) return std::nullopt;
+                                          std::size_t max_chars, bool keep_newlines,
+                                          std::string& out) {
+    if (!object.contains(key) || object.at(key).is_null()) return std::nullopt;
     const auto& value = object.at(key);
     if (!value.is_string()) {
         return std::string("ask_user \"") + key + "\" must be a string";
     }
-    out = value.get<std::string>();
+    out = common::FoldControls(value.get<std::string>(), keep_newlines);
     if (LongerThan(out, max_chars)) {
         return std::string("ask_user \"") + key + "\" is longer than " +
                std::to_string(max_chars) + " characters";
@@ -125,7 +141,7 @@ std::optional<std::string> OptionalString(const nlohmann::json& object, const ch
 // Same for an optional boolean.
 std::optional<std::string> OptionalBool(const nlohmann::json& object, const char* key,
                                         bool& out) {
-    if (!object.contains(key)) return std::nullopt;
+    if (!object.contains(key) || object.at(key).is_null()) return std::nullopt;
     if (!object.at(key).is_boolean()) {
         return std::string("ask_user \"") + key + "\" must be a boolean";
     }
@@ -189,10 +205,10 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
             return "ask_user \"question\" is longer than " + std::to_string(kMaxQuestionChars) +
                    " characters";
         }
-        if (auto error = OptionalString(item, "header", kMaxHeaderChars, question.header)) {
+        if (auto error = OptionalString(item, "header", kMaxHeaderChars,
+                                        /*keep_newlines=*/false, question.header)) {
             return error;
         }
-        question.header = OneLineOf(question.header);
         if (!item.contains("options") || !item.at("options").is_array() ||
             item.at("options").empty()) {
             return std::string("each question requires a non-empty \"options\" array");
@@ -215,18 +231,18 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
                        std::to_string(kMaxLabelChars) + " characters";
             }
             // The label IS the answer key: two identical labels would make
-            // the answer ambiguous -- compared folded, as they are shown.
+            // the answer ambiguous -- compared as they are shown: folded,
+            // surrounding spaces not counted.
             for (const auto& earlier : question.options) {
-                if (earlier.label == parsed.label) {
+                if (Drawn(earlier.label) == Drawn(parsed.label)) {
                     return "ask_user option labels must be unique within a question (\"" +
                            parsed.label + "\" repeats)";
                 }
             }
             if (auto error = OptionalString(option, "description", kMaxDescriptionChars,
-                                            parsed.description)) {
+                                            /*keep_newlines=*/true, parsed.description)) {
                 return error;
             }
-            parsed.description = common::FoldControls(parsed.description, /*keep_newlines=*/true);
             question.options.push_back(std::move(parsed));
         }
         if (auto error = OptionalBool(item, "multiple", question.multiple)) return error;
