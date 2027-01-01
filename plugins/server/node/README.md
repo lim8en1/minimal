@@ -18,8 +18,10 @@ echo '{"text":"Total 12.50 EUR"}' \
     object (not an `anyOf`/`oneOf`), it is closed and
     fully required at every level and uses only keywords the check walks
     (no `not`, `if`/`then`/`else`, `oneOf`/`allOf` at any level,
-    `patternProperties`, `prefixItems`, `unevaluated*`, a `true` subschema
-    and the like), so providers enforce it while decoding.
+    `patternProperties`, `prefixItems`, `unevaluated*` and the like) and
+    every subschema has a shape (a `type`, `anyOf`, `$ref`, `enum`, `const`,
+    `items` or object keywords; not `{}` or `true`), so providers enforce it
+    while decoding.
     Any other schema is still enforced, by the tool's own validation.
   - Every call is validated against the same schema. Violations come back to
     the model as an error result listing each JSON-pointer path, and it
