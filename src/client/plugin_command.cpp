@@ -91,7 +91,9 @@ ServerEdit CallRunningServer(const std::string& method, const nlohmann::json& re
     // The CLI's deadline, not the UI's: the endpoint validates, writes and
     // reconfigures under its lock, and a cut-off call goes on running there.
     const auto result =
-        client.PluginCall("plugins", method, request.dump(), kPluginCliCallDeadline);
+        client.PluginCall("plugins", method,
+                          request.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace),
+                          kPluginCliCallDeadline);
     if (!result.status.ok()) {
         if (!PluginEditFallsBack(result.status.error_code())) {
             // The edit may be applied, or still applying: a second writer of

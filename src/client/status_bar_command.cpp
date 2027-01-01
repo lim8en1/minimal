@@ -102,7 +102,9 @@ int RunStatusBarCommand(const std::vector<std::string>& args) {
         return app::kUsage;
     }
     if (widths.empty()) {
-        widths.push_back(isatty(STDOUT_FILENO) ? ftxui::Terminal::Size().dimx : kStatusBarSampleWidth);
+        // A tty that does not say its size (0) gets the sample width too.
+        const int terminal = isatty(STDOUT_FILENO) ? ftxui::Terminal::Size().dimx : 0;
+        widths.push_back(terminal > 0 ? terminal : kStatusBarSampleWidth);
     }
 
     // A plain local, never moved: TuiEnvironment's address-stability contract.

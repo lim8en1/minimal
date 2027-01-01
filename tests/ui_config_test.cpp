@@ -153,6 +153,12 @@ TEST_CASE("an empty ui.json takes a theme preference like a missing one") {
         CHECK(LoadUiConfig(tmp.path()).theme == UiConfig{}.theme);
         CHECK(log.Count("malformed") == 0);
     }
+    { std::ofstream(tmp.path() / "ui.json") << "  \n"; }
+    {
+        minimal::testing::LogCapture log;   // blank: the same
+        CHECK(LoadUiConfig(tmp.path()).theme == UiConfig{}.theme);
+        CHECK(log.Count("malformed") == 0);
+    }
     SaveThemePreference(tmp.path(), "light");
     CHECK(LoadUiConfig(tmp.path()).theme == "light");
 }
