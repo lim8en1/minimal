@@ -25,11 +25,6 @@ namespace minimal::agent {
 // pass back.
 bool IsValidGroupName(std::string_view name);
 
-// "name" when the group's home is `current_project`, "name@home" otherwise
-// -- the form a reader in `current_project` can pass back.
-std::string QualifiedGroupName(const session::GroupRecord& group,
-                               const std::string& current_project);
-
 // The reference's group, or nullopt with `error` set to an actionable
 // message ("no group 'x' in /p", "'Bad' is not a group name ..."). A `new:`
 // reference is an error here (it creates; see CreateGroupFromSpec). Store

@@ -85,12 +85,6 @@ bool IsValidGroupName(std::string_view name) {
     return IsGroupSlug(name) && name.size() <= static_cast<std::size_t>(session::kGroupNameMaxChars);
 }
 
-std::string QualifiedGroupName(const session::GroupRecord& group,
-                               const std::string& current_project) {
-    if (group.project_root == current_project) return group.name;
-    return group.name + "@" + group.project_root;
-}
-
 std::string CanonicalProjectPath(std::string_view path) {
     std::filesystem::path raw(path);
     if (!raw.is_absolute()) return {};
