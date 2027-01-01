@@ -86,6 +86,7 @@ CommandCatalogCache::Snapshot CommandCatalogCache::Get(const std::string& sessio
     const std::string key = ScopeKey(session_id, project_root);
     Snapshot answer;
     bool start = false;
+    std::uint64_t fetch = 0;
     {
         std::lock_guard<std::mutex> lock(state_->mutex);
         Slot& slot = TouchLocked(key);
@@ -95,6 +96,7 @@ CommandCatalogCache::Snapshot CommandCatalogCache::Get(const std::string& sessio
             slot.in_flight = true;
             slot.started = true;
             slot.last_start = now;
+            slot.fetch = fetch = ++state_->fetches;
             start = true;
         }
         answer = slot.snapshot ? slot.snapshot
@@ -104,12 +106,14 @@ CommandCatalogCache::Snapshot CommandCatalogCache::Get(const std::string& sessio
     // Outside the lock: a Fetch may complete synchronously.
     if (start) {
         std::weak_ptr<State> weak = state_;
-        fetch_(session_id, project_root, [weak, key](std::optional<Entries> server) {
+        fetch_(session_id, project_root, [weak, key, fetch](std::optional<Entries> server) {
             const auto state = weak.lock();
             if (!state) return;   // the cache is gone; nothing to publish into
             std::lock_guard<std::mutex> lock(state->mutex);
             const auto found = state->slots.find(key);
-            if (found == state->slots.end()) return;   // the scope was dropped meanwhile
+            // The scope was dropped meanwhile (and maybe re-created, with a
+            // fetch of its own): this one answers for nothing there.
+            if (found == state->slots.end() || found->second.fetch != fetch) return;
             Slot& slot = found->second;
             slot.in_flight = false;
             // A failure keeps the last known list; the next Get past

@@ -60,6 +60,18 @@ std::optional<std::filesystem::path> SocketPathOf(const std::string& target) {
     return socket;
 }
 
+// Creates each missing component of `dir` owner-only: by mkdir's mode, not
+// the umask -- that is the whole process's, and other threads run meanwhile.
+std::error_code MakeOwnerOnlyDirs(const std::filesystem::path& dir) {
+    std::error_code ec;
+    if (dir.empty() || std::filesystem::is_directory(dir, ec)) return {};
+    if (auto parent = MakeOwnerOnlyDirs(dir.parent_path())) return parent;
+    if (::mkdir(dir.c_str(), S_IRWXU) != 0 && errno != EEXIST) {
+        return {errno, std::generic_category()};
+    }
+    return {};
+}
+
 bool ExecutableFile(const std::filesystem::path& path) {
     std::error_code ec;
     if (!std::filesystem::is_regular_file(path, ec)) return false;
@@ -147,11 +159,13 @@ int SpawnDetached(const std::filesystem::path& binary, const std::filesystem::pa
             int log_fd =
                 ::open(log_path.c_str(), O_WRONLY | O_CREAT | O_APPEND, S_IRUSR | S_IWUSR);
             if (log_fd < 0) log_fd = null_fd;
+            // stdin first: null_fd may itself be fd 1 or 2 (the client ran
+            // with one closed), which the log's dup2s below then replace.
+            if (null_fd >= 0) ::dup2(null_fd, STDIN_FILENO);
             if (log_fd >= 0) {
                 ::dup2(log_fd, STDOUT_FILENO);
                 ::dup2(log_fd, STDERR_FILENO);
             }
-            if (null_fd >= 0) ::dup2(null_fd, STDIN_FILENO);
             if (log_fd > STDERR_FILENO && log_fd != null_fd) ::close(log_fd);
             if (null_fd > STDERR_FILENO) ::close(null_fd);
             [[maybe_unused]] const int chdir_rc = ::chdir("/");
@@ -195,6 +209,8 @@ int SpawnDetached(const std::filesystem::path& binary, const std::filesystem::pa
     }
     ::close(status_pipe[1]);  // only the server holds the write end now
     int status = 0;
+    // A waitpid that fails outright (SIGCHLD ignored: ECHILD) leaves status
+    // 0 -- no word on the middle child, so the status pipe decides.
     while (::waitpid(middle, &status, 0) < 0 && errno == EINTR) {
     }
     // The intermediate child exits non-zero only when its setsid or second
@@ -481,14 +497,10 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     // first, they are the ones it keeps.
     {
         const std::filesystem::path dirs[] = {common::DataDir(), socket_path->parent_path()};
-        std::error_code errors[std::size(dirs)];
-        const mode_t previous_umask = ::umask(S_IRWXG | S_IRWXO);
-        for (std::size_t i = 0; i < std::size(dirs); ++i) {
-            std::filesystem::create_directories(dirs[i], errors[i]);
-        }
-        ::umask(previous_umask);
-        for (std::size_t i = 0; i < std::size(dirs); ++i) {
-            if (errors[i]) say("could not create " + dirs[i].string() + ": " + errors[i].message());
+        for (const auto& dir : dirs) {
+            if (const auto error = MakeOwnerOnlyDirs(dir)) {
+                say("could not create " + dir.string() + ": " + error.message());
+            }
         }
     }
 

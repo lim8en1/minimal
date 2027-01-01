@@ -150,14 +150,14 @@ public:
         // terminated), this client's Close() (CANCELLED) or Detach(), a
         // transport failure, or an attach the server refused -- as opposed to a
         // normal turn completing, which the stream stays open across. Never for
-        // a stream whose Resume() did not start a reader (it was closed first).
+        // a stream whose Resume() did not start a reader (it was closed first),
+        // nor for one whose Resume() threw (the caller has that failure).
         // Set BEFORE Resume(), same two-phase discipline as the event callback:
         // the owning tab must be registered first so this can never be
         // dispatched to something that doesn't exist.
         //
         // The reader's Finish() status is handed TO the callback, borrowed for
-        // the call (copy it to keep it). It must not
-        // block: Detach's bounded reader wait covers the reader's Read(), not
+        // the call (copy it to keep it). It must not block: Detach's bounded reader wait covers the reader's Read(), not
         // this callback, so a blocking one holds Detach (and quit) with it.
         // It must not take an owning copy of this Stream (a GetStream copy made
         // here can be the last owner while ~Stream is running, and the reader
@@ -331,6 +331,10 @@ public:
         // is (right after the reader's own Finish(), before on_closed_).
         std::condition_variable reader_cv_;
         bool reader_exited_ = false;   // guarded by qmtx_; set once, near the reader's end
+        // Resume() failed to launch the writer and threw: the caller owns that
+        // failure, so the reader's end fires no on_closed_ -- its CANCELLED
+        // would read as the session ending. Guarded by qmtx_.
+        bool launch_abandoned_ = false;
         // Whether the writer's Write() of an EndSession returned true. A
         // clean finish is not proof on its own: a write error before the
         // EndSession breaks the writer, which still half-closes cleanly, and
@@ -875,11 +879,13 @@ public:
     //     keeps reading until it arrives; Terminate() ends the SESSION
     //     (EndSession{TERMINATE}).
     //   * RunLiveTurn (another client's session): Cancel() withdraws the
-    //     run's queued turn or cancels it by id once it runs, and sends
+    //     run's queued turn or cancels it by id once it runs, and cancels
     //     nothing when asked before the turn went out; Terminate() only
     //     DETACHES (EndSession{DETACH}) -- the session stays.
-    //   * Observe: Cancel() does nothing (an observer cancels nothing);
+    //   * Observe: Cancel() cancels nothing (an observer has nothing to);
     //     Terminate() detaches.
+    // A Cancel() that cancels nothing still writes: an Attach, which the
+    // server reads on an attached stream as a no-op.
     // Either is safe to call before the run's stream exists (remembered, and
     // delivered the moment the run stores the stream) and a no-op once the
     // stream has closed. Both WRITE on the run's stream, and a gRPC sync

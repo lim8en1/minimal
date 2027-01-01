@@ -41,7 +41,8 @@ std::string ResolveServerTarget(std::string_view value) {
     if (value.empty()) return DefaultServerTarget();
     // Already a target: unix://, dns:///, ipv4:, unix-abstract:, ...
     if (value.find("://") != std::string_view::npos) return std::string(value);
-    if (value.find(':') != std::string_view::npos && value.front() != '/' &&
+    // A host:port has no '/': one makes it a path, as below.
+    if (value.find(':') != std::string_view::npos && value.find('/') == std::string_view::npos &&
         value.front() != '.' && value.front() != '~') {
         return std::string(value);  // host:port
     }
@@ -379,10 +380,15 @@ ParsedArgs ParseArgs(int argc, const char* const* argv) {
             if (!parsed.run) {
                 // A subcommand word behind a flag FindSubcommand does not
                 // take there: say where it goes, not "run it as a prompt".
-                if (arg == "sessions" || arg == "group" || arg == "watch" || arg == "plugin" ||
-                    arg == "status-bar") {
+                if (arg == "sessions" || arg == "group" || arg == "watch") {
                     return fail("unexpected argument: " + std::string(arg) + "\nminimal " +
                                 std::string(arg) + " goes first on the line, its flags after it");
+                }
+                // These take no common flags at all: moving them after the
+                // word is refused as well.
+                if (arg == "plugin" || arg == "status-bar") {
+                    return fail("unexpected argument: " + std::string(arg) + "\nminimal " +
+                                std::string(arg) + " goes first on the line");
                 }
                 // NOT IGNORED. Dropping unrecognised arguments is what let the
                 // swallowed-prompt bug above stay quiet.

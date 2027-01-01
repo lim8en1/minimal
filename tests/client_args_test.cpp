@@ -297,6 +297,8 @@ TEST_CASE("the server flag accepts what the listen flag accepts", "[client_args]
         const auto target = ResolveServerTarget("run/x");
         CHECK(target.rfind("unix:///", 0) == 0);
         CHECK(target.ends_with("/run/x"));
+        // A ':' in it does not make it host:port.
+        CHECK(ResolveServerTarget("run/a:b").ends_with("/run/a:b"));
     }
 }
 

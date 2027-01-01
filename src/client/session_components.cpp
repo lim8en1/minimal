@@ -701,8 +701,14 @@ void ScrollbackWindow::Rewind(std::int64_t truncated_to_seq, std::int64_t active
         // Rows past the cut are gone: their seqs are the next rows', uncounted.
         echo_rows_through_ = std::min(echo_rows_through_, active_last_seq);
         // The window was trimmed to the active transcript, so its newest seq
-        // is the server's again: a resync's last_seq is older than this rewind.
-        resync_last_seq_.reset();
+        // is the server's again: a resync's last_seq is older than this
+        // rewind. Unless a replace is still owed (a redo or resync emptied or
+        // staled the window): then the rewind's own end is the floor.
+        if (replace_pending_) {
+            resync_last_seq_ = active_last_seq;
+        } else {
+            resync_last_seq_.reset();
+        }
     } else {
         // REDO: the transcript runs to active_last_seq again, though the
         // emptied window holds none of it. Until the refetch replaces the
@@ -729,6 +735,9 @@ void ScrollbackWindow::Resync(const v1::ResyncSnapshot* snapshot) {
     // the epoch moved and discards itself (DiscardStale).
     ++rewind_epoch_;
     started_before_ack_ = 0;   // its ack is either listed in the snapshot or lost
+    // No snapshot: no server word on its last seq, and an older floor (a
+    // redo's) may name seqs the gap cut. The window's own newest it is.
+    resync_last_seq_.reset();
     if (snapshot == nullptr) return;
     // Until the replace lands, the window's newest seq may name rows a
     // swallowed rewind cut: an echo submitted meanwhile measures from the
@@ -858,10 +867,11 @@ bool ScrollbackWindow::EchoCanceled(std::uint64_t turn_id, bool removed) {
 }
 
 int ScrollbackWindow::NoteFailure(bool newest) {
-    if (newest) {
-        refresh_succeeded_ = false;   // resolved with a failure
-        ++refresh_seq_;               // resolved (no content change) -- a mismatch retries next frame
-    }
+    // The streak is the newest fetch's, as only its success ends one: an
+    // older page's failure neither counts nor says anything (0).
+    if (!newest) return 0;
+    refresh_succeeded_ = false;   // resolved with a failure
+    ++refresh_seq_;               // resolved (no content change) -- a mismatch retries next frame
     return ++failures_;
 }
 

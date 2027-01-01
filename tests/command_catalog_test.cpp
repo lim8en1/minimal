@@ -195,7 +195,8 @@ TEST_CASE("CommandCatalogCache: keeps a bounded number of scopes, dropping the l
 TEST_CASE("CommandCatalogCache: a fetch landing for a dropped scope publishes nothing",
           "[command_catalog][regression]") {
     ManualFetch fetch;
-    CommandCatalogCache cache({}, fetch.fn());
+    // No refresh floor: only an in-flight fetch holds a read back.
+    CommandCatalogCache cache({}, fetch.fn(), std::chrono::milliseconds(0));
     cache.Get("first", {});
     const auto pending = fetch.requests.back().done;
     for (std::size_t i = 0; i < minimal::client::kCommandCatalogScopesKept; ++i) {
@@ -205,6 +206,18 @@ TEST_CASE("CommandCatalogCache: a fetch landing for a dropped scope publishes no
     }
     pending(Named({"late"}));
     CHECK_FALSE(cache.Listed("first", {}));
+
+    // Re-created, with a fetch of its own: a second late landing from the
+    // dropped slot's fetch neither publishes nor ends the new one.
+    cache.Get("first", {});
+    const auto fresh = fetch.requests.back().done;
+    const auto asked = fetch.requests.size();
+    pending(Named({"late"}));
+    CHECK_FALSE(cache.Listed("first", {}));
+    cache.Get("first", {});
+    CHECK(fetch.requests.size() == asked);   // still in flight: no second fetch
+    fresh(Named({"new"}));
+    CHECK(cache.Listed("first", {}));
 }
 
 TEST_CASE("UsableWithoutSession: prompt-submitting commands start the session, other session-bound ones do not") {

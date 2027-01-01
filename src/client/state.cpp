@@ -857,9 +857,9 @@ void SessionState::OnSessionEnded() {
 
 bool SessionState::IsEnded() const {
     std::lock_guard lk(mtx_);
-    // The latch, not state_: Done is not sticky (a stray late event, and the
-    // very refusal RefuseIfEnded reports through OnError, move state_ off
-    // it), so the second send into an ended session went out into the void.
+    // The latch, not state_: Done is not sticky (a stray late event moves
+    // state_ off it), so a second send into an ended session went out into
+    // the void.
     return ended_;
 }
 
@@ -920,11 +920,14 @@ void SessionState::OnResyncRequired(const std::string& reason,
             server_turn_active_ = true;
             running_turn_id_ = running_turn_id;
             if (state_ == SessionStateKind::Error) state_ = SessionStateKind::Working;
-        } else if (!server_turn_active_ && snapshot != nullptr && !window_.echoes().empty()) {
+        } else if (!server_turn_active_ && snapshot != nullptr &&
+                   std::any_of(window_.echoes().begin(), window_.echoes().end(),
+                               [](const PendingUserMessage& echo) { return echo.turn_id != 0; })) {
             // Armed here and never started: a submit the server still lists
-            // as queued (its echo survived the reconcile against the
-            // snapshot's queue) runs next -- not a turn that ended, nor one
-            // to say was lost.
+            // as queued (the reconcile keeps an id only on an echo the
+            // snapshot's queue lists) runs next -- not a turn that ended, nor
+            // one to say was lost. An echo with no ack proves nothing: its
+            // ack, start and end may all be in the gap.
         } else {
             // A turn the tab still had running ended inside the gap: how is
             // unknown (an ErrorEvent may have gone with it, and the
@@ -3238,7 +3241,9 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
         // dropped, as on a refused connect -- said, with the slot reopened
         // rather than left draining (busy) for good -- and the dead stream
         // goes, so the next message attaches afresh.
-        state->OnError(std::string("could not start the session's stream: ") + error.what());
+        const std::string notice =
+            std::string("could not start the session's stream: ") + error.what();
+        state->OnError(notice);
         std::shared_ptr<SessionClient::Stream> dead;
         {
             std::lock_guard lk(mtx_);
@@ -3253,6 +3258,11 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
                 drained.insert(drained.end(), std::make_move_iterator(slot->pending.begin()),
                                std::make_move_iterator(slot->pending.end()));
                 slot->pending.clear();
+                // Quitting, no frame will show the notice: said at quit, as
+                // a refused connect's is.
+                if (quitting_.load(std::memory_order_acquire) && !drained.empty()) {
+                    quit_failures_.push_back(NotSentAtQuit(state->DisplayName(), notice));
+                }
             }
         }
         drained.clear();   // outside the lock: a closure's captures may take locks

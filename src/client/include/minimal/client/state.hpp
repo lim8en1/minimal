@@ -917,8 +917,9 @@ public:
         // The shown member's VIEW id: the key of the per-session UI caches
         // (chat pane, prompt modals, refresh state) -- one per session, shared
         // by every tab that shows it. The per-session calls that resolve a
-        // tab id or a view id (SlotForLocked: sends, answers, snapshots of the
-        // shown member) take it too; the UNIT verbs take the tab id alone --
+        // tab id or a view id (SlotForLocked: sends, snapshots of the shown
+        // member) take it too -- the Answer* verbs take a session id; the
+        // UNIT verbs take the tab id alone --
         // SelectMember, PopOut, StopMember, UnitPrompts, CloseTab, HasTab,
         // NoteSelectionCheck, EndTabSessions -- and refuse a view id.
         std::string view_id;

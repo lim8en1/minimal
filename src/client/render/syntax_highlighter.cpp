@@ -317,13 +317,16 @@ std::vector<HighlightSpan> SyntaxHighlighter::Collect(std::string_view code,
     // document previously shared one "language" slot and thrashed each
     // other's incremental base every debounce tick (each Highlight() call for
     // block B evicted block A's cached tree, so both fell back to a full
-    // reparse every tick). block_id==0 (no identity offered) keeps the
-    // original language-only key so existing callers (tests, HighlightCode
-    // direct callers) are unaffected.
-    std::string tree_key =
-        block_id == 0 ? canonical : canonical + '#' + std::to_string(block_id);
-    // The reused prefix spans are this call's kind: HighlightCode's carry the
-    // Plain spans Highlight's leave out, so the two never share a slot.
+    // reparse every tick). block_id==0 is a block with no identity offered.
+    // The reused prefix spans are also this call's kind: HighlightCode's
+    // carry the Plain spans Highlight's leave out, so the two never share a
+    // slot. A plugin's language name is any string, so the name goes in
+    // length-prefixed: no name can spell another's block or kind.
+    std::string tree_key = std::to_string(canonical.size());
+    tree_key += ':';
+    tree_key += canonical;
+    tree_key += '#';
+    tree_key += std::to_string(block_id);
     if (include_plain) tree_key += "+plain";
 
     // Incremental parse: feed the previous tree for this language as the base

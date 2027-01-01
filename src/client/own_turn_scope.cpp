@@ -260,8 +260,9 @@ void OwnTurnScope::Repair(const v1::ResyncRequiredEvent& resync) {
     // other client's was. The settle ends the run either way.
     // A wake turn of the run's running at the gap is most likely the one
     // still running. With no turn running, nothing took what was owed: a
-    // wake still to come is owed as before the gap (or to work still out,
-    // whose end the gap may hold).
+    // wake owed before the gap is owed still. Work merely still out owes
+    // nothing yet -- its end, when seen, does; owing for it now would claim
+    // whatever wake comes next, another client's too.
     const bool running = resync.has_turn_in_flight() && resync.turn_in_flight();
     const bool own_out = wake_owed_ || !own_tasks_.empty() || !own_waiting_.empty();
     const bool foreign_out =
@@ -272,8 +273,8 @@ void OwnTurnScope::Repair(const v1::ResyncRequiredEvent& resync) {
     wake_turn_ = in_turn_;
     other_turn_ = running && !in_turn_;
     error_in_turn_ = false;
-    wake_owed_ = !running && own_out;
-    foreign_wake_owed_ = !running && foreign_out;
+    wake_owed_ = !running && wake_owed_;
+    foreign_wake_owed_ = !running && foreign_wake_owed_;
 }
 
 }  // namespace minimal::client

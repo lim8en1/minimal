@@ -625,4 +625,16 @@ TEST_CASE("a gap keeps the run's wake: running, or still owed",
         CHECK(scope.Observe(Started(0)));
         CHECK(scope.in_own_turn());
     }
+    SECTION("work merely still out owes no wake: another client's is not claimed") {
+        OwnTurnScope scope("mine");
+        scope.Submitted();
+        REQUIRE(scope.Observe(Queued(1, "mine")));
+        REQUIRE(scope.Observe(Started(1)));
+        REQUIRE(scope.Observe(TaskStarted()));
+        REQUIRE(scope.Observe(Completed()));
+        CHECK(scope.Observe(Gap(false)));
+        CHECK_FALSE(scope.Observe(TaskEnded("theirs")));
+        CHECK_FALSE(scope.Observe(Started(0)));
+        CHECK_FALSE(scope.in_own_turn());
+    }
 }
