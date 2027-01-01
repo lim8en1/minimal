@@ -16,7 +16,7 @@
 #include <string>
 #include <variant>
 
-#include "minimal/agent/agent_loop.hpp"
+#include "minimal/agent/loop_types.hpp"
 #include "minimal/commands/command.hpp"
 #include "minimal/llm/chat.hpp"
 #include "minimal/llm/provider.hpp"

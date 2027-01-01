@@ -53,6 +53,8 @@ class RoundGuardRegistry;
 // True on a thread while it runs a tool's execute(): a permission check
 // marshalled onto the session worker from there would deadlock (the worker
 // is waiting for this very tool), so Session::CheckPermission refuses it.
+// Per thread: a thread the tool starts is not covered (see
+// permission_gate_service.hpp).
 inline thread_local bool g_in_tool_execution = false;
 
 // The provider a request built from `preset` goes to, as observers and round

@@ -11,6 +11,9 @@
 // Blocking: the check runs on the session's worker, so from another thread it
 // answers between turns. Refused from inside a tool call (use the tool's own
 // permission instead), for an unknown session, and before serving starts.
+// The refusal knows only the thread running the tool: a thread the tool
+// starts and waits on would wait for a turn boundary its own tool holds back,
+// so a tool never calls this from one.
 
 #include <mutex>
 #include <shared_mutex>

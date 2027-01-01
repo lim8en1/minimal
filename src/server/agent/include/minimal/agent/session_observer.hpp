@@ -155,8 +155,9 @@ struct ToolInvocation {
     std::string plugin;
 };
 
-// EVERY PAYLOAD IS AN OWNED VALUE, never a reference. Observers run on a
-// detached task, so a `const std::vector<Message>&` would dangle. That is also
+// EVERY PAYLOAD IS AN OWNED VALUE, never a reference. Observers run later, on
+// the registry's one ordered dispatch thread (session_observer_registry.hpp),
+// so a `const std::vector<Message>&` would dangle. That is also
 // why the payloads are deliberately small: rather than copying turn content for
 // every observer that does not want it, an observer that needs content will
 // query by seq range through SessionReader (which lands with SQLite storage).

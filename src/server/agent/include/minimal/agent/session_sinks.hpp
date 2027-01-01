@@ -12,9 +12,14 @@
 //     so they capture ONLY by-value shared state (the channels block, the event
 //     sink, ids) -- never the Session.
 //   * SESSION-BOUND callbacks -- tool_lifecycle_sink, steer_gate, the stream
-//     sink. They run on the worker while the Session lives and reach back into
-//     it through the std::function members of SessionSinkDeps, which the
-//     Session binds to itself.
+//     sink. They run while the Session lives and reach back into it through
+//     the std::function members of SessionSinkDeps, which the Session binds to
+//     itself. steer_gate and the stream sink run on the worker;
+//     tool_lifecycle_sink also runs on ToolPool threads, concurrently for the
+//     parallel-safe calls of one round, so what it reaches (info_snapshot,
+//     hook_labels, the event sink, the observers) must be thread-safe --
+//     InfoSnapshot takes the session mutex, the registry lookups its shared
+//     lock.
 
 #include <functional>
 #include <memory>
