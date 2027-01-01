@@ -32,9 +32,19 @@ inline constexpr std::int64_t kDefaultEditMaxFileBytes = 5 * static_cast<std::in
 // is not reviewable as a diff anyway), and a longer hunk is summarized.
 inline constexpr int kMaxDiffEditDistance = 1000;
 inline constexpr std::size_t kMaxDiffHunkLines = 2000;
+// ...and by bytes: 2000 lines of source are ~100 KB, while one line of a
+// minified file can be megabytes, shown twice.
+inline constexpr std::size_t kMaxDiffHunkBytes = 256 * common::kKiB;
+// The changed span (first change to last, with context) split into lines:
+// past this a diff is not reviewed line by line, and splitting a 5 MiB file
+// of one-byte lines cost ~120 MB per side before any cap applied.
+inline constexpr std::size_t kMaxDiffRegionLines = 200000;
 
 // The permission prompt's preview of a write or edit: enough to judge the
 // change at a glance inside a modal, not a review of a whole file.
 inline constexpr std::size_t kPermissionPreviewMaxLines = 40;
+// ...and bytes: 40 lines of ordinary code, while one minified line of
+// megabytes is cut rather than copied into the modal whole.
+inline constexpr std::size_t kPermissionPreviewMaxBytes = 8 * common::kKiB;
 
 }  // namespace minimal::tools_fs

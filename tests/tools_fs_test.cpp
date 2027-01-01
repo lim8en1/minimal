@@ -1445,3 +1445,154 @@ TEST_CASE("DiffDisplay: a change to the final newline alone is a visible change"
 
     CHECK(tools_fs::DiffDisplay("a", "one\n", "one\n", false).at("hunks").empty());
 }
+
+// --- pre-1.3 review: linear matching, bounded previews and diffs ------------
+
+TEST_CASE("edit counts and replaces a periodic old_str in one linear pass",
+          "[tools_fs][edit]") {
+    // "aaaa..." in "aaaa...": a restarting find compared old_str's bytes at
+    // every offset (file x old_str bytes); the counts must still be exact.
+    Fixture f;
+    const std::string file(200000, 'a');
+    const std::string old_str(100000, 'a');
+    f.Write("p.txt", file);
+    auto tool = tools_fs::MakeEditTool(f.settings);
+    auto ctx = f.Context();
+
+    const auto refused = tool->execute(EditCall("p.txt", old_str, "b"), ctx);
+    REQUIRE(refused.is_error);
+    CHECK(refused.content_text.find("appears 100001 times") != std::string::npos);
+    CHECK(refused.content_text.find("replace 2 occurrences") != std::string::npos);
+
+    nlohmann::json all = EditCall("p.txt", old_str, "b");
+    all["replace_all"] = true;
+    const auto replaced = tool->execute(all, ctx);
+    REQUIRE_FALSE(replaced.is_error);
+    CHECK(f.Read("p.txt") == "bb");
+
+    // Partial overlaps and a needle that restarts mid-match.
+    f.Write("q.txt", "abababa aabaab");
+    nlohmann::json q = EditCall("q.txt", "aba", "X");
+    q["replace_all"] = true;
+    REQUIRE_FALSE(tool->execute(q, ctx).is_error);
+    CHECK(f.Read("q.txt") == "XbX aXab");
+    f.Write("r.txt", "aaabaab");
+    nlohmann::json r = EditCall("r.txt", "aab", "Y");
+    r["replace_all"] = true;
+    REQUIRE_FALSE(tool->execute(r, ctx).is_error);
+    CHECK(f.Read("r.txt") == "aYY");
+}
+
+TEST_CASE("edit's not-found error names mixed line endings", "[tools_fs][edit]") {
+    Fixture f;
+    f.Write("m.txt", "one\r\ntwo\nthree\n");
+    auto tool = tools_fs::MakeEditTool(f.settings);
+    auto ctx = f.Context();
+    const auto result = tool->execute(EditCall("m.txt", "one\ntwo", "x"), ctx);
+    REQUIRE(result.is_error);
+    CHECK(result.content_text.find("mixes CRLF and LF") != std::string::npos);
+    // A plain miss keeps the plain advice.
+    const auto plain = tool->execute(EditCall("m.txt", "four", "x"), ctx);
+    CHECK(plain.content_text.find("copy the text exactly") != std::string::npos);
+}
+
+TEST_CASE("the permission preview is bounded by bytes, and edit shows its replacement",
+          "[tools_fs][disclosure][preview]") {
+    Fixture f;
+    auto write = tools_fs::MakeWriteTool(f.settings);
+    auto edit = tools_fs::MakeEditTool(f.settings);
+    auto ctx = f.Context();
+
+    // One huge line is cut, not copied whole.
+    const std::string huge(1000000, 'x');
+    const auto cut = write->Disclose({{"path", "a.txt"}, {"content", huge}}, ctx).preview;
+    CHECK(cut.size() <= tools_fs::kPermissionPreviewMaxBytes + 64);
+    CHECK(cut.find("cut at the preview's size limit") != std::string::npos);
+
+    // A long old_str leaves room for new_str, under one footer.
+    std::string old_str;
+    for (int i = 0; i < 50; ++i) {
+        old_str += "old";
+        old_str += std::to_string(i);
+        old_str += '\n';
+    }
+    const auto preview =
+        edit->Disclose(EditCall("a.txt", old_str, "new1\nnew2\nnew3\nnew4\nnew5\n"), ctx).preview;
+    CHECK(preview.find("+ new1\n") != std::string::npos);
+    CHECK(preview.find("+ new5\n") != std::string::npos);
+    CHECK(preview.find("… 15 more lines") != std::string::npos);
+    std::size_t footers = 0;
+    for (std::size_t at = preview.find("… "); at != std::string::npos;
+         at = preview.find("… ", at + 1)) {
+        ++footers;
+    }
+    CHECK(footers == 1);
+    CHECK(std::count(preview.begin(), preview.end(), '\n') ==
+          static_cast<std::ptrdiff_t>(tools_fs::kPermissionPreviewMaxLines + 1));
+}
+
+TEST_CASE("read's continue offset does not wrap at the last int line", "[tools_fs][read]") {
+    tools::FileWindow window;
+    window.lines = {"x"};
+    window.start_line = std::numeric_limits<int>::max();
+    window.end_line = std::numeric_limits<int>::max();
+    window.total_lines = std::numeric_limits<std::int64_t>::max();
+    window.truncated = true;
+    window.ok = true;
+    CHECK(tools_fs::RenderWindow(window).find("offset=2147483648") != std::string::npos);
+}
+
+TEST_CASE("DiffDisplay: changes far apart in many short lines are two hunks, numbered right",
+          "[tools_fs][display]") {
+    // Every unchanged line between the two changes used to be an edit of its
+    // own; the run between them is collapsed now, and must still count.
+    std::string before = "first\n";
+    before += NumberedLines(100000);
+    before += "last\n";
+    std::string after = "FIRST\n";
+    after += NumberedLines(100000);
+    after += "LAST\n";
+    const auto display = tools_fs::DiffDisplay("a", before, after, false);
+    REQUIRE(display.is_object());
+    const auto& hunks = display.at("hunks");
+    REQUIRE(hunks.size() == 2);
+    CHECK(hunks[0].at("old_start") == 1);
+    CHECK(hunks[0].at("old_count") == 4);
+    CHECK(hunks[1].at("old_start") == 99999);
+    CHECK(hunks[1].at("old_count") == 4);
+    CHECK(hunks[1].at("new_start") == 99999);
+    CHECK(ApplyHunks(LinesOf(before), hunks) == LinesOf(after));
+
+    // Seven and eight unchanged lines apart: two hunks either side of the
+    // collapse, and both rebuild the file.
+    const std::string base = NumberedLines(40);
+    for (const char* second : {"l18\n", "l19\n"}) {
+        std::string changed = base;
+        changed.replace(changed.find("l10\n"), 4, "X\n");
+        changed.replace(changed.find(second), 4, "Y\n");
+        const auto two = tools_fs::DiffDisplay("a", base, changed, false);
+        REQUIRE(two.is_object());
+        CHECK(two.at("hunks").size() == 2);
+        CHECK(ApplyHunks(LinesOf(base), two.at("hunks")) == LinesOf(changed));
+    }
+}
+
+TEST_CASE("DiffDisplay: no payload past the region's line cap or the hunks' byte cap",
+          "[tools_fs][display]") {
+    // Changed at both ends of more lines than the cap: not split at all.
+    const std::string lines(tools_fs::kMaxDiffRegionLines + 10, '\n');
+    std::string before = "a";
+    before += lines;
+    before += "b\n";
+    std::string after = "A";
+    after += lines;
+    after += "B\n";
+    CHECK(tools_fs::DiffDisplay("a", before, after, false).is_null());
+
+    // One character of a long minified line: one line, but past the bytes.
+    std::string line(tools_fs::kMaxDiffHunkBytes, 'x');
+    std::string changed = line;
+    changed[changed.size() / 2] = 'y';
+    CHECK(tools_fs::DiffDisplay("a", line, changed, false).is_null());
+    CHECK(tools_fs::DiffDisplay("a", "short\n", "SHORT\n", false).is_object());
+}

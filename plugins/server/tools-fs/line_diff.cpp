@@ -12,11 +12,15 @@ namespace {
 
 constexpr int kContextLines = 3;  // NOLINT(readability-magic-numbers): diff -u's context
 
-enum class Op : char { kEqual = ' ', kDelete = '-', kInsert = '+' };
+// kSkip stands for `skip` equal lines no hunk shows: the middle of a run
+// longer than two contexts. One Edit per equal line made a file of millions
+// of short lines, changed at both ends, cost hundreds of MB for two hunks.
+enum class Op : char { kEqual = ' ', kDelete = '-', kInsert = '+', kSkip = '~' };
 
 struct Edit {
     Op op;
     std::string_view text;
+    std::size_t skip = 0;
 };
 
 // A line plus whether it carried a '\n'. Only a file's last line can lack
@@ -44,6 +48,17 @@ Lines ToLines(std::string_view text) {
 
 bool LooksBinary(std::string_view text) { return text.find('\0') != std::string_view::npos; }
 
+// Appends a[begin, end) as equal lines, last first (Backtrack builds the
+// script reversed), its middle collapsed to one kSkip when no hunk can show it.
+void PushEqualRunReversed(std::vector<Edit>& out, LineSpan a, int begin, int end) {
+    if (end - begin > 2 * kContextLines + 1) {
+        for (int i = end - 1; i >= end - kContextLines; --i) out.push_back({Op::kEqual, a[i].text});
+        out.push_back({Op::kSkip, {}, static_cast<std::size_t>(end - begin - 2 * kContextLines)});
+        end = begin + kContextLines;
+    }
+    for (int i = end - 1; i >= begin; --i) out.push_back({Op::kEqual, a[i].text});
+}
+
 // trace[d] is V before step d, sliced to k in [-(d+1), d+1].
 std::vector<Edit> Backtrack(const std::vector<std::vector<int>>& trace, LineSpan a,
                             LineSpan b) {
@@ -57,11 +72,10 @@ std::vector<Edit> Backtrack(const std::vector<std::vector<int>>& trace, LineSpan
         const int prev_k = (k == -d || (k != d && at(k - 1) < at(k + 1))) ? k + 1 : k - 1;
         const int prev_x = at(prev_k);
         const int prev_y = prev_x - prev_k;
-        while (x > prev_x && y > prev_y) {
-            reversed.push_back({Op::kEqual, a[x - 1].text});
-            --x;
-            --y;
-        }
+        const int run = std::max(0, std::min(x - prev_x, y - prev_y));
+        PushEqualRunReversed(reversed, a, x - run, x);
+        x -= run;
+        y -= run;
         if (d > 0) {
             if (x == prev_x) {
                 reversed.push_back({Op::kInsert, b[y - 1].text});
@@ -72,7 +86,8 @@ std::vector<Edit> Backtrack(const std::vector<std::vector<int>>& trace, LineSpan
         x = prev_x;
         y = prev_y;
     }
-    return {reversed.rbegin(), reversed.rend()};
+    std::reverse(reversed.begin(), reversed.end());
+    return reversed;
 }
 
 // Myers' O(ND) shortest edit script; nullopt past kMaxDiffEditDistance.
@@ -206,21 +221,30 @@ nlohmann::json Hunks(const Script& script) {
     std::vector<int> old_before(static_cast<std::size_t>(total) + 1, script.skipped);
     std::vector<int> new_before(static_cast<std::size_t>(total) + 1, script.skipped);
     for (int i = 0; i < total; ++i) {
-        old_before[i + 1] = old_before[i] + (edits[i].op != Op::kInsert ? 1 : 0);
-        new_before[i + 1] = new_before[i] + (edits[i].op != Op::kDelete ? 1 : 0);
+        const int skip = static_cast<int>(edits[i].skip);
+        old_before[i + 1] = old_before[i] + (edits[i].op == Op::kSkip     ? skip
+                                             : edits[i].op != Op::kInsert ? 1
+                                                                          : 0);
+        new_before[i + 1] = new_before[i] + (edits[i].op == Op::kSkip     ? skip
+                                             : edits[i].op != Op::kDelete ? 1
+                                                                          : 0);
     }
 
     nlohmann::json hunks = nlohmann::json::array();
     std::size_t emitted = 0;
+    std::size_t emitted_bytes = 0;
+    const auto unchanged = [&edits](int i) {
+        return edits[i].op == Op::kEqual || edits[i].op == Op::kSkip;
+    };
     int idx = 0;
     while (idx < total) {
-        while (idx < total && edits[idx].op == Op::kEqual) ++idx;
+        while (idx < total && unchanged(idx)) ++idx;
         if (idx >= total) break;
         int last_change = idx;
         for (int j = idx; j < total; ++j) {
-            if (edits[j].op != Op::kEqual) {
+            if (!unchanged(j)) {
                 last_change = j;
-            } else if (j - last_change > 2 * kContextLines) {
+            } else if (edits[j].op == Op::kSkip || j - last_change > 2 * kContextLines) {
                 break;   // the next change's context no longer touches this one's
             }
         }
@@ -233,6 +257,10 @@ nlohmann::json Hunks(const Script& script) {
         // whole payload is dropped anyway, so building it first was waste.
         emitted += static_cast<std::size_t>(end - start);
         if (emitted > kMaxDiffHunkLines) return nullptr;
+        // ...and by bytes: a one-character change to a minified one-line
+        // file is one line, but two copies of megabytes of it.
+        for (int i = start; i < end; ++i) emitted_bytes += edits[i].text.size();
+        if (emitted_bytes > kMaxDiffHunkBytes) return nullptr;
         nlohmann::json lines = nlohmann::json::array();
         for (int i = start; i < end; ++i) {
             lines.push_back({{"op", std::string(1, static_cast<char>(edits[i].op))},
@@ -272,10 +300,20 @@ nlohmann::json DiffDisplay(std::string_view path, std::string_view old_text,
     // Only the changed region and its context are split into lines: an edit
     // to a file of millions of short lines split both whole copies first.
     const Region region = ChangedRegion(old_text, new_text);
-    auto edits = Diff(ToLines(old_text.substr(region.begin, old_text.size() - region.begin -
-                                                                 region.old_tail)),
-                      ToLines(new_text.substr(region.begin, new_text.size() - region.begin -
-                                                                 region.new_tail)));
+    const std::string_view old_region =
+        old_text.substr(region.begin, old_text.size() - region.begin - region.old_tail);
+    const std::string_view new_region =
+        new_text.substr(region.begin, new_text.size() - region.begin - region.new_tail);
+    // Counted before the lines are split: a region of millions of short lines
+    // is a Line per line on each side, built only to be too large to show.
+    const auto line_count = [](std::string_view text) {
+        return static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n'));
+    };
+    if (line_count(old_region) > kMaxDiffRegionLines ||
+        line_count(new_region) > kMaxDiffRegionLines) {
+        return nullptr;
+    }
+    auto edits = Diff(ToLines(old_region), ToLines(new_region));
     if (!edits) return nullptr;
     edits->skipped += region.lines_before;
     auto hunks = Hunks(*edits);
