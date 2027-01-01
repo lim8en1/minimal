@@ -115,7 +115,9 @@ struct DrainOutcome {
     int wait_status = 0;
     std::vector<PipeSink> sinks;  // the sinks, filled
     // DrainOptions::handoff fired. `proc` is the still-running child, NOT
-    // reaped; every other status field is unset. A kSource sink's `payload`
+    // reaped; every other status field is unset but io_error, which a read
+    // error before the handoff sets (that pipe's rest is lost) -- a caller
+    // resuming the drain carries it into the final outcome. A kSource sink's `payload`
     // has its already-written prefix removed, so a resumed drain continues
     // the feed instead of repeating it. A kBounded sink passed back in keeps
     // accumulating into its `text`. A kCapped sink does not: its head+tail

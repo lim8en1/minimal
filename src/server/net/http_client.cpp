@@ -115,6 +115,7 @@ struct TransferState {
     std::chrono::milliseconds idle_timeout{0};
     std::chrono::milliseconds first_byte_timeout{0};
     bool saw_response_byte = false;
+    bool first_byte_timed_out = false;  // which limit aborted, for the message
     std::chrono::steady_clock::time_point last_progress = std::chrono::steady_clock::now();
     curl_off_t last_dlnow = 0;
     curl_off_t last_ulnow = 0;
@@ -292,9 +293,8 @@ int XferInfoCallback(void* clientp, curl_off_t /*dltotal*/, curl_off_t dlnow, cu
     // The first-byte limit stands on its own: a stream with no idle limit
     // still bounds the wait for the server's first byte.
     if (dlnow > 0) state.saw_response_byte = true;
-    const auto limit = (!state.saw_response_byte && state.first_byte_timeout.count() > 0)
-                           ? state.first_byte_timeout
-                           : state.idle_timeout;
+    const bool first_byte = !state.saw_response_byte && state.first_byte_timeout.count() > 0;
+    const auto limit = first_byte ? state.first_byte_timeout : state.idle_timeout;
     if (limit.count() <= 0) return 0;
     auto now = std::chrono::steady_clock::now();
     // EITHER direction moving counts as progress. Upload progress was
@@ -315,7 +315,10 @@ int XferInfoCallback(void* clientp, curl_off_t /*dltotal*/, curl_off_t dlnow, cu
         state.last_progress = now;
         return 0;
     }
-    if (now - state.last_progress > limit) return 1;  // nonzero -> abort
+    if (now - state.last_progress > limit) {
+        state.first_byte_timed_out = first_byte;
+        return 1;  // nonzero -> abort
+    }
     return 0;
 }
 
@@ -346,7 +349,10 @@ std::string CapText(std::size_t cap) {
     switch (code) {
         case CURLE_ABORTED_BY_CALLBACK:
             if (state.cancelled_by_abort) throw HttpError(HttpErrorKind::Cancelled, "aborted by caller");
-            throw HttpError(HttpErrorKind::Timeout, "stream idle timeout exceeded");
+            throw HttpError(HttpErrorKind::Timeout, state.first_byte_timed_out
+                                                        ? "no response byte within the first-byte "
+                                                          "timeout"
+                                                        : "stream idle timeout exceeded");
         case CURLE_FILESIZE_EXCEEDED:
             // MAXFILESIZE_LARGE's abort carried no message of its own: it fell
             // to the generic curl_easy_strerror ("Exceeded the maximum amount
