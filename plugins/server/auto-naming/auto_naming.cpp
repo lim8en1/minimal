@@ -251,6 +251,9 @@ void AutoNamingObserver::OnSessionEnded(const agent::SessionInfo& info) {
 }
 
 void AutoNamingObserver::ProcessJob(const std::string& session_id) {
+    // Stopped between the worker's Pop and here: no call for the join to
+    // wait on.
+    if (stopping_.load(std::memory_order_acquire)) return;
     try {
         const auto config = config_->Get();
         if (services_ == nullptr) return;

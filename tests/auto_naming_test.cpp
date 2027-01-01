@@ -624,6 +624,26 @@ TEST_CASE("a stop during the session's title starts no group title call",
     CHECK(support.GroupTitles().empty());
 }
 
+TEST_CASE("a job that starts after the stop makes no provider call",
+          "[auto_naming][async][regression]") {
+    // The worker checks the stop at Pop; one set just after reached the
+    // session's own provider call.
+    Transcript transcript;
+    const auto id = transcript.AddSession("please fix the login bug");
+    plugins::ServiceRegistry services;
+    FakeSupportService support;
+    support.reader = transcript.reader;
+    services.Provide(agent::kSessionSupportServiceName, &support);
+    support.provider->PushResponse(testing::TextResponse("Fix the login bug"));
+
+    auto_naming::AutoNamingObserver observer(DefaultConfig(), &services,
+                                             common::DefaultLogger());
+    observer.RequestStopForTesting();
+    observer.ProcessJob(id);
+    CHECK(support.provider->call_count() == 0);
+    CHECK(support.Renames().empty());
+}
+
 TEST_CASE("a group's first member titles the group with its own title: one call",
           "[auto_naming][groups]") {
     Transcript transcript;

@@ -105,7 +105,9 @@ public:
     void ProcessJob(const std::string& session_id);
 
     // The destructor's first step alone (no join): a test then releases the
-    // in-flight call knowing the stop was seen first.
+    // in-flight call knowing the stop was seen first. Only on an observer
+    // about to be destroyed: the worker exits at its next job, and the queue
+    // is not closed, so later titles would wait undrained.
     void RequestStopForTesting() { stopping_.store(true, std::memory_order_release); }
 
     // Call the provider and clean the output: the title, or "" when the model
