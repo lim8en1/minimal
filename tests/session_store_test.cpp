@@ -276,16 +276,16 @@ TEST_CASE("codec round-trips who produced the thinking and its provider data ver
         CAPTURE(key);
         nlohmann::json bad = {{"role", "assistant"},
                               {"content", {{{"type", "thinking"}, {"text", "t"}, {key, 7}}}}};
-        CHECK_THROWS_AS(JsonToMessage(bad), std::runtime_error);
+        CHECK_THROWS_AS(JsonToMessage(std::move(bad)), std::runtime_error);
     }
 }
 
 TEST_CASE("codec refuses a tool_result row with no content", "[session][codec][regression]") {
     // Decoded as an empty successful result: a corrupted row read as a tool
     // that ran and said nothing. The encoder always writes `content`.
-    const nlohmann::json row = {
+    nlohmann::json row = {
         {"role", "user"}, {"content", {{{"type", "tool_result"}, {"tool_use_id", "t"}}}}};
-    CHECK_THROWS_AS(JsonToMessage(row), std::runtime_error);
+    CHECK_THROWS_AS(JsonToMessage(std::move(row)), std::runtime_error);
     llm::ToolResultBlock empty;
     empty.tool_use_id = "t";
     const llm::Message message{llm::Role::User, {empty}};
@@ -307,7 +307,7 @@ TEST_CASE("codec refuses a nested tool_result before recursing into it",
     // Moved, never copied: a json copy recurses too.
     nlohmann::json row = {{"role", "user"}, {"content", nlohmann::json::array()}};
     row["content"].push_back(std::move(block));
-    CHECK_THROWS_WITH(JsonToMessage(row),
+    CHECK_THROWS_WITH(JsonToMessage(std::move(row)),
                       Catch::Matchers::ContainsSubstring("may only hold text blocks"));
 }
 
@@ -362,7 +362,7 @@ TEST_CASE("codec degrades an unknown block type to a readable placeholder",
     // warning, visible to client and model.
     nlohmann::json doc = {{"role", "user"},
                           {"content", {{{"type", "warp_drive"}, {"text", "hi"}}}}};
-    const auto message = JsonToMessage(doc);
+    const auto message = JsonToMessage(std::move(doc));
     REQUIRE(message.content.size() == 1);
     const auto* text = std::get_if<llm::TextBlock>(&message.content[0]);
     REQUIRE(text != nullptr);
@@ -424,15 +424,15 @@ TEST_CASE("a transcript with a block from a newer version scrolls and resumes",
 TEST_CASE("codec refuses malformed blocks on decode", "[session][codec]") {
     // Missing required field.
     nlohmann::json missing = {{"role", "user"}, {"content", {{{"type", "text"}}}}};
-    CHECK_THROWS_AS(JsonToMessage(missing), std::runtime_error);
+    CHECK_THROWS_AS(JsonToMessage(std::move(missing)), std::runtime_error);
     // Wrong type for a field.
     nlohmann::json wrong_type = {{"role", "user"},
                                  {"content", {{{"type", "tool_use"}, {"id", 42},
                                                {"name", "x"}, {"input", nlohmann::json::object()}}}}};
-    CHECK_THROWS_AS(JsonToMessage(wrong_type), std::runtime_error);
+    CHECK_THROWS_AS(JsonToMessage(std::move(wrong_type)), std::runtime_error);
     // Unknown role.
     nlohmann::json bad_role = {{"role", "system"}, {"content", nlohmann::json::array()}};
-    CHECK_THROWS_AS(JsonToMessage(bad_role), std::runtime_error);
+    CHECK_THROWS_AS(JsonToMessage(std::move(bad_role)), std::runtime_error);
     // Tool result content holding a non-text block.
     nlohmann::json nested = {{"role", "user"},
                              {"content",
@@ -441,7 +441,7 @@ TEST_CASE("codec refuses malformed blocks on decode", "[session][codec]") {
                                 {"is_error", false},
                                 {"content", {{{"type", "tool_use"}, {"id", "x"},
                                               {"name", "y"}, {"input", nlohmann::json::object()}}}}}}}};
-    CHECK_THROWS_AS(JsonToMessage(nested), std::runtime_error);
+    CHECK_THROWS_AS(JsonToMessage(std::move(nested)), std::runtime_error);
     // Tool result content present but NOT an array -- this used to be
     // silently dropped (empty content, no error), the exact failure the
     // strict contract exists to prevent.
@@ -450,7 +450,7 @@ TEST_CASE("codec refuses malformed blocks on decode", "[session][codec]") {
                                  {{{"type", "tool_result"},
                                    {"tool_use_id", "t"},
                                    {"content", "plain text"}}}}};
-    CHECK_THROWS_AS(JsonToMessage(non_array), std::runtime_error);
+    CHECK_THROWS_AS(JsonToMessage(std::move(non_array)), std::runtime_error);
 }
 
 // --- Database path resolution --------------------------------------------------
