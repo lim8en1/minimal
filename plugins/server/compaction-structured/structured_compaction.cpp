@@ -455,10 +455,6 @@ std::optional<CompactionResult> compact_messages_structured(
 CompactionStrategy MakeStructuredCompactionStrategy(
     std::shared_ptr<const common::LiveValue<std::string>> instruction) {
     CompactionStrategy strategy;
-    // Without its instruction the strategy runs as free text, and never asks
-    // for record_summary: advertising it on every request would only invite
-    // stray calls.
-    const bool structured = !IsBlank(*instruction->Get());
     // Identical to "summarize"'s cut selection: where to cut is orthogonal to
     // how to summarize, and duplicating the walk here would let the two drift.
     strategy.cut_selector = ProposeSummarizeCut;
@@ -470,7 +466,10 @@ CompactionStrategy MakeStructuredCompactionStrategy(
         const auto text = instruction->Get();
         return compact_messages_structured(messages, provider, request, *text);
     };
-    if (!structured) return strategy;
+    // Declared whatever the instruction holds: a blank one compacts as free
+    // text (compact_messages_structured), and an instruction added or blanked
+    // at /reload must not move the tools array. The off switch is selecting
+    // another strategy.
     strategy.request_tools = {MakeRecordSummaryToolDefinition()};
     strategy.stray_call_reply =
         "record_summary is only used when the harness asks for a context summary; nothing was "
@@ -494,19 +493,12 @@ agent::ReloadReport ReloadStructuredInstruction(common::LiveValue<std::string>& 
         return report;
     }
     if (next == *current || (IsBlank(next) && IsBlank(*current))) return report;
-    if (IsBlank(*current)) {
-        report.problems.emplace_back(
-            "the structured compaction prompt was added; it is used after a restart");
-        return report;
-    }
-    if (IsBlank(next)) {
-        report.problems.emplace_back(
-            "the structured compaction prompt is missing or empty; the previous one stays until "
-            "a restart");
-        return report;
-    }
+    // Added or blanked is an edit like any other: the strategy's tools do not
+    // depend on it, only how the next compaction summarizes.
+    report.changed.emplace_back(IsBlank(next) ? "structured compaction prompt is empty; "
+                                                "compactions summarize as free text"
+                                              : "structured compaction prompt re-read");
     instruction.Set(std::move(next));
-    report.changed.emplace_back("structured compaction prompt re-read");
     return report;
 }
 
@@ -524,7 +516,7 @@ std::string LoadStructuredInstruction(const std::filesystem::path& path) {
     if (IsBlank(instruction)) {
         common::DefaultLogger().warn(
             "compaction-structured: {} not found or empty -- the structured strategy runs as "
-            "free text",
+            "free text (compaction.compaction_strategy \"summarize\" turns it off)",
             path.string());
     }
     return instruction;

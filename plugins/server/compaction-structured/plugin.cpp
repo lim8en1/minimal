@@ -4,14 +4,16 @@
 //
 //   register_compaction_strategies  "structured" (core's cut selection, this
 //                                   summarizer, record_summary as its request
-//                                   tool -- core keeps it on every request for
-//                                   the prompt cache and answers stray calls)
+//                                   tool -- core keeps it on every request of
+//                                   a session compacting with it, for the
+//                                   prompt cache, and answers stray calls)
 //   register_reloadables            the instruction, re-read at each session
 //                                   start and /reload
 //
-// The instruction is <config dir>/prompts/compression-structured.md; missing
-// or unparseable, the strategy runs as core's free-text summarizer. Disabled, settings or a
-// preset naming "structured" warns at startup and falls back to "summarize".
+// The instruction is <config dir>/prompts/compression-structured.md; missing,
+// blank or unparseable, the strategy summarizes as free text. Disabled,
+// settings or a preset naming "structured" warns at startup and falls back to
+// "summarize".
 
 #include <cstdint>
 #include <filesystem>
