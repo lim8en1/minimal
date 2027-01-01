@@ -175,7 +175,7 @@ bool AgentLoop::PushInjectedMessage(llm::Message message) {
 void AgentLoop::FlushInjectedMessages() {
     // DrainAll runs the sink outside the queue's mutex; AppendAndPersist
     // touches the store and must not hold it.
-    injections_->DrainAll([this](llm::Message message, const InjectionGate* gate) {
+    injections_->DrainAll([this](llm::Message message, const InjectionGate* gate, bool steered) {
         // A gated message (an external signal) passes its owner's permission
         // model for THIS session first; the subscription already consented, so
         // a model with no rule lets it through.
@@ -201,7 +201,10 @@ void AgentLoop::FlushInjectedMessages() {
         // "hooks can only narrow" would have a hole shaped exactly like the
         // feature. A veto drops the message before it is persisted; the gate
         // surfaces the reason on the wire itself.
-        if (IsUserTextMessage(message) && session_.steer_gate && !session_.steer_gate(message)) {
+        // A steered turn is one whatever its text opens with: a typed
+        // prompt that starts like a notice tag still meets the gate.
+        if ((steered || IsUserTextMessage(message)) && session_.steer_gate &&
+            !session_.steer_gate(message)) {
             return;
         }
         AppendAndPersist(std::move(message));
