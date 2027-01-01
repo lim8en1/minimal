@@ -100,19 +100,17 @@ std::optional<CompactionResult> compact_messages_structured(
 
 // The "structured" strategy: core's cut selection (where to cut is orthogonal
 // to how to summarize), this summarizer, and record_summary as its request
-// tool. Registered by this plugin (plugin.cpp), beside core's "summarize".
-// The instruction is read at each compaction from `instruction`, which
-// ReloadStructuredInstruction replaces; whether the strategy is structured at
-// all -- record_summary rides every session's requests -- is decided here.
+// tool, always -- a session compacting with it declares the tool whatever
+// the instruction holds. Registered by this plugin (plugin.cpp), beside
+// core's "summarize". The instruction is read at each compaction from
+// `instruction`, which ReloadStructuredInstruction replaces.
 CompactionStrategy MakeStructuredCompactionStrategy(
     std::shared_ptr<const common::LiveValue<std::string>> instruction);
 
 // The reloadable cache's refresh (agent::ReloadRegistry): re-reads `path`
-// into `instruction` when its text changed. Only an edit of a structured
-// instruction is taken: one that appears where there was none, or goes
-// blank or unparseable, would add or drop the record_summary tool every
-// session's requests carry -- that waits for a restart, reported as a
-// problem, and the instruction in use stays.
+// into `instruction` when its text changed, a blank one included (the next
+// compaction then summarizes as free text). An unparseable file is reported
+// as a problem and the instruction in use stays.
 agent::ReloadReport ReloadStructuredInstruction(common::LiveValue<std::string>& instruction,
                                                 const std::filesystem::path& path);
 

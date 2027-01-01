@@ -562,12 +562,12 @@ TEST_CASE("MakeStructuredCompactionStrategy: same cut selection as summarize, st
     CHECK(structured.request_tools.size() == 1);
     CHECK_FALSE(structured.stray_call_reply.empty());
 
-    // Regression: with its instruction file missing or blank the strategy
-    // runs as free text, yet record_summary was still offered on every
-    // request.
+    // A blank instruction summarizes as free text, but the tools stay: an
+    // instruction added or blanked at /reload must not move the tools array
+    // of the sessions compacting with it.
     const auto free_text = MakeStructuredCompactionStrategy(Live(" \n"));
-    CHECK(free_text.request_tools.empty());
-    CHECK(free_text.stray_call_reply.empty());
+    CHECK(free_text.request_tools.size() == 1);
+    CHECK_FALSE(free_text.stray_call_reply.empty());
     REQUIRE(free_text.summarize != nullptr);
 }
 
@@ -609,12 +609,12 @@ TEST_CASE("structured: an unparseable instruction file degrades to free text, ne
     CHECK(report.problems.size() == 1);
 }
 
-TEST_CASE("structured: a reload takes an edited instruction, and waits out one that comes or goes",
+TEST_CASE("structured: a reload takes an edited instruction, one added and one blanked",
           "[structured_compaction][hot_reload]") {
     // The reloadable cache's refresh (core runs it at each session start
-    // and on /reload): the next compaction reads the edit. Whether the
-    // strategy is structured at all is fixed at registration -- its tool
-    // rides every request -- so that change waits for a restart.
+    // and on /reload): the next compaction reads the edit. The strategy's
+    // tools do not depend on the instruction, so an instruction that comes
+    // or goes is an edit like any other.
     TempDir dir;
     const auto path = dir.path() / "compression-structured.md";
     std::ofstream(path) << "Call record_summary.\n";
@@ -631,14 +631,14 @@ TEST_CASE("structured: a reload takes an edited instruction, and waits out one t
 
     std::filesystem::remove(path);
     report = ReloadStructuredInstruction(instruction, path);
-    CHECK(report.changed.empty());
-    REQUIRE(report.problems.size() == 1);
-    CHECK(*instruction.Get() == "Call record_summary, briefly.\n");
+    REQUIRE(report.changed.size() == 1);
+    CHECK(report.changed.front().find("free text") != std::string::npos);
+    CHECK(report.problems.empty());
+    CHECK(instruction.Get()->empty());
 
-    common::LiveValue<std::string> none(std::string{});
     std::ofstream(path) << "Call record_summary.\n";
-    report = ReloadStructuredInstruction(none, path);
-    CHECK(report.changed.empty());
-    CHECK(report.problems.size() == 1);
-    CHECK(none.Get()->empty());
+    report = ReloadStructuredInstruction(instruction, path);
+    CHECK(report.changed.size() == 1);
+    CHECK(report.problems.empty());
+    CHECK(*instruction.Get() == "Call record_summary.\n");
 }
