@@ -152,6 +152,16 @@ TEST_CASE("mcps.json and channels.json: a name with a line break stays off the d
     REQUIRE(other.errors.size() == 2);
     CHECK(other.errors[0].find('\n') == std::string::npos);
     CHECK(other.errors[1].find('\n') == std::string::npos);
+    // Nor an unknown field's name, which the unknown-field message quotes.
+    const auto field_channels = config::ParseChannelsConfig(nlohmann::json{
+        {"ci", {{"mode", "extended"}, {"command", "/bin/echo"}, {"x\ny", 1}}}});
+    REQUIRE(field_channels.errors.size() == 1);
+    CHECK(field_channels.errors[0].find('\n') == std::string::npos);
+    const auto field_servers = config::ParseMcpsConfig(nlohmann::json::array({
+        {{"name", "s"}, {"transport", "stdio"}, {"command", "/bin/echo"}, {"x\ny", 1}},
+    }));
+    REQUIRE(field_servers.errors.size() == 1);
+    CHECK(field_servers.errors[0].find('\n') == std::string::npos);
 }
 
 TEST_CASE("ValidateMcpConfig passes a parse error through with its one file name",
