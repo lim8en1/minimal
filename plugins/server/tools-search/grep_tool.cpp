@@ -188,7 +188,7 @@ struct GrepRun {
         // there, only with context: without it every non-adjacent match is a
         // block, and a `--` between each doubled the page.
         if (block_shown != nullptr && !*block_shown && file_shown &&
-            context_before + context_after > 0) {
+            (context_before > 0 || context_after > 0)) {
             Append("--\n");
         }
         if (block_shown != nullptr) *block_shown = true;
@@ -289,8 +289,7 @@ public:
         spec_.name = shape == Shape::kLines ? "grep" : "grep_files";
         spec_.definition.name = spec_.name;
         if (shape == Shape::kLines) {
-            // grep_files states the same contract on its own: a preset may
-            // enable it without grep, and "as in grep" then named nothing.
+            // The whole contract lives here; grep_files points at it.
             spec_.definition.description =
                 "Search file contents with a regex (RE2 syntax: no backreferences or "
                 "lookarounds) and return the matching lines: `path:N:text` per matching line, "
