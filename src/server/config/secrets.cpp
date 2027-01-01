@@ -281,8 +281,12 @@ common::SecretHandle SecretResolver::Bind(const std::string& ref,
         std::optional<SecretEntry> entry = ReadStoreEntry(store_path, name);
         if (!entry) {
             const std::string shown = QuotedForMessage(name);
-            throw std::runtime_error("secret '" + shown + "' is not set (/secret set " + shown +
-                                     " <value>)");
+            // The command only when the shown name is the name: an escaped
+            // or shortened one would name a different key.
+            throw std::runtime_error("secret '" + shown + "' is not set (" +
+                                     (shown == name ? "/secret set " + shown + " <value>"
+                                                    : std::string("set it with /secret set")) +
+                                     ")");
         }
         // No empty value to refuse here: ParseSecretStore refuses the store.
         if (!HostAllowed(entry->hosts, destination_url)) {

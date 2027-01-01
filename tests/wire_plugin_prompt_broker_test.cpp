@@ -87,6 +87,22 @@ TEST_CASE("a plugin prompt carries its kind and payload verbatim and returns the
     CHECK(result.answer == nlohmann::json{{"answers", {1}}});
 }
 
+TEST_CASE("a plugin prompt's kind is scrubbed for the wire", "[wire_prompt][regression]") {
+    // A kind with an invalid byte made the event unparsable for the client.
+    auto harness = std::make_shared<Harness>();
+    auto answered = RunInBackground([harness] {
+        tools::PromptRequest request = Request();
+        request.kind = std::string("a\xFFsk");
+        return harness->broker.Prompt(request);
+    });
+    const auto event = harness->Pop();
+    REQUIRE(event.has_value());
+    CHECK(event->plugin_prompt().kind() == "a\xEF\xBF\xBDsk");
+    harness->pending.Resolve(event->plugin_prompt().request_id(),
+                             Reply(tools::PromptOutcome::Dismissed));
+    REQUIRE(answered.Ready());
+}
+
 TEST_CASE("the client's outcome passes through untouched", "[wire_prompt]") {
     for (const auto outcome : {tools::PromptOutcome::Dismissed, tools::PromptOutcome::Unavailable}) {
         auto harness = std::make_shared<Harness>();

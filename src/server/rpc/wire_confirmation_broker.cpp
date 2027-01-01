@@ -44,12 +44,17 @@ commands::ConfirmationResponse WireConfirmationBroker::RequestConfirmation(
     // the same reason granted_keys is filtered against what the permission
     // prompt offered: the server decides what the choices were. The client
     // saw each option scrubbed, and the caller gets it back as it offered it.
+    // Two options the scrub made one are both the answer, so it is none:
+    // guessing could turn the user's pick (or Escape's safe option) into the
+    // other.
+    const std::string* chosen = nullptr;
     for (const auto& option : request.options) {
-        if (confirmation->chosen_option == common::ScrubUtf8(option)) {
-            return commands::ConfirmationResponse{option};
-        }
+        if (confirmation->chosen_option != common::ScrubUtf8(option)) continue;
+        if (chosen != nullptr && *chosen != option) return {};
+        chosen = &option;
     }
-    return {};
+    if (chosen == nullptr) return {};
+    return commands::ConfirmationResponse{*chosen};
 }
 
 }  // namespace minimal::rpc

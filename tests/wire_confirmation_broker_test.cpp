@@ -158,6 +158,25 @@ TEST_CASE("a confirmation's text is scrubbed for the wire; the answer maps back 
     CHECK(answered.Get().chosen_option == bad);
 }
 
+TEST_CASE("two options the scrub makes one are no answer", "[wire_confirmation][regression]") {
+    // Either could be the one the user picked: mapping to the first would
+    // turn a pick of the second into the first.
+    auto harness = std::make_shared<Harness>();
+    auto answered = RunInBackground([harness] {
+        commands::ConfirmationRequest request = Question();
+        request.options = {std::string("x\xFFy"), std::string("x\xFEy")};
+        return harness->broker.RequestConfirmation(request);
+    });
+
+    const auto event = harness->Pop();
+    REQUIRE(event.has_value());
+    const auto& wire = event->confirmation_request();
+    REQUIRE(wire.options_size() == 2);
+    harness->pending.Resolve(wire.request_id(), rpc::ConfirmationAnswer{wire.options(1)});
+    REQUIRE(answered.Ready());
+    CHECK_FALSE(answered.Get().answered());
+}
+
 TEST_CASE("cancellation unblocks a waiting confirmation as unanswered", "[wire_confirmation]") {
     // Termination must not leave a worker parked on a confirmation nobody
     // will answer. Same reasoning as wire_permission_checker's equivalent

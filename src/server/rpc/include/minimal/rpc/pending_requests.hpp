@@ -116,8 +116,10 @@ public:
         // no later attach replays it, then runs `announce` (the PromptResolved
         // broadcast) -- both under the lock DeliverOpenPrompts holds, so a
         // stream attaching concurrently sees either the prompt followed by its
-        // dismissal, or neither. `announce` is skipped after Shutdown(), when
-        // the streams are closing anyway. Must not call back into this object.
+        // dismissal, or neither. `announce` runs only while the prompt is still
+        // open: skipped after Shutdown(), when the streams are closing anyway,
+        // and when a racing Resolve answered it (its broadcast already went).
+        // Must not call back into this object.
         void Withdraw(const std::function<void()>& announce);
 
     private:

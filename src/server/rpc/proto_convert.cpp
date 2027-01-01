@@ -331,7 +331,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 // metadata event is wire-authoritative for it.
                 metadata->set_paused(value.paused);
                 if (value.retention) {
-                    metadata->set_retention_class(value.retention->retention_class);
+                    metadata->set_retention_class(Clean(value.retention->retention_class));
                     metadata->set_retention_source(value.retention->source);
                     metadata->set_retention_seconds(value.retention->seconds);
                     metadata->set_retention_unknown(value.retention->unknown);
@@ -573,7 +573,7 @@ void FillProto(v1::CommandResult& out, const commands::CommandResult& value) {
             out.set_display(v1::COMMAND_DISPLAY_SILENT);
             break;
     }
-    out.set_view_hint(value.view_hint);
+    out.set_view_hint(Clean(value.view_hint));
     out.set_submitted_turn(value.submitted_turn);
 }
 
