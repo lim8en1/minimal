@@ -105,8 +105,8 @@ public:
         // Both stay true here without naming either.
         spec_.definition.description =
             "Fetch a URL over HTTP(S) and return its content as text. HTML pages are converted "
-            "to readable text; images, audio, video, fonts, PDF, archives and application/x-* "
-            "types are refused; anything else is returned as-is. "
+            "to readable text; images, audio, video, fonts, PDF, zip, gzip, octet-stream and "
+            "application/x-* types are refused; anything else is returned as-is. "
             "Redirects to the same host "
             "are followed; a redirect to another host is an error naming the target URL, which "
             "you may fetch with its own call. Non-public hosts may be refused. Text longer "
