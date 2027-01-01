@@ -1301,3 +1301,27 @@ TEST_CASE("a streamed GET's 304 hands its sink nothing", "[http_client][stream_g
     REQUIRE(requests.size() == 1);
     CHECK(requests.front().find("If-None-Match: \"v1\"") != std::string::npos);
 }
+
+TEST_CASE("a stream's first-byte limit holds without an idle limit", "[http_client][invariant]") {
+    // The progress callback was installed only for an idle limit, and it
+    // returned before the first-byte check when there was none: a stream with
+    // first_byte_timeout and idle_timeout 0 waited on a silent server forever.
+    // The server here answers nothing; only request_timeout (the backstop this
+    // test needs should the bound fail again) would end it otherwise, with
+    // curl's own message rather than the callback's.
+    PacedServer server({});
+    HttpRequest request = StreamRequest(server.url());
+    request.idle_timeout = std::chrono::milliseconds(0);
+    request.first_byte_timeout = std::chrono::milliseconds(200);
+    std::string failure;
+    HttpErrorKind kind = HttpErrorKind::LocalFailure;
+    try {
+        (void)HttpClient{}.StreamPost(request, [](int, const std::vector<HttpHeader>&) {},
+                                      [](std::string_view) { return true; });
+    } catch (const HttpError& error) {
+        failure = error.what();
+        kind = error.kind();
+    }
+    CHECK(kind == HttpErrorKind::Timeout);
+    CHECK(failure.find("stream idle timeout exceeded") != std::string::npos);
+}

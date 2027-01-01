@@ -289,7 +289,13 @@ int XferInfoCallback(void* clientp, curl_off_t /*dltotal*/, curl_off_t dlnow, cu
         state.callback_error = std::current_exception();
         return 1;  // nonzero -> CURLE_ABORTED_BY_CALLBACK
     }
-    if (state.idle_timeout.count() <= 0) return 0;
+    // The first-byte limit stands on its own: a stream with no idle limit
+    // still bounds the wait for the server's first byte.
+    if (dlnow > 0) state.saw_response_byte = true;
+    const auto limit = (!state.saw_response_byte && state.first_byte_timeout.count() > 0)
+                           ? state.first_byte_timeout
+                           : state.idle_timeout;
+    if (limit.count() <= 0) return 0;
     auto now = std::chrono::steady_clock::now();
     // EITHER direction moving counts as progress. Upload progress was
     // commented out here, which made the entire upload phase of a streaming
@@ -309,10 +315,6 @@ int XferInfoCallback(void* clientp, curl_off_t /*dltotal*/, curl_off_t dlnow, cu
         state.last_progress = now;
         return 0;
     }
-    if (dlnow > 0) state.saw_response_byte = true;
-    const auto limit = (!state.saw_response_byte && state.first_byte_timeout.count() > 0)
-                           ? state.first_byte_timeout
-                           : state.idle_timeout;
     if (now - state.last_progress > limit) return 1;  // nonzero -> abort
     return 0;
 }
@@ -729,7 +731,9 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
     curl_easy_setopt(handle, CURLOPT_WRITEDATA, &state);
 
     if (request.should_abort) state.should_abort = &request.should_abort;
-    if (request.should_abort || (mode == Mode::Streaming && request.idle_timeout.count() > 0)) {
+    if (request.should_abort ||
+        (mode == Mode::Streaming &&
+         (request.idle_timeout.count() > 0 || request.first_byte_timeout.count() > 0))) {
         curl_easy_setopt(handle, CURLOPT_NOPROGRESS, 0L);
         curl_easy_setopt(handle, CURLOPT_XFERINFOFUNCTION, &XferInfoCallback);
         curl_easy_setopt(handle, CURLOPT_XFERINFODATA, &state);
