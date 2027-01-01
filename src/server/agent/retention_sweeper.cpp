@@ -173,15 +173,21 @@ void RetentionSweeper::FinishUnfinishedPurges(const std::optional<std::string>& 
     // delete that finished between the listing and the claim already told
     // them. A project-scoped prune finishes its own project's only.
     std::vector<std::string> claimed;
-    for (const auto& target : db_.UnfinishedPurges()) {
-        if (project_root && target.project_root != *project_root) continue;
-        if (registry_.try_reserve({target.session_id})) claimed.push_back(target.session_id);
-    }
-    if (claimed.empty()) return;
-    const std::unordered_set<std::string> held(claimed.begin(), claimed.end());
     std::vector<session::PurgeTarget> unfinished;
     std::vector<std::string> ids;
+    // One handler for everything past the first reservation: a throw while
+    // claiming or listing must not leave a row reserved for good.
     try {
+        auto listed = db_.UnfinishedPurges();
+        claimed.reserve(listed.size());  // a push past a claim never reallocates
+        for (auto& target : listed) {
+            if (project_root && target.project_root != *project_root) continue;
+            if (registry_.try_reserve({target.session_id})) {
+                claimed.push_back(std::move(target.session_id));  // a move: cannot throw
+            }
+        }
+        if (claimed.empty()) return;
+        const std::unordered_set<std::string> held(claimed.begin(), claimed.end());
         for (auto& target : db_.UnfinishedPurges()) {
             if (!held.contains(target.session_id)) continue;
             ids.push_back(target.session_id);

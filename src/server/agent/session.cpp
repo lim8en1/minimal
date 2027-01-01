@@ -1143,7 +1143,9 @@ void Session::RunOneCommand(const QueuedCommand& command) {
     bool lifted = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (fence_holders_ > 0) --fence_holders_;
+        // Only a holder of the current fence counts down: one from an older
+        // pause (the epoch moved since) holds nothing any more.
+        if (fence_holders_ > 0 && *command.resume_if_pause_epoch == fence_epoch_) --fence_holders_;
         if (terminated_.load(std::memory_order_acquire)) return;
         if (pause_epoch_ != *command.resume_if_pause_epoch || fence_holders_ > 0) return;
         lifted = pause_.SetPaused(false);
@@ -1251,6 +1253,9 @@ void Session::RunOneRewind(const QueuedRewind& request) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             pause_.ClearContinuation();
+            // A resume kick queued before the rewind (and held by a pause
+            // since) is that turn's continuation too.
+            (void)work_.RemoveResume();
         }
         observers_.NotifySessionRewound(InfoSnapshot(), outcome.truncated_to_seq);
         EmitSessionRewound(outcome.truncated_to_seq, outcome.active_last_seq);
@@ -2507,6 +2512,9 @@ void Session::EmitDefaultNameIfComputed(const std::string& candidate) {
     }
     if (store_->last_appended_seq() < 0) return;
 
+    // Held through the emission: a rename between the name set below and
+    // the event would leave the generated name as the client's last word.
+    std::lock_guard<std::mutex> rename_lock(rename_mu_);
     if (!store_->SetDefaultNameIfUnset(candidate)) return;
 
     {

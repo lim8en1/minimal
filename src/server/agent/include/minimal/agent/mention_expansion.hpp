@@ -59,8 +59,10 @@ namespace minimal::agent {
 // A mention that cannot be resolved (typo, binary file, non-regular file)
 // produces NO block and its token stays verbatim in the text -- the model sees
 // the reference and can tell the user it does not exist. One the per-message
-// budget (kMaxMentionsPerMessage, kMaxMentionBytesPerMessage) left verbatim is
-// counted in a closing note block instead, so it does not read as missing.
+// budget (kMaxMentionsPerMessage expansions or failed attempts,
+// kMaxMentionBytesPerMessage) left verbatim is counted in a closing note
+// block instead -- the message's last block, after the framed ones -- so it
+// does not read as missing.
 // There is no error
 // channel and no dedup: a mention means "read this now", so the same file
 // mentioned twice, in one message or across the conversation, is read twice.

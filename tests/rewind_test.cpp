@@ -961,7 +961,8 @@ TEST_CASE("a rewind under a compaction never decodes the rows past its cut",
     REQUIRE(boundary.has_value());
     REQUIRE(*boundary >= 2);  // the cut at "b" rebuilds from the store
 
-    // A tail longer than a page past the target, its last row undecodable.
+    // A tail longer than a page past the target, its last row undecodable --
+    // and the row just past the cut too, in the very page that holds it.
     for (int i = 0; i < agent::kRewindPrefixPageSize + 8; ++i) {
         h.db.AppendMessage(h.row.session_id,
                            llm::Message{llm::Role::Assistant, {llm::TextBlock{"tail"}}});
@@ -973,9 +974,9 @@ TEST_CASE("a rewind under a compaction never decodes the rows past its cut",
         sqlite3_busy_timeout(raw, 5000);
         std::string sql = "UPDATE messages SET content_json = 'not json' WHERE session_id = '";
         sql += h.row.session_id;
-        sql += "' AND seq = ";
+        sql += "' AND seq IN (3, ";
         sql += std::to_string(last);
-        sql += ";";
+        sql += ");";
         REQUIRE(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
         sqlite3_close(raw);
     }

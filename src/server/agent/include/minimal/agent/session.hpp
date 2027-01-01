@@ -1219,7 +1219,8 @@ private:
     std::size_t fence_holders_ = 0;
     std::uint64_t fence_epoch_ = 0;
 
-    // Serializes RenameWith: a rename's store write and its publish.
+    // Serializes RenameWith and the default name: each one's store write
+    // and its publish.
     std::mutex rename_mu_;
 
     std::thread worker_;

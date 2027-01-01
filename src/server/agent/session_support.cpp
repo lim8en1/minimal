@@ -147,7 +147,11 @@ bool SessionSupport::RenameSession(const std::string& session_id, const std::str
         return false;
     };
     try {
-        if (auto session = w.sessions->Find(session_id)) return session->RenameWith(write, name);
+        // A terminated session still awaiting the reaper is not live: its
+        // name is the row's alone, and it publishes nothing more.
+        if (auto session = w.sessions->Find(session_id); session && !session->terminated()) {
+            return session->RenameWith(write, name);
+        }
         return write();
     } catch (const std::exception& error) {
         logger_.warn("session {}: rename failed in the store: {}", session_id, error.what());
@@ -315,11 +319,11 @@ std::vector<SessionListing> SessionSupport::ListSessionsUnguarded(const Wiring& 
         const auto session = w.sessions->Find(id);
         return session != nullptr && !session->terminated();
     };
-    const auto to_listing = [&](const session::SessionSummary& row) {
-        return SessionListing{row.session_id,          row.launched_by_session_id.value_or(""),
-                              row.name,                row.project_root,
-                              row.agent_preset,        row.updated_at_unix_ms,
-                              is_live(row.session_id)};
+    const auto to_listing = [&](const session::SessionSummary& row, bool live) {
+        return SessionListing{row.session_id,   row.launched_by_session_id.value_or(""),
+                              row.name,         row.project_root,
+                              row.agent_preset, row.updated_at_unix_ms,
+                              live};
     };
     if (query.live_only) {
         // The open set, row by row: a live listing must not scan every stored
@@ -329,7 +333,8 @@ std::vector<SessionListing> SessionSupport::ListSessionsUnguarded(const Wiring& 
             const auto row = w.db->GetSession(id);
             if (!row) continue;
             if (query.project_root && row->project_root != *query.project_root) continue;
-            out.push_back(to_listing(*row));
+            // Live as the filter found it: a second look could disagree.
+            out.push_back(to_listing(*row, /*live=*/true));
         }
         std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
             return a.updated_at_unix_ms > b.updated_at_unix_ms;
@@ -340,7 +345,9 @@ std::vector<SessionListing> SessionSupport::ListSessionsUnguarded(const Wiring& 
     filter.project_root = query.project_root;
     filter.limit = query.limit;
     filter.roots_only = query.roots_only;
-    for (const auto& row : w.db->ListSessions(filter)) out.push_back(to_listing(row));
+    for (const auto& row : w.db->ListSessions(filter)) {
+        out.push_back(to_listing(row, is_live(row.session_id)));
+    }
     return out;
 }
 
