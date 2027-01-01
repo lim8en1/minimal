@@ -322,7 +322,8 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     // a path outside the project.
     const auto ask_pattern = [&](const PermissionPolicy& policy) {
         return policy.ask_pattern_matches(rule_key, subjects, subject_is_path) ||
-               (outside && policy.outside_ask_pattern_matches(rule_key, outside_path));
+               (outside && policy.outside_ask_pattern_matches(
+                               rule_key, outside_path, in_read_root(policy, rule_key, outside_path)));
     };
     Verdict verdict;
     verdict.ask_grantable =
@@ -679,7 +680,8 @@ std::function<bool(const std::filesystem::path&)> ToolExecutor::PathPermittedFor
             if (outside) {
                 judged.mode = most_restrictive(
                     judged.mode, policy.outside_mode_for(key, absolute, nullptr, in_root));
-                note(whose + "outside:", policy.outside_ask_patterns_matching(key, absolute));
+                note(whose + "outside:",
+                     policy.outside_ask_patterns_matching(key, absolute, in_root));
             }
         };
         fold(*own, "own:");

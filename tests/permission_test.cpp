@@ -419,6 +419,25 @@ TEST_CASE("the outside-the-project rule", "[permission][out_of_workdir]") {
     }
 }
 
+TEST_CASE("under a read root the outside ask patterns match as outside_mode_for matched them",
+          "[permission][out_of_workdir][invariant]") {
+    // Regression: a read root lifts a deny outside rule to allow, so its ask
+    // patterns match case-folded there -- but the ask-pattern list folded by
+    // the written deny, found none, and the Ask had no pattern behind it: a
+    // session grant satisfied it without a prompt.
+    auto policy = Rules({{"read", PermissionMode::AlwaysAllow}}, PermissionMode::AlwaysDeny);
+    policy.tools["read"].outside->patterns.push_back({"/data/**", PermissionMode::Ask});
+    const std::filesystem::path shouted("/DATA/k");
+    CHECK(policy.outside_mode_for("read", shouted, nullptr, /*in_read_root=*/true) ==
+          PermissionMode::Ask);
+    CHECK(policy.outside_ask_pattern_matches("read", shouted, /*in_read_root=*/true));
+    CHECK(policy.outside_ask_patterns_matching("read", shouted, /*in_read_root=*/true) ==
+          std::vector<std::string>{"/data/**"});
+    // Outside a read root the deny stands, and the ask matches as written.
+    CHECK(policy.outside_mode_for("read", shouted) == PermissionMode::AlwaysDeny);
+    CHECK_FALSE(policy.outside_ask_pattern_matches("read", shouted));
+}
+
 TEST_CASE("operator_only folds most-restrictively over an untrusted preset's rules",
           "[permission][untrusted]") {
     // A project-local preset said `bash: allow` and `read: deny`; the
