@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -21,6 +22,7 @@
 
 #include "minimal/agent/reload_registry.hpp"
 #include "minimal/commands/command.hpp"
+#include "minimal/commands/replaceable_commands.hpp"
 #include "policy.hpp"
 
 namespace minimal::commands_md {
@@ -109,9 +111,10 @@ struct CommandDir {
 // directories BEFORE the global one). Malformed files are warned and skipped:
 // one broken command must not hide the rest from the picker.
 //
-// No registry-collision veto is needed: the global hook loads only trusted
-// files (a collision there is the operator's own, and stays fatal), and the
-// project hook loads into a fresh per-root registry that nothing else shares.
+// No registry-collision veto is needed: the global files go to the plugin's
+// replaceable set, which leaves out a name a built-in command holds and
+// reports it, and the project hook loads into a fresh per-root registry
+// that nothing else shares.
 // Whether a project command may shadow a GLOBAL name is decided at lookup
 // time instead (commands::ProjectMayShadow).
 std::vector<std::unique_ptr<commands::Command>> LoadCommands(const std::vector<CommandDir>& dirs);
@@ -139,12 +142,31 @@ struct CommandFileRef {
 };
 std::vector<CommandFileRef> CommandFiles(const std::vector<CommandDir>& dirs);
 
-// The global commands' reloadable refresh (agent::ReloadRegistry): re-reads
-// each of `loaded` whose file changed, and names what a restart would add --
-// a file in `dirs` no loaded command reads (new, or broken at startup). The
-// registry is filled once, at startup, so adding or removing a command
-// still takes a restart.
-agent::ReloadReport ReloadCommands(const std::vector<const commands::Command*>& loaded,
-                                   const std::vector<CommandDir>& dirs);
+// The global commands/ directory's commands, kept in the plugin's
+// replaceable set (commands::ReplaceableCommands). Refresh rescans `dirs`
+// into the set when their fingerprint (FingerprintCommandDirs) moved since
+// the last rescan: at registration, and from the reloadable at each session
+// start and /reload -- never at a lookup. A command running from the old set
+// finishes; an edited file still runs its new text at its next use without
+// a rescan (RefreshCommand). Refreshes are serialized; any thread.
+class GlobalCommandSet {
+public:
+    GlobalCommandSet(commands::ReplaceableCommands& set, std::vector<CommandDir> dirs);
+
+    // What the rescan changed ("/ship added", "/old removed", "/edit
+    // re-read") and what it could not load: a broken file, a name a built-in
+    // command holds. An unchanged fingerprint repeats the last rescan's
+    // problems, which stand until fixed, and changes nothing.
+    agent::ReloadReport Refresh();
+
+private:
+    commands::ReplaceableCommands& set_;
+    const std::vector<CommandDir> dirs_;
+    std::mutex mu_;
+    bool scanned_ = false;
+    std::string fingerprint_;                   // under mu_
+    std::map<std::string, std::string> stamps_;  // name -> its file's stamp, under mu_
+    std::vector<std::string> problems_;         // under mu_
+};
 
 }  // namespace minimal::commands_md

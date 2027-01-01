@@ -882,13 +882,13 @@ TEST_CASE("FindEffective: a project command shadows a global prompt shorthand, n
         project_registry.Register(std::move(command));
     }
 
-    const auto* secret = commands::FindEffective(global_registry, &project_registry, "secret");
+    const auto* secret = commands::FindEffective(global_registry, {}, &project_registry, "secret");
     REQUIRE(secret != nullptr);
     CHECK(secret->Summary() == "already registered");  // harness command holds its name
-    const auto* review = commands::FindEffective(global_registry, &project_registry, "review");
+    const auto* review = commands::FindEffective(global_registry, {}, &project_registry, "review");
     REQUIRE(review != nullptr);
     CHECK(review->Summary() == "P review");  // md-over-md: the project wins
-    const auto* deploy = commands::FindEffective(global_registry, &project_registry, "deploy");
+    const auto* deploy = commands::FindEffective(global_registry, {}, &project_registry, "deploy");
     REQUIRE(deploy != nullptr);
     CHECK(deploy->Summary() == "P deploy");  // project-only
 }
@@ -1560,34 +1560,76 @@ TEST_CASE("commands-md: an edited command runs its new text without a restart",
     CHECK(gone.message.find("removed") != std::string::npos);
 }
 
-TEST_CASE("commands-md: the reload refresh reports edits, broken files and what needs a restart",
+TEST_CASE("commands-md: a rescan adds and drops global commands, reporting each",
           "[commands_md][hot_reload]") {
     testing::TempDir files;
     std::ofstream(files.path() / "keep.md") << "keep\n";
     std::ofstream(files.path() / "edit.md") << "edit\n";
     std::ofstream(files.path() / "drop.md") << "drop\n";
     const std::vector<CommandDir> dirs{{files.path(), true}};
-    auto commands = LoadCommands(dirs);
-    std::vector<const commands::Command*> loaded;
-    for (const auto& command : commands) loaded.push_back(command.get());
+    commands::CommandRegistry registry;
+    GlobalCommandSet global(registry.OpenReplaceable("commands-md"), dirs);
 
-    auto report = ReloadCommands(loaded, dirs);
-    CHECK(report.changed.empty());
+    auto report = global.Refresh();
+    CHECK(report.changed ==
+          std::vector<std::string>{"/drop added", "/edit added", "/keep added"});
     CHECK(report.problems.empty());
 
     std::ofstream(files.path() / "edit.md") << "edited text\n";
     std::filesystem::remove(files.path() / "drop.md");
     std::ofstream(files.path() / "new.md") << "new\n";
-    report = ReloadCommands(loaded, dirs);
-    CHECK(report.changed == std::vector<std::string>{"/edit re-read"});
-    REQUIRE(report.problems.size() == 2);
-    CHECK(report.problems[0].rfind("/drop: its file was removed", 0) == 0);
-    CHECK(report.problems[1] == "/new is new; a restart loads it");
+    report = global.Refresh();
+    CHECK(report.changed ==
+          std::vector<std::string>{"/new added", "/drop removed", "/edit re-read"});
+    CHECK(report.problems.empty());
+    const auto replaceable = registry.Snapshot();
+    CHECK(commands::FindEffective(registry, replaceable, nullptr, "new") != nullptr);
+    CHECK(commands::FindEffective(registry, replaceable, nullptr, "drop") == nullptr);
 
-    // An edit is taken once; a standing problem is reported until fixed.
-    report = ReloadCommands(loaded, dirs);
+    // Taken once.
+    report = global.Refresh();
     CHECK(report.changed.empty());
-    CHECK(report.problems.size() == 2);
+}
+
+TEST_CASE("commands-md: an unchanged directory is not rescanned", "[commands_md][hot_reload]") {
+    testing::TempDir files;
+    std::ofstream(files.path() / "ship.md") << "ship\n";
+    const std::vector<CommandDir> dirs{{files.path(), true}};
+    commands::CommandRegistry registry;
+    auto& set = registry.OpenReplaceable("commands-md");
+    GlobalCommandSet global(set, dirs);
+    (void)global.Refresh();
+    const auto* before = set.Current().get();
+
+    const auto report = global.Refresh();
+    CHECK(report.changed.empty());
+    CHECK(set.Current().get() == before);  // the same set: nothing was loaded
+
+    std::ofstream(files.path() / "deploy.md") << "deploy\n";
+    (void)global.Refresh();
+    CHECK(set.Current().get() != before);
+}
+
+TEST_CASE("commands-md: a global file named like a built-in is left out, and says so",
+          "[commands_md][hot_reload]") {
+    testing::TempDir files;
+    std::ofstream(files.path() / "help.md") << "my help\n";
+    const std::vector<CommandDir> dirs{{files.path(), true}};
+    commands::CommandRegistry registry;
+    registry.SetAttribution("commands-core");
+    registry.Register(std::make_unique<FixedCommand>("help"));
+    registry.ClearAttribution();
+    GlobalCommandSet global(registry.OpenReplaceable("commands-md"), dirs);
+
+    auto report = global.Refresh();
+    CHECK(report.changed.empty());
+    REQUIRE(report.problems.size() == 1);
+    CHECK(report.problems[0] ==
+          "/help is not loaded: plugin 'commands-core' has that name and runs instead; "
+          "rename the file or alias it");
+    // A standing problem is reported until fixed.
+    report = global.Refresh();
+    CHECK(report.problems.size() == 1);
 }
 
 TEST_CASE("commands-md: a fix is seen even when it keeps the broken file's stamp",
@@ -1617,10 +1659,17 @@ TEST_CASE("commands-md: the reload refresh says why a file broken at startup is 
     testing::TempDir files;
     std::ofstream(files.path() / "bad.md") << "Review $ARGUMENTS.\n";
     const std::vector<CommandDir> dirs{{files.path(), true}};
-    const auto commands = LoadCommands(dirs);
-    REQUIRE(commands.empty());
-    const auto report = ReloadCommands({}, dirs);
+    REQUIRE(LoadCommands(dirs).empty());
+    commands::CommandRegistry registry;
+    GlobalCommandSet global(registry.OpenReplaceable("commands-md"), dirs);
+    auto report = global.Refresh();
     REQUIRE(report.problems.size() == 1);
     CHECK(report.problems[0].rfind("/bad is not loaded: ", 0) == 0);
     CHECK(report.problems[0].find("write {args}") != std::string::npos);
+
+    // Fixed, it loads at the next rescan.
+    std::ofstream(files.path() / "bad.md") << "Review {args}.\n";
+    report = global.Refresh();
+    CHECK(report.problems.empty());
+    CHECK(report.changed == std::vector<std::string>{"/bad added"});
 }
