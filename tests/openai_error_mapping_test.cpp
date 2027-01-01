@@ -394,6 +394,14 @@ TEST_CASE("a dialect's upstream detail, bounded by the host", "[openai_error_map
             .what();
     CHECK(long_text.size() <= bound);
     CHECK(long_text.find("(origin: up)") != std::string::npos);
+    // A text that fits beside the detail is kept whole, not marked cut.
+    const std::string fits(common::kMaxQuotedErrorBytes - std::string_view(" (origin: up)").size(), 'y');
+    const std::string whole =
+        ClassifyHttpFailure(502, nlohmann::json{{"error", {{"message", fits}, {"origin", "up"}}}}.dump(),
+                            {}, dialect)
+            .what();
+    CHECK(whole.find("truncated") == std::string::npos);
+    CHECK(whole.size() == common::kMaxQuotedErrorBytes);
     // Bytes that are no UTF-8, from a raw frame, do not ride into the message.
     std::string raw = "bad ";
     raw += '\xff';

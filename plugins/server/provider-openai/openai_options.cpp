@@ -225,7 +225,14 @@ bool ReplaysReasoning(const llm::ProviderConfig& config) {
 std::vector<std::pair<std::string, std::string>> EntryHeaders(const llm::ProviderConfig& config,
                                                               const Dialect& dialect) {
     auto headers = config.headers;
-    dialect.ExtraHeaders(config, headers);
+    try {
+        dialect.ExtraHeaders(config, headers);
+    } catch (const llm::LlmError&) {
+        throw;
+    } catch (const std::exception& error) {
+        throw llm::LlmError(llm::LlmErrorCategory::RequestError,
+                            "failed to build request headers: " + std::string(error.what()));
+    }
     return headers;
 }
 

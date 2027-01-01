@@ -81,7 +81,9 @@ std::string MaxTokensField(const llm::ProviderConfig& config);
 bool ReplaysReasoning(const llm::ProviderConfig& config);
 
 // The headers every request on the entry carries, chat and discovery alike:
-// the entry's own "headers", then whatever the dialect adds.
+// the entry's own "headers", then whatever the dialect adds. A dialect hook
+// that throws is a request that cannot be built: an llm::LlmError
+// (RequestError), on both paths.
 std::vector<std::pair<std::string, std::string>> EntryHeaders(const llm::ProviderConfig& config,
                                                               const Dialect& dialect);
 
