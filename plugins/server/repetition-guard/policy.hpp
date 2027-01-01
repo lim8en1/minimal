@@ -42,6 +42,10 @@ inline constexpr std::size_t kDefaultMinRepeatedFailedRounds = 4;
 inline constexpr std::size_t kMinRepeatsFloor = 2;
 inline constexpr std::size_t kMinRepeatsCeiling = 32;
 inline constexpr std::size_t kMinBytesCeiling = 64 * common::kKiB;
+// The least byte span that may trip it: with min_bytes at 1 and two repeats,
+// any tail ending in a doubled letter ("ll", "  ") cut ordinary prose. A
+// line of 64 repeated bytes is already past any rule or refrain.
+inline constexpr std::size_t kMinBytesFloor = 64;
 inline constexpr std::size_t kMaxPeriodCeiling = 16 * common::kKiB;
 
 // The tail is re-examined after this many new bytes, not per delta: a check

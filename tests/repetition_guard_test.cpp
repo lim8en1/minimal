@@ -5,6 +5,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -363,4 +365,88 @@ TEST_CASE("repetition: the config reads the round thresholds and bounds them",
     CHECK(set.min_repeated_failed_rounds == 3);
     CHECK_THROWS(ParseRepetitionConfig({{"min_repeated_rounds", 1}}));
     CHECK_THROWS(ParseRepetitionConfig({{"min_repeated_failed_rounds", 1}}));
+}
+
+namespace {
+
+// The per-period walk RepeatingTailPeriod replaced: the reference its
+// answers must match.
+std::optional<std::size_t> NaiveTailPeriod(std::string_view text, const RepetitionConfig& config) {
+    const std::size_t n = text.size();
+    if (n < config.min_bytes) return std::nullopt;
+    const std::size_t longest = std::min(config.max_period_bytes, n / config.min_repeats);
+    for (std::size_t period = 1; period <= longest; ++period) {
+        std::size_t run = 0;
+        while (run + period < n && text[n - 1 - run] == text[n - 1 - run - period]) ++run;
+        const std::size_t span = run + period;
+        if (span >= period * config.min_repeats && span >= config.min_bytes) return period;
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST_CASE("repetition: the tail period matches the per-period walk on every shape",
+          "[repetition_guard]") {
+    // Regression for the cost, checked by answer: the walk restarted per
+    // period, so a long one-byte run just short of min_bytes cost every
+    // period the whole run. The Z-function answers the same.
+    RepetitionConfig config;
+    config.min_repeats = 3;
+    config.min_bytes = 64;
+    config.max_period_bytes = 40;
+    // Appended, not concatenated: GCC 13 at -O2 warns falsely on operator+
+    // temporaries.
+    const auto then = [](std::string text, std::string_view more) {
+        text += more;
+        return text;
+    };
+    std::vector<std::string> texts = {
+        Repeat("=", 63), Repeat("=", 64), Repeat("ab", 40), then("x", Repeat("abc", 30)),
+        then(Repeat("abcab", 20), "c"), Repeat(kLoop, 3), then(Repeat("aab", 21), "aa"),
+        then(Repeat("abcdefghij", 7), "abcde"),
+    };
+    // A deterministic pseudo-random mix over a small alphabet, where runs of
+    // every length occur.
+    std::uint32_t state = 12345;
+    for (int t = 0; t < 200; ++t) {
+        std::string text;
+        const std::size_t size = 64 + static_cast<std::size_t>(t) * 3;
+        for (std::size_t i = 0; i < size; ++i) {
+            state = state * 1103515245u + 12345u;
+            text += static_cast<char>('a' + (state >> 16) % 3);
+        }
+        // Half of them end in a planted loop.
+        if (t % 2 == 0) text += Repeat(text.substr(0, 1 + static_cast<std::size_t>(t) % 30), 5);
+        texts.push_back(std::move(text));
+    }
+    for (const auto& text : texts) {
+        CAPTURE(text);
+        CHECK(minimal::repetition_guard::RepeatingTailPeriod(text, config) ==
+              NaiveTailPeriod(text, config));
+        CHECK(RepeatingTailPeriod(text) == NaiveTailPeriod(text, RepetitionConfig{}));
+    }
+}
+
+TEST_CASE("repetition: only the spill file name is masked, not the bare id",
+          "[repetition_guard][round]") {
+    // Regression: every occurrence of the id was masked, so with a short id
+    // results differing only in it hashed the same.
+    RepetitionConfig config;
+    config.min_repeated_rounds = 2;
+    RoundRepetitionDetector detector{config};
+    const auto with_id = [](const std::string& id, const std::string& result) {
+        return Round{{{id, "bash", {{"command", "cat n"}}, false, result}}};
+    };
+    CHECK_FALSE(detector.Feed(with_id("1", "count 1").View()));
+    CHECK_FALSE(detector.Feed(with_id("2", "count 2").View()));
+}
+
+TEST_CASE("repetition: min_bytes has a floor", "[repetition_guard]") {
+    CHECK_THROWS(ParseRepetitionConfig({{"min_bytes", 1}}));
+    CHECK_THROWS(ParseRepetitionConfig(
+        {{"min_bytes", static_cast<std::int64_t>(minimal::repetition_guard::kMinBytesFloor) - 1}}));
+    CHECK(ParseRepetitionConfig(
+              {{"min_bytes", static_cast<std::int64_t>(minimal::repetition_guard::kMinBytesFloor)}})
+              .min_bytes == minimal::repetition_guard::kMinBytesFloor);
 }

@@ -38,7 +38,7 @@ replayed to the model.
 | Field | Default | Notes |
 | --- | --- | --- |
 | `min_repeats` | `8` | how many cycles of one block before the response is cut off (2 to 32) |
-| `min_bytes` | `2048` | how many bytes the repetition must cover, however many cycles (at most 65536). This keeps a short rule like `========` or a small refrain from tripping it |
+| `min_bytes` | `2048` | how many bytes the repetition must cover, however many cycles (64 to 65536). This keeps a short rule like `========` or a small refrain from tripping it |
 | `max_period_bytes` | `1024` | the longest repeated block looked for (at most 16384) |
 | `min_repeated_rounds` | `10` | how many tool rounds in a row making the same calls with the same results stop the turn (at least 2) |
 | `min_repeated_failed_rounds` | `4` | the same, for rounds in which every result is an error, and the same error each time (at least 2) |
