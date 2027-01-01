@@ -1416,14 +1416,15 @@ TEST_CASE("a client-side cancel ends the turn with STOP_REASON_CANCELLED",
     // counter provides (when to cancel -- during the retry backoff) is a
     // server-side edge only, so the handle read needs its own.
     //
-    // A jthread: joined on every way out, including a failed REQUIRE below.
+    // Joined on every way out, including a failed REQUIRE below (the guard;
+    // not std::jthread, which Apple's libc++ still ships as experimental).
     // The join is bounded because the turn is (the fixture's watchdog).
     std::shared_ptr<client::SessionClient::TurnHandle> handle;
     std::atomic<bool> handle_ready{false};
     v1::StopReason stop = v1::STOP_REASON_UNSPECIFIED;
     std::string text;
     grpc::Status status;
-    std::jthread turn_thread([&] {
+    std::thread turn_thread([&] {
         status = fixture.RunTurn(
             created.session_id, "hello",
             [&](const v1::ServerEvent& event) {
@@ -1440,6 +1441,12 @@ TEST_CASE("a client-side cancel ends the turn with STOP_REASON_CANCELLED",
                 handle_ready.store(true, std::memory_order_release);
             });
     });
+    struct Joiner {
+        std::thread& thread;
+        ~Joiner() {
+            if (thread.joinable()) thread.join();
+        }
+    } joiner{turn_thread};
 
     REQUIRE(testing::WaitForDeadline(30s, [&fixture] {
         return fixture.provider_attempts->load(std::memory_order_acquire) >= 1;
