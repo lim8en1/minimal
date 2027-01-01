@@ -501,6 +501,52 @@ TEST_CASE("a per-turn agent override runs one turn on the borrowed preset",
     CHECK(parent->info().agent_preset == "main");
 }
 
+TEST_CASE("a continue refused early names the preset the turn runs, as a later refusal does",
+          "[subagent][override][continue]") {
+    // Calls a continue for an unknown child from inside the parent's
+    // borrowed turn, where the effective preset is not the sticky one.
+    struct ContinueProbe final : tools::Tool {
+        explicit ContinueProbe(std::function<void()> run) : run_(std::move(run)) {
+            spec_.name = "read";
+            spec_.definition.name = spec_.name;
+            spec_.definition.description = "probe";
+            spec_.definition.input_schema = nlohmann::json::object();
+        }
+        const tools::ToolSpec& spec() const override { return spec_; }
+        tools::ToolResult execute(const nlohmann::json&, tools::ToolContext&) override {
+            run_();
+            return tools::ToolResult{false, "ok"};
+        }
+        tools::ToolSpec spec_;
+        std::function<void()> run_;
+    };
+    SubagentFixture fixture;
+    std::string parent_id;
+    agent::ChildStart refused;
+    fixture.tools.Register(std::make_unique<ContinueProbe>([&] {
+        agent::ChildSpec spec;
+        spec.parent_session_id = parent_id;
+        spec.task = "next";
+        refused = fixture.child_sessions->Continue("no-such-child", std::move(spec));
+    }));
+    fixture.Build();
+    auto parent = fixture.CreateParent();
+    parent_id = parent->info().session_id;
+    auto* parent_script = fixture.scripts["parent-script"].get();
+    parent_script->Push(testing::ToolUseResponse("probe", "read", nlohmann::json::object()));
+    parent_script->Push(testing::TextResponse("done"));
+
+    agent::QueuedTurn borrowed;
+    borrowed.text = "probe it";
+    borrowed.agent_preset = "child";
+    REQUIRE(parent->SubmitTurnWithOverrides(std::move(borrowed)));
+    REQUIRE(parent->WaitForIdleForTesting(10s));
+
+    CHECK(refused.error == agent::ChildStartError::kUnknownSession);
+    CHECK(refused.preset_key == "child");
+    CHECK(parent->info().agent_preset == "main");
+}
+
 TEST_CASE("a failing per-turn override fails the turn, not the session",
           "[subagent][override][invariant]") {
     SubagentFixture fixture;
@@ -1933,9 +1979,20 @@ TEST_CASE("a child that cannot be built rolls back the minted row without maskin
     // provider can be built for it, so SessionRegistry::CreateResolved fails
     // AFTER ChildSessions::Start minted the row -- exercising the rollback
     // DeleteSession() call in Start's catch block. What a caller sees is the
-    // original failure, not a rollback message, and no orphan row is left.
+    // original failure, not a rollback message, and no orphan row is left --
+    // and the observers hear the row is gone, as after any delete.
+    struct DeletedLog final : agent::SessionObserver {
+        void OnSessionDeleted(const std::string& session_id) override {
+            std::lock_guard<std::mutex> lock(mu);
+            ids.push_back(session_id);
+        }
+        std::mutex mu;
+        std::vector<std::string> ids;
+    };
     SubagentFixture fixture;
     fixture.Build();
+    auto deleted = std::make_shared<DeletedLog>();
+    fixture.observers->Register(deleted);
     auto parent = fixture.CreateParent();
     std::vector<std::string> rows_before;
     {
@@ -1976,6 +2033,13 @@ TEST_CASE("a child that cannot be built rolls back the minted row without maskin
     std::sort(rows_before.begin(), rows_before.end());
     std::sort(rows_after.begin(), rows_after.end());
     CHECK(rows_after == rows_before);
+
+    fixture.observers->WaitForIdleForTesting();
+    std::lock_guard<std::mutex> lock(deleted->mu);
+    REQUIRE(deleted->ids.size() == 1);
+    CHECK(deleted->ids.front() != parent->info().session_id);
+    CHECK(std::find(rows_after.begin(), rows_after.end(), deleted->ids.front()) ==
+          rows_after.end());
 }
 
 TEST_CASE("a spawned child inherits its parent's model when nothing more specific applies",
