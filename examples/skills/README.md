@@ -25,7 +25,7 @@ directory wins. Discovery reads only frontmatter; the body is lazy-loaded on
 invocation, so a large skill library is cheap to have.
 
 Skills come from the `skills` plugin and only surface where a preset opts in —
-`plugins: - skills: ["*"]` in its frontmatter (or per-name entries; the
+`plugins: {skills: {permissions: ["*"]}}` in its frontmatter (or per-name entries; the
 `"permissions"` member of `plugins.d/skills.json` sets the operator's rules).
 Learned skills (written by the `memory` plugin) are allowed by default; every
 other skill is denied until a slice names it. Access modes, per skill name:
@@ -37,7 +37,7 @@ other skill is denied until a slice names it. Access modes, per skill name:
 | `deny` | hidden; the tool refuses |
 | `preload` | body ships in the system prompt at session start; not tool-callable |
 
-Example: `plugins: - skills: {repo-etiquette: preload, "*": allow}` — the
+Example: `plugins: {skills: {permissions: {repo-etiquette: preload, "*": allow}}}` — the
 conventions ride in every prompt, the rest load on demand. A subagent's
 skills are its own preset's, never its parent's.
 

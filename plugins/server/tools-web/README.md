@@ -202,7 +202,8 @@ contacts). A host whose URL cannot be parsed takes the default.
 
 ```yaml
 plugins:
-  - tools-web: { hosts: { "docs.python.org": allow } }
+  tools-web:
+    permissions: { hosts: { "docs.python.org": allow } }
 ```
 
 - Globs match the whole host, case-insensitively (`*` crosses dots); the most
@@ -225,8 +226,8 @@ plugins:
 - `web_fetch` does not follow a redirect to a *different host* (a decision
   made for one host must not carry to another): it returns the target URL, and
   fetching it is its own, gated call. Same-host hops still follow.
-- The tools take their rules on the plugin entry only: `tools: - web_fetch:
-  allow` in a preset is an error (`plugins: - tools-web: {default: allow}`).
+- The tools take this shape only, not a rule per tool: `permissions:
+  {web_fetch: allow}` is an error (`permissions: {default: allow}`).
 
 The first block is `plugins.d/tools-web.json` (changed defaults, beside the
 plugin's own settings; rarely needed); the second a preset's entry. Default:

@@ -87,5 +87,6 @@ its patterns do (docs/CONFIGURATION.md). Plugin-level keys apply to all three to
 `write: {...}`, `edit: {...}` set one.
 
 Set per
-preset (`plugins: - tools-fs: {...}`, or `tools: - write: allow`). Defaults:
+preset (`plugins: {tools-fs: {permissions: {...}}}`, or for one tool
+`tools-fs: {permissions: {write: allow}}`). Defaults:
 [permission.hpp](permission.hpp), which `plugins.d/tools-fs.json` `"permissions"` can redefine (rarely needed); the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).

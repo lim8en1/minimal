@@ -79,7 +79,8 @@ A preset (or `plugins.d`) that sets `deny` replaces the dotenv default whole. Pl
 apply to every tool; `grep: {...}`, `grep_files: {...}`, `glob: {...}` set one.
 
 Set per
-preset (`plugins: - tools-search: {...}`, or `tools: - grep: {...}`).
+preset (`plugins: {tools-search: {permissions: {...}}}`, a rule for one tool
+under its name: `permissions: {grep: {...}}`).
 Defaults: [permission.hpp](permission.hpp), which `plugins.d/tools-search.json` `"permissions"` can redefine (rarely needed); the slice shape:
 [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 

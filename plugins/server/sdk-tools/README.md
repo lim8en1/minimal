@@ -3,12 +3,18 @@
 Tools whose implementation lives in a connected SDK client (the Python SDK,
 `minimal-sdk`, or any client speaking the protocol below). A client declares
 **toolsets**; each is published as the tool group `sdk__<toolset>__` and is a
-member of the tool source `sdk`. A preset opts in like it does for MCP:
+member of the tool source `sdk`. A preset opts in like it does for MCP, in
+this plugin's entry's `options`:
 
 ```yaml
-tool_sources:
-  sdk: [calc]
+plugins:
+  sdk-tools:
+    options: {toolsets: [calc]}
 ```
+
+Without `toolsets` a preset gets none; another key in the options, or a
+toolset that is not a name, fails its resolve. The entry takes no
+`enabled_tools`: its tools are its toolsets'.
 
 The model then sees `sdk__calc__add` and friends. A call is pushed to the
 client over the generic plugin channel, the client runs its function, and its
@@ -108,8 +114,8 @@ every `sdk__` tool defaults to **allow** (`kDefaultToolsetMode` in
                  "tools": {"sdk__calc__divide": "deny"}}}
 ```
 
-A preset's `plugins: - sdk-tools: {toolsets: {...}, tools: {...}}` entry sets
-the same rules. Each side answers with its most specific rule (tool, then
+A preset's `sdk-tools: {permissions: {toolsets: {...}, tools: {...}}}` entry
+sets the same rules. Each side answers with its most specific rule (tool, then
 toolset, then -- for the defaults -- default); a trusted preset's answer wins,
 and an untrusted (project-local) preset's answer applies only where it is
 stricter than the operator's answer (plugins.d: its most specific rule, else

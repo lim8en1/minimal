@@ -51,7 +51,8 @@ the same state to UI consumers, pushed as it changes.
 | `default` / `checklist_set` / `checklist_update` / `checklist_view` | `allow` |
 
 The list is the session's own: nothing outside the session changes. No
-patterns. Set per preset (`plugins: - checklist: ask`, or `tools: - checklist_set: ask`).
+patterns. Set per preset (`plugins: {checklist: {permissions: ask}}`, or for one tool
+`checklist: {permissions: {checklist_set: ask}}`).
 Defaults: [permission.hpp](permission.hpp), which `plugins.d/checklist.json` `"permissions"` can redefine (rarely needed); the slice shape:
 [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 

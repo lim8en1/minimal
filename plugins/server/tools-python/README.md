@@ -46,7 +46,7 @@ per tool, every field it needs required.
   ends, bounded by `tools.max_runtime_s` or a cancel.
 - **Environment contract**: state is per-session; the environment is ONE shared
   `.venv` per project, created on demand. Agent presets declare package
-  contracts via `tool_config.python` frontmatter (see below); the declared set
+  contracts in their `tools-python` entry's `options` (see below); the declared set
   is diffed on every call against this interpreter's record AND every other
   live session's in the project — additive entries auto-install (immediately
   importable), spec conflicts are reported once instead of silently
@@ -108,15 +108,21 @@ are core's (`tools.auto_detach_s`, `tools.max_runtime_s`); the old
 ## Preset-declared packages
 
 Agent presets (agents/*.md) may declare a package contract in their
-`tool_config.python` frontmatter; it rides every invocation as
-`ToolContext::tool_config` and is diffed against the shared venv:
+`tools-python` entry's `options`; it rides every invocation as
+`ToolContext::options` and is diffed against the shared venv:
 
-```json
-{
-  "packages": ["impacket", "pefile==2023.2.7"],
-  "requirements": ["requirements.txt"]
-}
+```yaml
+plugins:
+  tools-python:
+    options:
+      packages: [impacket, pefile==2023.2.7]
+      requirements: [requirements.txt]
 ```
+
+Another key, or a value of the wrong shape, makes `python_exec` refuse to
+run (the server log names what is wrong).
+A preset that only declares packages and offers none of the tools writes
+`enabled_tools: []` beside them.
 
 - `packages`: pip requirement specs, verbatim: a registry name with optional
   extras and version specifiers, or a URL, a path (a relative one from the
@@ -144,7 +150,7 @@ it is a load error.
 | `python_output` | `allow` |
 
 Set per
-preset (`plugins: - tools-python: {...}`, or `tools: - python_exec: allow`).
+preset (`plugins: {tools-python: {permissions: {python_exec: allow}}}`).
 Defaults: [permission.hpp](permission.hpp), which `plugins.d/tools-python.json` `"permissions"` can redefine (rarely needed); the slice shape:
 [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 

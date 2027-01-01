@@ -93,8 +93,8 @@ and report to the model and the transcript as before.
 | `default` / `wait_tasks` / `wait_task` | `allow` |
 
 Waiting changes nothing outside the turn: the tasks it waits on were started
--- and gated -- by their own tools. No patterns. Set per preset (`plugins: - tasks:
-ask`, or `tools: - wait_tasks: ask`). Defaults:
+-- and gated -- by their own tools. No patterns. Set per preset (`plugins: {tasks:
+{permissions: ask}}`, or for one tool `tasks: {permissions: {wait_tasks: ask}}`). Defaults:
 [permission.hpp](permission.hpp), which `plugins.d/tasks.json` `"permissions"` can redefine (rarely needed); the slice shape:
 [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 

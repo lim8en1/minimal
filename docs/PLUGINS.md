@@ -20,7 +20,7 @@ Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled 
 | `tools-search` | Tools `grep` (matching lines), `grep_files` (the files that match), `glob` (RE2-backed, linear-time regex) |
 | `tool-ask` | Tool `ask_user` — structured model→operator questions (up to 4, options with descriptions, multi-select, optional free text), asked through core's plugin prompt (kind `ask`) and answered in the `ask-view` client plugin's modal; see ARCHITECTURE.md "Asking the user" |
 | `tools-bash` | Tool `bash`; command `/restart-shell`; hook point `tools-bash.before_command`; per-session cwd/env retention |
-| `tools-web` | Tools `web_fetch`, `web_search` (a search API spoken through a backend plugin, `search.backend`; the contract is `include/minimal/ext/tools-web/search_backend.hpp`); a per-host permission model for them (`{default, hosts}` in `plugins.d/tools-web.json` `"permissions"` or a preset's `plugins: - tools-web:` entry, see its README) |
+| `tools-web` | Tools `web_fetch`, `web_search` (a search API spoken through a backend plugin, `search.backend`; the contract is `include/minimal/ext/tools-web/search_backend.hpp`); a per-host permission model for them (`{default, hosts}` in `plugins.d/tools-web.json` `"permissions"` or a preset's `tools-web` entry's `permissions`, see its README) |
 | `tools-python` | Tools `python_exec`, `python_tasks`, `python_output`, `python_input`, `python_interrupt`, `python_restart`: a persistent per-session Python interpreter (a project `.venv` or declared packages when set up); command `/python` |
 | `search-searxng` | The `web_search` backend `searxng` for tools-web (`"search": {"backend": "searxng"}`): a SearXNG instance's JSON API, or any API of its shape; `options.auth` bearer or basic; `http://` only on a private host, a numeric host read as `inet_aton` reads it (`010.1.2.3` is `8.1.2.3`). Inert unless selected. Also the `/secret import` format `searxng`: an env file with `SEARXNG_URL` and `SEARXNG_USER`/`SEARXNG_PASSWORD` or `SEARXNG_TOKEN`, stored as `secret:searxng` bound to the URL's host |
 | `search-brave` | The `web_search` backend `brave` for tools-web: the Brave Search API's web search (`X-Subscription-Token`, `count` at most 20); billing (402, a spent monthly quota), rate and key errors told apart by status and `error.code`, the message naming `error.id` (Brave documents no request-id header), with the reset time from `X-RateLimit-Reset`. Inert unless selected. Also the `/secret import` format `brave`: the dashboard's key file (a key with whitespace or a control character is refused), stored as `secret:brave` bound to the API host |
@@ -44,13 +44,13 @@ Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled 
 | `tasks` | Command `/tasks`, the `tasks.endpoint` (`list` + a `changes` push stream) `tasks-view` reads, and the tools `wait_tasks` (`until`: `all`/`any`, `wait_s`) and `wait_task` (`task_id`, `wait_s`): every session's background tasks, whichever producer runs them (bash, python, non-blocking subagents), indexed from `SessionObserver::OnBackgroundTask`. They wait inside the turn and return the finished tasks' results inline, taking each out of the injection queue (`ToolContext::claim_task_result`) so it is delivered once and wakes no turn -- how a preset that may only end its turn through a tool call (a node) waits for work it detached. In memory; a session's tasks are dropped when it ends. Disabled, both are gone and results arrive as `<task-result>` messages as before |
 | `cost-tracker` | Command `/cost` (`/cost by hour\|day\|week\|month [N]`: every session's spend by local period; `/cost project [by …]`: only the sessions started in this session's project directory or under it); startup auto-refresh of pricing snapshots (also `minimal plugin call cost-tracker refresh_rates`); per-session cost accumulation; RPC endpoint `cost-tracker.rpc`, and the `cost-tracker.endpoint` whose totals push stream `cost-view` subscribes to and whose `spend` method answers spend by period (`minimal plugin call cost-tracker spend '{"by":"day","format":"text"}'`; `"project": "<dir>"` narrows it, and `list`, to that directory tree); a spend ceiling per run, its subagents included (`minimal run --plugin-option cost-tracker.max_usd=5`, or `max_session_usd` for every run), and per run group (`cost-tracker.group_max_usd`, usually set on the group: `minimal group create --plugin-option cost-tracker.group_max_usd=20`): a round gate refuses the next request once the spend reaches it, failing closed when the spend cannot be priced; `/cost group` and `totals {"group": id}` sum a group split by member; `totals_many {"session_ids": [...]}` answers a page of sessions in one call (session-view's member-tree cost column) |
 | `auto-naming` | Session observer that titles sessions after their first turn, and gives run groups a display title from their first member's first message (~100 tokens per session; the core `session_support` service). Formerly `session-titler`. **Ships disabled** |
-| `skills` | `SKILL.md` instruction bundles: the `skill` tool, its per-skill permission model (a preset's `plugins: - skills:` entry over `plugins.d/skills.json` `"permissions"`), the per-preset listing in the tool description and preloaded bodies in the system prompt, and the project's skill dirs in the trust prompt; the reloadable `skills` names at `/reload` the skills that do not load. Disabled, no skill concept remains |
-| `memory` | Tools `memory_save`, `memory_read`, `memory_forget`: facts and learned skills the model saves for later sessions, as markdown files (`.minimal/memory/`, learned `SKILL.md`s) under one token budget; every saved entry of a scope the preset reads is in each session's Memory section (context contributor); `/memory` and the `memory.endpoint` the `memory-view` modal reads. A preset narrows each scope (`tool_config.memory.scopes`: off, read, read_write) through per-preset tool definitions, and Provides `memory.learned_visibility` (`minimal/ext/skills/learned_visibility.hpp`) so the skill tool lists only the learned skills a preset reads. See its README |
+| `skills` | `SKILL.md` instruction bundles: the `skill` tool, its per-skill permission model (a preset's `skills` entry's `permissions` over `plugins.d/skills.json` `"permissions"`), the per-preset listing in the tool description and preloaded bodies in the system prompt, and the project's skill dirs in the trust prompt; the reloadable `skills` names at `/reload` the skills that do not load. Disabled, no skill concept remains |
+| `memory` | Tools `memory_save`, `memory_read`, `memory_forget`: facts and learned skills the model saves for later sessions, as markdown files (`.minimal/memory/`, learned `SKILL.md`s) under one token budget; every saved entry of a scope the preset reads is in each session's Memory section (context contributor); `/memory` and the `memory.endpoint` the `memory-view` modal reads. A preset narrows each scope (its `memory` entry's `options.scopes`: off, read, read_write) through per-preset tool definitions, and Provides `memory.learned_visibility` (`minimal/ext/skills/learned_visibility.hpp`) so the skill tool lists only the learned skills a preset reads. See its README |
 | `project-context` | The project's instructions file (`AGENTS.md`, else `CLAUDE.md`) as the first section of every session's context (context contributor, priority 0), for trusted projects only (`project_local.mode`); a preset opts out with `context_contributors`. Config: `{"files": [...], "max_bytes": 262144, "search_ancestors": false}`. Disabled, no instructions file is read |
 | `permissions-brief` | A session's permission rules as a section of its system context (context contributor), rendered once from the rules its calls will meet. Allow-only: one line per offered tool with ask counted as denied, each permission model's summary, and the brief notes of the listed rules' specs (tools-bash's: how shell commands are matched). Any other run mode: only what no prompt can approve -- tools denied by default (with their exceptions), deny patterns, denials outside the project, the lines of models that deny something, and the listed rules' notes; no section when nothing is denied. No config. Disabled, no section is added |
 | `compaction-structured` | The `structured` compaction strategy: the summarizer answers through a strict `record_summary` tool call parsed into typed sections (task, done, next steps, topics, important, lessons, future tasks). Its instruction is `prompts/compression-structured.md`, re-read at each session start and `/reload` (the reloadable `compaction`). Disabled, a setting or preset naming `structured` warns and falls back to core's `summarize` |
-| `node` | Pipeline nodes. A preset's `tool_config.node.input_schema` gates the prompt (a turn gate: not JSON or a violation, then `STOP_REASON_REJECTED`, `minimal run` exit 65); its `output_schema` becomes the `submit_result` tool's input schema (strict when closed and fully required), every call is validated, and a valid call finishes the turn with its input as the turn's structured result (`--output-format result`). `report_failure {reason}`, offered beside it, finishes the turn as failed instead (`TurnCompletedEvent.result_failure`, `minimal run` exit 7), so a task the input does not support is reported as failed rather than as a value shaped to pass the schema. A preset with an `output_schema` gets both tools whatever its `tools:` says (the plugin implies them), a node spawned as a subagent included; the permission rules still apply, so a `deny` refuses the call. Pair with the preset's `tool_choice: final` (free rounds; a prose ending gets one reminder and a request that demands the call) or `required` (every request demands one; a reply without a call gets the same one reminder). Either way, a preset with `steps` (or a spawn's step limit) runs only calls to these two tools on its last round -- a cache-safe nudge: the request is a normal round's, only the notice and the refusals are new -- and when that round does not end the turn, the hard yank follows: one more request that offers only them, with the call demanded; without `steps` (as in `examples/agents/node-extract.md`) the turn is unbounded and neither applies. Exports its contracts to other plugins (`include/minimal/ext/node/contracts.hpp`, Provided as `node.contracts`: a preset's input/output schemas, and the input check), which `subagents` uses for a node preset spawned as a child. Disabled, neither tool is offered and `--output-format result` exits 6 |
-| `subagents` | Tool `spawn_subagent(agent_preset, task, session_id?, blocking?, max_turns?, model?)`: a task run by a child session started -- or, with `session_id`, continued, live or stored, switched to the preset and model named -- through core's `core.child_sessions` (`Start`/`Continue`); only the child's launcher or a session above it may continue it. `task` is a brief, or a node preset's JSON input (a form of `task` per node preset, an `anyOf` on the property; a JSON string is read leniently). Owns the policy -- a preset's `tool_config.subagents.allowed`, the limits `max_concurrent`/`max_depth`/`max_per_run` and the fallback `default_model` (`plugins.d/subagents.json`, all live), the model order, naming the `prompts/subagent.md` prefix (core reads it per child), the result the parent reads (a tool result, or a `<task-result>` plus a background task for a non-blocking child), hook points `subagents.started`/`subagents.completed`, the command `/subagent-model` (kept in its plugin storage), and the parent's and child's subscriptions to each other through `core.signals`. A node preset's JSON task is checked against its schema before the child starts (`USES node`). A deleted session's `/subagent-model` choice goes with it (`OnSessionDeleted`). Disabled, no session can spawn. See its README |
+| `node` | Pipeline nodes. A preset's `node` entry's `options.input_schema` gates the prompt (a turn gate: not JSON or a violation, then `STOP_REASON_REJECTED`, `minimal run` exit 65); its `output_schema` becomes the `submit_result` tool's input schema (strict when closed and fully required), every call is validated, and a valid call finishes the turn with its input as the turn's structured result (`--output-format result`). `report_failure {reason}`, offered beside it, finishes the turn as failed instead (`TurnCompletedEvent.result_failure`, `minimal run` exit 7), so a task the input does not support is reported as failed rather than as a value shaped to pass the schema. A preset with an `output_schema` gets both tools whatever its `enabled_tools` say (the plugin implies them), a node spawned as a subagent included; the permission rules still apply, so a `deny` refuses the call. Pair with the preset's `tool_choice: final` (free rounds; a prose ending gets one reminder and a request that demands the call) or `required` (every request demands one; a reply without a call gets the same one reminder). Either way, a preset with `steps` (or a spawn's step limit) runs only calls to these two tools on its last round -- a cache-safe nudge: the request is a normal round's, only the notice and the refusals are new -- and when that round does not end the turn, the hard yank follows: one more request that offers only them, with the call demanded; without `steps` (as in `examples/agents/node-extract.md`) the turn is unbounded and neither applies. Exports its contracts to other plugins (`include/minimal/ext/node/contracts.hpp`, Provided as `node.contracts`: a preset's input/output schemas, and the input check), which `subagents` uses for a node preset spawned as a child. Disabled, neither tool is offered and `--output-format result` exits 6 |
+| `subagents` | Tool `spawn_subagent(agent_preset, task, session_id?, blocking?, max_turns?, model?)`: a task run by a child session started -- or, with `session_id`, continued, live or stored, switched to the preset and model named -- through core's `core.child_sessions` (`Start`/`Continue`); only the child's launcher or a session above it may continue it. `task` is a brief, or a node preset's JSON input (a form of `task` per node preset, an `anyOf` on the property; a JSON string is read leniently). Owns the policy -- a preset's `subagents` entry's `options.allowed`, the limits `max_concurrent`/`max_depth`/`max_per_run` and the fallback `default_model` (`plugins.d/subagents.json`, all live), the model order, naming the `prompts/subagent.md` prefix (core reads it per child), the result the parent reads (a tool result, or a `<task-result>` plus a background task for a non-blocking child), hook points `subagents.started`/`subagents.completed`, the command `/subagent-model` (kept in its plugin storage), and the parent's and child's subscriptions to each other through `core.signals`. A node preset's JSON task is checked against its schema before the child starts (`USES node`). A deleted session's `/subagent-model` choice goes with it (`OnSessionDeleted`). Disabled, no session can spawn. See its README |
 | `repetition-guard` | Stops a model stuck repeating itself. As a stream guard, it cuts off a response repeating one block of text or thinking verbatim (by default at least 8 times over at least 2 KiB). As a round guard, it stops a turn whose tool rounds make the same calls and get the same results 10 rounds in a row, or 4 when every result is an error. `plugins.d/repetition-guard.json`, all live. Without it, a looping model bills until `max_tokens` or the `steps` ceiling. Core does the stop: no retry and no further provider call, the stored message keeps one cycle of a text loop, an error names the plugin, and the turn ends `STOP_REASON_GUARDED`. Disabled, neither is watched |
 | `decision-advisor` | A permission advisor (docs/EXTENSIBILITY.md §3): a decision model answers yes/no hazard questions, chosen by why the call asks, and a table allows a call only when every answer is a clear no and denies one on a clear harmful yes; the rest reach you as usual; settings in `decision-advisor.json`. **Ships disabled** |
 
@@ -410,7 +410,8 @@ registry it fills, and `plugin_context.hpp` comes with it):
   registers tools: a tool nothing governs asks on every call, with a startup
   warning
 - `minimal_plugin_register_tool_sources` — dynamic tools a preset allows by
-  member (`tool_sources: {<source>: [members]}`); pair with
+  member, named in the plugin's own options (`mcp: {options: {servers:
+  [...]}}`; the source reads them in `MembersFor`); pair with
   `ToolRegistry::ReserveNamespace` + `ReplaceGroupTools` in `register_tools`
   (`minimal/tools/tool_source.hpp`)
 - `minimal_plugin_shutdown` — stop threads/processes after every session
@@ -487,34 +488,42 @@ through `PluginRegistrationContext::report_warning`; the startup sanity check
 prints them under the plugin's name. Fail registration (throw) only for
 something the plugin cannot run without.
 
-**Per-preset tool config** — a tool can receive configuration from the active
-agent preset:
+**Per-preset options** — a plugin can take settings from the active agent
+preset, in the `options` of its own entry:
 
 ```markdown
 ---
 name: rev
-tool_config:
-  python:            # the namespace the tool declares
-    packages: [impacket]
+plugins:
+  tools-python:
+    options:           # tools-python's own schema
+      packages: [impacket]
 ---
 ```
 
-The pattern ("per-preset tool config"):
+The pattern ("per-preset options"):
 
-1. Declare the namespace: override `Tool::config_namespace()` (default empty =
-   reads nothing). Several tools of ONE plugin may share a namespace; two
-   plugins claiming one namespace is a **fatal** startup collision (it cannot
-   be aliased), and an unclaimed namespace in any preset is a **warning** —
-   both via the startup sanity check.
-2. Read the slice per invocation: `ctx.tool_config` on `ToolContext` points at
-   THIS tool's namespace slice (null when the preset declares none). It is
-   resolved fresh each call from the active preset, so `/agent` switches take
-   effect at the next tool call.
-3. Own your schema and merge: core never interprets a slice; the plugin decides
-   how it combines with its own `plugins.d` file. Bundled example:
-   `tools-python` keys the declared package contract under `python`
-   (`packages`, `requirements`), which shares no key with its `plugins.d`
-   knobs, so nothing is merged.
+1. Nothing to declare: an entry's `options` belong to the plugin the entry
+   is keyed by (its `plugins.json` name), and to no other. Core never
+   interprets them and never hands them to another plugin.
+2. Read them where your code runs, each a pointer to THIS plugin's options
+   (null when the preset gives none): `ctx.options` on `ToolContext` for a
+   tool (by the plugin that registered it -- an aliased tool's too, and a
+   tool group's by the plugin owning its namespace), resolved fresh each call
+   from the active preset, so `/agent` switches take effect at the next tool
+   call; `PresetToolContext::options` in a definition builder, prompt
+   appendix or implied-tools hook; `ContextRequest::options` in a context
+   contributor; `TurnGateRequest::options` in a turn gate;
+   `ToolSource::MembersFor(options)` for a tool source's members (a null
+   value when the entry gives none).
+3. Own your schema and merge: validate what you read (a builder that throws
+   fails the preset's resolve, named), and decide how it combines with your
+   own `plugins.d` file. Bundled example: `tools-python`'s declared package
+   contract (`packages`, `requirements`) shares no key with its `plugins.d`
+   knobs, so nothing is merged. A contract header another plugin reads
+   (`node`'s `ContractOf`, memory's learned-skill visibility) takes the
+   preset's whole `config::PresetPlugins` map and reads its OWN entry from it
+   (`config::PresetOptionsOf(plugins, "<plugin>")`) -- never another plugin's.
 
 **Naming a tool in text** — an operator alias can rename any tool, so a
 description never names a tool bare. It writes a reference to the name the
@@ -1082,7 +1091,7 @@ no config file, key or path. Core only carries it onto the resolved
 `ToolRule`. Core then
 parses the changed defaults (`plugins.d/<name>.json` `"permissions"`, lifted
 out before your own config parser sees the file, and shown on your `/config`
-form) and the preset's slice (`plugins: - <name>: {...}`, `tools: - <tool>: ...`)
+form) and the preset's slice (`plugins: {<name>: {permissions: {...}}}`)
 against the spec: an unknown key, patterns on a tool that takes none, or
 `out_of_workdir` on a pathless tool is a load error naming the key.
 A tool whose call also writes or reads files beyond its subject (bash's
@@ -1255,7 +1264,7 @@ Aliases live in the `"aliases"` map of `plugins.json` (client: the same map in
 - Aliasing is the designed way to **resolve name collisions** — duplicate
   registrations are fatal, but applying an alias before registration makes
   both coexist (the canonical example: two plugins both providing `bash`).
-- **Permission keys are never aliased.** A preset's `tools:` entries,
+- **Permission keys are never aliased.** A preset's `enabled_tools`,
   every permission slice, and Ask-disclosures always use the *original* name,
   no matter what surface name the model sees.
 - **Descriptions follow the alias.** A description names tools by

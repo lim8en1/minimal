@@ -32,7 +32,7 @@ echo '{"text":"Total 12.50 EUR"}' \
   reported as one -- never a value invented or shaped to pass the schema.
   `submit_result`'s description names it as that exit.
 - **Both tools come with `output_schema`**: the plugin implies them (a preset
-  extension), so a node preset gets them whatever its `tools:` says. A node
+  extension), so a node preset gets them whatever its `enabled_tools` say. A node
   without either cannot end its task. A node spawned as a subagent has them
   too: a child's tools are its own preset's.
 - **Input gate** (`minimal_plugin_register_turn_gates`): for a preset with an
@@ -51,17 +51,19 @@ Per preset, in the agent's frontmatter. There is no `plugins.d` file.
 
 ```yaml
 tool_choice: final             # core: the turn ends only through a tool call
-tools: [...]                   # only what the node uses before it submits
 context_contributors: {enable: [permissions-brief]} # core: no AGENTS.md, memory, ...
-tool_config:
+plugins:
+  tools-fs: {enabled_tools: [read]}   # only what the node uses before it submits
   node:
-    input_schema:  {...}       # optional: the prompt's contract
-    output_schema: {...}       # optional: the result's contract (brings
+    options:
+      input_schema:  {...}     # optional: the prompt's contract
+      output_schema: {...}     # optional: the result's contract (brings
                                # submit_result and report_failure)
-    description: "..."         # optional: appended to submit_result's description
+      description: "..."       # optional: appended to submit_result's description
 ```
 
-A preset without `tool_config.node` is not a node, and the plugin does nothing
+Another key in `options` is an error. A preset without `node` options is not
+a node, and the plugin does nothing
 for it. See `examples/agents/node-extract.md`.
 
 - `context_contributors: {enable: [permissions-brief]}` is core's preset key
@@ -118,7 +120,9 @@ if work an earlier turn started still runs: a refusal there would end the
 turn with no result.
 
 ```yaml
-tools: [bash, wait_tasks, wait_task]
+plugins:
+  tools-bash: {enabled_tools: [bash]}
+  tasks: {}                    # wait_tasks, wait_task
 ```
 
 Keep `output_schema` the shape of a SUCCESSFUL result. Don't add a status
@@ -145,9 +149,9 @@ holds either way.
 `include/minimal/ext/node/contracts.hpp`, Provided as `node.contracts`
 (`ContractService`), for a plugin built with `USES node`:
 
-- `ContractOf(tool_config)` -- a preset's node contract (its
+- `ContractOf(plugins)` -- a preset's node contract (its `node` entry's
   `input_schema` and `output_schema`, verbatim), or nothing for a preset
-  that is not a node (or one whose slice does not parse; that preset fails
+  that is not a node (or one whose options do not parse; that preset fails
   to resolve on its own).
 - `CheckInput(schema, input)` -- the input gate's check on a value: "" when
   it satisfies the schema, else the violations as `path: message` lines,
@@ -172,7 +176,7 @@ takes patterns, so each tool's rule is a mode only:
 | `report_failure` | `allow` |
 
 Set per preset
-(`plugins: - node: {...}`, or `tools: - submit_result: ask`). Implying a tool
+(`plugins: {node: {permissions: {submit_result: ask}}}`). Implying a tool
 offers it, never permits it: a `deny` still refuses every call, and so does a
 spawning parent's `deny` for its child. Defaults:
 [permission.hpp](permission.hpp), which `plugins.d/node.json` `"permissions"` can redefine (rarely needed); the slice shape:

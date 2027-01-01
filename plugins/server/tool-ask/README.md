@@ -48,7 +48,7 @@ contract with `ask-view`.
 
 ## Aliases
 
-Agent presets (`bundled/agents/*.md`, `tools:`) and permission rules name
+Agent presets (`bundled/agents/*.md`, `enabled_tools`) and permission rules name
 the tool by its permission key, `ask_user`, which an alias in `plugins.json`
 (`"tool-ask.ask_user": "..."`) does not change: only the name the model sees
 moves. The client pieces are keyed by kind and need no change.
@@ -60,7 +60,8 @@ moves. The client pieces are keyed by kind and need no change.
 | `default` / `ask_user` | `allow` |
 
 Asking the user a question is the user's prompt already. No patterns. Set per preset
-(`plugins: - tool-ask: ask`, or `tools: - ask_user: ask`). Defaults:
+(`plugins: {tool-ask: {permissions: ask}}`, or for one tool
+`tool-ask: {permissions: {ask_user: ask}}`). Defaults:
 [permission.hpp](permission.hpp), which `plugins.d/tool-ask.json` `"permissions"` can redefine (rarely needed); the slice shape: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
 ## Configuration

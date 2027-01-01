@@ -17,8 +17,55 @@ release's defaults, run `cmake --build build --target update-config`. It
 replaces only the files you never edited and writes `<file>.bundled-new`
 beside the ones you did. An install whose config dir needs migrating does
 the same itself, then converts the old shapes left in your files, backing
-each one up ([Upgrading to 1.2](#upgrading-to-12)). Nothing is seeded at server runtime. Copyable example agents, prompts, skills, and commands live in
+each one up ([Upgrading from 1.2](#upgrading-from-12),
+[Upgrading to 1.2](#upgrading-to-12)). Nothing is seeded at server runtime. Copyable example agents, prompts, skills, and commands live in
 [examples/](../examples/).
+
+## Upgrading from 1.2
+
+What a 1.2 setup has to act on since the 1.2.0 release. `make install`
+migrates the config dir as it does for 1.2 (steps below); by hand it is
+`minimal-server --migrate-config --dry-run`, then `minimal-server
+--migrate-config`.
+
+| 1.2 | Now | Detail |
+|---|---|---|
+| a preset's `tools:`, `plugins:` list, `tool_config:`, `tool_sources:` | one `plugins:` map, an entry per plugin: `{enabled_tools, permissions, options}` | [One `plugins:` map per preset](#one-plugins-map-per-preset) |
+
+### One `plugins:` map per preset
+
+A preset names what it takes from each plugin in one place: its tools, its
+permissions and its per-preset settings
+([agents/](#agents-and-prompts)):
+
+| 1.2 | Now |
+|---|---|
+| `tools: [read, {write: deny}]` | `tools-fs: {enabled_tools: [read, write], permissions: {write: deny}}` |
+| `plugins: [tools-search, {tools-bash: {default: ask}}]` | `tools-search: {}`, `tools-bash: {permissions: {default: ask}}` |
+| `tools: ["*"]` | an entry per plugin (`"*"` is gone) |
+| `tool_config: {python: {packages: [...]}}` | `tools-python: {options: {packages: [...]}}` (likewise `node`, `memory`, `subagents`) |
+| `tool_sources: {mcp: [github]}`, `{sdk: [calc]}` | `mcp: {options: {servers: [github]}}`, `sdk-tools: {options: {toolsets: [calc]}}` |
+
+The old keys, and a `plugins:` list, are load errors naming the new home and
+the migration. `--migrate-config` rewrites the config dir's presets, edited
+in their text so comments survive (what the text edit cannot carry, a flow
+list for one, is written out as YAML, and a lost comment is noted): each `tools:` name goes
+to its plugin's `enabled_tools`, its slice to that entry's `permissions`
+under the tool's name; `tools: ["*"]` becomes an entry for every plugin that
+registers tools, with a note to keep only the ones the agent needs; an entry
+made for `tool_config` alone gets `enabled_tools: []`, as `tool_config`
+exposed no tool. A tool no loaded or bundled plugin registers, and a tool source
+other than `mcp` and `sdk`, are left out; a `tool_config` namespace no plugin
+reads becomes an entry of that name; a tool two plugins register goes to the
+first -- each with a note. A project's own presets are reported, never
+rewritten.
+
+For plugin authors: `Tool::config_namespace()`, `ToolContext::tool_config`
+and `ContextRequest::tool_config` are gone. A plugin reads its own entry's
+`options` -- `ToolContext::options`, `PresetToolContext::options`,
+`ContextRequest::options`, `TurnGateRequest::options` -- handed to it by
+owner; a `ToolSource` reads its members from its plugin's options
+(`MembersFor`).
 
 ## Upgrading to 1.2
 
@@ -75,7 +122,7 @@ hand. The sections below this list hold the detail.
 | `server.idle_shutdown_seconds` | `server.idle_grace_ms`: a chosen value as the same span, the old default (`5`) as the new one (`1000`), `0` as `0` (never exit) | [`sessions.*` and `server.*`](#sessions-and-server) |
 | `server.discovery_warmup_timeout_seconds` | removed; its `0` becomes `server.discovery_warmup: false` | [`sessions.*` and `server.*`](#sessions-and-server) |
 | `settings.json` `max_concurrent_subagents`, `default_subagent_model` | `plugins.d/subagents.json` `max_concurrent`, `default_model`; a limit of `0` becomes the `subagents` plugin disabled | [Subagents moved into a plugin](#subagents-moved-into-a-plugin) |
-| a preset's `allowed_subagents:` | `tool_config: {subagents: {allowed: [...]}}` | [Subagents moved into a plugin](#subagents-moved-into-a-plugin) |
+| a preset's `allowed_subagents:` | `plugins: {subagents: {options: {allowed: [...]}}}` (1.2 wrote `tool_config: {subagents: {allowed: [...]}}`) | [Subagents moved into a plugin](#subagents-moved-into-a-plugin) |
 | a rule on `spawn_subagent` by name | the `subagents` slice's spawn default | [Subagents moved into a plugin](#subagents-moved-into-a-plugin) |
 | hooks.json `core.subagent_started` / `core.subagent_completed` | `subagents.started` / `subagents.completed` | [hooks.json](#hooksjson) |
 | the `session-titler` plugin (`plugins.d/session-titler.json`, its `plugins.json` entry) | `auto-naming`, `enabled` kept | [Renamed plugins](#renamed-plugins) |
@@ -125,8 +172,8 @@ reported and left as it is: move what it asks into `hazards` and
   write; until you do, `checklist` names no tool, and a split that kept its
   name (`grep`) lacks the operations its new sibling took over
   ([Split tools](#split-tools-and-the-tool-timeouts)). One with
-  `allowed_subagents:` fails to load: write `tool_config: {subagents:
-  {allowed: [...]}}`. hooks.json `filter: {"tool_name": ...}` naming a split
+  `allowed_subagents:` fails to load: write `plugins: {subagents: {options:
+  {allowed: [...]}}}`. hooks.json `filter: {"tool_name": ...}` naming a split
   tool is not rewritten either.
 - **Prompts and skills of your own** that tell a model how to call a tool:
   `spawn_subagent` takes `agent_preset` (required) and `task` -- a node
@@ -246,8 +293,8 @@ see the `review-lead` copies above.
 settings.json's `max_concurrent_subagents` and `default_subagent_model`
 become `plugins.d/subagents.json`'s `max_concurrent` and `default_model` (a
 limit of `0` becomes `"enabled": false` for `subagents.so` in
-`plugins.json`); a preset's `allowed_subagents: [...]` becomes
-`tool_config: {subagents: {allowed: [...]}}`; a rule written for
+`plugins.json`); a preset's `allowed_subagents: [...]` becomes the
+`subagents` entry's `options: {allowed: [...]}`; a rule written for
 `spawn_subagent` by name (permissions.json's `per_tool_overrides`, a
 preset's `overrides`) becomes the `subagents` slice's spawn default -- a
 category rule that happened to cover it is not carried over; hooks.json's
@@ -313,9 +360,9 @@ left with nothing but comments is dropped, comments included.
 1.2 gave every bundled tool one operation: `checklist` became
 `checklist_set`, `checklist_update` and `checklist_view`; `wait_tasks`
 gained `wait_task`, `python_output` `python_tasks`, `python_interrupt`
-`python_restart`, and `grep` `grep_files`. A `tools:` entry naming
-`checklist` names no tool (a startup warning), and a `"permissions"` rule on
-it is refused. `--migrate-config` lists the new names in place of
+`python_restart`, and `grep` `grep_files`. A 1.2 preset's `tools:` entry
+naming `checklist` named no tool (a startup warning), and a `"permissions"`
+rule on it is refused. `--migrate-config` lists the new names in place of
 `checklist` in a preset's `tools:` list, edited in its text so its comments
 survive (one carrying permissions there is reported, for you to move). A
 split that kept its name (`grep`, `wait_tasks`, `python_output`,
@@ -654,7 +701,7 @@ in `plugins.json` -- disabling the plugin is the off switch. Its
 [plugins/server/subagents/README.md](../plugins/server/subagents/README.md).
 
 The per-preset DECLARED package contract is NOT plugin config — it lives in
-`agents/<name>.md` frontmatter under `tool_config.python`
+`agents/<name>.md` frontmatter, as the `tools-python` entry's `options`
 (`packages`: list of pip requirement specs, none starting with `-`; `requirements`: list
 of project-relative requirements paths), delivered to the tools per invocation. See
 [agents/](#agents-and-prompts) and the `tools-python` description below.
@@ -1427,21 +1474,18 @@ Each plugin's tools are decided in three places, the more specific winning:
    so it is valid in any plugin's file, is checked against that plugin's
    rules instead, and shows up as a `permissions` field on the plugin's
    `/config` form (applied at the next server start).
-3. **The preset** — what you normally write, and what wins: the slice on a
-   `plugins:` entry (the whole plugin) or a `tools:` entry (one tool) in
-   `agents/<name>.md`
-   ([agents/](#agents-and-prompts)):
+3. **The preset** — what you normally write, and what wins: the
+   `permissions` of the plugin's `plugins:` entry in `agents/<name>.md`
+   ([agents/](#agents-and-prompts)), in the same shape; a rule for one tool
+   sits in it under the tool's name:
 
    ```yaml
-   tools:
-     - bash: allow                 # = tools-bash: {bash: allow}
    plugins:
-     - tools-fs: {write: deny, edit: deny}
+     tools-bash:
+       permissions: {bash: allow}
+     tools-fs:
+       permissions: {write: deny, edit: deny}
    ```
-
-   A tool entry's slice is folded into its plugin's slice under the tool's
-   name, so it reads exactly like `<plugin>: {<tool>: ...}`; giving one tool
-   permissions in both places is an error.
 
 **A key a preset sets replaces the default for that key** — lists are
 never merged, so what a preset writes for `deny` is the whole deny list.
@@ -1676,13 +1720,13 @@ lists the keys.
 | | `memory_save`, `memory_forget` | allow | — | the agent's own memory: each entry is a file `/memory` shows and deletes |
 | `checklist` | `checklist_set`, `checklist_update`, `checklist_view` | allow | — | |
 | `tool-ask` | `ask_user` | allow | — | the question already is a prompt |
-| `node` | `submit_result`, `report_failure` | allow | — | a node preset (one with `tool_config.node.output_schema`) gets both without listing them in `tools:`; a `deny` still refuses the calls |
+| `node` | `submit_result`, `report_failure` | allow | — | a node preset (one whose `node` options declare `output_schema`) gets both without listing them in `enabled_tools`; a `deny` still refuses the calls |
 | `tasks` | `wait_tasks`, `wait_task` | allow | — | waiting changes nothing outside the turn |
 | `signals-message` | `message_session` | allow | — | the message only lands in the recipient's conversation, framed with its sender |
 | | `search_sessions` | allow | — | listing sessions changes nothing |
 | `scheduler` | `schedule_prompt_after`, `schedule_prompt_at`, `schedule_recurring_prompt` | allow | — | the prompt comes back to the same session, whose turn is gated then as now; what it adds is a later turn, capped per session and per server |
 | | `list_schedules`, `cancel_schedule` | allow | — | a session's own schedules |
-| `subagents` | `spawn_subagent` | allow for a target your own or a bundled preset's explicit `allowed` names; ask without a list, and from a project-local preset | per target preset | its own slice, below; a target the preset's `tool_config.subagents.allowed` does not name is denied |
+| `subagents` | `spawn_subagent` | allow for a target your own or a bundled preset's explicit `allowed` names; ask without a list, and from a project-local preset | per target preset | its own slice, below; a target the preset's `subagents` `allowed` option does not name is denied |
 | `tools-web` | `web_fetch`, `web_search` | ask | per host | its own slice, below |
 | `mcp` | `mcp__<server>__<tool>` | ask | per server / tool | its own slice, below |
 | `sdk-tools` | `sdk__<toolset>__<tool>` | allow | per toolset / tool | its own slice, below |
@@ -1730,7 +1774,7 @@ out_of_workdir: {default: ask, allow: ["/tmp/**", "/private/tmp/**", "/private/v
 out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**", "/scratch/tmp/**"]}
 ```
 
-`helper` and `build` may spawn two children (`tool_config: {subagents:
+`helper` and `build` may spawn two children (`subagents: {options:
 {allowed: [explore, research]}}`): `explore`, and `research`, a read-only web
 researcher that answers one question with sources and carries its web access
 in its own preset — `helper` and `build` have no web tools; a child runs
@@ -1814,8 +1858,8 @@ their own permission *model*, which owns its slice whole:
   stdio, `remote` = http), else `default`, else **ask** -- the preset beats
   the defaults, as everywhere. `signals` gates `channels.json`
   notifications per receiving session (most specific key wins; no rule =
-  delivered — subscribing was the consent). A preset's `tools:` entry cannot
-  carry an MCP tool's permissions: put them on the `mcp` plugin entry.
+  delivered — subscribing was the consent). An MCP tool's permissions go in
+  the `mcp` entry's `permissions`.
 - **`skills`** — `{"<skill>" | "*" | "@learned": "allow" | "ask" | "deny" |
   "preload"}`, or a list (every entry `allow`). A skill's mode is its own
   entry, else `@learned` for a learned skill, else `*`, else deny; a preset's
@@ -1827,16 +1871,16 @@ their own permission *model*, which owns its slice whole:
   preset key: `{"default": mode, "targets": {"<preset>": mode}}`, or a mode
   alone (the default). The target is the call's `agent_preset` (always
   named) -- for a continue, the preset the child switches to. Unset, a spawn from your own or a bundled preset
-  of a target its explicit `tool_config.subagents.allowed` names (`["*"]`
+  of a target its explicit `allowed` option names (`["*"]`
   included) is **allow** -- the list is your own word on what it may start;
   one from a preset with no list **asks**, naming the target, and so does
   one from a project-local preset: a repository's file may name children,
   never grant them. `plugins.d` may redefine that default; a preset's entry
   replaces the default for the same target (or default); a target the preset's allow-list does not
   name is denied whatever a rule says. An approval names the target and
-  offers no grant: each start is one decision. A preset's `tools:` entry
-  cannot carry it: put it on the `subagents` plugin entry
-  (`plugins: [{subagents: {targets: {general: ask}}}]`).
+  offers no grant: each start is one decision. A preset writes it in its
+  `subagents` entry's `permissions`
+  (`plugins: {subagents: {permissions: {targets: {general: ask}}}}`).
 - **`sdk-tools`** — per toolset and tool a connected SDK program serves:
   defaults (`plugins.d`) `{"default": mode, "toolsets": {"<toolset>": mode},
   "tools": {"sdk__<toolset>__<tool>": mode}}`, preset `{"toolsets": {...},
@@ -1901,8 +1945,9 @@ It rewrites the resolved config dir (set `MINIMAL_CONFIG_DIR` for another
 one): `permissions.json` becomes `"permissions"` members in
 `plugins.d/<plugin>.json` plus the `settings.json` `permissions` block
 (`permissions.json` is renamed `permissions.json.pre-migrate`), and each
-old-syntax `agents/*.md` is rewritten to `tools:`/`plugins:` entries that
-keep every verdict the old rules gave (backed up as `<file>.pre-migrate`;
+old-syntax `agents/*.md` is rewritten to `plugins:` entries (the later step
+[One `plugins:` map per preset](#one-plugins-map-per-preset) gives them
+their current shape) that keep every verdict the old rules gave (backed up as `<file>.pre-migrate`;
 comments in its frontmatter are not carried over). Whatever cannot be
 expressed exactly is reported, never silently dropped. The permission half
 carries each rule onto the plugin that now governs it, so it needs the
@@ -2528,59 +2573,88 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   plugin's: `structured`; see `compaction.compaction_strategy`). Absent = the
   settings-level strategy stands; a name nothing registered warns once per
   session and degrades the same way.
-- **`tools`** and **`plugins`** — which tools the preset runs with, and
-  their permissions. Both are lists; each item is a name, or a one-key map
-  `{name: permissions}` carrying a permission slice
-  ([Permissions](#permissions)):
+- **`plugins:`** — which tools the preset runs with, their permissions, and
+  each plugin's per-preset settings: a map with one entry per plugin the
+  preset uses, keyed by its `plugins.json` name (`tools-fs`, `memory`, ...):
 
   ```yaml
-  tools: [ask_user, checklist_view, {bash: allow}]
   plugins:
-    - tools-search
-    - tools-fs: {write: deny, edit: deny}
-    - skills: [prompt-writing-and-qa]
+    tool-ask: {}                      # every tool it registers, its defaults
+    tools-search:                     # the same, written empty
+    tools-fs:
+      enabled_tools: [read, write]    # only these of its tools
+      permissions: {write: deny}      # its slice (Permissions)
+    tools-python:
+      enabled_tools: []               # none of its tools: it only configures
+      options: {packages: [numpy]}
+    skills: {permissions: [prompt-writing-and-qa]}
   ```
 
-  A **`tools:` entry** names one tool by its permission key — never a surface
-  alias (see `Aliases` under the `plugins.json` docs in `docs/PLUGINS.md`);
-  `"*"` means every registered tool and must be written explicitly. It is
-  allowed but discouraged, and warned about at startup: an agent rarely
-  needs every tool, each one widens what the model can do, and `"*"` also
-  takes every tool a plugin enabled later adds. No bundled preset uses it. Its slice
-  governs that tool only: `- bash: allow` is the same rule as `- tools-bash:
-  {bash: allow}`, and giving one tool permissions in both places is an error.
-  A **`plugins:` entry** names a plugin (its `plugins.json` name: `tools-fs`,
-  `memory`, ...) and exposes every tool it registers — so a plugin that later
-  gains a tool reaches the preset without an edit — with the slice in that
-  plugin's shape. Prefer explicit `tools:` names where a preset must NOT get
-  a plugin's future tools (the bundled read-only presets list `memory_read`
-  rather than `memory`). Tools governed by a plugin's own model (`web_fetch`,
-  `web_search`, `skill`, MCP tools) take their permissions on the plugin
-  entry only.
+  An entry's three fields are all optional; an empty one (`name: {}`, or
+  `name:`) is every tool the plugin registers, with its defaults. Any other
+  field is a load error.
 
-  **Fail-closed: no `tools` and no `plugins` means NO tools** — except the
-  ones a plugin implies for the preset: a node preset (one with
-  `tool_config.node.output_schema`) gets `submit_result` and `report_failure`
-  without listing them. A slice only decides what happens when an exposed
-  tool is called; listing is what exposes it. List fields must be lists: `tools: "*"` is an error, not "no
-  tools". An entry naming nothing registered warns at startup ("matches no
-  registered tool", "names no loaded plugin" — a typo, or the providing
-  plugin is disabled) and exposes nothing; a slice that does not fit the
-  owning plugin's shape is a resolve error for that preset, named at
-  startup. A subagent's tools are its own preset's, never its parent's.
-  MCP tools are
-  never exposed by `tools`, not even by `["*"]`, nor by a plugin entry —
-  they follow `tool_sources` below. Two names are conditional: `skill`
-  (skills plugin) only surfaces when the preset may load a skill, and
-  `spawn_subagent` (subagents plugin) only when the preset may spawn
-  something (`tool_config.subagents.allowed`, below: `[]` withholds the
-  tool, an absent list offers it with every spawn asking) and the session is not
-  a child at the deepest level the plugin allows (`max_depth`; by default a
+  - **`enabled_tools`** — the plugin's tools the preset is offered, by the
+    names the plugin registers them under, never a surface alias (see
+    `Aliases` under the `plugins.json` docs in `docs/PLUGINS.md`). Absent =
+    every tool the plugin registers, now and later, so a plugin that gains a
+    tool reaches the preset without an edit; `[]` = none (the entry only
+    configures). Prefer a list where a preset must NOT get a plugin's future
+    tools (the bundled read-only presets list `memory_read` rather than all of
+    `memory`). A name another plugin registers is a resolve error naming its
+    owner (`'read' belongs to tools-fs, not tools-search`); a name no plugin
+    registers offers nothing and warns at startup -- it is kept, so a tool a
+    plugin registers only when configured (`web_search` without a search
+    backend) is offered once it is. `"*"` is refused: leave `enabled_tools`
+    out for all of one plugin's tools. There is no every-tool-of-every-plugin
+    spelling: an agent rarely needs every tool, and each one widens what the
+    model can do.
+  - **`permissions`** — the plugin's permission slice for this preset, in that
+    plugin's shape ([Permissions](#permissions)), over its defaults and
+    `plugins.d/<plugin>.json` `"permissions"`. A rule for one tool sits inside
+    it under the tool's name: `tools-fs: {permissions: {read: {out_of_workdir:
+    deny}, write: deny}}`. Tools governed by a plugin's own model
+    (`web_fetch`, `web_search`, `skill`, MCP tools) take that model's shape.
+  - **`options`** — the plugin's per-preset settings, a map in its own schema,
+    handed to that plugin alone (its tools at each call, its preset-scoped
+    definitions, its context section, its turn gates); never passed to the
+    provider. The plugin checks them and names what is wrong: at resolve
+    where it reads them there (`subagents`, `memory`, `node`, `mcp`,
+    `sdk-tools`: the preset then does not resolve), else when it uses them
+    (a `tools-python` call refuses to run). The bundled ones: `subagents`
+    (`allowed`) and `memory` (`scopes`), below; `tools-python` (`packages`, `requirements`; see
+    [tools-python](#tools-python-persistent-python-interpreter)); `node`
+    (`input_schema`, `output_schema`, `description`; see
+    [docs/PLUGINS.md](PLUGINS.md)); `mcp` (`servers`) and `sdk-tools`
+    (`toolsets`), below.
+
+  **Fail-closed: a plugin with no entry gives NO tools, so no `plugins:` means
+  no tools** — except the ones a plugin implies for the preset: a node preset
+  (one whose `node` options declare `output_schema`) gets `submit_result` and
+  `report_failure` without listing them. A slice only decides what happens
+  when an exposed tool is called; listing is what exposes it. `plugins:` must
+  be a map: a list (the 1.2 shape), and the 1.2 keys `tools:`,
+  `tool_config:` and `tool_sources:`, are load errors naming the new home and
+  `minimal-server --migrate-config`
+  ([Upgrading from 1.2](#one-plugins-map-per-preset)). There is no `core`
+  entry: core registers no tool (`ask_user` is `tool-ask`'s, the
+  `checklist_*` tools `checklist`'s, `wait_task`/`wait_tasks` `tasks`'s), and
+  `core:` is a load error saying so. An entry naming no loaded plugin warns
+  at startup and gives nothing (a typo, or the plugin is disabled), as does
+  one for a loaded plugin with no tools that carries no permissions or
+  options; a slice that does not fit the owning plugin's shape is a resolve
+  error for that preset, named at startup. A subagent's tools are its own
+  preset's, never its parent's. MCP and SDK tools are never listed: they
+  follow the `mcp` and `sdk-tools` options below. Two names are
+  conditional: `skill` (skills plugin) only surfaces when the preset may load
+  a skill, and `spawn_subagent` (subagents plugin) only when the preset may
+  spawn something (its `allowed` option, below: `[]` withholds the tool, an
+  absent list offers it with every spawn asking) and the session is not a
+  child at the deepest level the plugin allows (`max_depth`; by default a
   subagent spawns nothing) -- a session property no preset can buy back. The
-  valid set is whatever is registered under `plugins.json`'s enablement;
-  with every bundled plugin enabled:
+  tools each bundled plugin registers:
 
-  | Source | Names |
+  | Plugin | Tools |
   |---|---|
   | subagents | `spawn_subagent` |
   | tools-bash | `bash` |
@@ -2597,18 +2671,18 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   | node | `submit_result`, `report_failure` |
   | tasks | `wait_tasks`, `wait_task` |
 
-- **`tool_config: {subagents: {allowed: [...]}}`** — the allow-list of
+- **`plugins: {subagents: {options: {allowed: [...]}}}`** — the allow-list of
   agent preset KEYS (the `agents/<name>.md` file stems, what
   `spawn_subagent`'s `agent_preset` accepts — NOT the frontmatter display
   `name:`, which need not match) this preset may spawn; the `subagents`
-  plugin's slice. Absent = every spawnable preset may be named, but each
+  plugin's option. Absent = every spawnable preset may be named, but each
   start asks first (the spawn permission below); `["*"]` is explicit "all",
   which starts without asking; a present list is the exact set, and a present EMPTY list means no
   spawns at all — `spawn_subagent` is withheld from the session entirely, the
   same fail-closed rule as the skills plugin withholding `skill`. An unlisted
   preset is refused with a named error before any child session exists. An
   entry naming no preset warns at resolve time (a typo would silently shrink
-  the set); a malformed slice fails the preset's resolve. The spawn tool's
+  the set); a malformed list fails the preset's resolve. The spawn tool's
   per-preset definition (below) reflects the same list: it lists exactly
   the allowed presets, carries a JSON-schema `enum` of them on its required
   `agent_preset`, and gives its `task` one form per allowed node preset --
@@ -2617,9 +2691,9 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   to load with the new spelling and `minimal-server --migrate-config`, which
   rewrites it.
 
-- **`tool_config: {memory: {scopes: {global: ..., project: ...}}}`** —
+- **`plugins: {memory: {options: {scopes: {global: ..., project: ...}}}}`** —
   what this preset's sessions do with each memory scope, the `memory`
-  plugin's slice: `off` (the scope's facts and learned skills are left out
+  plugin's option: `off` (the scope's facts and learned skills are left out
   of the session's memory: not in the Memory section, not read, saved or
   forgotten by the memory tools, and not in the skill tool's list or
   preloads -- the skill tool's gate, by the skills selectors, still loads
@@ -2634,12 +2708,27 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   resolve, naming it. See the [memory README](../plugins/server/memory/README.md#scopes-per-preset).
 
   ```yaml
-  tool_config:
+  plugins:
     memory:
-      scopes:
-        global: read        # off | read | read_write
-        project: read_write
+      enabled_tools: [memory_read]
+      options:
+        scopes:
+          global: read        # off | read | read_write
+          project: read_write
   ```
+
+- **`plugins: {mcp: {options: {servers: [...]}}}`** and **`plugins:
+  {sdk-tools: {options: {toolsets: [...]}}}`** — the dynamic tool members
+  those plugins offer:
+  `mcp: {options: {servers: [github, search]}}` allows those `mcps.json`
+  servers' tools, `sdk-tools: {options: {toolsets: [calc]}}` those toolsets'.
+  Absent = none. Each member is brought up at session start and on `/agent`;
+  one that cannot come up is reported as a session error and its tools stay
+  hidden. A subagent's are its own preset's. Their tools are the members',
+  so such an entry takes no `enabled_tools` (a non-empty list is a resolve
+  error); its `permissions` are the plugin's model's slice. Another key in
+  the options, or a member that is not a name, fails the preset's resolve;
+  a member the source does not know warns at startup.
 
 - **Preset-scoped tool definitions** — a plugin may ship a per-preset
   definition for its tool: a builder registered through
@@ -2682,7 +2771,7 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   turn is cancelled), and cancelling the turn ends it. A subagent's parent receives such an answer labelled
   as possibly incomplete; a headless run that ends there exits 2). A
   `permission:` block is refused (a load error naming the replacement):
-  write the rules as slices on the `tools:`/`plugins:` entries.
+  write the rules as the `permissions` of the `plugins:` entries.
 - **`tool_choice: auto|required|final`** -- how the preset's turns end
   (default `auto`: the model may end a turn in prose). `required` demands a
   tool call on every request; `final` lets the model work freely but ends
@@ -2724,28 +2813,13 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   [Upgrading](#upgrading-from-permissionsjson)).
 - **No `//` comment keys.** A key starting with `//` is a comment in the JSON
   config files, but the frontmatter is YAML: write a comment with `#`. A `//`
-  key is an error at any depth -- at the top, in a `tools:`/`plugins:` slice,
-  under `parameters:` or `tool_config:` -- naming the key and where it sits
+  key is an error at any depth -- at the top, as a `plugins:` entry or field,
+  in an entry's `permissions` or `options`, under `parameters:` -- naming
+  the key and where it sits
   (it used to be dropped silently, or sent to the provider under
   `parameters:`). `minimal-server --migrate-config` lists each one, in the
   config dir's presets and the project's, and rewrites none: turn it into a
   `#` comment or delete it.
-- **`tool_sources:`** — dynamic tool members a plugin offers, per source:
-  `tool_sources: {mcp: [github, search]}` allows those `mcps.json` servers'
-  tools. Each member is brought up at session start and on `/agent`; one that
-  cannot come up is reported as a session error and its tools stay hidden.
-  A subagent's are its own preset's. A source no loaded
-  plugin provides, or a member it does not know, warns at startup.
-- **`tool_config:`** — per-tool/per-plugin configuration, a map of
-  `{<namespace>: {...}}` addressed by the namespace a plugin's tools declare
-  (`Tool::config_namespace()`: `python` for the tools-python plugin, `node`
-  for the node plugin's `input_schema`/`output_schema`/`description`,
-  `subagents` for the spawn allow-list above, `memory` for the memory
-  scopes above). Structural: never passed through to the provider. A namespace no
-  registered tool claims warns at startup (typo, or the providing plugin is
-  disabled); two plugins claiming one namespace is fatal. The plugin owns its
-  slice's schema — see the tools-python section below for the `python` slice
-  and [docs/PLUGINS.md](PLUGINS.md) for `node`.
 - **Project-local presets** (loaded only for trusted directories — see
   `project_local.*`) — a session's project root (walked up to the
   enclosing git worktree root, `ProjectDirs`) is searched for
@@ -2754,7 +2828,11 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   merged into the agent picker listing (the picker sends the client's project
   root) and resolve with the session's root for `/agent` and subagent spawns.
   Project-local problems surface at resolve time as resolve errors/warnings,
-  not at startup.
+  not at startup. Per `plugins:` field: `permissions` can only narrow what
+  the defaults give ([Defaults and presets](#defaults-and-presets));
+  `enabled_tools` is taken as written (offering a tool grants nothing a
+  rule does not); `options` reach the plugin as written, the project's
+  trust being the gate (a `tools-python` package list installs).
 - **Project-local skills** (same trust rule) — the same walk scans `<dir>/.minimal/skills/*/SKILL.md` plus
   the Claude-compatible `<dir>/.claude/skills/*/SKILL.md` and
   `<dir>/.agents/skills/*/SKILL.md`; the nearest directory wins on a name
@@ -2765,8 +2843,8 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   above), the skills slice's resolution, and the tool itself all
   consult the same session-scoped view, so the description never advertises a
   skill the tool would refuse.
-- **Skill access (the `skills` plugin)** — a preset's `plugins: - skills:`
-  slice over the plugin's default (changed, rarely, in
+- **Skill access (the `skills` plugin)** — a preset's `plugins: {skills:
+  {permissions: ...}}` slice over the plugin's default (changed, rarely, in
   `plugins.d/skills.json` `"permissions"`); a preset entry replaces the
   default for that name — a project-local preset can only narrow what the
   default gives, a `preload` counting as `allow`. The
@@ -2971,10 +3049,11 @@ and live connections never collide. The interpreter binary is
 ```markdown
 ---
 name: rev
-tool_config:
-  python:
-    packages: [impacket, pefile==2023.2.7]
-    requirements: [requirements.txt]
+plugins:
+  tools-python:
+    options:
+      packages: [impacket, pefile==2023.2.7]
+      requirements: [requirements.txt]
 ---
 ```
 
@@ -3088,8 +3167,8 @@ the same run, with only that rewrite (the error says so; the original is in
 `hooks.json` parse errors; a malformed `plugins.json` or an invalid entry in it; no usable provider; no agent preset at all; config/data dir missing or unwritable; session DB
 failure; a **bundled** plugin failing to load (its `plugins.d` file refused
 included); service/tool/command name
-collisions; duplicate provider-kind registration; two plugins claiming one
-`tool_config` namespace; two plugins registering one tool source; a
+collisions; duplicate provider-kind registration; two plugins registering
+one tool source; a
 plugin's permission spec or model claiming another plugin's tool.
 
 **Warning (startup continues):** anything a loaded
@@ -3097,15 +3176,17 @@ plugin reports about its own config (the `mcp` plugin: malformed `mcps.json` /
 `channels.json`, MCP command/url and channel command problems) — printed under
 the plugin's name; unregistered `backend` kind; an unresolvable
 `default_agent_preset` or `default_model`; broken
-non-default presets; missing `prompts/compression.md`; a preset's
-`tool_sources` naming an unprovided source or unknown member; unknown permission advisor; unknown
+non-default presets; missing `prompts/compression.md`; a member a preset's
+`mcp`/`sdk-tools` options name that the source does not know; unknown permission advisor; unknown
 `compaction_strategy` (settings or an agent preset's frontmatter naming no
-registered kind); a preset's
-`tools:`/`plugins:` entry matching nothing registered; a preset whose
-permission slice does not fit the owning plugin (that preset does not
-resolve); a `plugins.d` `permissions` member for a plugin that governs no
+registered kind); a preset's `plugins:` entry naming no loaded plugin, or a
+loaded one with no tools and no permissions or options; an `enabled_tools`
+name its plugin does not register (a 1.2 split tool with the tools that
+replaced it); a preset that does not resolve -- a tool listed under
+another plugin's entry, options a tool source refuses, a permission slice
+that does not fit the owning plugin; a `plugins.d` `permissions` member for a plugin that governs no
 tools; a plugin model's lint (an MCP server, channel or skill a slice names
 that does not exist, or an MCP `signals` key that is not `<channel>/<signal>`,
 `<channel>` or `*`); a registered tool no plugin declares permissions for (it asks);
-unclaimed `tool_config` namespaces; dangling aliases; a **user** plugin
+dangling aliases; a **user** plugin
 failing to load.

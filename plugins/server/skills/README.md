@@ -62,7 +62,7 @@ load them by default; every other skill is denied until a slice names it. A
 list (`["a", "b"]`) is shorthand for each entry = `allow`.
 
 A preset that turns a memory scope `off` (the memory plugin's
-`tool_config.memory.scopes`) gets no learned skill of that scope in its
+`scopes` option) gets no learned skill of that scope in its
 listing or preloads: memory answers which learned skills a preset sees
 (`minimal/ext/skills/learned_visibility.hpp`). The gate still rules by the
 selectors above, so to refuse learned skills outright, deny `@learned`.
@@ -70,9 +70,10 @@ selectors above, so to refuse learned skills outright, deny `@learned`.
 ```yaml
 # agents/<name>.md
 plugins:
-  - skills: ["*"]                   # every loaded skill, on demand
-  # or per name:
-  # - skills: {"*": allow, house-style: preload, deploy: ask, secret: deny}
+  skills:
+    permissions: ["*"]              # every loaded skill, on demand
+    # or per name:
+    # permissions: {"*": allow, house-style: preload, deploy: ask, secret: deny}
 ```
 
 A preset's entry for a name replaces the default for it, and other names
@@ -81,8 +82,8 @@ member of `plugins.d/skills.json` (same shape). A project-local preset can
 only narrow what the defaults give: its entry is clamped to the default for
 that name, its `preload` counts as `allow`, and it cannot open a skill the
 defaults never let load.
-Because the tool's rule is per skill, it is set on the plugin entry only
-(`tools: - skill: ...` is an error). Default:
+Because the tool's rule is per skill, the slice takes no rule per tool
+(`permissions: {skill: ...}` names a skill called `skill`). Default:
 [permission.hpp](permission.hpp); the slice: [skill_access.hpp](skill_access.hpp);
 how presets and defaults combine: [docs/CONFIGURATION.md](../../../docs/CONFIGURATION.md#permissions).
 
@@ -97,5 +98,5 @@ skill that does not load and why.
 
 ## Disabled
 
-No `skill` tool, no listing, no preloads; a preset's `plugins: - skills`
-entry draws a startup warning (it names no loaded plugin).
+No `skill` tool, no listing, no preloads; a preset's `skills` entry
+draws a startup warning (it names no loaded plugin).

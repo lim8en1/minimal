@@ -39,13 +39,14 @@ hidden: true
 tool_choice: final     # the turn ends through submit_result, report_failure
                        # or the steps ceiling (`required`: a call on every request)
 steps: 20              # the turn ceiling: tool rounds per turn
-tools: [...]           # only what it uses; output_schema brings
+plugins:               # only what it uses; output_schema brings
                        # submit_result and report_failure
-tool_config:
+  tools-fs: {enabled_tools: [read]}
   node:
-    input_schema: {...}    # optional, draft-7
-    output_schema: {...}   # enables submit_result
-    description: "..."     # appended to submit_result's description
+    options:
+      input_schema: {...}    # optional, draft-7
+      output_schema: {...}   # enables submit_result
+      description: "..."     # appended to submit_result's description
 ```
 
 - `output_schema`: closed and fully required at every level (providers then

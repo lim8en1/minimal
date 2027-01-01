@@ -41,8 +41,9 @@ harness runs a research agent, an ops assistant, or something else.
   - Tools can be renamed through aliases, or replaced outright: disable the
     bundled plugin and load your own of the same name.
   - Most capabilities can be switched off: a whole plugin in `plugins.json`,
-    a single tool per agent preset (by leaving it out of `tools:`), or
-    refused everywhere by a `deny` rule in that plugin's `plugins.d` file.
+    a single tool per agent preset (by leaving it out of its plugin's
+    `enabled_tools`), or refused everywhere by a `deny` rule in that
+    plugin's `plugins.d` file.
   - Every plugin owns its tools' permissions: their defaults sit in one
     file per plugin, and you override them per plugin
     (`plugins.d/<plugin>.json`) or per agent preset — no central category
