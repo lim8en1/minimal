@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/check_module_deps.py --plugins against fixture trees: the
 contract-header rules (minimal/ext/<host>/, USES, the closure rule, headers
-only). The plugin_conformance test runs the checker over the real tree, which
+only) and the test SDK's (the manifest, each side's closure). The plugin_conformance test runs the checker over the real tree, which
 can only show that the tree passes; these show that each violation fails.
 
 usage: check_module_deps_test.py <path to scripts/check_module_deps.py>
@@ -34,6 +34,7 @@ class Tree:
         self.write("scripts/client_sdk_headers.txt", "")
         self.write("src/server/plugins/include/minimal/plugins/plugin_abi.h", "#pragma once\n")
         self.write("src/server/net/include/minimal/net/curl_internal.hpp", "#pragma once\n")
+        os.makedirs(os.path.join(root, "plugins", "server"), exist_ok=True)
         os.makedirs(os.path.join(root, "plugins", "client"), exist_ok=True)
 
     def write(self, rel, text):
@@ -50,6 +51,15 @@ class Tree:
                    contract_text)
         self.write("plugins/server/provider-openai/plugin.cpp",
                    '#include "minimal/ext/provider-openai/dialect.hpp"\n')
+
+    def test_sdk(self, headers, listed=None):
+        """Test SDK headers {path under minimal/testing/: text}, listed in
+        test_sdk_headers.txt (all of them unless `listed` says which)."""
+        for rel, text in headers.items():
+            self.write(f"tests/sdk/include/minimal/testing/{rel}", text)
+        names = headers.keys() if listed is None else listed
+        self.write("scripts/test_sdk_headers.txt",
+                   "".join(f"minimal/testing/{rel}\n" for rel in names))
 
     def consumer(self, cmake_args, include="minimal/ext/provider-openai/dialect.hpp"):
         self.write("plugins/server/openai-vllm/CMakeLists.txt",
@@ -190,6 +200,64 @@ class CheckerTest(unittest.TestCase):
     def test_a_contract_naming_a_same_host_contract_it_lacks_fails(self):
         self.tree.host('#pragma once\n#include "minimal/ext/provider-openai/absent.hpp"\n')
         self.assert_fails("no such contract header in provider-openai")
+
+    def test_a_test_sdk_on_its_sides_sdks_and_common_headers_passes(self):
+        self.tree.write("scripts/client_sdk_headers.txt", "minimal/client/sdk/\n")
+        self.tree.test_sdk({
+            "temp_dir.hpp": "#pragma once\n#include <filesystem>\n",
+            "server/fake.hpp": '#pragma once\n#include "minimal/plugins/plugin_abi.h"\n'
+                               '#include "minimal/testing/temp_dir.hpp"\n',
+            "server/more.hpp": '#pragma once\n#include <minimal/testing/server/fake.hpp>\n',
+            "client/harness.hpp": '#pragma once\n#include <ftxui/dom/node.hpp>\n'
+                                  '#include "minimal/client/sdk/render.hpp"\n',
+        })
+        self.assert_passes()
+
+    def test_an_unlisted_test_sdk_header_fails(self):
+        self.tree.test_sdk({"temp_dir.hpp": "#pragma once\n", "env.hpp": "#pragma once\n"},
+                           listed=["temp_dir.hpp"])
+        self.assert_fails("test SDK header not listed in test_sdk_headers.txt: "
+                          "tests/sdk/include/minimal/testing/env.hpp")
+
+    def test_a_listed_test_sdk_header_that_is_missing_fails(self):
+        self.tree.test_sdk({"temp_dir.hpp": "#pragma once\n"},
+                           listed=["temp_dir.hpp", "server/gone.hpp"])
+        self.assert_fails("test_sdk_headers.txt lists a missing header: "
+                          "minimal/testing/server/gone.hpp")
+
+    def test_a_server_test_header_including_a_core_header_fails(self):
+        self.tree.test_sdk({"server/fake.hpp":
+                            '#pragma once\n#include "minimal/net/curl_internal.hpp"\n'})
+        self.assert_fails("test SDK header includes a non-SDK header: "
+                          "tests/sdk/include/minimal/testing/server/fake.hpp: "
+                          "minimal/net/curl_internal.hpp")
+
+    def test_a_client_test_header_including_a_server_sdk_header_fails(self):
+        self.tree.test_sdk({"client/harness.hpp":
+                            '#pragma once\n#include "minimal/plugins/plugin_abi.h"\n'})
+        self.assert_fails("test SDK header includes a non-SDK header")
+
+    def test_a_test_header_including_the_other_sides_fails(self):
+        self.tree.test_sdk({"server/fake.hpp": "#pragma once\n",
+                            "client/harness.hpp":
+                                '#pragma once\n#include "minimal/testing/server/fake.hpp"\n'})
+        self.assert_fails("test SDK header includes the other side's test header")
+
+    def test_a_common_test_header_including_a_project_header_fails(self):
+        self.tree.test_sdk({"temp_dir.hpp":
+                            '#pragma once\n#include "minimal/plugins/plugin_abi.h"\n'})
+        self.assert_fails("common test SDK header includes a project header")
+
+    def test_a_common_test_header_including_a_side_header_fails(self):
+        self.tree.test_sdk({"server/fake.hpp": "#pragma once\n",
+                            "temp_dir.hpp":
+                                '#pragma once\n#include "minimal/testing/server/fake.hpp"\n'})
+        self.assert_fails("test SDK header includes the other side's test header")
+
+    def test_a_relative_include_in_the_test_sdk_fails(self):
+        self.tree.test_sdk({"server/fake.hpp": '#pragma once\n#include "../temp_dir.hpp"\n',
+                            "temp_dir.hpp": "#pragma once\n"})
+        self.assert_fails("test SDK header includes by a relative path")
 
     def test_an_angled_core_include_in_a_server_module_is_layered(self):
         self.tree.write("src/server/plugins/CMakeLists.txt", "minimal_server_module(plugins)\n")

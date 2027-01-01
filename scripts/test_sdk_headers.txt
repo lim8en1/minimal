@@ -1,0 +1,26 @@
+# Test SDK v0 -- UNSTABLE. The test headers a plugin's own tests may include,
+# under tests/sdk/include (the minimal::plugin_test_support and
+# minimal::client_plugin_test_support targets; docs/PLUGINS.md, "Testing a
+# plugin"). Header-only and framework-free: no Catch2, so a plugin may test
+# with any framework.
+#
+# scripts/check_module_deps.py --plugins holds the tree to this list (every
+# header under tests/sdk/include is listed, every listed header exists) and
+# each header to its side: server/ includes server SDK headers
+# (sdk_headers.txt), client/ includes client SDK headers
+# (client_sdk_headers.txt), each also the common test headers and its own
+# side's; the common ones include no project header (ctest:
+# plugin_conformance). A fake changes in the same change as the interface it
+# fakes.
+#
+# Common: the standard library only.
+minimal/testing/temp_dir.hpp          # TempDir: a unique directory, removed on scope exit
+minimal/testing/env_guard.hpp         # ScopedEnv, ProxyEnv: an environment variable for a scope
+
+# Server plugins.
+minimal/testing/server/fake_provider.hpp     # FakeLlmProvider, ScriptedProvider, response builders
+minimal/testing/server/permission_fakes.hpp  # permission checkers; Rules, UniformPolicy & co.
+minimal/testing/server/fake_tool.hpp         # FakeTool: a configurable, recording tool
+
+# Client plugins: FTXUI and the client SDK.
+minimal/testing/client/ftxui_harness.hpp     # RenderFrame, SendEvent: a view driven headless
