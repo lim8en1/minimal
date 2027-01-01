@@ -165,9 +165,10 @@ void McpFeed::Toggle(const std::string& name) {
         }
         if (!failure.empty()) {
             std::lock_guard<std::mutex> lock(mu_);
-            action_error_ = OneLine("could not " +
-                                    std::string(enabled.value_or(false) ? "disable " : "enable ") +
-                                    name + ": " + failure);
+            // Gone from the list: no flag says which way it was going.
+            const std::string verb =
+                !enabled ? "toggle " : (*enabled ? "disable " : "enable ");
+            action_error_ = OneLine("could not " + verb + name + ": " + failure);
         }
         FetchList(/*toggled=*/true);
     });
@@ -199,7 +200,7 @@ void McpFeed::FetchList(bool toggled) {
             // list -- or the last one: Enter on a stale row toggled a server
             // by a snapshot nothing vouches for any more.
             servers_.clear();
-            status_ = "mcp plugin unavailable";
+            status_ = answer ? "mcp plugin sent an unreadable list" : "mcp plugin unavailable";
         }
         if (toggled) pending_.clear();
         ++generation_;

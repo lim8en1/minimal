@@ -327,6 +327,30 @@ TEST_CASE("mcp-view: a toggle answer that is not an object is a failure", "[mcp_
     CHECK(feed.action_error() == "could not enable alpha: refused");
 }
 
+TEST_CASE("mcp-view: a toggle of a server gone from the list names no direction", "[mcp_view]") {
+    GatedEndpoint api;
+    McpFeed feed(&api);
+    api.Release(100);
+    feed.Refresh();
+    REQUIRE(WaitUntil([&] { return !feed.snapshot().empty(); }));
+    api.Answer(R"({"servers":[]})", R"({"ok":true})");
+    feed.Refresh();
+    REQUIRE(WaitUntil([&] { return feed.snapshot().empty(); }));
+    feed.Toggle("alpha");
+    REQUIRE(WaitUntil([&] { return feed.pending().empty() && !feed.action_error().empty(); }));
+    CHECK(feed.action_error() == "could not toggle alpha: no longer listed");
+}
+
+TEST_CASE("mcp-view: an unreadable list is not reported as a missing plugin", "[mcp_view]") {
+    GatedEndpoint api;
+    McpFeed feed(&api);
+    api.Answer(R"({"servers":"nope"})", R"({"ok":true})");
+    api.Release(10);
+    feed.Refresh();
+    REQUIRE(WaitUntil([&] { return feed.status() != "loading" && !feed.status().empty(); }));
+    CHECK(feed.status() == "mcp plugin sent an unreadable list");
+}
+
 TEST_CASE("mcp-view: a refused toggle stays on screen when its refetch fails too", "[mcp_view]") {
     GatedEndpoint api;
     McpPickerView view(&api, &minimal_test::CoreWidgetKit());
