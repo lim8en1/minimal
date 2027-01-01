@@ -7,6 +7,7 @@
 // settings and providers also clear their `*_loaded` flag (the checks that
 // read them skip on it -- nothing reads a failed hooks.json).
 
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -40,6 +41,9 @@ struct ConfigBundle {
     // channels.json belong to the MCP plugin, which loads and validates them
     // itself.)
     std::vector<CheckResult> problems;
+    // How many of `problems` are LoadSettingsBundle's: a re-completion keeps
+    // those and drops the rest, as it drops the rest's providers and hooks.
+    std::size_t settings_problems = 0;
 };
 
 // settings.json alone: the server needs it before plugin load (logging,

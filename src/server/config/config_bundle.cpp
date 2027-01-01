@@ -1,5 +1,6 @@
 #include "minimal/config/config_bundle.hpp"
 
+#include <cstddef>
 #include <exception>
 #include <string>
 
@@ -22,6 +23,7 @@ ConfigBundle LoadSettingsBundle(const std::filesystem::path& dir) {
         // service both consume it, so absence is fatal, not degraded.
         bundle.problems.push_back(Fatal("config_parse", e.what()));
     }
+    bundle.settings_problems = bundle.problems.size();
     return bundle;
 }
 
@@ -31,7 +33,12 @@ void LoadRestOfConfigBundle(ConfigBundle& bundle, const std::filesystem::path& d
     auto& results = bundle.problems;
     // From scratch, as the header promises for a failed file: a bundle
     // completed twice must not keep the first run's providers or hooks (or
-    // its providers_loaded) beside the second run's failure.
+    // its providers_loaded) beside the second run's failure, nor its
+    // problems beside the second run's success.
+    if (results.size() > bundle.settings_problems) {
+        results.erase(results.begin() + static_cast<std::ptrdiff_t>(bundle.settings_problems),
+                      results.end());
+    }
     bundle.providers = ProvidersConfig{};
     bundle.providers_loaded = false;
     bundle.hooks = HooksConfig{};

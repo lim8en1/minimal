@@ -7,6 +7,7 @@
 // --retention, the picker, /retention -- names classes, never durations.
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -30,8 +31,9 @@ std::string FormatRetentionDuration(std::int64_t seconds);
 bool IsRetentionClassName(std::string_view name);
 
 struct RetentionSettings {
-    // Name -> seconds; `keep` is never here (it has no duration).
-    std::map<std::string, std::int64_t> classes;
+    // Name -> seconds; `keep` is never here (it has no duration). Transparent:
+    // Defines/Seconds run per session in listings and the sweeper.
+    std::map<std::string, std::int64_t, std::less<>> classes;
     // Which class a new session gets when neither a flag, its preset nor its
     // group named one, by how it started.
     std::string interactive_default = std::string(kRetentionKeep);

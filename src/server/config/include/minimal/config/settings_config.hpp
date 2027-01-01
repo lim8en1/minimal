@@ -239,10 +239,13 @@ struct SettingsConfig {
 };
 
 // Pure. Every field is optional; missing fields take the struct's own default.
-// This loader does no cross-field validation: an empty default_model is only an
-// error later, when a session needs a model nobody chose (the preset
-// registry), and a set one's shape and resolution are the startup sanity
-// check's (startup/sanity_check.cpp), not this parser's.
+// Cross-field rules are checked only within one section: one compaction
+// trigger kind, provider_retry's max_delay_ms not below base_delay_ms, and
+// retention_defaults naming defined retention classes. Nothing that needs
+// another file: an empty default_model is only an error later, when a
+// session needs a model nobody chose (the preset registry), and a set one's
+// shape and resolution are the startup sanity check's
+// (startup/sanity_check.cpp), not this parser's.
 SettingsConfig ParseSettingsConfig(const nlohmann::json& doc);
 
 // The file's schema (config::DescribeConfig over the parser above) -- for

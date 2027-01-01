@@ -517,3 +517,22 @@ TEST_CASE("the settings schema records the compaction trigger even when it is un
               std::string::npos);
     }
 }
+
+TEST_CASE("the settings schema lists retention_defaults as its fields, not also as a value",
+          "[settings_config][regression]") {
+    // Describe() on the section recorded it as a "json" field too, so the
+    // /config form showed a phantom row beside its three fields.
+    const auto schema = minimal::config::DescribeSettingsConfig();
+    bool section = false;
+    int leaves = 0;
+    for (const auto& field : schema.at("fields")) {
+        const std::string path = field.value("path", "");
+        if (path == "sessions.retention_defaults") section = true;
+        if (path.rfind("sessions.retention_defaults.", 0) == 0) {
+            ++leaves;
+            CHECK_FALSE(field.value("doc", "").empty());
+        }
+    }
+    CHECK_FALSE(section);
+    CHECK(leaves == 3);
+}

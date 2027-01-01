@@ -128,8 +128,7 @@ private:
         bool operator==(const Recorded&) const = default;
     };
     static std::optional<Recorded> TryRead(const std::filesystem::path& state_file,
-                                           std::string& error, bool& malformed);
-    static Recorded Read(const std::filesystem::path& state_file);
+                                           std::string& error);
     bool Update(const std::filesystem::path& project_root, bool trust, std::string& error);
     // RootFor, remembered per project root (see the definition).
     std::filesystem::path MemoRootFor(const std::filesystem::path& project_root) const;
