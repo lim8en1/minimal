@@ -35,6 +35,9 @@ inline constexpr std::size_t kDisplayLineMaxBytes = 2 * common::kKiB;
 // The collapsed transcript row is one line: its summary is cut here (the
 // row clips it to the terminal anyway; this keeps the cut cheap).
 inline constexpr std::size_t kDisplaySummaryColumns = 200;
+// ... and its question before that, so the answer after it still shows on an
+// ordinary terminal: most of a row, not the whole of a long question.
+inline constexpr std::size_t kDisplaySummaryQuestionColumns = 48;
 // A member named nothing yet is labelled in the origin's place line by the
 // start of its id: enough to tell two apart in one unit, short enough for
 // the line.

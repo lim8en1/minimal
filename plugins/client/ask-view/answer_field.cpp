@@ -41,7 +41,20 @@ void WrapLine(std::string_view text, std::size_t begin, std::size_t end, std::si
         const std::size_t start = i;
         const char32_t cp = Utf8Decode(text, i);
         const std::size_t cp_width = Utf8CharColumnWidth(cp);
-        while (column + cp_width > width && start > row_begin) {
+        // A space that overflows a row with a word on it is the break
+        // itself: it ends the row (in the caret's column), and the next word
+        // starts the next one whole.
+        if (cp == U' ' && row_has_word && column + cp_width > width) {
+            rows.push_back({row_begin, i});
+            row_begin = i;
+            column = 0;
+            after_space = std::string_view::npos;
+            row_has_word = false;
+            continue;
+        }
+        // A zero-width code point (a combining mark, a joiner) stays with
+        // the glyph it belongs to, even on a row already over the width.
+        while (cp_width > 0 && column + cp_width > width && start > row_begin) {
             const bool soft = after_space != std::string_view::npos;
             const std::size_t cut = soft ? after_space : start;
             rows.push_back({row_begin, cut});

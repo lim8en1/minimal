@@ -74,7 +74,10 @@ ftxui::Element AskDisplayRenderer::Render(const plugins::ToolResultView& result,
         // One line: the first question and its answer (or why there is none).
         std::string summary;
         if (!questions.empty()) {
-            summary = questions[0].at("question").get<std::string>();
+            // The question cut first: a wide one left no room for the answer.
+            std::string question = questions[0].at("question").get<std::string>();
+            std::replace(question.begin(), question.end(), '\n', ' ');
+            summary = minimal::client::TruncateUtf8Columns(question, kDisplaySummaryQuestionColumns);
             const auto answer = answered ? AnswerLines(questions[0]) : std::vector<std::string>{};
             // One line: the answer's first, marked when more follow.
             summary += "  -> " + (answer.empty() ? (answered ? std::string("(not answered)")
@@ -107,18 +110,17 @@ ftxui::Element AskDisplayRenderer::Render(const plugins::ToolResultView& result,
             continue;
         }
         const Color answer_color = theme.ColorFor("assistant_message");
-        if (answer.size() == 1) {
-            rows.push_back(paragraph("  -> " + Capped(answer[0])) | bold | color(answer_color));
-            continue;
-        }
-        // Several lines (a pasted JSON block): each kept as typed --
-        // paragraph() would fold the indentation away. A long paste shows
-        // its first lines and how many follow, not an element per line.
+        // Each line kept as typed -- paragraph() would fold a pasted block's
+        // indentation away, and clip a word wider than the row (a URL, a
+        // minified JSON answer) with its tail off-screen. The prefix is a
+        // column of its own, so a continuation row's marker lines up under
+        // the answer, not under the arrow. A long paste shows its first
+        // lines and how many follow, not an element per line.
         const std::size_t shown = std::min(answer.size(), kDisplayAnswerMaxLines);
         for (std::size_t k = 0; k < shown; ++k) {
-            rows.push_back(minimal::client::WrappedLine(
-                               {{(k == 0 ? "  -> " : "     ") + Capped(answer[k]), answer_color}},
-                               minimal::client::MutedColor(theme)) |
+            rows.push_back(hbox({text(k == 0 ? "  -> " : "     ") | color(answer_color),
+                                 minimal::client::WrappedLine({{Capped(answer[k]), answer_color}},
+                                                              minimal::client::MutedColor(theme))}) |
                            bold);
         }
         if (answer.size() > shown) {
