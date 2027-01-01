@@ -1,6 +1,7 @@
 #include "systemone_client.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <chrono>
 #include <cmath>
 #include <functional>
@@ -12,6 +13,7 @@
 #include "decision.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/http_status.hpp"
+#include "minimal/common/utf8.hpp"
 #include "policy.hpp"
 #include "minimal/common/policy.hpp"
 
@@ -138,8 +140,35 @@ std::string ErrorDetailOf(const std::string& body) {
         }
     }
     if (detail.empty()) detail = body;
-    if (detail.size() > kMaxErrorDetailBytes) detail = detail.substr(0, kMaxErrorDetailBytes) + "...";
+    // Folded before the cut: a server's text reaches log lines, the abstain
+    // reason and /config rows, so no CR/LF/ESC and no byte cut mid-character.
+    detail = common::FoldControls(detail);
+    if (detail.size() > kMaxErrorDetailBytes) {
+        detail = common::TruncateUtf8Bytes(detail, kMaxErrorDetailBytes) + "...";
+    }
     return detail;
+}
+
+// A server echoing the rejected key in its 401 body must not put it in the
+// log or /config.
+std::string MaskKey(std::string text, const std::string& api_key) {
+    if (api_key.empty()) return text;
+    for (std::size_t at = text.find(api_key); at != std::string::npos;
+         at = text.find(api_key, at + kMaskedKey.size())) {
+        text.replace(at, api_key.size(), kMaskedKey);
+    }
+    return text;
+}
+
+// scheme://host[:port] of the endpoint, for log lines: a path, query or
+// userinfo can carry a credential.
+std::string OriginOf(const std::string& url) {
+    const auto scheme = url.find("://");
+    const std::size_t host = scheme == std::string::npos ? 0 : scheme + 3;
+    const std::size_t end = std::min(url.find_first_of("/?#", host), url.size());
+    const auto at = url.rfind('@', end - 1);
+    const std::size_t start = at != std::string::npos && at >= host ? at + 1 : host;
+    return url.substr(0, host) + url.substr(start, end - start);
 }
 
 }  // namespace
@@ -226,7 +255,7 @@ SystemOneOutcome AskSystemOne(const net::HttpClient& http, const Settings& setti
                 const auto backoff = ApplyJitter(BackoffFor(attempt, settings), settings.jitter);
                 common::DefaultLogger().warn(
                     "decision-advisor: attempt {} to {} failed ({}); retrying",
-                    attempt + 1, request.url, transport_error);
+                    attempt + 1, OriginOf(request.url), transport_error);
                 if (!SleepFor(backoff, budget_left_now, is_cancelled)) {
                     outcome.abstain_reason =
                         is_cancelled() ? "cancelled" : "budget exhausted";
@@ -281,10 +310,10 @@ SystemOneOutcome AskSystemOne(const net::HttpClient& http, const Settings& setti
         // Non-retryable status, or retries spent: fail open with one warn line
         // (401s and 422s recur on every call -- the log line is how the
         // operator finds out the key is wrong or the rubric malformed).
-        const std::string detail = ErrorDetailOf(response->body);
+        const std::string detail = MaskKey(ErrorDetailOf(response->body), api_key);
         common::DefaultLogger().warn(
             "decision-advisor: giving up after {} attempt(s), HTTP {} from {}{}",
-            outcome.attempts, *status, request.url, detail.empty() ? "" : ": " + detail);
+            outcome.attempts, *status, OriginOf(request.url), detail.empty() ? "" : ": " + detail);
         outcome.abstain_reason = "HTTP " + std::to_string(*status);
         if (!detail.empty()) outcome.abstain_reason += " (" + detail + ")";
         break;

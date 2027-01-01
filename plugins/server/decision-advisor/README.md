@@ -159,9 +159,9 @@ field. Restore a deleted file from `bundled/`.
 | `asked_for` | per cause, in the file | Which hazards each ask cause asks: `rule`, `outside_read`, `outside_write`, `file_read`, `file_write`, `tool`, `model:<plugin>` (e.g. `model:tools-web`, `model:mcp`), and `default` (required) for any cause without its own entry. A call with several causes asks each one's, once. |
 | `conditional` | `{"discards_git_work": "git_stage"}` | A hazard asked beside `asked_for.rule` only when a command no rule allowed runs `git`, or the host could not name the tool's commands. |
 | `deny_when` | two rows | Combinations that deny: every hazard in `all` a clear yes, and at least one of `any` (when given) a clear yes. `any` may name `writes_outside`, a fact from the host: the call writes a known path outside the project. `deny_message` as for a hazard. |
-| `state_fields` | per tool | The tool input fields the model sees, per tool name. A tool not listed sends its whole input as `arguments`. A listed string field over 1000 bytes is cut with its full size beside it (`<field>_bytes`); a longer string inside a field is cut too. A call with anything cut is never auto-allowed. |
+| `state_fields` | per tool | The tool input fields the model sees, per tool name. A tool not listed sends its whole input as `arguments`; an empty list is refused. A listed string field over 1000 bytes is cut with its full size beside it (`<field>_bytes`); a longer string inside a field is cut too. A call with anything cut is never auto-allowed. |
 | `never_auto_allow_outside_writes` | `false` | `true`: no write outside the project, or to a path the shell computes, is auto-allowed, whatever the answers. Off, such a write is still never auto-allowed when it writes a program (below), or when a write or edit tool changes an existing file there. |
-| `extra_questions` | `{}` | Merged into the same request (one round trip, the speculative fan-out pattern); answers are logged, never acted on. A key that repeats a hazard id is refused at load: it would replace that question. |
+| `extra_questions` | `{}` | Merged into the same request (one round trip, the speculative fan-out pattern); answers are logged, never acted on. Each entry is a Noul question, checked at load like a hazard's `question`. A key that repeats a hazard id is refused at load: it would replace that question. |
 | `debug_decision_logging` | `false` | Append one JSON line per judged call to `<data dir>/plugins/decision-advisor/decisions.jsonl` (see Decision log). Holds tool input verbatim. |
 
 ### Fixed in code
@@ -196,8 +196,10 @@ What stays in code is protocol or representation, not tuning:
 - **The 100 ms cancel poll** during backoff sleeps (the harness-wide
   `kCancelPollSlice`): the longest a cancel waits to be noticed, below what
   anyone waiting on a prompt perceives.
-- **200 characters** of a server's error quoted in the warn line, so it stays
-  one line.
+- **200 bytes** of a server's error quoted in the warn line, control
+  characters folded to spaces so it stays one line, and the api key masked
+  if the server echoes it. The line names the endpoint's origin, not its path
+  or query.
 - **1000 bytes** of a string field in the state (`kMaxStateStringBytes`):
   a typical command or short script whole, at ~250 tokens.
 - **Range bounds**: bands and `jitter` in [0, 1]; milliseconds at

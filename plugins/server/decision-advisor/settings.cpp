@@ -116,9 +116,9 @@ void Overlay(nlohmann::json& merged, const nlohmann::json& layer) {
 // One hazard's question: a Noul, sent verbatim. Only what the table relies
 // on is checked -- its type, and text to ask -- so a field the API adds
 // passes through.
-void CheckQuestion(config::Reader& hazard) {
-    auto question = hazard.MaybeObject("question");
-    if (!question) hazard.Fail("question", "is required: the Noul the hazard asks");
+// One Noul question's shape: a hazard's, and each extra question's (sent in
+// the same request, so a malformed one abstains every call).
+void CheckNoul(config::Reader* question) {
     const auto type = question->MaybeString("type");
     if (type != "noul") {
         question->Fail("type", "must be \"noul\": the table reads each hazard's p(yes)");
@@ -130,6 +130,12 @@ void CheckQuestion(config::Reader& hazard) {
     for (const char* side : {"true", "false"}) {
         if (!criteria->MaybeString(side, /*allow_empty=*/false)) criteria->Fail(side, "is required");
     }
+}
+
+void CheckQuestion(config::Reader& hazard) {
+    auto question = hazard.MaybeObject("question");
+    if (!question) hazard.Fail("question", "is required: the Noul the hazard asks");
+    CheckNoul(&*question);
 }
 
 void ReadHazards(config::Reader& resolved, const std::string& unset, Settings& settings) {
@@ -338,7 +344,11 @@ Settings ParseSettings(const nlohmann::json& bundled, const nlohmann::json& conf
     if (!resolved.Has("state_fields")) resolved.Fail("state_fields", unset);
     config::Reader fields = resolved.Object("state_fields");
     for (const auto& [tool, value] : fields.node().items()) {
-        settings.state_fields[tool] = fields.StringList(tool);
+        auto list = fields.StringList(tool);
+        // No fields is no input: the model would judge the call unseen, and a
+        // clear no would allow it.
+        if (list.empty() && value.is_array()) fields.Fail(tool, "must name at least one field");
+        settings.state_fields[tool] = std::move(list);
     }
     fields.Finish();
 
@@ -352,6 +362,11 @@ Settings ParseSettings(const nlohmann::json& bundled, const nlohmann::json& conf
             resolved.Fail("extra_questions." + item.key(),
                           "repeats a hazard id and would replace that question");
         }
+        if (!item.value().is_object()) {
+            resolved.Fail("extra_questions." + item.key(), "must be an object: a Noul question");
+        }
+        config::Reader question = resolved.Child(item.value(), "extra_questions." + item.key());
+        CheckNoul(&question);
     }
     settings.extra_questions = *extra;
     resolved.Finish();

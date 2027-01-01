@@ -43,6 +43,7 @@
 #include "deadline.hpp"
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/net/http_client.hpp"
 #include "minimal/tools/permission_advisor.hpp"
 
@@ -440,6 +441,15 @@ TEST_CASE("decision-advisor settings errors are named, never defaulted",
         ContainsSubstring("extra_questions.reads_secrets: repeats a hazard id"));
     CHECK_THROWS_WITH(Parse(nlohmann::json{{"extra_questions", nlohmann::json::array()}}),
                       ContainsSubstring("extra_questions: must be an object"));
+    // An extra question is sent in every request: a malformed one is
+    // refused at load, not abstained on at each call.
+    CHECK_THROWS_WITH(Parse(nlohmann::json{{"extra_questions", {{"audit", {{"type", "bool"}}}}}}),
+                      ContainsSubstring("extra_questions.audit.type: must be \"noul\""));
+    CHECK_THROWS_WITH(Parse(nlohmann::json{{"extra_questions", {{"audit", "is it safe?"}}}}),
+                      ContainsSubstring("extra_questions.audit: must be an object"));
+    // A tool with no fields would be judged with no input.
+    CHECK_THROWS_WITH(Parse(nlohmann::json{{"state_fields", {{"bash", nlohmann::json::array()}}}}),
+                      ContainsSubstring("state_fields.bash: must name at least one field"));
     CHECK_THROWS_WITH(Parse(nlohmann::json::array()), ContainsSubstring("must be an object"));
     // A per-attempt cap above the total budget is refused, not clamped.
     CHECK_THROWS_WITH(Parse(nlohmann::json{{"budget_ms", 500}, {"request_timeout_ms", 90000}}),
@@ -1547,6 +1557,29 @@ TEST_CASE("decision-advisor a 501 is final and carries the server's error messag
     CHECK(server.requests().size() == 1);
     CHECK_THAT(outcome.abstain_reason,
                Catch::Matchers::ContainsSubstring("This model is not a decision model"));
+}
+
+TEST_CASE("decision-advisor a server's error text is one clean line, with the key masked",
+          "[decision_advisor][retry][regression]") {
+    // A CR/LF/ESC in the body used to reach the abstain reason (and the log
+    // and /config) raw, a byte cut could split a character, and a body
+    // echoing the rejected key quoted it.
+    std::string message = "bad key sk-secret\r\nforged\x1b[31m ";
+    constexpr std::size_t kCut = 200;  // the plugin's kMaxErrorDetailBytes
+    while (message.size() < kCut - 1) message += "x";
+    message += "\xC3\xA9\xC3\xA9";  // a two-byte character across the cut
+    const nlohmann::json body{{"error", {{"message", message}}}};
+    LoopbackServer server({HttpResponseOf(401, "Unauthorized", body.dump())});
+    auto settings = FastSettings();
+    settings.endpoint = server.url();
+    const auto outcome = AskSystemOne(net::HttpClient{}, settings, "sk-secret",
+                                      nlohmann::json::object(), Questions(), [] { return false; });
+    CHECK_FALSE(outcome.ok);
+    const std::string& reason = outcome.abstain_reason;
+    CHECK(reason.find("sk-secret") == std::string::npos);
+    CHECK(reason.find("bad key ***") != std::string::npos);
+    CHECK(reason.find_first_of("\r\n\x1b") == std::string::npos);
+    CHECK(minimal::common::ScrubUtf8(reason) == reason);
 }
 
 namespace {

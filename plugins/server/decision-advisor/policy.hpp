@@ -5,12 +5,16 @@
 // "Policy constants".
 
 #include <cstddef>
+#include <string_view>
 
 namespace minimal::decision_advisor {
 
 // How much of a judge's error body an abstain reason quotes: enough to see
 // what went wrong in a log line.
 inline constexpr std::size_t kMaxErrorDetailBytes = 200;
+
+// What stands in for the api key where a server's error text echoed it.
+inline constexpr std::string_view kMaskedKey = "***";
 
 // How much of one string of a tool's input the state carries (a write's
 // content, a long command or script). The state is paid once per request,
