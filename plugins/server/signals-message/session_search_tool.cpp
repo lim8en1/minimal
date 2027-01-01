@@ -49,8 +49,8 @@ public:
         spec_.definition.description =
             "List sessions on this server with their ids, newest activity first. By default "
             "only live sessions in your project. One line per session: id, relation to you "
-            "(self, parent, child, sibling = launched by the same session as you, other), live or "
-            "stored, agent preset, name -- and, "
+            "(self, parent, child, sibling (same launcher), other), live or stored, agent "
+            "preset, name -- and, "
             "when project is false, the session's project root in parentheses. At most " +
             std::to_string(kMaxSessionsListed) +
             " lines; a footer counts the rest. {tool:message_session} needs a live session other "
@@ -75,9 +75,8 @@ public:
                  "the " +
                      std::to_string(kStoredSessionScanLimit) +
                      " most recently active are searched, before the pattern applies; the result "
-                     "says when older ones went unchecked. A stored session that another session "
-                     "launched, or that belongs to a run group, is not listed when its launcher "
-                     "or group is in the same project; live sessions always are."}}}}}};
+                     "says when older ones went unchecked. Stored runs whose launcher or run group "
+                     "is in the same project are not listed; live sessions always are."}}}}}};
         spec_.definition.input_schema["additionalProperties"] = false;
     }
 
