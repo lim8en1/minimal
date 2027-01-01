@@ -331,6 +331,29 @@ private:
     std::map<std::string, std::string> bound_;
 };
 
+// OpenSession focuses the session, as the host does.
+class FocusingActions final : public plugins::HostActions {
+public:
+    explicit FocusingActions(StubFocus& focus) : focus_(focus) {}
+    void InsertPrompt(const std::string&) override {}
+    void SetTheme(const std::string&) override {}
+    void ChooseAgent(const std::string&) override {}
+    void ChooseModel(const std::string&) override {}
+    void ChooseDefaultModel(const std::string&) override {}
+    void ChooseDefaultAgent(const std::string&) override {}
+    void SetSubagentModel(const std::string&) override {}
+    void NewTab() override {}
+    void OpenSession(const std::string& session_id, bool) override {
+        focus_.Set(session_id, focus_.Tabs());
+    }
+    void SelectMember(const std::string&) override {}
+    void SetClientPluginEnabled(const std::string&, bool,
+                                std::function<void(const std::string&)>) override {}
+
+private:
+    StubFocus& focus_;
+};
+
 struct Views {
     minimal::client::ui_kit::UiKit kit;
     DefaultKeys keys;
@@ -339,9 +362,10 @@ struct Views {
     std::unique_ptr<minimal::tasks_view::TasksFinderView> finder;
 
     Views(std::shared_ptr<TasksFeed> feed, StubFocus& focus, StubUi& ui,
-          std::chrono::milliseconds unavailable_after = minimal::tasks_view::kUnavailableAfter) {
+          std::chrono::milliseconds unavailable_after = minimal::tasks_view::kUnavailableAfter,
+          plugins::HostActions* actions = nullptr) {
         list = std::make_shared<minimal::tasks_view::TasksList>(std::move(feed), &focus, &ui,
-                                                                nullptr, unavailable_after);
+                                                                actions, unavailable_after);
         const minimal::tasks_view::TasksViewSeams seams{&focus, &ui, &kit, &keys, nullptr};
         panel = std::make_unique<minimal::tasks_view::TasksPanelView>(list, seams);
         finder = std::make_unique<minimal::tasks_view::TasksFinderView>(list, seams);
@@ -541,6 +565,64 @@ TEST_CASE("a task whose label changes is redrawn with it", "[tasks_view][regress
         return !tasks.empty() && tasks[0].label == "second label";
     }));
     CHECK(ToText(panel->Render()).find("second label") != std::string::npos);
+}
+
+TEST_CASE("a task's label stays one row; two tabs of one session list it once",
+          "[tasks_view][regression]") {
+    StreamApi api;
+    StubFocus focus;
+    StubUi ui;
+    focus.Set("s1", {plugins::TabInfo{"t1", "s1", "first", "", "", ""},
+                     plugins::TabInfo{"t2", "s1", "first", "", "", ""}});
+    auto feed = std::make_shared<TasksFeed>(&api, &focus, FastTiming());
+    Views views(feed, focus, ui);
+    const auto panel = views.panel->component();
+    api.Push(TasksPush("s1", {TaskJson("bg-1", "completed", 500, "bash", "make\n\tcheck"),
+                              TaskJson("bg-1", "completed", 500, "python_exec", "twin")}));
+    REQUIRE(WaitFor([&] { return feed->Session("s1").tasks.size() == 2; }));
+    auto text = ToText(panel->Render());
+    INFO(text);
+    CHECK(text.find("make  check") != std::string::npos);
+    CHECK(text.find("twin") != std::string::npos);   // same id, another tool: its own row
+    REQUIRE(panel->OnEvent(Key("ctrl+a")));
+    text = ToText(panel->Render());
+    std::size_t rows = 0;
+    for (auto at = text.find("first"); at != std::string::npos; at = text.find("first", at + 1)) {
+        ++rows;
+    }
+    CHECK(rows == 1);
+}
+
+TEST_CASE("a task of another tab chosen keeps the cursor once that tab is focused",
+          "[tasks_view][regression]") {
+    StreamApi api;
+    StubFocus focus;
+    StubUi ui;
+    FocusingActions actions(focus);
+    focus.Set("s1", {plugins::TabInfo{"t1", "s1", "first", "", "", ""},
+                     plugins::TabInfo{"t2", "s2", "second", "", "", ""}});
+    auto feed = std::make_shared<TasksFeed>(&api, &focus, FastTiming());
+    Views views(feed, focus, ui, minimal::tasks_view::kUnavailableAfter, &actions);
+    const auto panel = views.panel->component();
+    api.Push(TasksPush("s1", {TaskJson("bg-1", "completed")}));
+    api.Push(TasksPush("s2", {TaskJson("bg-2", "completed"), TaskJson("bg-3", "completed")}));
+    REQUIRE(WaitFor([&] {
+        return feed->Session("s1").tasks.size() == 1 && feed->Session("s2").tasks.size() == 2;
+    }));
+    REQUIRE(panel->OnEvent(Key("ctrl+a")));         // every tab
+    (void)ToText(panel->Render());
+    REQUIRE(panel->OnEvent(ftxui::Event::ArrowDown));   // "second"
+    REQUIRE(panel->OnEvent(ftxui::Event::ArrowRight));  // its tasks
+    (void)ToText(panel->Render());
+    REQUIRE(panel->OnEvent(ftxui::Event::ArrowDown));   // bg-2
+    REQUIRE(panel->OnEvent(ftxui::Event::ArrowDown));   // bg-3
+    REQUIRE(panel->OnEvent(ftxui::Event::Return));
+    REQUIRE(focus.FocusedSessionId() == "s2");
+    (void)ToText(panel->Render());                     // follows the focus to s2
+    const auto& model = *views.list->model();
+    REQUIRE(model.Selected() >= 0);
+    CHECK(model.Lines()[static_cast<std::size_t>(model.Selected())].row.id.find("bg-3") !=
+          std::string::npos);
 }
 
 TEST_CASE("each unanswered tab waits its own time; switching between two restarts neither",

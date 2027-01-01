@@ -18,6 +18,13 @@ using client::ListFilter;
 using client::ListFilterKind;
 using client::ListFilterState;
 
+// One row's worth of a tool's text: a newline or tab is a space, other
+// controls are dropped.
+std::string OneLine(std::string text) {
+    std::replace_if(text.begin(), text.end(), [](char c) { return c == '\n' || c == '\t'; }, ' ');
+    return client::StripControlChars(text);
+}
+
 ListRow MakeRow(std::string id, TaskRowItem item, bool has_children = false,
                 bool selectable = true) {
     ListRow row;
@@ -146,7 +153,10 @@ std::vector<ListRow> TasksSource::TabTaskRows(const std::string& session_id,
         item.kind = TaskRowItem::Kind::Task;
         item.session_id = session_id;
         item.task = task;
-        rows.push_back(MakeRow("task:" + session_id + ":" + task.id, std::move(item)));
+        // The tool is part of the key: the server lets two tools use the
+        // same task id in one session.
+        rows.push_back(
+            MakeRow("task:" + session_id + ":" + task.tool + ":" + task.id, std::move(item)));
     }
     return rows;
 }
@@ -187,8 +197,11 @@ std::vector<ListRow> TasksSource::AllTabsRows(const ListFilterState& filter) con
     bool stale = false;
     bool filtered = false;   // a tab had tasks, and the filters hid them all
     std::string unknown;     // an open tab with no answer yet
+    std::vector<std::string> listed;   // two tabs may show one session: one row
     for (const auto& tab : focus_->Tabs()) {
         if (tab.session_id.empty()) continue;
+        if (std::find(listed.begin(), listed.end(), tab.session_id) != listed.end()) continue;
+        listed.push_back(tab.session_id);
         const auto snapshot = feed_->Session(tab.session_id);
         if (!snapshot.known) {
             if (unknown.empty()) unknown = tab.session_id;
@@ -201,8 +214,8 @@ std::vector<ListRow> TasksSource::AllTabsRows(const ListFilterState& filter) con
         TaskRowItem item;
         item.kind = TaskRowItem::Kind::Tab;
         item.session_id = tab.session_id;
-        item.tab_name = tab.display_name.empty() ? std::string(plugins::kUnnamedSessionLabel)
-                                                  : tab.display_name;
+        std::string name = OneLine(tab.display_name);
+        item.tab_name = name.empty() ? std::string(plugins::kUnnamedSessionLabel) : std::move(name);
         item.focused_tab = tab.session_id == focused;
         for (const auto& task : snapshot.tasks) {
             if (!TaskPasses(task, filter)) continue;
@@ -351,6 +364,12 @@ void TasksList::OnSelect(const ListRow& row) const {
     // The tab it runs in (already focused in THIS TAB: nothing changes).
     if (item->session_id != focus_->FocusedSessionId()) {
         actions_->OpenSession(item->session_id, /*is_live=*/true);
+        // The chosen task keeps the cursor there: following the focus to
+        // that tab restores the tab's own list memory, which dropped it.
+        if (item->kind == TaskRowItem::Kind::Task) {
+            model_->SetScope(item->session_id);
+            model_->SelectId(row.id);
+        }
     }
 }
 
@@ -362,7 +381,9 @@ ftxui::Element TasksList::RenderRow(const ListRow& row, const Theme& theme) cons
         return text(item->note) | color(theme.ColorFor(item->role));
     }
     if (item->kind == TaskRowItem::Kind::Tab) {
-        Elements parts{text(item->tab_name) | color(theme.ColorFor("assistant_message"))};
+        // The name gives way first: a long one pushed the counts off the panel.
+        Elements parts{text(item->tab_name) | color(theme.ColorFor("assistant_message")) |
+                       flex_shrink};
         if (item->focused_tab) parts.push_back(text(" (this tab)") | Muted(theme));
         if (item->running > 0) {
             parts.push_back(text("  " + std::to_string(item->running) + " running") |
@@ -405,7 +426,9 @@ ftxui::Element TasksList::RenderRow(const ListRow& row, const Theme& theme) cons
             size(WIDTH, EQUAL, kStatusColumnWidth),
         text(task.tool) | color(theme.ColorFor("syntax_function")) |
             size(WIDTH, EQUAL, kToolColumnWidth),
-        text(task.label),
+        // A task's label is the tool's (a bash command): one row, whatever
+        // newlines or tabs it carries.
+        text(OneLine(task.label)) | flex_shrink,
     });
 }
 
