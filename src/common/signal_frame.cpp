@@ -109,7 +109,11 @@ std::string WrapSignal(const std::string& source, const std::string& signal,
     // signal structure, exactly the injection class this function exists to
     // prevent for every other field.
     std::string tag = std::string(kSignalFrameOpening) + EscapeAttrValue(source) + "\"";
-    if (!signal.empty()) tag += " signal=\"" + EscapeAttrValue(signal) + "\"";
+    // Emptiness judged after escaping: a signal of control characters alone
+    // would be written signal="", which ParseSignalFrame refuses.
+    if (const std::string escaped = EscapeAttrValue(signal); !escaped.empty()) {
+        tag += " signal=\"" + escaped + "\"";
+    }
     for (const auto& [key, value] : attributes) {
         // The same charset rule as the wire params: a key outside it is
         // silently dropped rather than rejected -- one odd attribute must not
@@ -157,6 +161,10 @@ std::optional<SignalFrame> ParseSignalFrame(std::string_view text) {
             }
             frame.signal = std::move(*value);
         } else {
+            // The writer's map: each key once, ascending.
+            if (!frame.attributes.empty() && key <= frame.attributes.back().first) {
+                return std::nullopt;
+            }
             frame.attributes.emplace_back(std::move(key), std::move(*value));
         }
     }

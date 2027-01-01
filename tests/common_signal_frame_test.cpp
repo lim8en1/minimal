@@ -106,6 +106,8 @@ TEST_CASE("ParseSignalFrame refuses what the router never writes", "[signal_fram
              "<signal source=\"x\">\nfish & chips\n</signal>",  // a bare '&'
              "<signal source=\"x\">\n&gt;\n</signal>",          // an entity it never writes
              "<signal source=\"x\">\n\n</signal>",              // an empty body with newlines
+             "<signal source=\"x\" a=\"1\" a=\"2\">\nhi\n</signal>",   // a key twice
+             "<signal source=\"x\" b=\"1\" a=\"2\">\nhi\n</signal>",   // keys out of order
          }) {
         INFO(text);
         CHECK_FALSE(common::ParseSignalFrame(text));
@@ -129,6 +131,15 @@ TEST_CASE("ParseSignalFrame reads back what WrapSignal writes", "[signal_frame]"
     REQUIRE(bare);
     CHECK(bare->signal.empty());
     CHECK(bare->body.empty());
+}
+
+TEST_CASE("WrapSignal leaves out a signal name that escapes to nothing",
+          "[signal_frame][regression]") {
+    // A name of control characters alone was written signal="", a frame the
+    // parser refuses.
+    const std::string wrapped = common::WrapSignal("ci", "\x01", {}, "ok");
+    CHECK(wrapped == "<signal source=\"ci\">\nok\n</signal>");
+    CHECK(common::IsSignalFrame(wrapped));
 }
 
 TEST_CASE("IsSignalFrame is exactly what parses", "[signal_frame]") {

@@ -163,8 +163,10 @@ json ParseFieldValue(const json& field, std::string_view text) {
     // string_list, string_map, json: the text is JSON.
     const json parsed = json::parse(text, nullptr, /*allow_exceptions=*/false);
     if (parsed.is_discarded()) return fail("must be JSON, got " + Quote(text));
+    // A map's comment keys aside, as Reader::MaybeStringMap skips them.
     const auto all_strings = [](const json& node) {
-        for (const auto& element : node) {
+        for (const auto& [name, element] : node.items()) {
+            if (node.is_object() && config::IsCommentKey(name)) continue;
             if (!element.is_string()) return false;
         }
         return true;
@@ -348,6 +350,14 @@ json MaskSecrets(const json& field, const json& value) {
             text.empty() || text.rfind("secret:", 0) == 0 || text.rfind("env:", 0) == 0;
         return reference ? value : json("****");
     }
+    // A secret that is not one string (a string_map of credentials, a
+    // hand-edited literal of another type): every leaf is masked as one.
+    if (field.value("secret", false) && !value.is_null()) {
+        if (!value.is_structured()) return json("****");
+        json out = value;
+        for (auto& item : out) item = MaskSecrets(field, item);
+        return out;
+    }
     if (!field.contains("items") || !field.at("items").is_array()) return value;
     // A list's or a map's items: each item field masked in place, at its
     // path inside the item.
@@ -398,23 +408,12 @@ std::string WritePluginConfigFile(const std::filesystem::path& path, const json&
     std::filesystem::create_directories(path.parent_path(), ec);
     if (ec) return "could not create " + path.parent_path().string() + ": " + ec.message();
     // Owner-only: a secret field may hold a literal key (only a "secret:"/
-    // "env:" reference is safe to share). write_file gives that to a new file
-    // and keeps an existing file's mode -- so a hand-made 0644 file would
-    // carry the key this write puts in it to every local user. Narrow it
-    // first, before the key is in it; owner bits are left as they were. The
-    // path itself, never a symlink's target: the write replaces a link with
-    // a new owner-only file, and chmod through it narrowed a file this write
-    // never touches.
-    constexpr auto kNotOwner = std::filesystem::perms::group_all | std::filesystem::perms::others_all;
-    if (const auto status = std::filesystem::symlink_status(path, ec);
-        !ec && std::filesystem::is_regular_file(status) &&
-        (status.permissions() & kNotOwner) != std::filesystem::perms::none) {
-        std::filesystem::permissions(path, kNotOwner, std::filesystem::perm_options::remove, ec);
-        if (ec) return "could not make " + path.string() + " owner-only: " + ec.message();
-    }
-    const WriteOutcome outcome =
-        write_file(path, config.dump(2) + "\n",
-                   std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+    // "env:" reference is safe to share), and a hand-made 0644 file would
+    // carry it to every local user. write_owner_only_file sets the mode on
+    // the new inode, never by path: a chmod after a symlink check could
+    // follow a link swapped in between and narrow a file this write never
+    // touches.
+    const WriteOutcome outcome = write_owner_only_file(path, config.dump(2) + "\n");
     return outcome.ok ? "" : "could not write " + path.string() + ": " + outcome.error;
 }
 

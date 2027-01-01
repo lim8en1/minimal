@@ -99,6 +99,8 @@ TEST_CASE("structured text is refused here when the plugin's reader would refuse
     CHECK_THROWS(common::ParseFieldValue(headers, R"({"X-A": "1\r\nX-B: 2"})"));
     CHECK_THROWS(common::ParseFieldValue(headers, R"({"X-A\n": "1"})"));
     CHECK(common::ParseFieldValue(headers, R"({"X-A": "1"})") == json{{"X-A", "1"}});
+    // A comment's value is the reader's to skip, whatever its type.
+    CHECK(common::ParseFieldValue(headers, R"({"//": 1, "X-A": "1"})").size() == 2);
 }
 
 TEST_CASE("a malformed schema has no fields rather than throwing",
@@ -239,6 +241,19 @@ TEST_CASE("a secret inside a list's or a map's items is masked too", "[plugin_co
     map_field["type"] = "object_map";
     const json by_name = {{"one", {{"api_key", "sk-live-2"}}}};
     CHECK(common::DisplayValue(map_field, by_name).find("sk-live-2") == std::string::npos);
+}
+
+TEST_CASE("a secret that is not one string is masked leaf by leaf",
+          "[plugin_config_store][regression]") {
+    // Only a string value was masked: a secret map of headers, or a literal
+    // of another type, was printed verbatim.
+    const json headers = {{"path", "headers"}, {"type", "string_map"}, {"secret", true}};
+    const std::string shown =
+        common::DisplayValue(headers, json{{"Authorization", "Bearer sk-live-1"}, {"X", "env:K"}});
+    CHECK(shown.find("sk-live-1") == std::string::npos);
+    CHECK(shown.find("env:K") != std::string::npos);
+    CHECK(common::DisplayValue(Field("key"), 12345) == "\"****\"");
+    CHECK(common::DisplayValue(Field("key"), json()) == "(unset)");
 }
 
 TEST_CASE("the file: missing reads as {}, an empty config removes it", "[plugin_config_store]") {

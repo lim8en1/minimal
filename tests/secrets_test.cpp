@@ -219,3 +219,14 @@ TEST_CASE("Bind: secret:<plugin>:NAME is refused, naming secret:NAME", "[secrets
     CHECK_THROWS_WITH(resolver.Bind("secret:k", "https://bound.example/").Get(),
                       ContainsSubstring("/secret set k"));
 }
+
+TEST_CASE("SecretHandle: two unconfigured handles are equal, whatever their identity",
+          "[secrets][regression]") {
+    // An empty getter kept its identity, so it differed from a default
+    // handle although both mean "no credential".
+    using minimal::common::SecretHandle;
+    CHECK(SecretHandle("env:X", "env X", {}) == SecretHandle{});
+    CHECK_FALSE(SecretHandle::Literal("a") == SecretHandle{});
+    CHECK_FALSE(SecretHandle::Literal("a") == SecretHandle::Literal("b"));
+    CHECK(SecretHandle::Literal("a") == SecretHandle::Literal("a"));
+}
