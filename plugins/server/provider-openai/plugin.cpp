@@ -19,6 +19,7 @@
 #include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
+#include "minimal/llm/token_counter.hpp"
 #include "minimal/llm/variant_params.hpp"
 #include "minimal/net/http_client.hpp"
 #include "minimal/plugins/plugin_abi.h"
@@ -28,6 +29,7 @@
 #include "openai_model_catalog.hpp"
 #include "openai_options.hpp"
 #include "openai_provider.hpp"
+#include "openai_token_counter.hpp"
 #include "openai_variant_params.hpp"
 
 extern "C" {
@@ -75,6 +77,17 @@ void minimal_plugin_register_provider_config_extensions(
     const minimal::plugins::PluginRegistrationContext& context) {
     extensions.AddTranslator(
         std::make_shared<minimal::provider_openai::OpenAiEntryValidator>(context.services));
+}
+
+// "openai": the entry's dialect counts the chat body this plugin would send
+// (Dialect::CountTokens) -- llama-server's own template and tokenizer, for
+// one. Opt-in: a providers.json entry or model names it as its
+// token_counter; a dialect with no count hands it to the next counter.
+void minimal_plugin_register_token_counters(
+    minimal::llm::TokenCounterRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext& context) {
+    registry.Register("openai", std::make_shared<minimal::provider_openai::OpenAiTokenCounter>(
+                                    minimal::net::HttpClient{}, context.services));
 }
 
 }  // extern "C"

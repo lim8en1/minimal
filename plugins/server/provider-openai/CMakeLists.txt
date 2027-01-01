@@ -10,4 +10,5 @@ minimal_add_plugin(provider-openai
     openai_model_catalog.cpp
     openai_variant_params.cpp
     openai_options.cpp
-    openai_provider.cpp)
+    openai_provider.cpp
+    openai_token_counter.cpp)

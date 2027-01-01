@@ -18,6 +18,13 @@ has never heard of.
   catalog entry, and the wire word for its rungs (see below).
 - **The dialect contract**: `include/minimal/ext/provider-openai/dialect.hpp`,
   which a platform plugin implements.
+- **Token counter** `openai`: the entry's dialect counts the chat body this
+  plugin would send (`Dialect::CountTokens`), by what its platform offers --
+  llama-server's own template and tokenizer (openai-llamacpp). Opt-in: name
+  it as the entry's or a model's `token_counter` (docs/CONFIGURATION.md,
+  `tokens.*`). The plain protocol has no count: on an entry without a
+  dialect that counts, it hands the count to the next counter (a startup
+  warning says so for an entry with no dialect).
 
 It speaks the plain protocol to any OpenAI-compatible endpoint via `url`. What
 a platform does beyond it is a **dialect**: another plugin, selected per entry
@@ -155,8 +162,9 @@ from `minimal_plugin_register_services` under
 hook defaults to the plain protocol, so a dialect overrides only what its
 platform changes: its options, extra headers and body fields, consumed
 `parameters`, prompt-cache markers, the reasoning field, usage extras, error
-detail, the catalog's window and cap, a second catalog fetch, and
-an effort ladder. The bundled dialects are the examples; docs/PLUGINS.md,
+detail, the catalog's window and cap, a second catalog fetch, an effort
+ladder, and a token count (`CountTokens`, through a `post` that carries the
+entry's auth and headers and stops at core's deadline). The bundled dialects are the examples; docs/PLUGINS.md,
 "Extending another plugin", has the rules.
 
 ## Notes
