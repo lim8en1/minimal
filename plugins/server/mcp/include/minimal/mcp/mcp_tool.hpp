@@ -64,8 +64,9 @@ class McpTool : public tools::Tool {
 public:
     // `definition` is the discovery listing (name/description/input_schema);
     // the spec rewrites its name to the namespaced form the model must call.
-    // `invoker` is shared: it is the server connection, held alive by this
-    // shared_ptr even after the manager has replaced the live registration.
+    // `invoker` is shared: the manager's per-server invoker, which holds the
+    // server's handle weakly and reads its live connection per call -- so a
+    // tool outlives a restart, and the manager must outlive the sessions.
     McpTool(std::string server_name, llm::ToolDefinition definition,
             std::shared_ptr<McpInvoker> invoker);
 

@@ -27,7 +27,7 @@ using BareVarWarning = std::function<void(std::string_view name)>;
 // std::nullopt means a marker could not be resolved: the variable (the part
 // before `:-`, if present) is unset with no default, the name is empty (a
 // bare `${}` or `${:-x}` is a typo, not an empty substitution), a `${` never
-// closes, or the variable is set-but-EMPTY -- common::LookupEnv treats
+// closes, a marker holds a `{` (markers do not nest), or the variable is set-but-EMPTY -- common::LookupEnv treats
 // set-but-empty as unset, so `${VAR:-default}` is the way to spell "empty is
 // legitimate". When `failed_marker` is given it receives what is wrong, as
 // a predicate ("references an unset variable 'NAME'", or the malformed

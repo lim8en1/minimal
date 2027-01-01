@@ -74,6 +74,12 @@ std::optional<std::string> InterpolateEnv(std::string_view raw, const EnvLookup&
             return fail("has a '${' that never closes");  // never sent as-is
         }
         const std::string_view body = raw.substr(marker + 2, close - marker - 2);
+        // Markers do not nest: a `{` inside one (`${A:-${B}}`, `${A:-{x}}`)
+        // would be cut at its first `}`, leaving a stray brace or a raw
+        // marker in the value.
+        if (body.find('{') != std::string_view::npos) {
+            return fail("has a '{' inside a '${...}' marker (markers do not nest)");
+        }
 
         // `NAME:-default`: an unset NAME resolves to the literal default text
         // instead of failing. Only the FIRST `:-` splits -- a default value

@@ -20,7 +20,8 @@ inline constexpr std::string_view kMcpSeparator = "__";
 // controls would corrupt logging).
 bool IsValidMcpServerName(std::string_view server_name);
 
-// Same rule for tool names reported by a remote server. Unlike server names,
+// The same rule, less the trailing `_` (the tool segment ends the name), for
+// tool names reported by a remote server. Unlike server names,
 // these cannot be fixed in config -- a remote tool whose name contains `__`
 // is skipped at registration rather than mangling the namespace.
 bool IsValidMcpToolName(std::string_view tool_name);

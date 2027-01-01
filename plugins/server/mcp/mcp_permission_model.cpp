@@ -150,11 +150,14 @@ public:
                 (void)mode;
                 if (IsComment(key)) continue;
                 const std::string server = McpServerOf(key);
-                // "mcp__" + server + "__" and no tool after it names none.
-                const bool no_tool =
-                    !server.empty() &&
-                    key.size() <= kMcpPrefix.size() + server.size() + kMcpSeparator.size();
-                if (server.empty() || no_tool) {
+                // The tool part must be a name the manager would register:
+                // "mcp__fs__", "mcp__fs__a__b" or a non-ASCII one names none.
+                const std::string_view tool =
+                    server.empty() ? std::string_view()
+                                   : std::string_view(key).substr(kMcpPrefix.size() +
+                                                                  server.size() +
+                                                                  kMcpSeparator.size());
+                if (server.empty() || !IsValidMcpToolName(tool) || !IsProviderSafeToolName(key)) {
                     out.push_back("tool rule '" + key +
                                   "' is not an MCP tool name (mcp__<server>__<tool>)");
                 } else if (!known(server)) {

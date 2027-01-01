@@ -1,5 +1,7 @@
 #include "minimal/mcp/mcps_config.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <map>
 #include <optional>
 #include <unordered_set>
@@ -11,11 +13,19 @@ namespace minimal::config {
 
 namespace {
 
+bool HasControl(const std::string& text) {
+    return std::any_of(text.begin(), text.end(),
+                       [](char c) { return std::iscntrl(static_cast<unsigned char>(c)) != 0; });
+}
+
 // The entry's name when it has a usable one (diagnostics read like the other
-// loaders'), else its position -- for an entry whose name is the problem.
+// loaders'), else its position -- for an entry whose name is the problem. A
+// name with a control byte is one: it would split or forge the diagnostic's
+// line.
 std::string EntryPath(const nlohmann::json& entry, std::size_t index) {
     if (entry.is_object() && entry.contains("name") && entry.at("name").is_string() &&
-        !entry.at("name").get<std::string>().empty()) {
+        !entry.at("name").get<std::string>().empty() &&
+        !HasControl(entry.at("name").get<std::string>())) {
         return entry.at("name").get<std::string>();
     }
     return "#" + std::to_string(index);
@@ -30,6 +40,9 @@ std::unordered_map<std::string, std::string> ToUnordered(
 McpServerEntry ParseEntry(Reader& entry) {
     McpServerEntry result;
     result.name = entry.RequireString("name");
+    // Refused here, where the diagnostic names the entry by position: every
+    // later message quotes the name.
+    if (HasControl(result.name)) entry.Fail("name", "contains a control character");
     const std::string transport = *entry.MaybeEnum("transport", {"stdio", "http"});
     if (transport == "stdio") {
         result.transport = McpTransport::Stdio;

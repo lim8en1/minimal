@@ -20,6 +20,7 @@
 #include "minimal/mcp/channels_config.hpp"
 #include "minimal/mcp/mcp_client_manager.hpp"
 #include "minimal/mcp/mcps_config.hpp"
+#include "minimal/mcp/mcp_tool_source.hpp"
 #include "minimal/plugins/plugin_refusal.hpp"
 #include "minimal/tools/tool_registry.hpp"
 
@@ -117,6 +118,33 @@ TEST_CASE("ValidateMcpConfig: a url with no host or a control byte is not well-f
     CHECK(Mentions(warnings, "'space'"));
     CHECK(Mentions(warnings, "'control'"));
     CHECK_FALSE(Mentions(warnings, "'fine'"));
+}
+
+TEST_CASE("ValidateMcpConfig: a bad url is described, never echoed", "[mcp_plugin]") {
+    // A url can carry a token or userinfo: the warning reaches logs.
+    const auto servers = config::ParseMcpsConfig(nlohmann::json::array({
+        {{"name", "leaky"}, {"transport", "http"}, {"url", "ftp://user:sk-secret@host/"}},
+    }));
+    const auto warnings = mcp::ValidateMcpConfig(servers, config::ChannelsConfig{});
+    CHECK(Mentions(warnings, "'leaky': url is not a well-formed"));
+    CHECK_FALSE(Mentions(warnings, "sk-secret"));
+}
+
+TEST_CASE("mcps.json and channels.json: a name with a line break stays off the diagnostic",
+          "[mcp_plugin]") {
+    // The name was the diagnostic's path verbatim: a CR/LF split the line.
+    const auto servers = config::ParseMcpsConfig(nlohmann::json::array({
+        {{"name", "a\nforged: line"}, {"transport", "stdio"}, {"command", "/bin/echo"}},
+    }));
+    CHECK(servers.entries.empty());
+    REQUIRE(servers.errors.size() == 1);
+    CHECK(servers.errors[0].find('\n') == std::string::npos);
+    CHECK(servers.errors[0].find("#0") != std::string::npos);
+    const auto channels =
+        config::ParseChannelsConfig(nlohmann::json{{"c\nforged", {{"command", "/bin/echo"}}}});
+    CHECK(channels.entries.empty());
+    REQUIRE(channels.errors.size() == 1);
+    CHECK(channels.errors[0].find('\n') == std::string::npos);
 }
 
 TEST_CASE("ValidateMcpConfig passes a parse error through with its one file name",
@@ -218,10 +246,11 @@ TEST_CASE("channel glue: decode, deliver, instructions", "[mcp_plugin][signals]"
     wiring.on_connected("ci", "Build events.");
     CHECK(signals.instructions.at("ci") == "Build events.");
 
-    // No signal service in the host: dropped, not a crash.
+    // No signal service in the host: no sink at all, so no per-frame work or
+    // log line on the read thread (the plugin warns once at load).
     const auto orphan = mcp::MakeChannelWiring(config::ChannelsConfig{}, nullptr);
-    orphan.on_notification(
-        "ci", R"({"method":"notifications/minimal/signal","params":{"signal":"a","content":"b"}})");
+    CHECK_FALSE(orphan.on_notification);
+    CHECK_FALSE(orphan.on_connected);
 }
 
 TEST_CASE("RegisterChannels: every channel the manager built, with the manager as source",
@@ -251,4 +280,23 @@ TEST_CASE("RegisterChannels: every channel the manager built, with the manager a
     std::string error;
     CHECK_FALSE(source.EnsureAlive("off", error));
     CHECK(error.find("disabled") != std::string::npos);
+}
+
+TEST_CASE("McpToolSource: a channel named as a preset's server is refused, never spawned",
+          "[mcp_plugin][signals][regression]") {
+    // A channel shares the handle map: Activate spawned it for a group it
+    // never fills, instead of failing it as an unknown member.
+    tools::ToolRegistry registry;
+    auto channels = config::ParseChannelsConfig(nlohmann::json{
+        {"ci", {{"mode", "extended"}, {"command", "/definitely/not/a/binary"}}},
+    });
+    RecordingSignals signals;
+    mcp::McpClientManager manager(config::McpsConfig{}, registry, mcp::McpLimits{},
+                                  common::DefaultLogger(),
+                                  mcp::MakeChannelWiring(channels, &signals));
+    mcp::McpToolSource source(manager, common::DefaultLogger());
+    std::string error;
+    CHECK_FALSE(source.Activate("ci", error));
+    CHECK(error.find("signal channel") != std::string::npos);
+    CHECK(manager.StatusOf("ci").generation == 0);  // nothing was started
 }

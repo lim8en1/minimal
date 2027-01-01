@@ -29,7 +29,8 @@ private:
 
 // The manager's ChannelWiring callbacks, feeding `signals` (borrowed; core's
 // router outlives the plugin's shutdown). Null `signals` (a host without the
-// seam): notifications are dropped, logged once per frame kind.
+// seam): no callbacks, so notifications are dropped; the plugin warns once at
+// load.
 ChannelWiring MakeChannelWiring(config::ChannelsConfig channels, agent::SignalService* signals);
 
 // Registers with core every channel the manager actually built a handle for,

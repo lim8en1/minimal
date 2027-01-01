@@ -41,7 +41,8 @@ public:
     // down -- and the manager it uses, and the registry that manager
     // publishes into, would be gone under it. Close() refuses every later
     // activation and waits out those in flight (each bounded by its server's
-    // connect budget). Called before the manager is destroyed.
+    // connect budget plus, for a liveness ping or tool discovery, the request
+    // timeout). Called before the manager is destroyed.
     void Close();
 
 private:

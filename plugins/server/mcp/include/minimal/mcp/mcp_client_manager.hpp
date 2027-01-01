@@ -30,7 +30,9 @@ namespace minimal::mcp {
 // successful (re)connect with (channel_name, instructions) -- the initialize
 // result's instructions string, empty when the server sent none; the router
 // stores it so a session's system-prompt section can carry the operator's
-// framing. Both run under the handle's start_mu (never under mu_).
+// framing. `on_connected` runs under the handle's start_mu (never under mu_);
+// `on_notification` runs on the read thread, concurrently with connects and
+// restarts, so it synchronizes itself. Either may be empty.
 struct ChannelWiring {
     config::ChannelsConfig config;
     std::function<void(const std::string&, const std::string&)> on_notification;
