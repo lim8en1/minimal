@@ -303,6 +303,34 @@ TEST_CASE("each core config file must parse, and a broken one is fatal", "[sanit
     }
 }
 
+TEST_CASE("a re-completed bundle drops the first completion's problems, not the settings'",
+          "[sanity_check][config_parse]") {
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    f.Write("providers.json", "{ not json");
+    config::ConfigBundle bundle = config::LoadSettingsBundle(f.config_dir);
+    REQUIRE(bundle.problems.empty());
+    config::LoadRestOfConfigBundle(bundle, f.config_dir, config::MakeVariantParamsHook(nullptr),
+                                   nullptr);
+    REQUIRE(bundle.problems.size() == 1);
+
+    WriteGoodConfig(f.config_dir);
+    config::LoadRestOfConfigBundle(bundle, f.config_dir, config::MakeVariantParamsHook(nullptr),
+                                   nullptr);
+    CHECK(bundle.providers_loaded);
+    CHECK(bundle.problems.empty());
+
+    // A settings failure is not the rest's to drop.
+    f.Write("settings.json", "{ not json");
+    config::ConfigBundle broken = config::LoadSettingsBundle(f.config_dir);
+    REQUIRE(broken.problems.size() == 1);
+    config::LoadRestOfConfigBundle(broken, f.config_dir, config::MakeVariantParamsHook(nullptr),
+                                   nullptr);
+    config::LoadRestOfConfigBundle(broken, f.config_dir, config::MakeVariantParamsHook(nullptr),
+                                   nullptr);
+    CHECK(broken.problems.size() == 1);
+}
+
 TEST_CASE("a loaded plugin's reported config warnings print under its name",
           "[sanity_check][plugin_warnings]") {
     // The mcp plugin validates its own mcps.json/channels.json and reports

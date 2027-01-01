@@ -70,11 +70,11 @@ RetentionSettings::RetentionSettings()
               {"scratch", kDefaultRetentionClassScratch.count()}} {}
 
 bool RetentionSettings::Defines(std::string_view name) const {
-    return name == kRetentionKeep || classes.find(std::string(name)) != classes.end();
+    return name == kRetentionKeep || classes.find(name) != classes.end();
 }
 
 std::optional<std::int64_t> RetentionSettings::Seconds(std::string_view name) const {
-    const auto it = classes.find(std::string(name));
+    const auto it = classes.find(name);
     if (it == classes.end()) return std::nullopt;
     return it->second;
 }

@@ -28,21 +28,16 @@
 namespace minimal::config {
 
 // The recorded answers, or nullopt (with `error`) when the file exists but
-// cannot be READ. A missing file is "nothing decided"; an absent "declined"
-// is an empty one. A file that reads but does not parse is set to
-// `malformed` and also reads as nothing decided: its answers are lost either
-// way, and a new answer is how it recovers.
+// cannot be READ. A missing file -- one deleted since the caller's stat
+// included -- is "nothing decided"; an absent "declined" is an empty one. A
+// file that reads but does not parse also reads as nothing decided, with
+// `error` set: its answers are lost either way, and a new answer is how it
+// recovers.
 std::optional<ProjectTrust::Recorded> ProjectTrust::TryRead(const std::filesystem::path& state_file,
-                                                            std::string& error, bool& malformed) {
-    malformed = false;
+                                                            std::string& error) {
     Recorded recorded;
-    std::error_code ec;
-    if (!std::filesystem::exists(state_file, ec)) {
-        if (!ec) return recorded;
-        error = ec.message();
-        return std::nullopt;
-    }
     const auto file = common::ReadFile(state_file, common::kMaxConfigFileBytes);
+    if (file.status == common::ReadFileResult::Status::kNotFound) return recorded;
     if (!file.ok()) {
         error = file.error;
         return std::nullopt;
@@ -67,24 +62,9 @@ std::optional<ProjectTrust::Recorded> ProjectTrust::TryRead(const std::filesyste
         }
     } catch (const std::exception& e) {
         error = e.what();
-        malformed = true;
         return Recorded{};
     }
     return recorded;
-}
-
-// At load an unreadable or malformed file is "nothing decided" -- the
-// fail-closed direction (nothing trusted; the startup question is asked
-// again) -- and the problem is logged.
-ProjectTrust::Recorded ProjectTrust::Read(const std::filesystem::path& state_file) {
-    std::string error;
-    bool malformed = false;
-    auto recorded = TryRead(state_file, error, malformed);
-    if (!error.empty()) {
-        common::DefaultLogger().warn("{}: ignoring unreadable trusted-directories file: {}",
-                                     state_file.string(), error);
-    }
-    return recorded ? std::move(*recorded) : Recorded{};
 }
 
 ProjectTrust::Stamp ProjectTrust::StampOf(const std::filesystem::path& state_file) {
@@ -110,8 +90,7 @@ void ProjectTrust::RefreshLocked() const {
     const Stamp now = StampOf(state_file_);
     if (now == recorded_stamp_) return;
     std::string error;
-    bool malformed = false;
-    auto recorded = TryRead(state_file_, error, malformed);
+    auto recorded = TryRead(state_file_, error);
     // Malformed or unreadable: nothing allowed (as at startup). Only a read
     // that failed (an I/O error, not the content) leaves the stamp untaken,
     // so the next query tries again; each version is warned about once.
@@ -318,8 +297,7 @@ bool ProjectTrust::Update(const std::filesystem::path& project_root, bool trust,
     // project's answer -- would be replaced by this one alone. (A malformed
     // one is: nothing in it is readable either way.)
     std::string read_error;
-    bool malformed = false;
-    const auto read = TryRead(state_file_, read_error, malformed);
+    const auto read = TryRead(state_file_, read_error);
     if (!read) {
         error = "could not read " + state_file_.string() + ": " + read_error;
         return false;
@@ -344,7 +322,11 @@ bool ProjectTrust::Update(const std::filesystem::path& project_root, bool trust,
     }
     std::lock_guard<std::mutex> lock(mutex_);
     recorded_ = std::move(next);
-    recorded_stamp_ = StampOf(state_file_);
+    // Not the file's stamp now: another writer (a hand edit, a server where
+    // the lock is unavailable) may have replaced it since the write, and a
+    // stamp of that version would keep serving this one. The next query
+    // re-reads, stamping before it reads.
+    recorded_stamp_ = Unread();
     return true;
 }
 

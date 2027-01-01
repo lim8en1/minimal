@@ -207,13 +207,16 @@ SessionSettings ParseSessions(Reader& root) {
         }
         classes->Finish();
     }
-    sessions.Describe("retention_defaults",
-                      {.doc = "The retention class a new session gets when no flag, preset or "
-                              "group named one: interactive (the TUI), headless (minimal run), "
-                              "launched (a run another session's process started)."});
     {
+        // Described per leaf: a Describe() of the section as well recorded it
+        // as a "json" field of its own beside its three fields.
         Reader defaults = sessions.Object("retention_defaults");
         const auto read = [&](std::string_view key, std::string& slot) {
+            defaults.Describe(key, {.doc = "The retention class a new " + std::string(key) +
+                                           " session gets when no flag, preset or group named "
+                                           "one (interactive: the TUI; headless: minimal run; "
+                                           "launched: a run another session's process "
+                                           "started)."});
             slot = defaults.String(key, slot, /*allow_empty=*/false);
             if (!result.retention.Defines(slot)) {
                 defaults.Fail(key, "names no retention class \"" + slot + "\"; defined are " +
