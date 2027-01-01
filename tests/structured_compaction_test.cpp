@@ -252,6 +252,26 @@ TEST_CASE("compact_messages_structured runs a custom prompt as free text", "[str
     CHECK(instruction.starts_with("THE PROMPT"));
 }
 
+TEST_CASE("compact_messages_structured takes a custom prompt's record_summary call",
+          "[structured][regression]") {
+    // The session's tools still offer record_summary under a custom prompt;
+    // a model that calls it used to make every compaction refuse.
+    FakeLlmProvider provider;
+    provider.PushResponse(SummaryResponse(nlohmann::json{{"current_task", "the task"}}));
+    auto params = Params(1);
+    params.custom_prompt = true;
+    params.tools = {MakeRecordSummaryToolDefinition()};
+    const auto result = compact_messages_structured(MixedHistory(), provider, params, kInstruction);
+    REQUIRE(result.has_value());
+    const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
+    CHECK(text.find("## Current task\nthe task\n") != std::string::npos);
+    // The custom prompt, not the strategy's instruction; the tools unchanged.
+    const auto& request = SingleRequest(provider);
+    CHECK(request.tools.size() == 1);
+    const auto& instruction = std::get<llm::TextBlock>(request.messages.back().content.front()).text;
+    CHECK(instruction.starts_with("THE PROMPT"));
+}
+
 TEST_CASE("compact_messages_structured parses the tool call into the summary head",
           "[structured]") {
     FakeLlmProvider provider;
@@ -330,6 +350,38 @@ TEST_CASE("compact_messages_structured: a tool call with no usable fields is ref
     FakeLlmProvider provider;
     provider.PushResponse(SummaryResponse(nlohmann::json::object()));
 
+    CHECK_FALSE(compact_messages_structured(MixedHistory(), provider, Params(10), kInstruction).has_value());
+}
+
+TEST_CASE("compact_messages_structured: blank items are no entries", "[structured][regression]") {
+    // Blank strings used to pass the all-empty refusal and render empty bullets.
+    FakeLlmProvider blank;
+    blank.PushResponse(SummaryResponse(nlohmann::json{
+        {"current_task", "  "}, {"done", nlohmann::json::array({"", " \n"})}}));
+    CHECK_FALSE(compact_messages_structured(MixedHistory(), blank, Params(10), kInstruction).has_value());
+
+    FakeLlmProvider mixed;
+    mixed.PushResponse(SummaryResponse(nlohmann::json{
+        {"current_task", "the task"},
+        {"done", nlohmann::json::array({" ", "kept"})},
+        {"important", nlohmann::json::array({nlohmann::json{{"name", "a.txt"}, {"why", " "}},
+                                             nlohmann::json{{"name", "b.txt"}, {"why", "named"}}})}}));
+    const auto result = compact_messages_structured(MixedHistory(), mixed, Params(10), kInstruction);
+    REQUIRE(result.has_value());
+    const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
+    CHECK(text.find("## Done\n- kept\n## ") != std::string::npos);
+    CHECK(text.find("a.txt") == std::string::npos);
+    CHECK(text.find("b.txt -- named") != std::string::npos);
+}
+
+TEST_CASE("compact_messages_structured: text beside another tool call is no summary",
+          "[structured]") {
+    FakeLlmProvider provider;
+    llm::ChatResponse carrying_on;
+    carrying_on.content.push_back(llm::TextBlock{"Let me read the file first."});
+    carrying_on.content.push_back(llm::ToolUseBlock{"t1", "read", nlohmann::json::object()});
+    carrying_on.stop_reason = llm::StopReason::ToolUse;
+    provider.PushResponse(std::move(carrying_on));
     CHECK_FALSE(compact_messages_structured(MixedHistory(), provider, Params(10), kInstruction).has_value());
 }
 
@@ -549,6 +601,12 @@ TEST_CASE("structured: an unparseable instruction file degrades to free text, ne
     CHECK(LoadStructuredInstruction(path).find("Call record_summary.") != std::string::npos);
 
     CHECK(LoadStructuredInstruction(dir.path() / "missing.md").empty());
+
+    // Unparseable since load: a reload still says so.
+    std::ofstream(path) << "---\nunterminated: frontmatter\n";
+    common::LiveValue<std::string> none(std::string{});
+    const auto report = ReloadStructuredInstruction(none, path);
+    CHECK(report.problems.size() == 1);
 }
 
 TEST_CASE("structured: a reload takes an edited instruction, and waits out one that comes or goes",

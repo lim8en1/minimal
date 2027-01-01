@@ -15,7 +15,11 @@ answers a stray call outside a compaction with a no-op error.
 
 A model that answers in text instead, a custom compression prompt (preset
 `compression_prompt:` or `/compact <name>`), or a missing or unparseable
-instruction file (logged) all degrade to core's free-text summary.
+instruction file (logged) all degrade to core's free-text summary. A custom
+prompt is sent in place of this plugin's instruction, with the session's tools
+unchanged; if the model calls `record_summary` anyway, that call is the
+summary. Text beside a call to another tool is the model carrying on with its
+task, not a summary: the compaction is skipped and retried next turn.
 
 ## Configuration
 

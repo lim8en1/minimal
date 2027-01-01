@@ -143,8 +143,11 @@ std::string ParseStringField(const nlohmann::json& input, std::string_view field
         logger.warn("{}summary field '{}' is not a string; ignored", where, field);
         return {};
     }
-    if (it->get_ref<const std::string&>().empty()) {
+    // Blank is empty: whitespace alone would defeat the all-empty refusal and
+    // render as a task.
+    if (IsBlank(it->get_ref<const std::string&>())) {
         logger.warn("{}summary field '{}' is empty; rendered as not reported", where, field);
+        return {};
     }
     return it->get<std::string>();
 }
@@ -166,7 +169,9 @@ std::vector<std::string> ParseStringArray(const nlohmann::json& input, std::stri
     out.reserve(it->size());
     for (const auto& item : *it) {
         if (item.is_string()) {
-            out.push_back(item.get<std::string>());
+            // A blank item is no entry: kept, it would render as an empty
+            // bullet and count against the all-empty refusal.
+            if (!IsBlank(item.get_ref<const std::string&>())) out.push_back(item.get<std::string>());
         } else {
             logger.warn("{}summary field '{}' has a non-string item; skipped", where, field);
         }
@@ -193,8 +198,8 @@ std::vector<ImportantItem> ParseImportant(const nlohmann::json& input,
         const auto why = item.find("why");
         // `name` is the field's whole point: an entry without one is unusable,
         // and warning+skip beats rendering "- (no name) -- why".
-        if (name == item.end() || !name->is_string() || name->get<std::string>().empty() ||
-            why == item.end() || !why->is_string()) {
+        if (name == item.end() || !name->is_string() || IsBlank(name->get<std::string>()) ||
+            why == item.end() || !why->is_string() || IsBlank(why->get<std::string>())) {
             logger.warn("{}summary field 'important' has an entry without a string name or "
                         "why; skipped",
                         where);
@@ -204,7 +209,11 @@ std::vector<ImportantItem> ParseImportant(const nlohmann::json& input,
         parsed.name = name->get<std::string>();
         parsed.why = why->get<std::string>();
         const auto how = item.find("how");
-        if (how != item.end() && how->is_string()) parsed.how = how->get<std::string>();
+        if (how != item.end() && how->is_string()) {
+            parsed.how = how->get<std::string>();
+        } else if (how != item.end() && !how->is_null()) {
+            logger.warn("{}summary field 'important' has a non-string how; ignored", where);
+        }
         out.push_back(std::move(parsed));
     }
     return out;
@@ -273,9 +282,14 @@ std::optional<CompactionResult> compact_messages_structured(
     // A custom prompt (preset frontmatter, /compact <name>) describes its own
     // output shape; the schema would override it. Free text honors it. So does
     // a missing prompts/compression-structured.md (the sanity check says so).
-    if (params.custom_prompt || IsBlank(instruction)) {
+    if (IsBlank(instruction) || (params.custom_prompt && IsBlank(params.compression_prompt))) {
         return compact_messages(messages_to_compact, provider, params);
     }
+    // With the strategy on, the session's tools still offer record_summary
+    // (the request stays the loop's prefix, for the cache), so a custom
+    // prompt's reply may be that call: taken as the summary, not refused --
+    // a refusal re-fires every turn. Text is its expected reply.
+    const bool custom = params.custom_prompt;
 
     // THE structural difference from compact_messages: the output is a
     // record_summary call, not prose. Not FORCED -- a forced tool_choice
@@ -285,13 +299,14 @@ std::optional<CompactionResult> compact_messages_structured(
     // harness consumes the call's input as the summary payload.
     std::vector<llm::Message> storage;
     llm::ChatRequest request = BuildSummarizerRequest(
-        messages_to_compact, params, instruction, storage);
+        messages_to_compact, params,
+        custom ? std::string(params.compression_prompt) : instruction, storage);
     // The loop's own tools already carry it; a direct caller's may not.
     const bool has_tool = std::any_of(request.tools.begin(), request.tools.end(),
                                       [](const llm::ToolDefinition& def) {
                                           return def.name == kRecordSummaryToolName;
                                       });
-    if (!has_tool) {
+    if (!has_tool && !custom) {
         request.tools.push_back(MakeRecordSummaryToolDefinition());
         std::sort(request.tools.begin(), request.tools.end(),
                   [](const llm::ToolDefinition& a, const llm::ToolDefinition& b) {
@@ -348,15 +363,31 @@ std::optional<CompactionResult> compact_messages_structured(
     // would otherwise turn EVERY compaction into a failure spiral. Logged so
     // the operator can see the schema is not being honored.
     if (call == response.content.end()) {
+        // Text beside another tool call is the model carrying on with its
+        // task (a preamble), not a summary of it.
+        const bool other_call = std::any_of(
+            response.content.begin(), response.content.end(),
+            [](const llm::ContentBlock& block) {
+                return std::holds_alternative<llm::ToolUseBlock>(block);
+            });
+        if (other_call) {
+            logger.error("{}compaction: the model called another tool instead of summarizing; "
+                         "skipping",
+                         where);
+            return std::nullopt;
+        }
         const std::string text = llm::TextOf(response.content);
         if (IsBlank(text)) {
             logger.error("{}compaction produced no tool call and no usable text; skipping",
                          where);
             return std::nullopt;
         }
-        logger.warn(
-            "{}compaction: the model did not call {}; using the free-text summary it returned",
-            where, kRecordSummaryToolName);
+        if (!custom) {
+            logger.warn(
+                "{}compaction: the model did not call {}; using the free-text summary it "
+                "returned",
+                where, kRecordSummaryToolName);
+        }
         CompactionResult degraded;
         degraded.summary_message =
             llm::Message{llm::Role::User, {llm::TextBlock{std::string(kSummaryFraming) + text}}};
@@ -450,11 +481,11 @@ agent::ReloadReport ReloadStructuredInstruction(common::LiveValue<std::string>& 
     try {
         next = config::parse_frontmatter_markdown(common::ReadFileOrEmpty(path)).body;
     } catch (const std::exception& e) {
-        if (!IsBlank(*current)) {
-            report.problems.push_back(std::string("the structured compaction prompt could not be "
-                                                  "read (") +
-                                      e.what() + "); the previous one stays");
-        }
+        // Said either way: a file unparseable since load stays silent otherwise.
+        report.problems.push_back(std::string("the structured compaction prompt could not be "
+                                              "read (") +
+                                  e.what() +
+                                  (IsBlank(*current) ? ")" : "); the previous one stays"));
         return report;
     }
     if (next == *current || (IsBlank(next) && IsBlank(*current))) return report;
