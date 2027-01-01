@@ -939,3 +939,63 @@ TEST_CASE("OpenAiStreamReassembler: a second call under a reused index is its ow
     CHECK(second.name == "bar");
     CHECK(second.input == nlohmann::json{{"y", 2}});
 }
+
+TEST_CASE("OpenAiStreamReassembler: a later empty tool-call name keeps the call",
+          "[openai_stream]") {
+    // Regression: the name was overwritten on every delta, so a repeated
+    // "name":"" blanked it and Finalize dropped the announced call.
+    OpenAiStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(reassembler.FeedFrame(
+        R"({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"read","arguments":"{\"a\""}}]}}]})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"","arguments":":1}"}}]}}]})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(R"({"choices":[{"delta":{},"finish_reason":"tool_calls"}]})", sink));
+    const llm::ChatResponse response = reassembler.Finalize();
+    REQUIRE(response.content.size() == 1);
+    const auto& call = std::get<llm::ToolUseBlock>(response.content[0]);
+    CHECK(call.name == "read");
+    CHECK(call.input == nlohmann::json{{"a", 1}});
+}
+
+TEST_CASE("OpenAiStreamReassembler: content after finish_reason is ignored, usage kept",
+          "[openai_stream]") {
+    // Regression: a delta after the finish went into closed blocks and
+    // reached the sink after MessageDelta.
+    OpenAiStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(reassembler.FeedFrame(R"({"choices":[{"delta":{"content":"done"}}]})", sink));
+    REQUIRE(reassembler.FeedFrame(R"({"choices":[{"delta":{},"finish_reason":"stop"}]})", sink));
+    const std::size_t after_finish = events.size();
+    REQUIRE(reassembler.FeedFrame(
+        R"({"choices":[{"delta":{"content":" more","tool_calls":[{"index":0,"id":"c1","function":{"name":"x"}}]}}],)"
+        R"("usage":{"prompt_tokens":3,"completion_tokens":2}})",
+        sink));
+    REQUIRE(events.size() == after_finish + 1);
+    CHECK(Has<llm::UsageEvent>(events, after_finish));
+    const llm::ChatResponse response = reassembler.Finalize();
+    REQUIRE(response.content.size() == 1);
+    CHECK(std::get<llm::TextBlock>(response.content[0]).text == "done");
+    CHECK(response.usage.output_tokens == 2);
+}
+
+TEST_CASE("OpenAiStreamReassembler: EndMessage sends MessageStop once", "[openai_stream]") {
+    // A stream with a finish_reason but no [DONE] is whole; it still owes
+    // the sink the MessageStop [DONE] would have sent.
+    OpenAiStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(reassembler.EndMessage(sink));
+    CHECK(events.empty());   // not completed: nothing owed
+    REQUIRE(reassembler.FeedFrame(R"({"choices":[{"delta":{"content":"a"},"finish_reason":"stop"}]})", sink));
+    REQUIRE(reassembler.EndMessage(sink));
+    REQUIRE(Has<llm::MessageStopEvent>(events, events.size() - 1));
+    const std::size_t count = events.size();
+    REQUIRE(reassembler.FeedFrame("[DONE]", sink));
+    REQUIRE(reassembler.EndMessage(sink));
+    CHECK(events.size() == count);
+}

@@ -7,6 +7,9 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <stdexcept>
+#include <utility>
+#include <variant>
 #include <string>
 #include <vector>
 
@@ -141,4 +144,66 @@ TEST_CASE("OpenAiProvider::StreamComplete: arguments past the depth limit keep t
     CHECK(use.id == "call_1");
     CHECK(use.input_too_deep);
     CHECK(use.malformed_input.has_value());
+}
+
+TEST_CASE("OpenAiProvider: a classified refusal from the body builder is kept as is",
+          "[openai_provider]") {
+    // Regression: the builder's guard re-wrapped an LlmError it threw itself,
+    // prefixing its message.
+    LoopbackHttpServer server({HttpResponseOf(200, "OK", "application/json", "{}")});
+    Request fixture;
+    fixture.request.parameters = {{"n", 2}};
+    try {
+        ProviderFor(server).Complete(fixture.request);
+        FAIL("expected an LlmError");
+    } catch (const llm::LlmError& error) {
+        CHECK(error.category() == llm::LlmErrorCategory::RequestError);
+        CHECK(std::string(error.what()).rfind("parallel sampling", 0) == 0);
+    }
+}
+
+namespace {
+
+class ThrowingHeadersDialect final : public provider_openai::Dialect {
+public:
+    void ExtraHeaders(const llm::ProviderConfig&,
+                      std::vector<std::pair<std::string, std::string>>&) const override {
+        throw std::runtime_error("no headers");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("OpenAiProvider: a dialect's header hook that throws is a classified request error",
+          "[openai_provider]") {
+    LoopbackHttpServer server({HttpResponseOf(200, "OK", "application/json", "{}")});
+    llm::ProviderConfig config;
+    config.base_url = server.url("/v1");
+    const ThrowingHeadersDialect dialect;
+    provider_openai::OpenAiProvider provider(config, dialect);
+    Request fixture;
+    try {
+        provider.Complete(fixture.request);
+        FAIL("expected an LlmError");
+    } catch (const llm::LlmError& error) {
+        CHECK(error.category() == llm::LlmErrorCategory::RequestError);
+    }
+}
+
+TEST_CASE("OpenAiProvider::StreamComplete: a finished stream without [DONE] still ends the message",
+          "[openai_provider]") {
+    // Regression: MessageStop came only from [DONE], so a stream the
+    // provider accepted as whole never told the sink its message stopped.
+    const std::string body =
+        "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n";
+    LoopbackHttpServer server({HttpResponseOf(200, "OK", "text/event-stream", body)});
+    Request fixture;
+    std::size_t stops = 0;
+    const auto response = ProviderFor(server).StreamComplete(
+        fixture.request, [&stops](const llm::StreamEvent& event) {
+            if (std::holds_alternative<llm::MessageStopEvent>(event)) ++stops;
+            return true;
+        });
+    CHECK(response.stop_reason == llm::StopReason::EndTurn);
+    CHECK(stops == 1);
 }

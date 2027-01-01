@@ -34,10 +34,12 @@ std::string_view HeadOf(std::string_view body) {
 
 // Cut at a character boundary: the message rides a protobuf string field,
 // and half a UTF-8 sequence there is an invalid string, not a shorter one.
+constexpr std::string_view kTruncatedMark = " …[truncated]";
+
 std::string Truncated(std::string text, std::size_t max_bytes) {
     if (text.size() <= max_bytes) return text;
     text.resize(common::Utf8FloorToBoundary(text, max_bytes));
-    text += " …[truncated]";
+    text += kTruncatedMark;
     return text;
 }
 
@@ -151,11 +153,22 @@ ParsedError ParseErrorDocument(const json& document, const Dialect& dialect) {
 // and what it said, because the gateway's own text is often only "Provider
 // returned error".
 std::string ComposeMessage(const ParsedError& parsed, std::string fallback) {
-    std::string message = parsed.facts.message.empty() ? std::move(fallback) : parsed.facts.message;
-    // The server's text is capped first so the dialect's detail still shows
-    // after a long one.
+    // Valid UTF-8 whatever arrived: a raw frame's head is the fallback text,
+    // and Truncated keeps only the cut on a boundary.
+    std::string message =
+        common::ScrubUtf8(parsed.facts.message.empty() ? fallback : parsed.facts.message);
+    // Budgeted so the dialect's detail still shows after a long server text:
+    // capping the text to the whole cap first left the detail past it, cut
+    // off by the final cap. The detail gets at most half.
     if (!parsed.facts.upstream.empty()) {
-        message = CapMessage(std::move(message)) + " (" + parsed.facts.upstream + ")";
+        std::string upstream = Truncated(common::ScrubUtf8(parsed.facts.upstream),
+                                         common::kMaxQuotedErrorBytes / 2);
+        const std::size_t room = common::kMaxQuotedErrorBytes - upstream.size() -
+                                 std::string_view(" ()").size() - kTruncatedMark.size();
+        message = Truncated(std::move(message), room);
+        message += " (";
+        message += upstream;
+        message += ')';
     }
     // One line, and bounded as a whole, whatever the server or the dialect
     // wrote: the message is quoted into a one-line notice.

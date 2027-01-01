@@ -44,6 +44,12 @@ public:
     // finish_reason path.
     void CloseOpenBlocks(const llm::StreamEventSink& sink);
 
+    // Emits MessageStopEvent once for a completed stream: [DONE] sends it,
+    // and a stream that gave its finish_reason but closed without [DONE]
+    // (which the provider accepts as whole) gets it from here. False when
+    // the sink refused it.
+    bool EndMessage(const llm::StreamEventSink& sink);
+
     // Callable at any point (after "[DONE]", after frames run out, or after
     // FeedFrame returned false) to get the response assembled so far. A
     // tool call whose accumulated `arguments` string isn't valid JSON is kept
@@ -92,6 +98,7 @@ private:
     bool message_started_ = false;
     bool finished_ = false;   // the message ended (finish_reason, [DONE] or a close) -- no further MessageDeltaEvent
     bool completed_ = false;  // finish_reason OR [DONE]: the stream owes nothing
+    bool message_stopped_ = false;  // MessageStopEvent sent (EndMessage)
     std::string id_, model_;
     std::vector<Block> blocks_;                    // insertion order == first-seen order
     std::optional<std::size_t> text_block_index_;

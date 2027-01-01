@@ -113,7 +113,8 @@ public:
 
     // Headers every request on the entry carries, chat and discovery alike.
     // `headers` holds the entry's own "headers" already; append to it, and
-    // leave a name the operator set alone.
+    // leave a name the operator set alone. Sent as given: the host neither
+    // dedupes nor bounds what a dialect appends here.
     virtual void ExtraHeaders(const llm::ProviderConfig& config,
                               std::vector<std::pair<std::string, std::string>>& headers) const {
         (void)config;
