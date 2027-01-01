@@ -19,8 +19,8 @@ inherits the **stance**: your config (every preset resolves with
 it) and the run mode the user picked, allow-only and bypass included. A
 grant a person gave "for this run" in any session of the unit covers it
 too (it only answers an ask the child's own rules raise). This plugin decides
-everything else -- whether a spawn may start (the allow-list, the spawn
-permission per target) and how many, the model, the prompt, and what the
+everything else -- whether a spawn may start (the spawn permission per
+target) and how many, the model, the prompt, and what the
 parent reads.
 
 ## What it provides
@@ -109,8 +109,11 @@ plugins:
     permissions: [explore, general]
 ```
 
-A list allows exactly those targets and denies every other; `["*"]` allows
-every preset the operator's rules do not rule on. Absent: every preset may
+From your own (or a bundled) preset, a list allows exactly those targets
+and denies every other; `["*"]` allows every preset the operator's rules do
+not decide. From a project-local preset a list only narrows: it denies what
+it leaves out, and a listed target still asks (or whatever the operator's
+rules say). Absent: every preset may
 be named, but each start asks you first. `[]` or `deny`: no spawns at all,
 and the tool is not offered. There is no default target: a call names the
 preset that runs its task, the caller's own included, and each is checked
@@ -210,8 +213,9 @@ The plugin's own permission model, per **target preset** (the call's
 ```
 
 a mode alone (the default), or a list of the targets allowed, every other
-denied (`["explore", "general"]`; `"*"` in it raises the default to allow,
-below the rules that name a target). `plugins.d/subagents.json`
+denied (`["explore", "general"]`; `"*"` in a preset's list raises the
+plugin's default to allow, below every operator rule -- its targets and its
+default; in the operator's own list it is the default). `plugins.d/subagents.json`
 `"permissions"` sets the operator's rules; a preset's go in its entry's
 `permissions` (`plugins: {subagents: {permissions: [explore, general]}}`,
 or `{targets: {general: ask}}`).

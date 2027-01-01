@@ -398,7 +398,9 @@ YAML::Node AllowedAsPermissions(const YAML::Node& allowed, const YAML::Node& sli
     notes.push_back(file + ": subagents' allowed list is its permissions now: a preset it "
                            "names starts without asking even where plugins.d/subagents.json "
                            "asks or denies (the preset's rule wins)" +
-                    std::string(any ? "" : ", and every other is denied"));
+                    std::string(any ? ", and \"*\" starts every other preset the operator's "
+                                      "rules do not decide without asking"
+                                    : ", and every other is denied"));
     if (names.empty() && !any) return YAML::Node("deny");
     if (!slice || slice.IsNull()) {
         YAML::Node list(YAML::NodeType::Sequence);
@@ -1027,7 +1029,13 @@ YAML::Node ConvertedSubagentsEntry(const YAML::Node& entry, const std::string& f
     YAML::Node out(YAML::NodeType::Map);
     if (entry["enabled_tools"]) out["enabled_tools"] = entry["enabled_tools"];
     out["permissions"] = AllowedAsPermissions(options["allowed"], entry["permissions"], file, notes);
-    if (rest.size() != 0) out["options"] = rest;
+    if (rest.size() != 0) {
+        // Kept, as the user's: but the plugin reads no options, so the preset
+        // will not resolve until they go.
+        out["options"] = rest;
+        notes.push_back(file + ": subagents options other than allowed were kept, but the "
+                               "plugin reads none: remove them, or the preset will not load");
+    }
     for (const auto& field : entry) {
         const std::string key = field.first.as<std::string>();
         if (key != "enabled_tools" && key != "permissions" && key != "options") {

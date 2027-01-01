@@ -2020,7 +2020,7 @@ bool MoveAllowedSubagents(YAML::Node& node, const std::string& file,
     if (allowed.IsNull()) {
         node.remove("allowed_subagents");
         notes.push_back(file + ": allowed_subagents was empty and is dropped -- with no "
-                               "allowed list in the subagents plugin's options, each start asks");
+                               "subagents permissions, each start asks");
         return true;
     }
     if (!allowed.IsSequence()) {

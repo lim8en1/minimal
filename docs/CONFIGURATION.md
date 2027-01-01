@@ -1802,8 +1802,8 @@ out_of_workdir: {default: ask, allow: ["/tmp/**", "/private/tmp/**", "/private/v
 out_of_workdir: {default: deny, allow: ["/tmp/**", "/private/tmp/**", "/private/var/folders/*/*/T/**", "/scratch/tmp/**"]}
 ```
 
-`helper` and `build` may spawn two children (`subagents: {options:
-{allowed: [explore, research]}}`): `explore`, and `research`, a read-only web
+`helper` and `build` may spawn two children (`subagents: {permissions:
+[explore, research]}}`): `explore`, and `research`, a read-only web
 researcher that answers one question with sources and carries its web access
 in its own preset — `helper` and `build` have no web tools; a child runs
 under its own preset's tools, not its parent's. Without `web_fetch` (the
@@ -2644,13 +2644,13 @@ wallpaper (`#333333`). They are not meant for light backdrops.
     deny}, write: deny}}`. Tools governed by a plugin's own model
     (`web_fetch`, `web_search`, `skill`, MCP tools) take that model's shape.
   - **`options`** — the plugin's per-preset settings, a map in its own schema,
-    handed to that plugin alone (its tools at each call, its preset-scoped
-    definitions, its context section, its turn gates); never passed to the
-    provider. The plugin checks them and names what is wrong: at resolve
-    where it reads them there (`subagents`, `memory`, `node`, `mcp`,
-    `sdk-tools`: the preset then does not resolve), else when it uses them
-    (a `tools-python` call refuses to run). The bundled ones: `subagents`
-    (`allowed`) and `memory` (`scopes`), below; `tools-python` (`packages`, `requirements`; see
+    handed to that plugin alone, which reads them once, when the preset
+    resolves, for its tools, its preset-scoped definitions, its context
+    section and its turn gates; never passed to the provider. The plugin
+    checks them and names what is wrong, and the preset then does not
+    resolve. Options given to a plugin that reads none (`subagents`, whose
+    spawn targets are its `permissions`) fail the resolve too. The bundled
+    ones: `memory` (`scopes`), below; `tools-python` (`packages`, `requirements`; see
     [tools-python](#tools-python-persistent-python-interpreter)); `node`
     (`input_schema`, `output_schema`, `description`; see
     [docs/PLUGINS.md](PLUGINS.md)); `mcp` (`servers`) and `sdk-tools`
@@ -2676,8 +2676,9 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   follow the `mcp` and `sdk-tools` options below. Two names are
   conditional: `skill` (skills plugin) only surfaces when the preset may load
   a skill, and `spawn_subagent` (subagents plugin) only when the preset may
-  spawn something (its `allowed` option, below: `[]` withholds the tool, an
-  absent list offers it with every spawn asking) and the session is not a
+  spawn something (its `permissions`, below: every target denied -- `[]`,
+  `deny` -- withholds the tool; none at all offers it with every spawn
+  asking) and the session is not a
   child at the deepest level the plugin allows (`max_depth`; by default a
   subagent spawns nothing) -- a session property no preset can buy back. The
   tools each bundled plugin registers:

@@ -835,7 +835,7 @@ std::optional<ToolExecutor::Verdict> ToolExecutor::Explain(
     // by the tool's plugin): a rule or a disclosure that reads them must see
     // them in a dry run too.
     ToolContext local = ctx;
-    if (local.preset_states == nullptr && preset_states != nullptr) {
+    if (preset_states != nullptr) {
         local.preset_states = preset_states;
         local.preset_state = config::PresetStateOf(
             *preset_states, registry_.PluginOf(registry_.PermissionKeyFor(tool_name)));

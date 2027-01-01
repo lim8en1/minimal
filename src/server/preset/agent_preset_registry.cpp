@@ -369,7 +369,8 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ScanPresets(
                 if (picker_visibility && (raw.hidden || raw.mode == AgentMode::Subagent)) continue;
                 if (skip != nullptr && skip->count(id) != 0) continue;
                 // Bound as a resolve binds them: a preset whose options a
-                // plugin refuses does not resolve, so it is not listed.
+                // plugin's binder refuses (or no plugin reads) does not
+                // resolve, so it is not listed.
                 merged.try_emplace(
                     id, AgentPresetSummary{id, raw.description, raw.color,
                                            BindPresetStates(raw.plugins, id, extensions_,

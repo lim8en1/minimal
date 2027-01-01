@@ -2049,7 +2049,7 @@ Every spec rule and every plugin model's answer are then subject to the folds of
 struct AgentPreset {
     std::string name, description, system_prompt;  // a child's prefix (if any) + body
     ProviderConfig provider;
-    config::PresetPlugins plugins;    // the `plugins:` map as written: each plugin's options ride here
+    config::PresetStates plugin_states;  // each plugin's options, bound once by its state binder (opaque to core)
     std::vector<std::string> tools;  // permission keys, each entry's enabled_tools expanded
     std::map<std::string, std::vector<std::string>> tool_sources;  // derived: {"mcp": ["github"]}
     PermissionPolicy permission_mode;    // every spec resolved over the operator's and this preset's slices

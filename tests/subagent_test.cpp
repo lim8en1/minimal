@@ -3150,8 +3150,9 @@ TEST_CASE("a child inherits its parent's run mode: bypass runs what would ask",
 }
 
 TEST_CASE("spawning is a permission per target preset", "[subagent][spawn_permission]") {
-    // The operator asks before `child` starts; `child-allow` keeps the
-    // trusted default, allow.
+    // The operator asks before `child` starts; `child-allow` is allowed by
+    // the parent preset's list ("*": every preset the operator's rules do
+    // not decide).
     SubagentFixture fixture;
     fixture.operator_slices = {{"subagents", {{"targets", {{"child", "ask"}}}}}};
     fixture.Build();

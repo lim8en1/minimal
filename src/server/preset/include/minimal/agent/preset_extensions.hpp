@@ -87,9 +87,10 @@ struct PresetStateContext {
 // Makes a plugin's prepared state for one preset (config/preset_state.hpp):
 // its options parsed, checked and turned into whatever its code reads --
 // memory the scopes the preset reads and writes, node its compiled
-// contract. Runs ONCE per preset resolve, for every preset, whether or not it
-// has an entry for the plugin (options null then), and for every preset a
-// listing carries (AgentPresetSummary::states) -- before the preset's
+// contract. Runs once per preset resolve, for every preset, whether or not it
+// has an entry for the plugin (options null then), and again for every preset
+// a listing carries (AgentPresetSummary::states; a resolve scans the listing
+// too, so a cold resolve binds its own preset twice) -- before the preset's
 // implied tools, definition builders and appendices, which read the result.
 // Returns the state, or null for none. Throws (a std::exception) naming the
 // problem for options it refuses -- by their key, `plugins: <plugin>:

@@ -62,8 +62,8 @@ nlohmann::json PresetPermissionSlices(const config::PresetPlugins& plugins);
 // plugin's entry (PresetStateBinder): the preset's states, by plugin. An
 // entry's options nothing reads -- its plugin registers tools (`keys`) but
 // neither a binder nor a tool source (`sources`) -- are an error, not
-// options dropped unread. Throws std::runtime_error with what a binder
-// throws; the caller names the preset.
+// options dropped unread (std::runtime_error). What a binder throws
+// propagates as thrown; the caller names the preset.
 config::PresetStates BindPresetStates(const config::PresetPlugins& plugins,
                                       const std::string& preset_key,
                                       const PresetExtensionRegistry* extensions,

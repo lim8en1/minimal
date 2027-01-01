@@ -1866,6 +1866,38 @@ TEST_CASE("AgentPresetRegistry: options no plugin reads fail the preset",
     CHECK_NOTHROW(registry.Resolve("elsewhere"));
 }
 
+TEST_CASE("AgentPresetRegistry: a tool source reads its plugin's options, so they are read",
+          "[agent_preset_registry][plugins][preset_state][tool_sources]") {
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.Write("agents/hybrid.md",
+                 "---\nname: hybrid\nmodel: openai-main/gpt-4o-mini\nplugins:\n"
+                 "  src-plugin: {options: {members: [a]}}\n---\nHybrid.\n");
+    // The plugin registers a tool of its own beside its source, and no binder.
+    ToolPermissionKeys tools;
+    tools.all = {"fixed"};
+    tools.by_plugin = {{"src-plugin", {"fixed"}}};
+    AgentPresetRegistry registry(config.dir,
+                                 config::LoadSettingsConfig(config.dir / "settings.json"), tools);
+    tools::ToolSourceRegistry sources;
+    sources.SetAttribution("src-plugin");
+    REQUIRE(sources.Register("src", std::make_shared<MembersSource>()));
+    sources.ClearAttribution();
+    registry.SetToolSources(&sources);
+
+    const auto hybrid = registry.Resolve("hybrid");
+    CHECK(hybrid.tool_sources.at("src") == std::vector<std::string>{"a"});
+    CHECK(hybrid.plugin_states.empty());
+
+    // A null binder registers nothing.
+    PresetExtensionRegistry extensions;
+    extensions.SetAttribution("src-plugin");
+    extensions.SetStateBinder(nullptr);
+    extensions.ClearAttribution();
+    CHECK(extensions.binders().empty());
+    CHECK(extensions.OwnedBy("src-plugin").empty());
+}
+
 // --- effective defaults --------------------------------------------------------
 
 TEST_CASE("AgentPresetRegistry: the default model is the setting, else the only model, else none",

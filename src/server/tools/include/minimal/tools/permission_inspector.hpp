@@ -68,9 +68,9 @@ public:
     // Explain by tool name, for the /permissions dry run: nullopt when no such
     // tool is registered. `grants_satisfy` (optional) reports whether the
     // grants held right now would answer a resulting Ask without a prompt.
-    // `preset_states` (optional) is the session preset's plugin states: when
-    // ctx.preset_states is unset, the tool's own plugin's state is taken from
-    // it, as the live gate does (a Disclose may read it).
+    // `preset_states` (optional) is the session preset's plugin states: given,
+    // they replace ctx's, and the tool's own plugin's state is taken from
+    // them, as the live gate does (a Disclose may read it).
     // SESSION WORKER ONLY: it reads the grant set calls mutate.
     virtual std::optional<PermissionVerdict> Explain(
         const std::string& tool_name, const nlohmann::json& input, const ToolContext& ctx,
