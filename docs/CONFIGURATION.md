@@ -2917,7 +2917,8 @@ and a deleted one has nothing to hear. The model's own `cancel_schedule`
 sends nothing.
 
 **Firing.** A due prompt arrives in its session as `<signal
-source="scheduler" signal="prompt" due="..." schedule="sch-3">`: an idle
+source="scheduler" signal="prompt" schedule="sch-3">` (a late one adds
+`due="..."`, below): an idle
 session wakes for it, a busy one reads it between model rounds, a paused one
 when it is resumed. A session the reaper closed is reopened from the store
 the way a `--resume` reopens it (its preset's run mode; nobody attached, so
@@ -2933,7 +2934,8 @@ and exits leaves its server waiting to fire.
 **Catch-up (best effort).** Schedules survive a restart (plugin storage).
 A run that came due while the server was down, or the machine asleep, fires
 once when the server is next started (by any client); 2 minutes or more late,
-it opens with a note saying so and when it was due. A recurring schedule's other missed runs
+it opens with a note saying so and when it was due, and its frame
+carries `due`. A recurring schedule's other missed runs
 are not replayed: the note counts them, and the schedule continues with its
 next run after that moment. Nothing starts a server to catch up.
 

@@ -8,10 +8,11 @@
 // "prompt"), addressed to the one session that set it
 // (SignalService::DeliverExternalTo). So it reaches the model in the
 // router's provenance frame -- <signal source="scheduler" signal="prompt"
-// due="..." schedule="sch-3">, its body escaped -- and takes the path every
-// signal takes: the session's injection queue, read between model rounds of
-// a turn in flight, or waking an idle session for a turn of its own (a
-// signal is user text: it wakes whatever background_wake says). The plugin
+// schedule="sch-3">, a late one's with due="...", its body escaped -- and
+// takes the path every signal takes: the session's injection queue, read
+// between model rounds of a turn in flight, or waking an idle session for a
+// turn of its own (a signal is user text: it wakes whatever background_wake
+// says). The plugin
 // subscribes the session to the channel right before it delivers, which is
 // a no-op once it is: the router delivers only what a session subscribed to,
 // and a child or a reopened session holds nothing it was not given.
