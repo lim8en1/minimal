@@ -259,11 +259,45 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
         shown_labels.push_back(GroupDisplayName(group->title(), group->name()));
     }
     const std::set<std::string> repeated = RepeatedLabels(shown_labels);
-    // Groups first (after "+ new session"): a run's sessions fold into one row
-    // each, so the list starts with what happened, then the sessions people
-    // started.
-    for (const auto* group_ptr : shown_groups) {
-        const auto& group = *group_ptr;
+    // Groups and sessions interleaved in the one order (after "+ new
+    // session"): a group stands where its latest activity (or its display
+    // name) puts it, with its unfolded members under it, so a stale run does
+    // not push today's sessions down. On a tie the group goes first.
+    // Sessions come a page at a time and groups all at once: a group older
+    // than the oldest session loaded waits at the end until its page is in.
+    std::vector<std::string> group_keys;  // lowered display names (kName)
+    if (sort == PickerSort::kName) {
+        std::vector<std::pair<std::string, std::size_t>> keyed;
+        keyed.reserve(shown_groups.size());
+        for (std::size_t i = 0; i < shown_groups.size(); ++i) {
+            keyed.emplace_back(ToLower(shown_labels[i]), i);
+        }
+        std::stable_sort(keyed.begin(), keyed.end(),
+                         [](const auto& a, const auto& b) { return a.first < b.first; });
+        std::vector<const v1::GroupSummary*> sorted;
+        sorted.reserve(keyed.size());
+        for (auto& [key, index] : keyed) {
+            sorted.push_back(shown_groups[index]);
+            group_keys.push_back(std::move(key));
+        }
+        shown_groups = std::move(sorted);
+    } else {
+        // The server lists them newest activity first already; sorted here
+        // too, as the sessions are, since the merge below needs it.
+        std::stable_sort(shown_groups.begin(), shown_groups.end(),
+                         [](const v1::GroupSummary* a, const v1::GroupSummary* b) {
+                             return a->last_activity_unix_ms() > b->last_activity_unix_ms();
+                         });
+    }
+    const auto group_goes_first = [&](std::size_t group_index,
+                                      const v1::SessionSummary& session) {
+        if (sort == PickerSort::kName) {
+            return group_keys[group_index] <= ToLower(session.name());
+        }
+        return shown_groups[group_index]->last_activity_unix_ms() >=
+               session.updated_at_unix_ms();
+    };
+    const auto add_group = [&](const v1::GroupSummary& group) {
         const bool open = groups.expanded.count(group.group_id()) != 0;
         const auto found = groups.members.find(group.group_id());
         const bool tagged =
@@ -277,7 +311,7 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
             line += "  · " + BaseName(group.project_root());
         }
         rows.push_back(PickerRow{std::move(line), kGroupRowPrefix + group.group_id()});
-        if (!open || found == groups.members.end()) continue;
+        if (!open || found == groups.members.end()) return;
         for (const auto& member : found->second) {
             std::string name = DisplayName(member);
             if (Utf8ColumnWidth(name) > name_width) name = TruncateUtf8Columns(name, name_width);
@@ -290,11 +324,16 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
                     Extras(member, now_unix_ms, groups.project_root),
                 member.session_id()});
         }
-    }
+    };
+    std::size_t next_group = 0;
     for (const auto* session : matched) {
+        while (next_group < shown_groups.size() && group_goes_first(next_group, *session)) {
+            add_group(*shown_groups[next_group++]);
+        }
         rows.push_back(PickerRow{Label(*session, name_width, now_unix_ms, groups.project_root),
                                  session->session_id()});
     }
+    while (next_group < shown_groups.size()) add_group(*shown_groups[next_group++]);
     return rows;
 }
 
