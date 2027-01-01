@@ -47,7 +47,7 @@ inline tools::BriefNote ShellBriefNote() {
                 "`find` writes (`sort -o f`, find's `-delete`) are writes: the path must also be "
                 "allowed by the shell's redirect "
                 "rule above. A filter on a "
-                "pipe that reads no file and takes only short options (`| grep x`, "
+                "pipe that reads and writes no file and takes only short options (`| grep x`, "
                 "`| head -n 20`, `| wc -l`, `| sort -r`, `| uniq`, `| cut ...`) needs no "
                 "pattern. A file given to `cat`, `grep`, "
                 "`head`, `tail`, `wc`, `ls`, `find`, `sort`, `uniq` or `cut`, or read with "

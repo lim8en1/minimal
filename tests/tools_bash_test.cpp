@@ -3,6 +3,8 @@
 #include "minimal/tools/arguments.hpp"
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -14,6 +16,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -2765,7 +2768,9 @@ TEST_CASE("a computed word given to a reader that writes is a write nobody can p
     // find's writing actions.
     for (const char* hidden : {"sort $OPTS in.txt", "sort -o$F in.txt", "uniq in.txt $OUT",
                                "find . -name '*.o' $ACTIONS", "find . $ACTIONS", "find . -fprint$F",
-                               "ls | sort $(echo -o out)"}) {
+                               "ls | sort $(echo -o out)",
+                               // An option's value splits too: `K='1 -o /x'`.
+                               "sort -k $K in.txt", "sort -t $T in.txt", "uniq -f $N in.txt"}) {
         CAPTURE(hidden);
         const auto scan = ScanCommand(hidden);
         CHECK(scan.complete);
@@ -2774,6 +2779,8 @@ TEST_CASE("a computed word given to a reader that writes is a write nobody can p
         CHECK_FALSE(scan.allow_eligible);
         CHECK(scan.filter_stages.empty());
     }
+    // A quoted expansion is the one word it is: a file, not a write option.
+    CHECK_FALSE(ScanCommand("sort \"$F\"").writes_files);
     // A reader with no write of its own writes nothing, computed words or not.
     for (const char* reading : {"cat $F", "grep x $FILES", "head -n $N f", "wc -l $F"}) {
         CAPTURE(reading);
@@ -2915,6 +2922,31 @@ TEST_CASE("a reset while a command runs stands over the command's late state",
     CHECK_FALSE(store.SetState("s1", after.generation, root / "sub", {{"STALE", "yes"}}));
     CHECK(store.SetState("s1", reseeded.generation, root / "sub", {{"KEEP", "yes"}}));
     CHECK(store.Snapshot("s1", root).env.count("KEEP") == 1);
+}
+
+TEST_CASE("a reset while a command runs: its cwd note names where the next one starts",
+          "[tools_bash][sessions]") {
+    // Regression: the refused adoption left the note at the cwd the command
+    // started in (`sub`), though the reset put the shell back at the root.
+    Fixture f;
+    std::filesystem::create_directories(f.dir.path() / "sub");
+    REQUIRE(f.Run({{"command", "cd sub"}}).result.content_text.find("sub; project_root: ") !=
+            std::string::npos);
+    const auto fifo = f.dir.path() / "gate";
+    REQUIRE(::mkfifo(fifo.c_str(), 0600) == 0);
+    // Opening the write end blocks until the command opens the read end:
+    // the command is running (its snapshot taken) when the reset lands.
+    std::thread resetter([&] {
+        const int fd = ::open(fifo.c_str(), O_WRONLY);
+        f.store.Reset("s1", f.dir.path());
+        if (fd >= 0) ::close(fd);
+    });
+    const auto run = f.Run({{"command", "cat ../gate"}});
+    resetter.join();
+    CAPTURE(run.result.content_text);
+    CHECK(run.result.content_text.find("sub; project_root: ") == std::string::npos);
+    CHECK(run.result.content_text.find("[cwd: ") != std::string::npos);
+    CHECK(f.store.Cwd("s1") != std::optional<std::filesystem::path>(f.dir.path() / "sub"));
 }
 
 TEST_CASE("two spellings of one binary are one grant offer", "[tools_bash][disclosure]") {

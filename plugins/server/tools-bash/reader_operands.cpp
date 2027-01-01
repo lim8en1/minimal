@@ -146,12 +146,18 @@ ReaderCall AnalyzeGeneric(std::string_view program, const Grammar& grammar,
     bool pattern_given = false;
     bool recursive = false;
     std::vector<ReaderArg> operands;
+    // An unquoted expansion anywhere -- an operand or an option's value
+    // (`sort -k $K`) -- may be any number of words: a write option or uniq's
+    // output among them.
+    if (CanWrite(program, grammar) &&
+        std::any_of(args.begin(), args.end(),
+                    [](const ReaderArg& arg) { return arg.kind == Kind::kComputed; })) {
+        call.writes_unknown = true;
+    }
     for (std::size_t i = 0; i < args.size(); ++i) {
         const ReaderArg& arg = args[i];
         if (arg.kind == Kind::kComputed) {
             call.reads_unknown = true;  // any number of words, options or files
-            // ... a write option or uniq's output among them.
-            if (CanWrite(program, grammar)) call.writes_unknown = true;
             continue;
         }
         // An option word with a wildcard (`--include=*.cpp`) names no file
