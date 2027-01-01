@@ -1529,6 +1529,17 @@ TEST_CASE("the permission preview is bounded by bytes, and edit shows its replac
     CHECK(footers == 1);
     CHECK(std::count(preview.begin(), preview.end(), '\n') ==
           static_cast<std::ptrdiff_t>(tools_fs::kPermissionPreviewMaxLines + 1));
+
+    // A byte-heavy old_str leaves room for new_str too; a cut line and
+    // omitted lines both say so.
+    const std::string heavy(2 * tools_fs::kPermissionPreviewMaxBytes, 'o');
+    const auto bytes =
+        edit->Disclose(EditCall("a.txt", heavy + "\nold tail\n", "replacement\n"), ctx).preview;
+    CAPTURE(bytes.size());
+    CHECK(bytes.find("+ replacement\n") != std::string::npos);
+    CHECK(bytes.find("cut at the preview's size limit") != std::string::npos);
+    CHECK(bytes.find("… 1 more line") != std::string::npos);
+    CHECK(bytes.size() <= tools_fs::kPermissionPreviewMaxBytes + 128);
 }
 
 TEST_CASE("read's continue offset does not wrap at the last int line", "[tools_fs][read]") {

@@ -109,17 +109,18 @@ ToolResult CreateParents(const std::filesystem::path& absolute_path) {
 // new_str shown not at all, under a second footer.
 class Preview {
 public:
-    // `max_lines`: this text's share of the line cap.
+    // `max_lines` / `max_bytes`: this text's share of the line and byte caps.
     void Add(std::string_view text, std::string_view prefix,
-             std::size_t max_lines = kPermissionPreviewMaxLines) {
+             std::size_t max_lines = kPermissionPreviewMaxLines,
+             std::size_t max_bytes = kPermissionPreviewMaxBytes) {
         const std::size_t line_cap = std::min(kPermissionPreviewMaxLines, shown_ + max_lines);
+        const std::size_t byte_cap = std::min(kPermissionPreviewMaxBytes, out_.size() + max_bytes);
         std::size_t start = 0;
         while (start < text.size()) {
             const std::size_t newline = text.find('\n', start);
             const std::size_t end = newline == std::string_view::npos ? text.size() : newline;
             const std::string_view line = text.substr(start, end - start);
-            const std::size_t room =
-                kPermissionPreviewMaxBytes - std::min(kPermissionPreviewMaxBytes, out_.size());
+            const std::size_t room = byte_cap - std::min(byte_cap, out_.size());
             if (shown_ < line_cap && room > prefix.size() + 1) {
                 out_ += prefix;
                 const std::size_t fits = room - prefix.size() - 1;
@@ -140,11 +141,10 @@ public:
     }
 
     std::string Finish() && {
+        if (cut_) out_ += "… cut at the preview's size limit\n";
         if (omitted_ > 0) {
             out_ += "… " + std::to_string(omitted_) +
                     (omitted_ == 1 ? " more line\n" : " more lines\n");
-        } else if (cut_) {
-            out_ += "… cut at the preview's size limit\n";
         }
         return std::move(out_);
     }
@@ -574,11 +574,19 @@ public:
         const std::size_t new_lines = static_cast<std::size_t>(
             std::count(new_str.begin(), new_str.end(), '\n') +
             (!new_str.empty() && new_str.back() != '\n' ? 1 : 0));
+        // new_str keeps up to half of each cap: the replacement is what the
+        // operator most needs to see. A shown line costs its prefix and
+        // newline besides its text.
+        constexpr std::string_view kRemoved = "- ";
+        constexpr std::string_view kAdded = "+ ";
+        const std::size_t new_bytes = new_str.size() + new_lines * (kAdded.size() + 1);
         Preview preview;
-        preview.Add(old_str, "- ",
+        preview.Add(old_str, kRemoved,
                     kPermissionPreviewMaxLines -
-                        std::min(new_lines, kPermissionPreviewMaxLines / 2));
-        preview.Add(new_str, "+ ");
+                        std::min(new_lines, kPermissionPreviewMaxLines / 2),
+                    kPermissionPreviewMaxBytes -
+                        std::min(new_bytes, kPermissionPreviewMaxBytes / 2));
+        preview.Add(new_str, kAdded);
         disclosure.preview = std::move(preview).Finish();
         if (auto grant = ProjectEditGrant(ctx, *path)) disclosure.grants.push_back(std::move(*grant));
         return disclosure;
@@ -620,7 +628,8 @@ std::string RenderWindow(const tools::FileWindow& window, std::string_view reaso
     }
 
     std::ostringstream out;
-    int line_number = window.start_line;
+    // int64: the increment after a window ending at INT_MAX must not overflow.
+    std::int64_t line_number = window.start_line;
     for (const auto& line : window.lines) {
         out << line_number++ << '\t' << line << '\n';
     }

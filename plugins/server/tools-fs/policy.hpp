@@ -29,7 +29,8 @@ inline constexpr std::int64_t kDefaultEditMaxFileBytes = 5 * static_cast<std::in
 
 // The diff shown after an edit: the alignment search gives up past this
 // distance (Myers keeps about D^2 ints, a few MB here, and a change that large
-// is not reviewable as a diff anyway), and a longer hunk is summarized.
+// is not reviewable as a diff anyway), and past these caps the diff has no
+// hunks at all (the result's summary still says what was replaced).
 inline constexpr int kMaxDiffEditDistance = 1000;
 inline constexpr std::size_t kMaxDiffHunkLines = 2000;
 // ...and by bytes: 2000 lines of source are ~100 KB, while one line of a
