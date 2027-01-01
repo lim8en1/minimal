@@ -671,7 +671,12 @@ namespace {
 bool IsBuildersRequest(const llm::ChatRequest& request, const FixedPart& fixed) {
     if (request.system != fixed.system || request.tools.size() != fixed.tools.size()) return false;
     for (std::size_t i = 0; i < request.tools.size(); ++i) {
-        if (request.tools[i].name != fixed.tools[i].name) return false;
+        const llm::ToolDefinition& sent = request.tools[i];
+        const llm::ToolDefinition& built = fixed.tools[i];
+        if (sent.name != built.name || sent.description != built.description ||
+            sent.input_schema != built.input_schema) {
+            return false;
+        }
     }
     return true;
 }

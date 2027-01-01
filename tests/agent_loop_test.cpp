@@ -5850,10 +5850,10 @@ TEST_CASE("a successful compaction reports one CompactionEvent with before/after
     const auto& event = h.compaction_events.front();
     CHECK(event.trigger == "manual");
     CHECK(event.folded_messages == 1);
-    // Both figures are the loop's count of the whole context (same basis):
-    // before the fold, the last report plus the reply since; after it, the
-    // rewritten request counted whole.
-    CHECK(event.tokens_before >= 120);
+    // Both figures are the loop's count of the whole context, counted
+    // whole on both sides of the fold (the anchor left out: the fold drops
+    // it), so they compare.
+    CHECK(event.tokens_before > 100);  // ~400 bytes at 4 per token, and more
     CHECK(event.tokens_after > 0);
     CHECK(event.tokens_after < event.tokens_before);
     // Beside the estimates, the backend's own count of the last request's

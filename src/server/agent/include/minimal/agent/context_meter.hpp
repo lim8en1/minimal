@@ -23,9 +23,11 @@
 // next request is the report plus a count of what was added since -- the
 // messages after those the request carried, and any change to the fixed
 // part -- so a counter's error stays in the delta, never in the whole. A
-// whole-request counter is asked only without an anchor, or when the
-// anchored figure plus its delta again reaches the caller's limit: near a
-// decision, the exact count.
+// whole-request counter is asked only without an anchor, when no additive
+// counter can count the delta, or when the anchored figure plus its delta
+// again reaches the caller's limit: near a decision, the exact count. A
+// caller that passes no limit never has it asked under an anchor
+// (RequestBuilder passes the window then).
 //
 // Worker-thread only, like the loop that owns it.
 
@@ -121,6 +123,9 @@ public:
     std::optional<std::int64_t> FixedTokens(const FixedPart& fixed) const;
     // Every message of the working set, by an additive counter.
     std::optional<std::int64_t> HistoryTokens() const;
+    // The counter that answered the last HistoryTokens(): two readings are
+    // comparable only when it is the same.
+    const std::string& HistoryCounter() const { return history_by_; }
     // The working set's message at `index`, by an additive counter.
     std::optional<std::int64_t> MessageTokens(std::size_t index) const;
     // Messages outside the working set (a round's assistant message before

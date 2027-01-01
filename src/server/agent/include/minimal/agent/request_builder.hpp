@@ -118,10 +118,11 @@ public:
     llm::ChatRequest BuildChatRequest() const;
 
     // The context the next request carries (system + project context +
-    // tools + history), counted over the same cached construction
-    // BuildChatRequest uses, so the two cannot drift. nullopt: no counter can
-    // count it (ContextMeter). `limit`: the figure a decision compares it to
-    // (ContextMeter::RequestTokens).
+    // tools + history), sized over the same cached construction
+    // BuildChatRequest uses, so the two cannot drift: anchored to the last
+    // report, or counted whole (ContextMeter::Measure). nullopt: no counter
+    // can count it. `limit`: the figure a decision compares it to, the
+    // window when none is given.
     std::optional<std::int64_t> ContextTokens(
         std::optional<std::int64_t> limit = std::nullopt) const;
     // What the next request is sized as, and the output cap it will carry --
@@ -140,6 +141,11 @@ public:
     std::optional<std::int64_t> HistoryTokens() const { return meter_.HistoryTokens(); }
     // The cached system prompt and tools as the meter counts them.
     FixedPart Fixed() const;
+
+private:
+    std::optional<std::int64_t> LimitOr(std::optional<std::int64_t> limit) const;
+
+public:
 
     // The byte ceiling for one tool result: the configured cap, tightened to
     // tools.max_result_window_percent of the model's window (at
