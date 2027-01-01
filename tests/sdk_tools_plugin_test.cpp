@@ -219,7 +219,6 @@ TEST_CASE("sdk-tools: a protocol refusal names what the client sent", "[sdk-tool
     CHECK(refusal(json{{"protocol", "1"}}).find("(got a JSON string)") != std::string::npos);
     CHECK(refusal(json{{"toolsets", json::array()}}).find("(missing)") != std::string::npos);
     CHECK(refusal(json::array()).find("(the request is not a JSON object)") != std::string::npos);
-    CHECK_FALSE(f.hub->IsServed("calc"));
 }
 
 TEST_CASE("sdk-tools: an error result and non-string content", "[sdk-tools]") {

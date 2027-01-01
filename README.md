@@ -303,8 +303,8 @@ deliberate edits (see its [README](plugins/server/decision-advisor/README.md)).
 Drop your own into `<config>/plugins/` (`<config>/client-plugins/` for the
 client), enable/disable any plugin in `plugins.json` (`client-plugins.json`),
 configure it in `plugins.d/<name>.json` (`client-plugins.d/<name>.json`), and
-rename tools/commands via `plugins.json`'s
-`"aliases"` map — see **[docs/PLUGINS.md](docs/PLUGINS.md)**; the full
+rename tools/commands via the `"aliases"` map in `plugins.json`
+(`client-plugins.json`) — see **[docs/PLUGINS.md](docs/PLUGINS.md)**; the full
 extension surface is in **[docs/EXTENSIBILITY.md](docs/EXTENSIBILITY.md)**.
 
 Markdown-defined `/`-commands: put `.md` files in the project's
