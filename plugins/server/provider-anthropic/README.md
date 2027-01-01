@@ -44,6 +44,21 @@ field — no core change, no enum to keep in sync.
   `"thinking"`: `"adaptive"` | `"budget"` | `"none"` — the plugin's entry
   translator turns it into the capability report discovery would have
   stored (the entry's `metadata`), so its variants get the right shape.
+- **Token counter** `anthropic`: the API's own count of a request,
+  `POST /v1/messages/count_tokens`, over the body the chat path would send
+  (the same serializer, without `max_tokens`, `stream` and the sampling
+  parameters). Opt-in: name it as the entry's or a model's `token_counter`
+  (docs/CONFIGURATION.md, `tokens.*`). A whole-request count -- a call,
+  free and rate-limited apart from messages -- so core asks it only with no
+  report to anchor the size to, or near the compaction trigger or the
+  window. It counts only for an `anthropic` entry: on another backend it is
+  a startup warning and hands the count to the next counter.
+
+  ```json
+  "anthropic": { "backend": "anthropic", "url": "https://api.anthropic.com",
+                 "api_key": "secret:anthropic", "discover": true,
+                 "token_counter": "anthropic" }
+  ```
 
 ## Configuration
 

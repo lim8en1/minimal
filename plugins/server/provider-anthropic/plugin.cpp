@@ -17,6 +17,7 @@
 #include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
+#include "minimal/llm/token_counter.hpp"
 #include "minimal/llm/variant_params.hpp"
 #include "minimal/net/http_client.hpp"
 #include "minimal/plugins/plugin_abi.h"
@@ -26,6 +27,7 @@
 
 #include "anthropic_model_catalog.hpp"
 #include "anthropic_provider.hpp"
+#include "anthropic_token_counter.hpp"
 #include "anthropic_variant_params.hpp"
 
 extern "C" {
@@ -74,6 +76,16 @@ void minimal_plugin_register_provider_config_extensions(
     minimal::config::ProviderConfigExtensions& extensions,
     const minimal::plugins::PluginRegistrationContext&) {
     extensions.AddTranslator(std::make_shared<minimal::provider_anthropic::AnthropicThinkingTranslator>());
+}
+
+// "anthropic": the Messages API's own count (POST /v1/messages/count_tokens)
+// for a model of an anthropic entry. Opt-in: a providers.json entry or model
+// names it as its token_counter.
+void minimal_plugin_register_token_counters(
+    minimal::llm::TokenCounterRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext&) {
+    registry.Register("anthropic", std::make_shared<minimal::provider_anthropic::AnthropicTokenCounter>(
+                                       minimal::net::HttpClient{}));
 }
 
 }  // extern "C"

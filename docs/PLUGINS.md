@@ -32,7 +32,7 @@ Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled 
 | `openai-vllm` | provider-openai's `vllm` dialect: catalog `max_model_len`, the window a discovering entry needs for compaction (vLLM's errors are provider-openai's, read on every entry). Inert until an entry says `"dialect": "vllm"` |
 | `openai-llamacpp` | provider-openai's `llamacpp` dialect, for `llama-server`: catalog `context_length`, else `meta.n_ctx`, else `meta.n_ctx_train`: the window a discovering entry needs for compaction (llama-server's errors are provider-openai's, read on every entry); a router's `--model` file or `--hf-repo` as the weights a metadata catalog looks the model up by; the server's own reasoning settings (`--reasoning off`, `--reasoning-effort`) as "no ladder"; every `@effort` rung verbatim, `@none` as `enable_thinking: false` for the chat template. Inert until an entry says `"dialect": "llamacpp"` |
 | `openai-deepseek` | provider-openai's `deepseek` dialect: DeepSeek's flat `prompt_cache_hit_tokens` as the cached prompt tokens. Inert until an entry says `"dialect": "deepseek"` |
-| `provider-anthropic` | Provider kind `anthropic` (Messages API, prompt caching) |
+| `provider-anthropic` | Provider kind `anthropic` (Messages API, prompt caching); the token counter `anthropic` (the API's `count_tokens`, opt-in per entry or model) |
 | `metadata-modelsdev` | A metadata catalog over [models.dev](https://models.dev) for every backend kind: a model's missing context window, output cap and `@effort` ladder, after its config and its backend's listing (CONFIGURATION.md "Metadata enrichment"). Downloaded at the first lookup, never at startup or a session's start; stored in the plugin's data dir (`catalog.json`) and refreshed in the background (`plugins.d/metadata-modelsdev.json`: `refresh_hours`, `fetch_timeout_ms`). Offline, no answer, never a failed listing. Disabled, models get only what config and listings say |
 | `metadata-huggingface` | A metadata catalog over [Hugging Face](https://huggingface.co), asked after `metadata-modelsdev`, for a model whose listing names its weights (the `llamacpp` dialect's `--model` file or `--hf-repo`): the upstream repository of exactly that name, and from its chat template the `@effort` ladder -- `@none` when it switches thinking off on `enable_thinking`, the `reasoning_effort` values it compares (also by membership in a named list or dict, or through an alias); an upstream without a template read through its GGUF copy's extracted metadata from the API, never a model file; never a guessed one (CONFIGURATION.md "Metadata enrichment"). Looked up at a listing fetch, never at startup or a session's start; answers stored in the plugin's data dir (`answers.json`) and checked again by ETag (`plugins.d/metadata-huggingface.json`: `refresh_hours`, `fetch_timeout_ms`). Offline, no answer, never a failed listing. Disabled, nothing is asked |
 | `tokens-estimate` | The token counter `estimate`, the one settings.json's `tokens.counter` names by default: a request's serialized bytes -- text, tool inputs, tool definitions -- over `bytes_per_token` (`plugins.d/tokens-estimate.json`, default `4`). A guess, not a tokenizer: code and non-Latin scripts run denser. Disabled, a model with no counter of its own is sized only by what its backend reports (CONFIGURATION.md `tokens.*`) |
@@ -1156,7 +1156,9 @@ void minimal_plugin_register_token_counters(minimal::llm::TokenCounterRegistry& 
   fold and for a round the backend reports no usage for. A counted figure is
   never billed.
 
-The bundled counter is `tokens-estimate`'s `estimate`.
+The bundled counters are `tokens-estimate`'s `estimate` (additive, the
+default) and `provider-anthropic`'s `anthropic` (whole-request: the Messages
+API's `count_tokens`).
 
 ### Background work: `core.pending_tasks`
 

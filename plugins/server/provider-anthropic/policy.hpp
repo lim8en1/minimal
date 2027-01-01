@@ -4,8 +4,11 @@
 // or a derivation, and states why it is what it is. See ARCHITECTURE.md
 // "Policy constants".
 
+#include <cstddef>
 #include <string_view>
 #include <utility>
+
+#include "minimal/common/units.hpp"
 
 namespace minimal::provider_anthropic {
 
@@ -27,5 +30,9 @@ inline constexpr int kReservedVisibleOutputTokens = 1024;
 // whole catalog is one page today, and a backend whose `has_more` never turns
 // false (or that repeats a cursor) must not loop forever.
 inline constexpr int kMaxModelPages = 50;
+
+// A count_tokens response is one small object ({"input_tokens": N}): a body
+// past this is not one, and is not read whole.
+inline constexpr std::size_t kMaxCountTokensResponseBytes = 64 * common::kKiB;
 
 }  // namespace minimal::provider_anthropic
