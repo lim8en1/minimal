@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -72,6 +73,7 @@ public:
         return response;
     }
     std::optional<v1::ListAgentPresetsResponse> ListAgentPresets(std::string*) override {
+        if (throw_presets) throw std::runtime_error("channel broke");
         v1::ListAgentPresetsResponse response;
         *response.add_presets() = Preset("build", "Builds things.");
         *response.add_presets() = Preset("plan", "Plans work.");
@@ -92,6 +94,7 @@ public:
     selection_view::Seams seams() { return {this, this, &minimal_test::CoreWidgetKit(), this}; }
     std::vector<std::string> calls, closed;
     std::string default_agent;  // the server's default preset ("" = none)
+    bool throw_presets = false;
 };
 
 client::Theme TestTheme() {
@@ -121,8 +124,27 @@ TEST_CASE("agent rows: name and description, filtered on either, in the preset's
     REQUIRE(selection_view::BuildAgentRows(presets, "BUI").size() == 1);
     REQUIRE(selection_view::BuildAgentRows(presets, "runs").size() == 1);
     CHECK(selection_view::BuildAgentRows(presets, "zzz").empty());
-    // The focused tab's preset is marked.
+    // The focused tab's preset is marked, beside its name.
     CHECK(selection_view::BuildAgentRows(presets, "", "plan")[1].label == "plan  (current)");
+    CHECK(selection_view::BuildAgentRows(presets, "", "build")[0].label ==
+          "build  (current)  ·  Runs the build.");
+    // A description's newline does not make the row two.
+    CHECK(selection_view::BuildAgentRows({Preset("x", "one\ntwo")}, "")[0].label ==
+          "x  ·  one two");
+}
+
+TEST_CASE("the agents view: a throwing fetch is an error, not loading for good",
+          "[selection_view]") {
+    FakeHost host;
+    host.throw_presets = true;
+    selection_view::AgentsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    CHECK(Eventually([&] {
+        return minimal::testing::RenderFrame(component, 80, 20).find("channel broke") !=
+               std::string::npos;
+    }));
 }
 
 TEST_CASE("the agents view lists the project's presets and chooses through the host",

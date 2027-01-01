@@ -1,7 +1,10 @@
 #include "selection_view.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <exception>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 #include "minimal/client/sdk/picker_model.hpp"
@@ -44,8 +47,15 @@ std::vector<client::MenuRow> BuildAgentRows(const std::vector<v1::AgentPresetSum
     for (const auto& preset : presets) {
         if (!client::MatchesFilter(needle, {preset.name(), preset.description()})) continue;
         std::string label = preset.name();
-        if (!preset.description().empty()) label += "  ·  " + preset.description();
+        // The mark beside the name: after the description, a narrow menu
+        // clipped it off first.
         if (!current.empty() && preset.name() == current) label += "  (current)";
+        if (!preset.description().empty()) {
+            // One row: a newline in a preset's description made it two.
+            std::string description = preset.description();
+            std::replace(description.begin(), description.end(), '\n', ' ');
+            label += "  ·  " + client::StripControlChars(description);
+        }
         rows.push_back({std::move(label), preset.name(), /*header=*/false, preset.color()});
     }
     if (with_default && !needle.empty()) {
@@ -96,7 +106,15 @@ void AgentsView::OnShow() const {
     stale_->store(true);
     worker_->Post([state = state_, stale = stale_, api = seams_.api, open] {
         std::string error;
-        auto answer = api->ListAgentPresets(&error);
+        std::optional<v1::ListAgentPresetsResponse> answer;
+        // A throw left the modal on "loading…" for good: it is a failure.
+        try {
+            answer = api->ListAgentPresets(&error);
+        } catch (const std::exception& thrown) {
+            error = thrown.what();
+        } catch (...) {
+            error.clear();
+        }
         std::lock_guard<std::mutex> lock(state->mtx);
         if (state->open != open) return;   // superseded by a later open
         state->loading = false;
@@ -126,6 +144,8 @@ ftxui::Component AgentsView::component() {
             default_name = state->default_name;
             spec.status = {state->loading, state->error, state->memory};
         }
+        // Nothing to list is not a filter matching nothing.
+        if (presets.empty() && default_name.empty()) spec.empty_message = " (no agent presets)";
         const auto close = [ui = seams.ui] { ui->CloseView(kAgentsViewId); };
         return seams.widgets->FilterableMenuModal(
             [presets = std::move(presets), current = FocusedTab(seams).agent_preset,
