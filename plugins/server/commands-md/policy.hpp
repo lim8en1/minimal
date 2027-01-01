@@ -32,4 +32,9 @@ inline constexpr std::size_t kMaxCapTokens = 1000000;
 // carry a chatty generator's final lines, where the failure usually is.
 inline constexpr std::int64_t kStderrCapBytes = 4000;
 
+// The bytes-per-token ratio a source's `output_cap` (in tokens) is sized in:
+// a convenience heuristic for a cap the author writes in tokens, not a count
+// of what any model sees (that is the session's token counter's).
+inline constexpr std::size_t kBytesPerToken = 4;
+
 }  // namespace minimal::commands_md

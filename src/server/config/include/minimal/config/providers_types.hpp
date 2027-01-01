@@ -176,6 +176,10 @@ struct ProviderEntry {
     nlohmann::json parameters = nlohmann::json::object();
     std::optional<int> max_tokens;
     std::optional<std::int64_t> context_window_tokens;
+    // The entry's "token_counter": the counter (llm::TokenCounterRegistry
+    // name) for every model under it that names none of its own; "" counts
+    // nothing. Unset: settings.json tokens.counter.
+    std::optional<std::string> token_counter;
     // The entry's `variants` recipe, in either spelling (see ModelVariant):
     // list form = effort names (validated against KnownEffortNames at parse),
     // map form = named full bodies. On the PROVIDER these apply to every model
@@ -216,6 +220,11 @@ struct ResolvedModel {
     nlohmann::json parameters = nlohmann::json::object();
     std::optional<int> max_tokens;
     std::optional<std::int64_t> context_window_tokens;
+    // The model's "token_counter", else its entry's; inherited like
+    // max_tokens (an @effort variant keeps its base's: same wire model). A
+    // connection choice, not a model fact, so no catalog supplies it. Unset:
+    // settings.json tokens.counter; "" counts nothing for this model.
+    std::optional<std::string> token_counter;
     // True when the model's own entry or its provider's declared a `variants`
     // key at all -- including an explicit empty array/object, which means
     // "no effort variants for this model" as an operator's deliberate choice.

@@ -227,8 +227,8 @@ TEST_CASE("every bundled plugin's schema agrees with its own parser", "[config_s
     // tools-fs, tools-search, tools-bash, tools-python, tools-web, memory,
     // mcp, cost-tracker, auto-naming, project-context, decision-advisor,
     // repetition-guard, sdk-tools, metadata-modelsdev, metadata-huggingface,
-    // subagents.
-    CHECK(described == 16);
+    // subagents, tokens-estimate.
+    CHECK(described == 17);
 }
 
 TEST_CASE("a condition inside a list item names its sibling item-relative",

@@ -8,7 +8,6 @@
 
 #include <yaml-cpp/yaml.h>
 
-#include "minimal/agent/policy.hpp"
 #include "minimal/common/atomic_write.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
@@ -385,7 +384,8 @@ std::string RenderLine(const Entry& entry) {
 }
 
 // An entry's own lines, not the section's scaffolding (headings, legend):
-// the budget counts what entries cost, and bytes/4 is a heuristic anyway.
+// the budget counts what entries cost, and bytes per token is a heuristic
+// anyway.
 // Counted, not rendered: a sort by cost asks for it per comparison, and a
 // pinned body is up to the read cap.
 std::size_t CostBytes(const Entry& entry) {
@@ -400,7 +400,7 @@ std::size_t CostBytes(const Entry& entry) {
 }
 
 int EstimateTokens(std::size_t bytes) {
-    const auto per_token = static_cast<std::size_t>(agent::kEstimatedBytesPerToken);
+    const std::size_t per_token = kBytesPerToken;
     return static_cast<int>((bytes + per_token - 1) / per_token);
 }
 

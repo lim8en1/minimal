@@ -83,11 +83,26 @@ void CompactionController::MaybeCompact() {
         }
         return;
     }
-    // The larger of the backend's last report and a fresh estimate. The report
+    // The larger of the backend's last report and a fresh count. The report
     // lags a round: it describes the PREVIOUS request, so a tool result (or
     // mention) appended since is invisible to it, and one huge result would
     // sail past the trigger straight into a window overflow.
-    const std::int64_t occupancy = std::max(working_.tokens().last_occupancy(), request_.EstimateContextTokens());
+    const std::optional<std::int64_t> counted = request_.NextRequestInputTokens();
+    if (!counted) {
+        // No counter and no report yet (a resume, a rewind, a fold, a backend
+        // that reports nothing): nothing to trigger on until a report comes.
+        // The provider's overflow rescue is the backstop.
+        if (!unknown_context_warned_) {
+            unknown_context_warned_ = true;
+            session_.logger.info(
+                "session {}: the context size is unknown (no token counter, and no usage "
+                "reported since the working set changed); auto-compaction waits for the "
+                "backend's next report",
+                session_.session_id);
+        }
+        return;
+    }
+    const std::int64_t occupancy = *counted;
     if (occupancy < trigger) {
         // Back under the trigger: the "right after a compaction" window is
         // over, and a halted auto-compaction re-arms.
@@ -101,14 +116,15 @@ void CompactionController::MaybeCompact() {
     // compaction can remove -- system prompt, project context, tool
     // definitions. At or below it, every fold leaves the context over the
     // trigger and the next check fires again.
-    const std::int64_t fixed_tokens = request_.FixedContextTokens();
-    if (trigger <= fixed_tokens) {
+    // Skipped when no additive counter can size the fixed part.
+    const std::optional<std::int64_t> fixed_tokens = request_.FixedContextTokens();
+    if (fixed_tokens && trigger <= *fixed_tokens) {
         if (FirstFor(compaction_floor_warned_, WindowKey(preset_))) {
             EmitCompactionNotice(
                 "auto", "auto-compaction disabled: the trigger (" + std::to_string(trigger) +
                             " tokens) is not above the fixed context (system prompt, project "
                             "context, tools: ~" +
-                            std::to_string(fixed_tokens) +
+                            std::to_string(*fixed_tokens) +
                             " tokens), which no compaction can remove; raise "
                             "compaction.context_compaction_trigger");
         }
@@ -139,10 +155,10 @@ void CompactionController::EmitCompactionNotice(std::string_view trigger, std::s
     event.trigger = std::string(trigger);
     event.skipped = true;
     event.warning = std::move(warning);
-    // The estimate, like a compaction that ran (Compact's tokens_before): one
+    // The count, like a compaction that ran (Compact's tokens_before): one
     // column, one basis -- a skipped row used to store the reported
-    // occupancy beside successful rows' estimates.
-    event.tokens_before = request_.EstimateContextTokens();
+    // occupancy beside successful rows' counts. 0: unknown.
+    event.tokens_before = request_.ContextTokens().value_or(0);
     event.tokens_after = event.tokens_before;
     event.reported_tokens_before = working_.tokens().last_reported_context();
     event.created_at_unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -230,14 +246,18 @@ Compactor CompactionController::ResolveSummarizer() {
 std::optional<std::size_t> CompactionController::ChooseCut(std::string_view trigger) {
     // compaction_replace_percent is expressed to the selector as the
     // keep-recent budget it already understands: (100 - percent)% of the
-    // working history's token estimate stays verbatim. An explicit
+    // working history's token count stays verbatim. An explicit
     // keep_recent_tokens wins; with neither, the cut is by message count.
+    // With no additive counter the history's size is unknown: any budget
+    // does, since no message can be counted against it -- the selector then
+    // keeps the trailing turn.
     std::int64_t keep_recent_tokens = config_.compaction_keep_recent_tokens;
     if (keep_recent_tokens <= 0 && config_.compaction_replace_percent > 0) {
-        const std::int64_t total = working_.estimated_tokens();
+        const std::int64_t total = request_.HistoryTokens().value_or(0);
         keep_recent_tokens =
             std::max<std::int64_t>(1, total - common::PercentOf(total, config_.compaction_replace_percent));
     }
+    const MessageTokenCount count = [this](std::size_t index) { return meter_.MessageTokens(index); };
     // The same strategy ResolveSummarizer picks (the preset's, else the
     // settings-level one): a preset's strategy cuts where it summarizes.
     const CutSelector& selector =
@@ -259,8 +279,8 @@ std::optional<std::size_t> CompactionController::ChooseCut(std::string_view trig
         }
     };
     try {
-        candidate = selector ? selector(working_.messages(), keep_recent_tokens)
-                             : ProposeSummarizeCut(working_.messages(), keep_recent_tokens);
+        candidate = selector ? selector(working_.messages(), keep_recent_tokens, count)
+                             : ProposeSummarizeCut(working_.messages(), keep_recent_tokens, count);
     } catch (const std::exception& error) {
         selector_failed(error.what());
         return std::nullopt;
@@ -316,7 +336,8 @@ std::optional<std::size_t> CompactionController::ChooseCut(std::string_view trig
         if (working_.MutateInPlace(
                 [](std::vector<llm::Message>& messages) { return ElideLargestToolResult(messages); })) {
             elided_instead_ = true;
-            working_.tokens().SeedOccupancy(request_.EstimateContextTokens());
+            // The report described the context before the elision.
+            working_.tokens().ForgetLast();
             session_.logger.warn(
                 "session {}: no safe compaction boundary in {} messages; elided the largest "
                 "tool result instead",
@@ -354,22 +375,40 @@ std::optional<std::size_t> CompactionController::ChooseCut(std::string_view trig
     return cut;
 }
 
-std::size_t CompactionController::ElideToFit(std::optional<std::int64_t> window, bool overflowed) {
+const ContextMeter& CompactionController::SummarizerMeter() const {
+    // Alternate by configuration, as the window is chosen below: a
+    // compaction_model on the session's own provider entry shares its
+    // instance, and its counter is still its own.
+    const bool alternate =
+        config_.compaction_model.has_value() && config_.compaction_model->provider != nullptr;
+    return alternate && summarizer_meter_ ? *summarizer_meter_ : meter_;
+}
+
+std::optional<std::int64_t> CompactionController::SummarizerContext(const ContextMeter& meter,
+                                                                    bool overflowed) const {
+    std::optional<std::int64_t> counted = meter.RequestTokens(request_.Fixed());
+    if (counted && overflowed) counted = common::PercentOf(*counted, kOverflowCountPercent);
+    const std::int64_t reported = working_.tokens().last_occupancy();
+    if (counted) return std::max(*counted, reported);
+    if (reported > 0) return reported;
+    return std::nullopt;
+}
+
+std::size_t CompactionController::ElideToFit(const ContextMeter& meter,
+                                              std::optional<std::int64_t> window, bool overflowed) {
     if (!window || *window <= 0) return 0;
     const std::int64_t limit = *window - RequestBuilder::CompactionHeadroomTokens(*window);
-    const auto context_tokens = [&] {
-        const std::int64_t estimate = request_.EstimateContextTokens();
-        return overflowed ? estimate * kEstimatedBytesPerToken / kConservativeBytesPerToken
-                          : std::max(estimate, working_.tokens().last_occupancy());
-    };
     std::size_t elided = 0;
-    while (context_tokens() > limit &&
-           working_.MutateInPlace([](std::vector<llm::Message>& messages) {
-               return ElideLargestToolResult(messages);
-           })) {
+    for (auto tokens = SummarizerContext(meter, overflowed); tokens && *tokens > limit;
+         tokens = SummarizerContext(meter, overflowed)) {
+        if (!working_.MutateInPlace([](std::vector<llm::Message>& messages) {
+                return ElideLargestToolResult(messages);
+            })) {
+            break;
+        }
         ++elided;
         // The report described the context before this elision.
-        working_.tokens().SeedOccupancy(request_.EstimateContextTokens());
+        working_.tokens().ForgetLast();
     }
     return elided;
 }
@@ -384,14 +423,15 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
         // The summarizer failed earlier this turn: not again. A provider
         // overflow still gets the elision, though -- the request is refused
         // as it stands, and shrinking an oversized tool result may be all it
-        // needs. The estimate says it fits (or the window is unknown) when the
+        // needs. The count says it fits (or the window is unknown) when the
         // provider says otherwise, so the largest result goes regardless.
         if (trigger == "overflow") {
-            std::size_t elided = ElideToFit(preset_.context_window_tokens, /*overflowed=*/true);
+            std::size_t elided =
+                ElideToFit(meter_, preset_.context_window_tokens, /*overflowed=*/true);
             if (elided == 0 && working_.MutateInPlace([](std::vector<llm::Message>& messages) {
                     return ElideLargestToolResult(messages);
                 })) {
-                working_.tokens().SeedOccupancy(request_.EstimateContextTokens());
+                working_.tokens().ForgetLast();
                 elided = 1;
             }
             if (elided > 0) {
@@ -433,9 +473,9 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     const std::size_t cut = *chosen_cut;
 
     // What the backend counted in the last request -- the status bar's basis,
-    // reported beside the estimates so a reader can line the report up with
-    // the bar. Read HERE, before the elision below or the post-fold re-seed
-    // replaces it with an estimate (which last_reported_context reports as 0).
+    // reported beside the counts so a reader can line the report up with the
+    // bar. Read HERE, before the elision below or the fold forgets it
+    // (last_reported_context then reports 0).
     const std::int64_t reported_tokens_before = working_.tokens().last_reported_context();
 
     // THE SUMMARIZER MUST FIT. It re-sends the whole history, so a context
@@ -446,15 +486,15 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     // in memory only: the persisted transcript keeps the text as it was, and
     // eliding never moves a message, so `cut` stays valid. After a provider
     // overflow the context's size is unknown but known to be too big: the
-    // estimate counts at kConservativeBytesPerToken there, since dense
-    // output is what undercounts.
+    // count is taken at kOverflowCountPercent there, since dense output is
+    // what undercounts. Counted for whichever model serves the summarizer.
     {
         const bool alternate = config_.compaction_model.has_value() &&
                                config_.compaction_model->provider != nullptr;
         const std::optional<std::int64_t> window =
             alternate ? config_.compaction_model->context_window_tokens
                       : preset_.context_window_tokens;
-        const std::size_t elided = ElideToFit(window, trigger == "overflow");
+        const std::size_t elided = ElideToFit(SummarizerMeter(), window, trigger == "overflow");
         if (elided > 0) {
             // A summarizer that fails after this still leaves a smaller
             // context: the overflow rescue resends it (elided_instead()).
@@ -492,13 +532,12 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     // The summarizer call sticks to the same routing key as the conversation
     // it summarizes -- see CompactionRequest::session_id.
     params.session_id = session_.session_id;
-    // Whole-context occupancy, not last_input_tokens(): with prompt caching
-    // the uncached input is a small fraction of the context, which is how a
-    // 700k context used to log as a few thousand tokens.
-    params.last_reported_input_tokens = working_.tokens().last_occupancy() > 0
-                                            ? working_.tokens().last_occupancy()
-                                            : request_.EstimateContextTokens(params.system, params.tools);
-    params.full_history = &working_.messages();
+    // The whole context, counted for the model that serves the summarizer,
+    // or the last report's occupancy when that is larger (unknown with
+    // neither): not the uncached input alone -- with prompt caching that is a
+    // small fraction of the context, which is how a 700k context used to log
+    // as a few thousand tokens.
+    params.context_tokens = SummarizerContext(SummarizerMeter(), /*overflowed=*/false);
     // The session's logger, not DefaultLogger: compaction lines belong beside
     // this loop's own compaction diagnostics, session id and all.
     params.logger = &session_.logger;
@@ -544,14 +583,12 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
         const std::optional<std::int64_t> window =
             alternate ? config_.compaction_model->context_window_tokens
                       : preset_.context_window_tokens;
-        // After an overflow, on the same conservative basis the elision
-        // measured at: bytes/4 undercounts the dense context that overflowed.
-        std::int64_t estimate = request_.EstimateContextTokens(params.system, params.tools);
-        if (trigger == "overflow") {
-            estimate = estimate * kEstimatedBytesPerToken / kConservativeBytesPerToken;
+        // After an overflow, on the same scaled basis the elision measured
+        // at: the count fell short of the context that overflowed. An
+        // unknown size clamps nothing, like an unknown window.
+        if (const auto input_tokens = SummarizerContext(SummarizerMeter(), trigger == "overflow")) {
+            params.max_tokens = FitOutputCap(params.max_tokens, window, *input_tokens);
         }
-        const std::int64_t input_tokens = std::max(params.last_reported_input_tokens, estimate);
-        params.max_tokens = FitOutputCap(params.max_tokens, window, input_tokens);
     }
 
     // core.pre_compact: observe-only, fired once per compaction attempt, after
@@ -605,23 +642,23 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     // Persisted messages folded away = `cut` minus the synthetic head, so the
     // new first persisted seq is the boundary, +1.
     // The history's share of the context before and after, for GUARD 3 below
-    // -- estimates on both sides (bytes/4), so the comparison is like for like,
+    // -- additive counts on both sides, so the comparison is like for like,
     // with the fixed part (system prompt, tools) taken out: it is the same on
     // both sides and would make any fold look ineffective at small sizes.
-    const std::int64_t history_tokens_before = working_.estimated_tokens();
-    const std::int64_t fixed_tokens =
-        request_.EstimateContextTokens(params.system, params.tools) - history_tokens_before;
+    // Unknown with no additive counter, and the guard is skipped.
+    const std::optional<std::int64_t> history_tokens_before = request_.HistoryTokens();
+    const std::optional<std::int64_t> fixed_tokens = request_.FixedContextTokens();
 
     CompactionEvent event;
     event.trigger = std::string(trigger);
     event.folded_messages = static_cast<std::int64_t>(cut);
-    // Before and after on ONE basis -- the loop's estimate of the context as
-    // the fold sees it. The backend-reported occupancy is the previous
-    // response's, so it lags the tool results appended since (a fold could
-    // show as "10.7k -> 10.3k" while the history actually halved), and it is
-    // in real tokens where the after-figure can only be estimated. Not the
+    // Before and after on ONE basis -- the token counter's figure for the
+    // context as the fold sees it (0: unknown). The backend-reported
+    // occupancy is the previous response's, so it lags the tool results
+    // appended since (a fold could show as "10.7k -> 10.3k" while the history
+    // actually halved), and the after-figure can only be counted. Not the
     // compactor's number either: a plugin compactor may report anything.
-    event.tokens_before = fixed_tokens + history_tokens_before;
+    event.tokens_before = request_.ContextTokens().value_or(0);
     // Beside the estimate, not instead of it (read before any elision).
     event.reported_tokens_before = reported_tokens_before;
     event.summary_text = llm::TextOf(result->summary_message.content);
@@ -667,27 +704,27 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     // Chat-completions backends never replay thinking, so nothing changes.
     DropStaleThinking(1, working_.messages().size());
 
-    // RE-SEED the occupancy estimate: the one site that never did. The fold
-    // just shrank the working set, but the accumulator still described the
-    // pre-fold context -- so the next MaybeCompact (the same turn's next tool
-    // cycle, or the next turn before any response reported usage) fired on a
-    // number that no longer existed. A manual /compact was guaranteed one
-    // spurious second summarization; an auto one could chain. SeedOccupancy
-    // touches only the last-turn estimate, so the backend-reported counts the
-    // accumulator carries stay intact.
-    event.tokens_after = request_.EstimateContextTokens();
-    working_.tokens().SeedOccupancy(event.tokens_after);
+    // FORGET the report: it described the pre-fold context, so the next
+    // MaybeCompact (the same turn's next tool cycle, or the next turn before
+    // any response reported usage) would fire on a number that no longer
+    // exists -- a manual /compact was once guaranteed a spurious second
+    // summarization this way, and an auto one could chain. The counter's
+    // figure stands in until the next report; the cumulative totals stay.
+    event.tokens_after = request_.ContextTokens().value_or(0);
+    working_.tokens().ForgetLast();
 
     // GUARD 3: a fold that barely shrank the history (the summary is about as
     // large as what it replaced, or the kept tail is most of the history).
     // Not refused -- the summary is already in -- but said out loud.
-    const std::int64_t history_tokens_after = event.tokens_after - fixed_tokens;
-    if (history_tokens_before > 0 &&
-        history_tokens_after >= common::PercentOf(history_tokens_before, kCompactionFreedLittlePercent)) {
+    const std::optional<std::int64_t> history_tokens_after = request_.HistoryTokens();
+    if (history_tokens_before && history_tokens_after && fixed_tokens &&
+        *history_tokens_before > 0 &&
+        *history_tokens_after >=
+            common::PercentOf(*history_tokens_before, kCompactionFreedLittlePercent)) {
         event.warning = "compaction freed little: the history went from ~" +
-                        std::to_string(history_tokens_before) + " to ~" +
-                        std::to_string(history_tokens_after) +
-                        " tokens (plus ~" + std::to_string(fixed_tokens) +
+                        std::to_string(*history_tokens_before) + " to ~" +
+                        std::to_string(*history_tokens_after) +
+                        " tokens (plus ~" + std::to_string(*fixed_tokens) +
                         " tokens of system prompt and tools)";
         session_.logger.warn("session {}: {}", session_.session_id, event.warning);
     }
@@ -748,7 +785,7 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
 
     // NO COOLDOWN ON SUCCESS, deliberately. Repeated compaction inside one turn
     // looks unbounded but is not: each pass replaces at least one message (the
-    // cut is >= 1) and the estimate is re-seeded smaller, and `working_.messages().size()
+    // cut is >= 1) and the report is forgotten for the smaller count, and `working_.messages().size()
     // < 2` is the floor. Across turns, compacting
     // again once new messages have pushed occupancy back over the trigger is the
     // intended behaviour, not a runaway.

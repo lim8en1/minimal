@@ -158,7 +158,7 @@ commands::PromptReload Session::ReloadPrompt() {
         if (sections_after.count(title) == 0) result.sections_removed.push_back(title);
     }
     result.compression_prompt_changed = compression_before != preset_.compression_prompt;
-    result.next_request_tokens = loop_->EstimateContextTokens();
+    result.next_request_tokens = loop_->ContextTokens();
     logger_.info("session {}: prompt reloaded ({})", params_.session_id,
                  result.request_changed() ? "the request changed" : "unchanged");
     return result;

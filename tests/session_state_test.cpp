@@ -3105,7 +3105,7 @@ TEST_CASE("an unanswered /-command makes the tab interruptible until its result 
 
 TEST_CASE("token occupancy says when it is an estimate", "[session_state]") {
     // A compaction's after-figure and a proxy's missing usage are the
-    // server's bytes/4 estimate; the bar marks them ("~") instead of
+    // server's token count; the bar marks them ("~") instead of
     // presenting them as a measurement. A backend report clears the mark.
     SessionState state("s-1");
     v1::TurnCompletedEvent estimated;
@@ -3143,6 +3143,12 @@ TEST_CASE("token occupancy says when it is an estimate", "[session_state]") {
     snap = state.TakeSnapshot();
     CHECK_FALSE(snap.tokens_estimated);
     CHECK(snap.context_tokens == 320);
+
+    // A fold the server could not count (no token counter): the pre-fold
+    // figure would be wrong, so the bar shows no size until a report.
+    v1::CompactionEvent uncounted;
+    state.OnCompaction(uncounted);
+    CHECK(state.TakeSnapshot().context_tokens == 0);
 }
 
 TEST_CASE("a cancelled turn is remembered until the next turn starts",

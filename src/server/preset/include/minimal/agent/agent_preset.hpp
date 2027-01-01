@@ -90,6 +90,10 @@ struct AgentPreset {
     // actually in use. nullopt means the model declared none, and those
     // strategies never fire -- see compaction_trigger.hpp.
     std::optional<std::int64_t> context_window_tokens;
+    // The model's providers.json "token_counter" (config::ResolvedModel): a
+    // counter name, "" for none, unset for settings.json's default. On the
+    // preset for the same reason as the window: it follows the model in use.
+    std::optional<std::string> token_counter;
 
     tools::PermissionPolicy permission_mode;
     // Every registered plugin permission model, bound to this preset's

@@ -965,7 +965,7 @@ TEST_CASE("the observer prices the whole turn, not the last round", "[cost_track
 
 TEST_CASE("a turn with any unreported round prices its reported rounds as a floor",
           "[cost_tracker][invariant]") {
-    // The zero-usage fallback mirrors its bytes/4 estimate into the usage
+    // The zero-usage fallback mirrors the token counter's figure into the usage
     // fields so the status bar can render; an estimated ROUND makes the
     // turn's summed count a lower bound. The reported rounds were billed: a
     // 500-round turn is not "unknown" because one round fell into the gap.
@@ -1559,7 +1559,7 @@ TEST_CASE("an estimated round is recorded as existing but never as tokens",
     CHECK(records[0].usage.usage_reported);
     CHECK(records[0].usage.usage_partial);
 
-    // An all-zero round with no estimate (estimate_zero_usage off) is
+    // An all-zero round with no count (no token counter) is
     // unreported all the same.
     InFlightUsage no_estimate;
     no_estimate.RecordRound("s1", reported);

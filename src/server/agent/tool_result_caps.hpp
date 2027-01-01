@@ -68,8 +68,8 @@ std::size_t CapToolDisplay(llm::ToolResultBlock& block, std::int64_t max_bytes);
 // input + max_tokens <= context window, and a catalog-reported cap
 // (OpenRouter's top_provider.max_completion_tokens) can be 90% of the window --
 // sent verbatim, every turn past ~10% occupancy was a hard 400 that no retry or
-// compaction could clear. Clamped to the room left after the input estimate and
-// a margin for the bytes/4 roughness; floored so a near-full context still
+// compaction could clear. Clamped to the room left after the input figure and
+// a margin for a counted figure's error; floored so a near-full context still
 // sends a usable request rather than a non-positive cap. No window or no cap:
 // nothing to clamp against, the cap passes through.
 std::optional<int> FitOutputCap(std::optional<int> cap, std::optional<std::int64_t> window,

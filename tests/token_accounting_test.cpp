@@ -47,19 +47,20 @@ TEST_CASE("ReportedUsage: all-zero is the proxy gap, any field is a report", "[t
     CHECK(ReportedUsage(Usage{0, 0, 0, 1}));
 }
 
-TEST_CASE("SeedOccupancy overwrites the last-turn occupancy without touching totals",
-          "[token_accounting]") {
-    // The zero-usage fallback's contract: occupancy describes the context
-    // (estimated), cumulative totals stay honestly zero for that turn.
+TEST_CASE("ForgetLast drops the last report without touching totals", "[token_accounting]") {
+    // After a fold, an elision or a zero-usage round the report describes a
+    // context that no longer exists; the token counter stands in for it. The
+    // cumulative totals are genuinely additive quantities and stay.
     TokenAccumulator acc;
     acc.RecordTurn(Usage{100, 20, 0, 0});
-    acc.SeedOccupancy(5000);
+    acc.ForgetLast();
 
-    CHECK(acc.last_occupancy() == 5000);
+    CHECK(acc.last_occupancy() == 0);
+    CHECK(acc.last_reported_context() == 0);
     CHECK(acc.cumulative().total_output_tokens == 20);
     CHECK(acc.cumulative().total_input_tokens == 100);
 
-    // A subsequent real report replaces the estimate wholesale.
+    // A subsequent real report is the last one again.
     acc.RecordTurn(Usage{900, 40, 0, 0});
     CHECK(acc.last_occupancy() == 940);
     CHECK(acc.cumulative().total_input_tokens == 1000);
@@ -75,40 +76,6 @@ TEST_CASE("context occupancy counts cache tokens, which are context too", "[toke
     TokenAccumulator acc;
     acc.RecordTurn(Usage{900, 40, 800, 0});
     CHECK(acc.last_occupancy() == 1740);
-    CHECK(acc.last_input_tokens() == 900);  // the raw field stays untouched
-}
-
-TEST_CASE("SeedOccupancy sets the trigger input without touching cumulative totals",
-          "[token_accounting]") {
-    // Resume seeds an ESTIMATE of the loaded context so the compaction trigger
-    // can fire before the first provider call. The cumulative totals are
-    // genuinely additive quantities -- a synthetic seed must not pollute them.
-    TokenAccumulator acc;
-    acc.SeedOccupancy(4000);
-
-    CHECK(acc.last_occupancy() == 4000);
-    CHECK(acc.last_input_tokens() == 4000);
-    CHECK(acc.cumulative().total_input_tokens == 0);
-    CHECK(acc.cumulative().total_output_tokens == 0);
-
-    // The first real turn replaces the estimate, and only real usage accumulates.
-    acc.RecordTurn(Usage{5000, 100, 0, 0});
-    CHECK(acc.last_occupancy() == 5100);
-    CHECK(acc.cumulative().total_input_tokens == 5000);
-    CHECK(acc.cumulative().total_output_tokens == 100);
-}
-
-TEST_CASE("SeedOccupancy saturates instead of truncating", "[token_accounting][invariant]") {
-    // The comment long claimed a clamp while the bare static_cast<int> WRAPPED:
-    // an estimate past INT_MAX re-entered as a small (or negative) number and
-    // mis-seeded the compaction trigger. No real context window approaches
-    // INT_MAX tokens, so saturation loses nothing -- and never lies.
-    TokenAccumulator acc;
-    const std::int64_t huge = static_cast<std::int64_t>(std::numeric_limits<int>::max()) + 1234;
-    acc.SeedOccupancy(huge);
-
-    CHECK(acc.last_input_tokens() == std::numeric_limits<int>::max());
-    CHECK(acc.last_occupancy() == std::numeric_limits<int>::max());
 }
 
 TEST_CASE("negative usage cannot suppress the compaction trigger", "[token_accounting][invariant]") {
@@ -122,7 +89,6 @@ TEST_CASE("negative usage cannot suppress the compaction trigger", "[token_accou
     TokenAccumulator acc;
     acc.RecordTurn(negative);
     CHECK(acc.last_occupancy() == 0);
-    CHECK(acc.last_input_tokens() == -500);  // raw field preserved
 }
 
 TEST_CASE("request_context_tokens is what the model received, without output",
@@ -135,7 +101,7 @@ TEST_CASE("request_context_tokens is what the model received, without output",
     CHECK(request_context_tokens(Usage{-500, 10, -1000, -5}) == 0);
 }
 
-TEST_CASE("last_reported_context never passes an estimate off as a report",
+TEST_CASE("last_reported_context is the last report, and nothing once forgotten",
           "[token_accounting]") {
     TokenAccumulator acc;
     CHECK(acc.last_reported_context() == 0);
@@ -143,10 +109,9 @@ TEST_CASE("last_reported_context never passes an estimate off as a report",
     acc.RecordTurn(Usage{900, 40, 800, 10});
     CHECK(acc.last_reported_context() == 1710);
 
-    // A seeded estimate (resume, a compaction's after-figure, a zero-usage
-    // proxy) is not the backend's count.
-    acc.SeedOccupancy(5000);
-    CHECK(acc.last_occupancy() == 5000);
+    // A forgotten report (resume, a compaction, a zero-usage proxy) is not
+    // passed off as the backend's count of what followed.
+    acc.ForgetLast();
     CHECK(acc.last_reported_context() == 0);
 
     acc.RecordTurn(Usage{1200, 30, 0, 0});

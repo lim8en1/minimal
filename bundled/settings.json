@@ -11,6 +11,10 @@
     "compaction_strategy": "structured"
   },
 
+  "tokens": {
+    "counter": "estimate"
+  },
+
   "sessions": {
     "scrollback_page_size": 100
   },

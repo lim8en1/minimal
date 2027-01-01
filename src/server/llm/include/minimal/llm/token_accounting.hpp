@@ -23,10 +23,11 @@ std::int64_t context_occupancy(const Usage& last_turn);
 std::int64_t request_context_tokens(const Usage& usage);
 
 // True when the backend reported anything at all. Some OpenAI-compatible
-// proxies report an all-zero Usage; that is the known gap a caller-side
-// fallback estimate (bytes/4) exists to paper over -- this predicate is the
-// single place that decides "reported" so the estimate, the honesty rule in
-// cost accounting, and the wire flag cannot disagree about it.
+// proxies report an all-zero Usage; that is the known gap the token counter
+// fills in for (the round's figure is then the count, flagged estimated) --
+// this predicate is the single place that decides "reported" so the count,
+// the honesty rule in cost accounting, and the wire flag cannot disagree
+// about it.
 bool ReportedUsage(const Usage& usage);
 
 struct CumulativeTotals {
@@ -37,32 +38,21 @@ struct CumulativeTotals {
 class TokenAccumulator {
 public:
     void RecordTurn(const Usage& turn);
-    // Seeds ONLY the last-turn occupancy, never the cumulative totals: resume
-    // uses it to tell the compaction trigger how big the loaded working history
-    // roughly is, before any provider call has reported real usage. The
-    // cumulative totals are genuinely additive quantities, and a synthetic
-    // estimate must not pollute them.
-    void SeedOccupancy(std::int64_t estimated_input_tokens);
+    // Forgets the last turn's report, never the cumulative totals: it
+    // described a working set that has since been rewritten (a fold, an
+    // elision, a rewind) or a round that reported nothing. The context is
+    // then the token counter's to say (ContextMeter) until the next report.
+    void ForgetLast();
     CumulativeTotals cumulative() const { return cumulative_; }
     std::int64_t last_occupancy() const { return context_occupancy(last_turn_); }
-    // The last turn's raw input_tokens field, unclamped: the backend's
-    // uncached portion for a reported turn, the estimate after SeedOccupancy,
-    // 0 before either. Not "how big is the context": that is
-    // last_reported_context() (the backend's count only) or last_occupancy().
-    std::int64_t last_input_tokens() const { return last_turn_.input_tokens; }
-    // request_context_tokens of the last REPORTED request; 0 when the last
-    // figure is a seeded estimate or nothing was reported, so a caller never
-    // passes an estimate off as the backend's count. Not last_occupancy()
-    // (output included, seeded estimates passed through), which is what the
-    // trigger and CompactionRequest::last_reported_input_tokens read.
-    std::int64_t last_reported_context() const {
-        return last_turn_seeded_ ? 0 : request_context_tokens(last_turn_);
-    }
+    // request_context_tokens of the last reported request; 0 when nothing
+    // was reported since the last ForgetLast. Not last_occupancy() (output
+    // included), which is what the trigger reads.
+    std::int64_t last_reported_context() const { return request_context_tokens(last_turn_); }
 
 private:
     CumulativeTotals cumulative_;
     Usage last_turn_;
-    bool last_turn_seeded_ = false;
 };
 
 }  // namespace minimal::llm

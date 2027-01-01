@@ -18,7 +18,6 @@ using agent::BuildSummarizerRequest;
 using agent::IsBlank;
 using agent::ProposeSummarizeCut;
 using agent::compact_messages;
-using agent::estimate_tokens;
 using agent::kSummaryFraming;
 namespace {
 
@@ -250,15 +249,10 @@ std::string_view ToolUseName(const llm::ContentBlock& block) {
     return use == nullptr ? std::string_view{} : std::string_view{use->name};
 }
 
-// The shared tail of both branches: the whole-context measurement rule
-// compact_messages documents (ground truth when the backend reported one, else
-// the bytes/4 estimate over the SAME span -- estimate_tokens is exposed on
-// context_compactor.hpp for exactly this reuse).
-std::int64_t TokensBefore(const CompactionRequest& params,
-                          std::span<const llm::Message> messages_to_compact) {
-    return params.last_reported_input_tokens > 0 ? params.last_reported_input_tokens
-           : params.full_history                 ? estimate_tokens(*params.full_history)
-                                                 : estimate_tokens(messages_to_compact);
+// The shared tail of both branches: the whole-context figure the caller
+// counted, as compact_messages reports it (0: unknown).
+std::int64_t TokensBefore(const CompactionRequest& params) {
+    return params.context_tokens.value_or(0);
 }
 
 }  // namespace
@@ -397,7 +391,7 @@ std::optional<CompactionResult> compact_messages_structured(
         CompactionResult degraded;
         degraded.summary_message =
             llm::Message{llm::Role::User, {llm::TextBlock{std::string(kSummaryFraming) + text}}};
-        degraded.context_tokens_before = TokensBefore(params, messages_to_compact);
+        degraded.context_tokens_before = TokensBefore(params);
         return degraded;
     }
 
@@ -449,7 +443,7 @@ std::optional<CompactionResult> compact_messages_structured(
     CompactionResult result;
     result.summary_message = llm::Message{llm::Role::User,
                                           {llm::TextBlock{RenderStructuredSummary(summary)}}};
-    result.context_tokens_before = TokensBefore(params, messages_to_compact);
+    result.context_tokens_before = TokensBefore(params);
     return result;
 }
 

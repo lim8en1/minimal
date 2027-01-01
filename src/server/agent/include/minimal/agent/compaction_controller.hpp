@@ -23,6 +23,7 @@
 #include "minimal/agent/agent_preset.hpp"
 #include "minimal/agent/compaction_strategy.hpp"
 #include "minimal/agent/context_compactor.hpp"
+#include "minimal/agent/context_meter.hpp"
 #include "minimal/agent/loop_types.hpp"
 #include "minimal/agent/request_builder.hpp"
 #include "minimal/agent/working_history.hpp"
@@ -36,6 +37,7 @@ public:
     CompactionController(const AgentPreset& preset, const LoopConfig& config,
                          const SessionContext& session, session::HistoryStore& store,
                          WorkingHistory& working, RequestBuilder& request,
+                         const ContextMeter& meter,
                          const std::reference_wrapper<llm::LlmProvider>& provider,
                          Compactor compactor, const CompactionStrategyRegistry* strategies,
                          std::function<bool()> is_cancelled)
@@ -45,10 +47,20 @@ public:
           store_(store),
           working_(working),
           request_(request),
+          meter_(meter),
           provider_(provider),
           compactor_(std::move(compactor)),
           compaction_strategies_(strategies),
-          is_cancelled_(std::move(is_cancelled)) {}
+          is_cancelled_(std::move(is_cancelled)) {
+        // compaction.compaction_model counts with its own counter: its window
+        // and tokenizer are not the session model's.
+        if (config_.compaction_model.has_value()) {
+            summarizer_meter_.emplace(
+                CountedModel{config_.compaction_model->backend, config_.compaction_model->connection,
+                             config_.compaction_model->token_counter},
+                config_, session_, working_, is_cancelled_);
+        }
+    }
 
     // A new turn: a compaction that failed during the previous one may be retried.
     void BeginTurn() { compaction_failed_this_turn_ = false; }
@@ -103,11 +115,21 @@ private:
     // A compaction that did NOT fold (a guard stopped it): logged, sent to the
     // client as a skipped CompactionEvent, and recorded for scrollback.
     void EmitCompactionNotice(std::string_view trigger, std::string warning);
-    // Elides the largest tool results in place until the context fits
-    // `window` with the compaction headroom kept free; how many it elided.
-    // After a provider overflow the estimate counts at
-    // kConservativeBytesPerToken. In memory only, and never moves a message.
-    std::size_t ElideToFit(std::optional<std::int64_t> window, bool overflowed);
+    // Elides the largest tool results in place until the context, as
+    // `meter` counts it, fits `window` with the compaction headroom kept
+    // free; how many it elided. After a provider overflow the count is taken
+    // at kOverflowCountPercent. Nothing when the context cannot be counted.
+    // In memory only, and never moves a message.
+    std::size_t ElideToFit(const ContextMeter& meter, std::optional<std::int64_t> window,
+                           bool overflowed);
+    // The context the summarizer request carries, as `meter` counts it: the
+    // larger of the count and the last report, the report alone with no
+    // count, nullopt with neither. After an overflow the count is taken at
+    // kOverflowCountPercent.
+    std::optional<std::int64_t> SummarizerContext(const ContextMeter& meter,
+                                                  bool overflowed) const;
+    // The meter that counts for whichever model serves the summarizer.
+    const ContextMeter& SummarizerMeter() const;
 
     const AgentPreset& preset_;
     const LoopConfig& config_;
@@ -115,6 +137,9 @@ private:
     session::HistoryStore& store_;
     WorkingHistory& working_;
     RequestBuilder& request_;
+    const ContextMeter& meter_;
+    // compaction.compaction_model's, when one is configured.
+    std::optional<ContextMeter> summarizer_meter_;
     const std::reference_wrapper<llm::LlmProvider>& provider_;
     const llm::LlmProvider* fallback_base_ = nullptr;
     // The test/direct-API injection seam, and the registry presets resolve their
@@ -141,6 +166,7 @@ private:
     std::string compaction_trigger_warned_;   // window-relative trigger, no window
     std::string compaction_strategy_warned_;  // preset names an unusable strategy
     std::string compaction_floor_warned_;     // trigger at/below the irreducible context
+    bool unknown_context_warned_ = false;     // no counter and no report: no trigger
     // Auto-compaction sanity guards. `auto_compacted_last_check_`: the previous
     // trigger check compacted, so a trigger firing again at the very next check
     // means the fold cannot get the context under the trigger -- auto-compaction

@@ -140,7 +140,7 @@ public:
         // NOT tracked here; that's the bundled cost-tracker server plugin's
         // job, consumed by a paired client plugin.
         int64_t context_tokens = 0;
-        // True when context_tokens came from the server's bytes/4 estimate
+        // True when context_tokens came from the server's token counter
         // (a proxy that reports no usage, or a compaction's after-figure)
         // rather than a backend count: shown as such ("~") until a backend
         // report replaces the figure.

@@ -78,10 +78,10 @@ struct PromptReload {
     // change moves the strategy's request tools in the lists above.
     std::string compaction_strategy_before;
     std::string compaction_strategy_after;
-    // The next request's size (system, tools and history, estimated): what
-    // it re-sends without the provider's prompt cache once the request
-    // changed.
-    std::int64_t next_request_tokens = 0;
+    // The next request's size (system, tools and history, counted by the
+    // session's token counter): what it re-sends without the provider's
+    // prompt cache once the request changed. nullopt: no counter can say.
+    std::optional<std::int64_t> next_request_tokens;
     // Live sessions this one launched (their names), which the reload left
     // alone: each reloads in its own tab.
     std::vector<std::string> launched_sessions;

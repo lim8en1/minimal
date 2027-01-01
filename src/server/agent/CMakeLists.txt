@@ -16,6 +16,7 @@ minimal_server_module(agent
         permission_gate_service.cpp
         compaction_controller.cpp
         request_builder.cpp
+        context_meter.cpp
         stream_guard.cpp
         round_gate.cpp
         stop_code.cpp

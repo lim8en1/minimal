@@ -231,7 +231,9 @@ std::optional<agent::RoundRefusal> BudgetGate::Check(const agent::RoundGateReque
 
     const auto rate = rates_.Resolve(PricedProviderOf(request.provider), request.model);
     UsageRecord next;
-    next.input_tokens = request.estimated_input_tokens;
+    // Unknown (no token counter, nothing reported yet): the turn is judged on
+    // what it has spent, the reported floor, without the next request.
+    next.input_tokens = request.estimated_input_tokens.value_or(0);
     const auto judge = [&](const Scope& scope, double budget,
                            const Spend& totals) -> std::optional<agent::RoundRefusal> {
         // Only what has no price at all refuses. A partial turn -- a failed

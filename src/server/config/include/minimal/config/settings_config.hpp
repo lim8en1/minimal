@@ -60,18 +60,21 @@ struct CompactionSettings {
     // not a crash -- the session falls back to the built-in. An agent
     // preset's `compaction_strategy:` frontmatter overrides this per agent.
     std::string compaction_strategy = "summarize";
-    // Some OpenAI-compatible proxies report an all-zero Usage; without a
-    // fallback the compaction trigger never arms and the status bar reads
-    // 0/max forever. When set (the default), a zero-usage turn seeds
-    // occupancy from the request's bytes/4 estimate and flags the turn's
-    // wire usage as estimated. Never feeds cost pricing -- an estimated
-    // token count is not a reported one.
-    bool estimate_zero_usage = true;
     // An alternate <provider>/<model> for SUMMARIZATION calls (compaction)
     // only, never a session's own turns. Empty = compact on the session's
     // own model. Shape-checked by the sanity check; a reference
     // providers.json cannot resolve warns and behaves as empty.
     std::string compaction_model;
+};
+
+// settings.json `tokens`: how a session counts its context between the
+// backend's reports.
+struct TokensSettings {
+    // The token counter (llm::TokenCounterRegistry name) for every model whose
+    // providers.json entry names none. "estimate" is the tokens-estimate
+    // plugin's bytes-per-token guess; "" counts nothing, and a session then
+    // knows its context only from what the backend reports.
+    std::string counter = "estimate";
 };
 
 // settings.json `tools`: core's own limits on every tool call, whoever
@@ -232,6 +235,7 @@ struct SettingsConfig {
     // (Top-level `pause_auto_resume_on_submit`, not under `sessions`.)
     bool pause_auto_resume_on_submit = true;
     CompactionSettings compaction;
+    TokensSettings tokens;
     ToolsSettings tools;
     ToolsViewSettings tools_view;
     ProjectLocalSettings project_local;

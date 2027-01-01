@@ -537,6 +537,7 @@ void ApplyModel(AgentPreset& preset, const config::ResolvedModel& model) {
     }
     preset.max_tokens = model.max_tokens;
     preset.context_window_tokens = model.context_window_tokens;
+    preset.token_counter = model.token_counter;
     preset.model_listing = model.listing;
 }
 

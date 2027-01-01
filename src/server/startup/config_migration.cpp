@@ -1765,7 +1765,13 @@ std::optional<std::string> MigrateSettingsSections(const Json& original,
     const bool has_memory = original.contains("memory");
     const bool has_disabled = contributors_it != original.end() &&
                               contributors_it->is_object() && contributors_it->contains("disabled");
-    if (!has_memory && !has_disabled) return std::nullopt;
+    // compaction.estimate_zero_usage, under either name of the section.
+    const auto holds_zero_usage = [&original](const char* section) {
+        const auto it = original.find(section);
+        return it != original.end() && it->is_object() && it->contains("estimate_zero_usage");
+    };
+    const bool has_zero_usage = holds_zero_usage("compaction") || holds_zero_usage("memory");
+    if (!has_memory && !has_disabled && !has_zero_usage) return std::nullopt;
 
     Json doc = original;
     if (has_memory) {
@@ -1820,6 +1826,26 @@ std::optional<std::string> MigrateSettingsSections(const Json& original,
             notes.push_back(
                 "settings.json: memory.scrollback_page_size is sessions.scrollback_page_size now");
         }
+    }
+    // compaction.estimate_zero_usage goes: a round the backend reports no
+    // usage for is counted by the token counter now. Reported, never acted
+    // on: its false only turned off the zero-usage figure, and no counter
+    // setting says that alone.
+    if (has_zero_usage) {
+        Json& compaction = doc["compaction"];
+        const Json value = compaction.at("estimate_zero_usage");
+        compaction.erase("estimate_zero_usage");
+        std::string note =
+            "settings.json: compaction.estimate_zero_usage dropped (it held " + value.dump() +
+            "): a round the backend reports no usage for is counted by the token counter "
+            "(tokens.counter, \"estimate\" by default)";
+        if (value == false) {
+            note += "; to count nothing at all, set tokens.counter to \"\" (the migration did "
+                    "not)";
+        }
+        // A section that held nothing else goes with it.
+        if (compaction.empty()) doc.erase("compaction");
+        notes.push_back(note);
     }
     if (has_disabled) {
         Json& contributors = doc["context_contributors"];

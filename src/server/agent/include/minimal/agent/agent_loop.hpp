@@ -39,6 +39,7 @@
 #include "minimal/tools/tool_registry.hpp"
 #include "minimal/agent/loop_types.hpp"
 #include "minimal/agent/compaction_controller.hpp"
+#include "minimal/agent/context_meter.hpp"
 #include "minimal/agent/request_builder.hpp"
 #include "minimal/agent/tool_round.hpp"
 #include "minimal/agent/working_history.hpp"
@@ -150,16 +151,12 @@ public:
     }
     llm::ChatRequest BuildChatRequest() const;
 
-    // Occupancy estimate covering what a request will actually carry: the
-    // working history PLUS the system prompt (preset body + project context)
-    // and the tools array. estimate_tokens(history_) alone under-counted by
-    // exactly what backend ground truth counts and a seed built from it
-    // excluded -- so a resumed or compacted session under-triggered
-    // compaction, contradicting what the seeding comments claimed. Worker
-    // thread only (BuildChatRequest is); seed sites are rare, so building the
-    // request's tool definitions here is the honest way to keep the estimate
-    // and the request from drifting apart.
-    std::int64_t EstimateContextTokens() const;
+    // The context a request will actually carry, counted: the working
+    // history PLUS the system prompt (preset body + project context) and the
+    // tools array -- backend ground truth counts all of it. nullopt when no
+    // token counter can count it (ContextMeter). Worker thread only
+    // (BuildChatRequest is).
+    std::optional<std::int64_t> ContextTokens() const;
 
     // --- /-command seams. WORKER THREAD ONLY -------------------------------
     //
@@ -302,7 +299,7 @@ private:
     // auto-compact and bare /compact never pass one.
     std::optional<std::size_t> Compact(std::string_view trigger,
                                        std::string_view prompt_override = {});
-    // After a rewind / reseed / redo replaced the working set: re-estimate tokens
+    // After a rewind / reseed / redo replaced the working set: forget the report
     // and, if a tail was discarded, drop queued completions that answered turns
     // that no longer happened.
     void AfterWorkingSetReplaced(bool discarded_tail);
@@ -410,6 +407,9 @@ private:
     // accumulator -- see WorkingHistory. Declared BEFORE request_, which holds
     // references to its messages and tokens.
     WorkingHistory working_;
+    // Counts the working set for the model in use (the preset's). Declared
+    // before request_ and compaction_, which read it.
+    ContextMeter meter_;
     // Shared with the session's channels block (see SessionContext::injections).
     // The one loop member foreign threads touch, and only through the queue's
     // own mutex.

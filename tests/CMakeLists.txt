@@ -60,6 +60,8 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     dotenv_test.cpp
     commands_md_test.cpp
     token_accounting_test.cpp
+    context_meter_test.cpp
+    tokens_estimate_test.cpp
     cancel_token_test.cpp
     sidecar_test.cpp
     tool_output_spill_test.cpp
@@ -366,6 +368,7 @@ target_include_directories(minimal_tests PRIVATE
     "${CMAKE_SOURCE_DIR}/plugins/server/skills"
     "${CMAKE_SOURCE_DIR}/plugins/server/skills/include"
     "${CMAKE_SOURCE_DIR}/plugins/server/compaction-structured"
+    "${CMAKE_SOURCE_DIR}/plugins/server/tokens-estimate"
     "${CMAKE_SOURCE_DIR}/plugins/server/project-context"
     "${CMAKE_SOURCE_DIR}/plugins/server/permissions-brief"
     "${CMAKE_SOURCE_DIR}/plugins/client/logo")
