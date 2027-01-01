@@ -1261,20 +1261,29 @@ void Session::RunOneRewind(const QueuedRewind& request) {
 }
 
 void Session::EmitMetadataChanged() {
-    // One locked read for the labels (StatusLabels), not info_ directly:
+    // One locked read for the labels and the window, not info_ directly:
     // SetName() (the titler's observer thread) writes info_.name under
     // mutex_, and this runs on the worker -- a bare read here races that
     // write (TSan-visible; a torn std::string read is a real crash, not just
-    // a stale value) -- and a key, display name and model read under one
-    // hold always belong to the same preset.
-    const SessionLabels labels = StatusLabels();
+    // a stale value) -- and a key, display name, model and window read under
+    // one hold always belong to the same preset (a second hold for the window
+    // could pair it with another preset's labels, and copied the whole preset
+    // to read one field).
+    SessionLabels labels;
+    std::int64_t window = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        labels = SessionLabels{info_.name, info_.agent_preset, preset_.name,
+                               preset_.model_ref.str()};
+        window = preset_.context_window_tokens.value_or(0);
+    }
     SessionMetadataChanged metadata;
     metadata.name = labels.name;
     metadata.agent_preset = labels.agent_preset;
     metadata.agent_preset_name = labels.agent_preset_name;
     metadata.model = labels.model;
     metadata.permission_mode = config::ToString(executor_.run_mode());
-    metadata.context_window_tokens = preset_snapshot().context_window_tokens.value_or(0);
+    metadata.context_window_tokens = window;
     metadata.paused = paused();
     EmitOrWarn(SessionEvent{std::move(metadata)}, "metadata event");
 }
@@ -2501,7 +2510,10 @@ void Session::EmitDefaultNameIfComputed(const std::string& candidate) {
     if (!store_->SetDefaultNameIfUnset(candidate)) return;
 
     {
+        // A rename that landed since the check above stored and set its own
+        // name after this one's write: it stands, and is already announced.
         std::lock_guard<std::mutex> lock(mutex_);
+        if (!info_.name.empty()) return;
         info_.name = candidate;
     }
     SessionMetadataChanged metadata;
