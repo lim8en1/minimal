@@ -175,12 +175,30 @@ TEST_CASE("a skill that cannot load says why as itself: a link to nothing, a con
     REQUIRE(folded.has_value());
     CHECK_FALSE(folded->loaded);
     CHECK(folded->load_error == "the directory name holds a control character");
+    // A name that is no UTF-8 at all is said as that, not as a control --
+    // where the file system takes such a name (APFS refuses one).
+    std::error_code latin1_ec;
+    std::filesystem::create_directory(config.dir / "skills" / "caf\xe9", latin1_ec);
+    if (!latin1_ec) {
+        config.Write("skills/caf\xe9/SKILL.md", "---\ndescription: d\n---\nB\n");
+        bool latin1 = false;
+        for (const auto& meta : registry.All()) {
+            if (meta.load_error == "the directory name is not valid UTF-8") latin1 = true;
+        }
+        CHECK(latin1);
+    }
 
     const auto elsewhere = config.dir / "elsewhere";
     std::filesystem::create_directories(elsewhere);
     std::ofstream(elsewhere / "skills") << "not a directory\n";
     CHECK_THAT(SkillRegistry::Load(elsewhere).scan_error(),
                Catch::Matchers::ContainsSubstring("is not a directory"));
+    // ...and a skills/ that links to nothing is no "no skills configured".
+    const auto linked = config.dir / "linked";
+    std::filesystem::create_directories(linked);
+    std::filesystem::create_symlink("nowhere", linked / "skills");
+    CHECK_THAT(SkillRegistry::Load(linked).scan_error(),
+               Catch::Matchers::ContainsSubstring("is a link to nothing"));
 }
 
 TEST_CASE("an unterminated frontmatter block is recorded with the parse error", "[skill_registry]") {
@@ -785,6 +803,27 @@ TEST_CASE("a skill that breaks while the server runs is logged by the rescan",
     bool logged = false;
     for (const auto& line : sink->lines) {
         if (line.find("skill 'broken' not loaded") != std::string::npos) logged = true;
+    }
+    CHECK(logged);
+}
+
+TEST_CASE("a project skills path that is not a directory is logged, not skipped in silence",
+          "[skill_registry][regression]") {
+    TempConfigDir config;
+    config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+    config.Write("proj/.minimal/skills", "a file\n");
+    const auto registry = SkillRegistry::Load(config.dir);
+
+    auto sink = std::make_shared<LineSink>();
+    const auto previous = spdlog::default_logger();
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>("capture", sink));
+    const auto all = registry.AllFor(config.dir / "proj");
+    spdlog::set_default_logger(previous);
+
+    CHECK(all.empty());
+    bool logged = false;
+    for (const auto& line : sink->lines) {
+        if (line.find("is not a directory") != std::string::npos) logged = true;
     }
     CHECK(logged);
 }
