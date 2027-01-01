@@ -67,9 +67,12 @@ std::string RetentionBadge(const v1::SessionSummary& session, std::int64_t now_u
 // ALWAYS, regardless of filter or sort, because the escape hatch to start
 // fresh must never depend on what the user happened to type into the filter
 // -- followed by every session whose name, id, or project_root contains
-// `filter` case-insensitively, and every group shown (PickerGroups), in
-// `sort` order: a group by its last activity or its label, ahead of a
-// session it ties with.
+// `filter` case-insensitively, and every group shown (PickerGroups: its
+// title, name, id or output path matches, or an unfolded member does), in
+// `sort` order: a group by its last activity or its lowered label (ties
+// among groups by id), ahead of a session it ties with. `sessions` is what
+// has been paged in and `groups` is whole, so a group older than every
+// session loaded comes after them all.
 //
 // `sessions` is the RAW accumulated list, in whatever order the caller
 // fetched it (server delivery order, or with further pages appended by
