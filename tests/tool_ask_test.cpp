@@ -593,6 +593,16 @@ TEST_CASE("ask_user refuses what would draw blank, and reads a null optional as 
         CHECK(result.is_error);
         CHECK(result.content_text.find("longer than") != std::string::npos);
     }
+    SECTION("a blank header is no header: the question names the answer") {
+        nlohmann::json input = OneQuestion();
+        input["questions"][0]["header"] = " \t ";
+        input["questions"][0]["options"][0]["description"] = "  ";
+        auto answering = Answering({Slot({"rewrite"})});
+        const auto result = tool->execute(input, answering);
+        CHECK_FALSE(result.is_error);
+        CHECK(result.content_text.find("1. \"Which approach?\": the user selected: rewrite") !=
+              std::string::npos);
+    }
     SECTION("null optionals") {
         nlohmann::json input = OneQuestion();
         input["questions"][0]["header"] = nullptr;
