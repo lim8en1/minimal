@@ -603,16 +603,19 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     // The preset, model and provider this resume will run, resolved now: a
     // refusal of any (a preset since deleted, a model it cannot name, a
     // provider kind no plugin registers) must come before the release below,
-    // which closes the session it would reopen. Create resolves them again;
-    // the provider comes from the shared instance cache this fills, and the
-    // preset lookup is cached when no model override applies.
+    // which closes the session it would reopen. The preset resolved here is
+    // the one the session is built from (CreateResolved, below): resolved
+    // again after the release, a preset edited in between would refuse only
+    // once the open session was already closed. The provider comes from the
+    // shared instance cache this fills.
+    std::optional<AgentPreset> preset;
     try {
         ProviderResolver& resolver = context.sessions.resolver();
-        (void)resolver.Acquire(resolver.ResolveModel(
-            context.sessions.presets().Resolve(params.agent_preset, params.project_root,
-                                               /*for_child=*/params.depth > 0,
-                                               params.model_override),
-            params.model_override));
+        // A child (depth > 0) resolves as one, as Create resolves it.
+        preset = context.sessions.presets().Resolve(params.agent_preset, params.project_root,
+                                                    /*for_child=*/params.depth > 0,
+                                                    params.model_override);
+        (void)resolver.Acquire(resolver.ResolveModel(*preset, params.model_override));
         // A child's prefix too: an unreadable prompt refuses here, not after
         // the release has closed the session it would reopen.
         if (!params.system_prefix_prompt.empty()) {
@@ -658,8 +661,10 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
 
     try {
         // Loads the stored transcript, repairs a torn tool-call tail if there
-        // is one, and starts the session.
-        context.sessions.Create(std::move(params));
+        // is one, and starts the session. The operator's step ceiling
+        // replaces the preset's, as Create applies it.
+        const std::optional<int> max_steps = params.max_steps;
+        context.sessions.CreateResolved(std::move(params), std::move(*preset), max_steps);
     } catch (const SessionAlreadyOpen& e) {
         // The loser of a race between two resumes: the same condition the
         // pre-check above reports, so the same status.
