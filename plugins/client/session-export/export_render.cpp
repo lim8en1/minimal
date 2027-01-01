@@ -5,6 +5,7 @@
 #include <ctime>
 #include <iomanip>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -17,6 +18,7 @@
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/clock.hpp"
 #include "minimal/common/notice_tags.hpp"
+#include "minimal/common/signal_frame.hpp"
 #include "minimal/proto/struct_json.hpp"
 #include "policy.hpp"
 #include "minimal/v1/session_service.pb.h"
@@ -52,12 +54,16 @@ std::string Preview(const std::string& text) {
     return {};
 }
 
+// A signal's is its body, not its frame.
 std::string FirstUserText(const Transcript& transcript) {
     for (const auto& stored : transcript.messages) {
         if (stored.message().role() != v1::ROLE_USER) continue;
         for (const auto& block : stored.message().content()) {
-            if (block.has_text() && !Preview(block.text().text()).empty()) {
-                return Preview(block.text().text());
+            if (!block.has_text()) continue;
+            const auto frame = common::ParseSignalFrame(block.text().text());
+            if (const std::string line = Preview(frame ? frame->body : block.text().text());
+                !line.empty()) {
+                return line;
             }
         }
     }
@@ -260,6 +266,31 @@ std::string OrphanResultName(const v1::ToolResultBlock& result) {
     return "(call outside the export)";
 }
 
+// A delivered signal's frame (a schedule firing, another session's
+// message): a user-role row of one text block nobody typed. nullopt for
+// anything else, a frame that does not parse included -- that one stays the
+// text it was stored as, as in the chat.
+std::optional<common::SignalFrame> SignalOf(const v1::Message& message) {
+    if (message.role() != v1::ROLE_USER || message.content_size() != 1 ||
+        !message.content(0).has_text()) {
+        return std::nullopt;
+    }
+    return common::ParseSignalFrame(message.content(0).text().text());
+}
+
+// A signal as the chat labels it: what arrived, then its attributes, with
+// the body -- what the producer sent, unescaped -- under it.
+std::string SignalPart(const common::SignalFrame& frame, bool plain) {
+    std::string label = "↯ " + client::SignalTitle(frame);
+    if (!plain) label = "**" + label + "**";
+    if (const std::string details = client::SignalDetails(frame); !details.empty()) {
+        label += " · " + details;
+    }
+    const std::string body = TrimTrailingNewlines(frame.body);
+    if (body.empty()) return label + "\n";
+    return label + (plain ? "\n" : "\n\n") + body + "\n";
+}
+
 // The rendered blocks of one message under `options`; empty = nothing left
 // to show, and the message is dropped.
 std::vector<std::string> RenderBlocks(const v1::Message& message, const ExportOptions& options,
@@ -352,7 +383,7 @@ bool OnlyToolResults(const v1::Message& message) {
                        [](const v1::ContentBlock& block) { return block.has_tool_result(); });
 }
 
-std::string Heading(const v1::StoredMessage& stored, bool plain) {
+std::string Heading(const v1::StoredMessage& stored, bool signal, bool plain) {
     const auto& message = stored.message();
     // Text the server wrote into the user role (a task's result, a budget
     // notice) is the harness's, as the chat shows it -- not the person's.
@@ -362,6 +393,7 @@ std::string Heading(const v1::StoredMessage& stored, bool plain) {
     std::string heading = message.role() == v1::ROLE_ASSISTANT ? "Assistant"
                           : OnlyToolResults(message)            ? "Tool"
                           : notice                              ? "System"
+                          : signal                              ? "Signal"
                                                                 : "User";
     if (const std::string when = Stamp(stored.created_at_unix_ms()); !when.empty()) {
         heading += " · " + when;
@@ -447,9 +479,11 @@ Rendered Render(const Transcript& transcript, const ExportOptions& options) {
 
     for (const auto& stored : transcript.messages) {
         if (stored.seq() < first_seq) continue;
-        const auto parts = RenderBlocks(stored.message(), options, tools);
+        const auto signal = SignalOf(stored.message());
+        const auto parts = signal ? std::vector<std::string>{SignalPart(*signal, plain)}
+                                  : RenderBlocks(stored.message(), options, tools);
         if (parts.empty()) continue;
-        out += "\n" + Heading(stored, plain);
+        out += "\n" + Heading(stored, signal.has_value(), plain);
         for (const auto& part : parts) out += "\n" + part;
         ++messages;
     }

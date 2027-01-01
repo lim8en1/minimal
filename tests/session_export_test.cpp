@@ -228,6 +228,43 @@ TEST_CASE("session-export: a notice the server wrote is headed System, not User"
     CHECK(Contains(doc, "=== System ===\n"));
 }
 
+TEST_CASE("session-export: a delivered signal is labelled as the chat labels it",
+          "[session_export][signal]") {
+    // It was exported raw: a "User" message showing the <signal ...> frame,
+    // its body still escaped.
+    Transcript transcript;
+    transcript.messages = {
+        UserText(0, "go"),
+        UserText(1, "<signal source=\"scheduler\" signal=\"prompt\" schedule=\"sch-1\">\n"
+                    "check &lt;status> &amp; report\n</signal>"),
+        UserText(2, "<signal source=\"scheduler\" signal=\"cancelled\"></signal>"),
+        UserText(3, "<signal source=\"x\">\nunclosed")};
+    ExportOptions options;
+    options.session_id = "abc";
+    const std::string markdown = Render(transcript, options).document;
+    INFO(markdown);
+    CHECK(Contains(markdown, "## Signal\n\n**↯ scheduler · prompt** · schedule sch-1\n\n"
+                             "check <status> & report\n"));
+    CHECK(Contains(markdown, "## Signal\n\n**↯ scheduler · cancelled**\n"));
+    CHECK_FALSE(Contains(markdown, "<signal source=\"scheduler\""));
+    // A frame that does not parse stays the text it was stored as.
+    CHECK(Contains(markdown, "## User\n\n<signal source=\"x\">\nunclosed"));
+
+    // The start point previews the first message by what it says.
+    Transcript fired;
+    fired.messages = {transcript.messages[1]};
+    const auto points = BuildStartPoints(fired);
+    REQUIRE_FALSE(points.empty());
+    CHECK(points[0].label == "from start  ·  check <status> & report");
+
+    options.plain_text = true;
+    const std::string plain = Render(transcript, options).document;
+    INFO(plain);
+    CHECK(Contains(plain, "=== Signal ===\n\n↯ scheduler · prompt · schedule sch-1\n"
+                          "check <status> & report\n"));
+    CHECK_FALSE(Contains(plain, "**"));
+}
+
 TEST_CASE("session-export: a fence outgrows the backticks inside it", "[session_export]") {
     Transcript transcript;
     transcript.messages = {ToolResult(1, "has ``` inside and ```` too")};
