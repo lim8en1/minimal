@@ -38,7 +38,8 @@ only writer).
   `totals_many {"session_ids": [...]}` (below),
   `list {"project"?}`,
   `spend {"by", "last"?, "format"?, "project"?}` (below), and `refresh_rates {}` (fetch every pricing snapshot now, bypassing the
-  staleness gate; there is no TUI command for refreshing prices). On a host
+  staleness gate; there is no TUI command for refreshing prices; one at a
+  time -- a call while one runs is refused). On a host
   without plugin storage every method refuses ("cost history is
   unavailable", or for `refresh_rates` "rates cannot be cached") rather than
   answering empty or zero figures.
@@ -78,6 +79,11 @@ minimal plugin call cost-tracker spend "{\"by\":\"day\",\"format\":\"text\",\"pr
 
 `totals` merges the running turn's finished provider rounds (`"in_flight":
 true`), so it moves during a turn; a round still streaming has no usage yet.
+A subtree member whose history cannot be read is left out and counted
+(`"skipped_sessions"`), and the total is then a floor (`"total_cost_known":
+false`); with nothing readable left, `totals` refuses as unreadable rather
+than answering "no recorded cost", and the stream pushes the session without
+`"turns"`.
 
 `totals_many` answers `totals` for a list of sessions in one call --
 `{"totals": {"<id>": <the totals body>, ...}}`, each with its subagents and
@@ -281,7 +287,7 @@ optional; an absent or partial config object is normal rather than an error.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `rates` | *(none)* | Per-model rate overrides, the RateTable's config tier. A key is a model id -- the name the provider sends -- or `<provider>/<model>` (the providers.json entry's name, then that id) for that provider's calls alone, which wins over the bare id; no other matching. Each entry takes `input`, `output`, `cache_read`, `cache_write` in $ per million tokens, all optional. A negative or non-number price is refused, naming the entry. Applied live. In `/config` each model is its own row; its id is picked from the server's models. |
+| `rates` | *(none)* | Per-model rate overrides, the RateTable's config tier. A key is a model id -- the name the provider sends -- or `<provider>/<model>` (the providers.json entry's name, then that id) for that provider's calls alone, which wins over the bare id; no other matching. Each entry takes `input`, `output`, `cache_read`, `cache_write` in $ per million tokens; `input` or `output` is required, the rest optional. A negative or non-number price, or an entry with neither `input` nor `output`, is refused, naming the entry. Applied live. In `/config` each model is its own row; its id is picked from the server's models. |
 | `rate_sources` | OpenRouter `/api/v1/models`, then LiteLLM's catalog on GitHub | What the fetch (startup auto-refresh, the `refresh_rates` method) reads, highest priority first. Setting it replaces the whole list; `[]` fetches nothing. Each entry: `format` (required, above), `url` (required), `name` (defaults to `format`; must be unique — it keys the cached snapshot, so two sources of one format need names), `api_key` (optional key reference — `"secret:NAME"`, `"env:NAME"` or a literal, docs/CONFIGURATION.md § Secrets — sent as `Authorization: Bearer`; a stored secret is read per fetch). Restart to apply. |
 | `rates_fetch_timeout_ms` | `30000` | Every fetch — the startup auto-refresh included — is bounded even when the transfer stalls. |
 | `rates_refresh_days` | `7` | How stale a cached snapshot may be before a server start fetches again. `0` fetches on every start; `refresh_rates` always fetches regardless. |

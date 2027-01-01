@@ -13,13 +13,28 @@ TotalsHub::TotalsHub(SessionIndex& index, Compute compute, std::chrono::millisec
 
 TotalsHub::~TotalsHub() { Shutdown(); }
 
-void TotalsHub::AddSink(std::shared_ptr<plugins::PluginSubscriptionSink> sink) {
-    std::lock_guard<std::mutex> lock(mtx_);
-    if (stop_ || sink == nullptr) return;
-    sinks_.push_back(std::move(sink));
-    // Started here, not in the constructor: every member Run() touches exists
-    // by now, and a server nobody subscribes to never pays for the thread.
-    if (!worker_.joinable()) worker_ = std::thread([this] { Run(); });
+bool TotalsHub::AddSink(std::shared_ptr<plugins::PluginSubscriptionSink> sink) {
+    {
+        std::lock_guard<std::mutex> lock(mtx_);
+        if (stop_ || sink == nullptr) return false;
+        // Started here, not in the constructor: every member Run() touches
+        // exists by now, and a server nobody subscribes to never pays for the
+        // thread. Before the sink is kept: a thread that cannot start leaves
+        // no subscriber that nothing would ever push to, or end.
+        if (!worker_.joinable()) {
+            try {
+                worker_ = std::thread([this] { Run(); });
+            } catch (const std::exception& error) {
+                minimal::common::DefaultLogger().warn(
+                    "cost-tracker: the totals push thread could not start: {}", error.what());
+                return false;
+            }
+        }
+        sinks_.push_back(std::move(sink));
+    }
+    // A worker parked for want of sinks wakes for this one.
+    cv_.notify_all();
+    return true;
 }
 
 void TotalsHub::MarkDirty(const std::string& session_id) {
@@ -46,6 +61,10 @@ void TotalsHub::Shutdown() {
 void TotalsHub::Run() {
     std::unique_lock<std::mutex> lock(mtx_);
     while (!stop_) {
+        // Nobody to push to: parked until a sink is added (or the stop),
+        // not woken every heartbeat to build one for no one.
+        cv_.wait(lock, [this] { return stop_ || !sinks_.empty(); });
+        if (stop_) break;
         cv_.wait_for(lock, heartbeat_, [this] { return stop_ || !dirty_.empty(); });
         if (stop_) break;
 

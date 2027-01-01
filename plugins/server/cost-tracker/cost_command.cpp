@@ -15,6 +15,8 @@
 #include "minimal/commands/command_context.hpp"
 #include "minimal/common/logger.hpp"
 
+#include "commit_read.hpp"
+
 namespace minimal::cost_tracker {
 
 std::string CostCell(double cost, bool known) {
@@ -315,7 +317,11 @@ std::string FormatSpend(const SpendReport& report) {
                              SpendPeriodName(report.period) +
                              (report.buckets.size() == 1 ? "" : "s");
     if (report.window.total_turns == 0) {
-        report_text << "  no recorded cost in the " << span << '\n';
+        // "recorded" only when nothing was missed: unreadable or unplaced
+        // histories may hold the window's cost (/cost project's rule).
+        const bool missed = report.skipped_sessions > 0 || report.unplaced_sessions > 0;
+        report_text << (missed ? "  no readable cost in the " : "  no recorded cost in the ")
+                    << span << '\n';
     } else {
         // The window's per-model split is /cost's own table, total line and
         // unpriced note included.
@@ -487,10 +493,12 @@ commands::CommandResult CostCommand::Execute(commands::CommandContext& context,
         std::vector<TurnRecord> live;
         SessionHistory history;
         {
-            // Held across both reads: a turn committing between them would
-            // be counted twice (store + rounds) or not at all.
-            const auto commit = in_flight_.LockCommits();
-            history = store_.Load(session_id);
+            // The two reads are one moment: a turn committing between them
+            // would be counted twice (store + rounds) or not at all. The
+            // history is decoded outside the commit lock (commit_read.hpp).
+            const auto view = ReadThenLockCommits(
+                store_, in_flight_, [&] { history = store_.Load(session_id); });
+            if (!view.stored_current) history = store_.Load(session_id);
             live = in_flight_.Records(session_id);
         }
         running = !live.empty();

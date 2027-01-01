@@ -79,7 +79,10 @@ sys_seconds FromUnixMs(std::int64_t unix_ms) {
 // The boundary `steps` periods after the current bucket's start (negative:
 // before it). Hours step in absolute time from the local hour's start, so a
 // DST change neither merges nor drops an hour; days, weeks and months step
-// on the local calendar, so each starts at a local midnight.
+// on the local calendar, so each starts at a local midnight. The hours
+// assume a whole-hour shift: in a zone whose DST moves the clock by half an
+// hour (Lord Howe), the hour buckets on the far side of the change start at
+// the half hour and are labelled by it.
 sys_seconds Boundary(SpendPeriod period, sys_seconds now, int steps, const UtcOffset& utc_offset) {
     const sys_seconds local_now = ToLocal(now, utc_offset);
     const sys_days today = std::chrono::floor<days>(local_now);
@@ -334,18 +337,32 @@ StoredSessions ForEachStoredSession(
     StoredSessions stored;
     for (const auto& session_id : store.SessionIds()) {
         SessionHistory history;
-        // Only the read is "unreadable": a failure past it -- the scope, the
-        // caller's fold -- is not a corrupt blob, and propagates.
-        try {
-            history = store.Load(session_id);
-        } catch (const std::exception& error) {
+        // Only the reads are "unreadable": a failure past them -- the scope,
+        // the caller's fold -- is not a corrupt blob, and propagates.
+        const auto unreadable = [&](const std::exception& error) {
             ++stored.skipped_sessions;
             minimal::common::DefaultLogger().warn(
                 "cost-tracker: skipping unreadable cost history for session {}: {}", session_id,
                 error.what());
+        };
+        // Scoped: the head alone places the session, so one out of scope is
+        // never decoded whole.
+        if (scope != nullptr) {
+            SessionHistory fields;
+            try {
+                fields = store.LoadFields(session_id);
+            } catch (const std::exception& error) {
+                unreadable(error);
+                continue;
+            }
+            if (!scope->Contains(session_id, fields)) continue;
+        }
+        try {
+            history = store.Load(session_id);
+        } catch (const std::exception& error) {
+            unreadable(error);
             continue;
         }
-        if (scope != nullptr && !scope->Contains(session_id, history)) continue;
         ++stored.sessions;
         visit(session_id, history);
     }

@@ -466,3 +466,67 @@ TEST_CASE("readers queued back to back hold the history lock together",
     b.join();
     CHECK(inside.load() == 2);
 }
+
+// --- pre-1.3 review fixes ---------------------------------------------------
+
+TEST_CASE("a Save refuses an empty session id, as an append does",
+          "[cost_tracker][storage][regression]") {
+    Harness harness;
+    SessionHistory history;
+    history.turns.push_back(TurnAt(0, "m1", 1));
+    CHECK_THROWS(harness.store.Save("", history));
+    CHECK(harness.store.SessionIds().empty());
+}
+
+TEST_CASE("a Save deletes every chunk its head does not count, strays included",
+          "[cost_tracker][storage][regression]") {
+    // Only the replaced generation's counted chunks went: what a failed
+    // write or a failed cleanup left stayed in storage for good.
+    Harness harness;
+    SessionHistory saved;
+    for (std::int64_t i = 0; i < 2000; ++i) saved.turns.push_back(TurnAt(i, "m1", 1));
+    harness.store.Save("s1", saved);
+    const std::string prefix = std::string(kHistoryChunkKeyPrefix) + "s1/";
+    const std::string stray_gen = prefix + "77/0";
+    const std::string past_count = prefix + "1/999";   // the generation the Save writes
+    const std::string other_session = std::string(kHistoryChunkKeyPrefix) + "s10/0/0";
+    harness.storage.Set(kStorageNamespace, stray_gen, "[]");
+    harness.storage.Set(kStorageNamespace, past_count, "[]");
+    harness.storage.Set(kStorageNamespace, other_session, "[]");
+
+    harness.store.Save("s1", saved);
+
+    const auto head = Head(harness, "s1");
+    const auto keys = harness.storage.Keys(kStorageNamespace, prefix);
+    CHECK(keys.size() == head["chunks"].get<std::size_t>());
+    const std::string current = prefix + std::to_string(head["chunk_gen"].get<std::int64_t>()) + "/";
+    for (const auto& key : keys) CHECK(key.rfind(current, 0) == 0);
+    CHECK(harness.storage.Get(kStorageNamespace, other_session).has_value());
+    CHECK(harness.store.Load("s1").turns.size() == 2000);
+}
+
+TEST_CASE("a head counting past any real history is corruption, not an overflow",
+          "[cost_tracker][storage][regression]") {
+    Harness harness;
+    const std::string key = std::string(kSessionKeyPrefix) + "s1";
+    harness.storage.Set(kStorageNamespace, key,
+                        R"({"chunk_gen": 9223372036854775807, "chunks": 0, "turns": []})");
+    CHECK_THROWS_WITH(harness.store.Load("s1"),
+                      Catch::Matchers::ContainsSubstring("\"chunk_gen\""));
+    CHECK_THROWS(harness.store.Save("s1", SessionHistory{}));
+}
+
+TEST_CASE("a session's write generation moves with its own writes alone",
+          "[cost_tracker][storage]") {
+    Harness harness;
+    CHECK(harness.store.session_generation("a") == 0);
+    harness.store.AppendTurn("a", "", "", TurnAt(0, "m1", 1));
+    const auto a = harness.store.session_generation("a");
+    CHECK(a != 0);
+    harness.store.AppendTurn("b", "", "", TurnAt(0, "m1", 1));
+    CHECK(harness.store.session_generation("a") == a);
+    // Seen through another store over the same storage, as the generation is.
+    CostStore other(&harness.storage);
+    other.Save("a", SessionHistory{});
+    CHECK(harness.store.session_generation("a") > a);
+}

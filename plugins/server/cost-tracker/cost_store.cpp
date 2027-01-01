@@ -1,6 +1,7 @@
 #include "cost_store.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -9,7 +10,10 @@
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -260,10 +264,15 @@ std::optional<Head> ReadHead(const plugins::PluginStorage& storage,
     const auto count = [&](const char* key, std::int64_t& out) {
         const auto it = document.find(key);
         if (it == document.end()) return;
+        // Bounded far under int64's range: a write adds to both (the next
+        // generation, a sealed chunk), and corrupt storage holding the
+        // maximum must refuse here, not overflow there.
+        constexpr auto kMaxCount =
+            static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max());
         const bool fits = it->is_number_unsigned()
-                              ? it->get<std::uint64_t>() <= static_cast<std::uint64_t>(
-                                                                std::numeric_limits<std::int64_t>::max())
-                              : it->is_number_integer() && it->get<std::int64_t>() >= 0;
+                              ? it->get<std::uint64_t>() <= kMaxCount
+                              : it->is_number_integer() && it->get<std::int64_t>() >= 0 &&
+                                    static_cast<std::uint64_t>(it->get<std::int64_t>()) <= kMaxCount;
         if (!fits) {
             throw std::runtime_error("cost-tracker: stored history for session " + session_id +
                                      " has a malformed \"" + key + "\"");
@@ -290,6 +299,20 @@ std::string DumpHead(const Head& head) {
     document[kChunksKey] = head.chunks;
     document[kTurnsKey] = head.tail;
     return Dump(document);
+}
+
+// Whether `rest` -- a chunk key past "turns/<session>/", "<gen>/<index>" --
+// is one `head` counts. Anything else under the session's prefix (another
+// generation, an index past the count, a key of no chunk shape) is not.
+bool CountedChunk(std::string_view rest, const Head& head) {
+    const std::string gen = std::to_string(head.chunk_gen) + "/";
+    if (rest.substr(0, gen.size()) != gen) return false;
+    const std::string_view index = rest.substr(gen.size());
+    std::int64_t value = -1;
+    const char* const end = index.data() + index.size();
+    const auto [stop, error] = std::from_chars(index.data(), end, value);
+    return error == std::errc{} && stop == end && value >= 0 && value < head.chunks &&
+           std::to_string(value) == index;
 }
 
 // `turns` cut, in order, into chunk values of about kHistoryChunkBytes each.
@@ -337,6 +360,15 @@ std::shared_ptr<CostStore::Shared> SharedFor(const plugins::PluginStorage* stora
     auto& slot = shared[storage];
     if (!slot) slot = std::make_shared<CostStore::Shared>();
     return slot;
+}
+
+// Marks a write of `session_id` landed: the storage's generation moves, and
+// the session's stamp takes its new value (session_generation()).
+void Stamp(CostStore::Shared& shared, const std::string& session_id) {
+    const std::uint64_t generation =
+        shared.generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const std::lock_guard<std::mutex> lock(shared.stamps_mu);
+    shared.stamps[session_id] = generation;
 }
 
 }  // namespace
@@ -392,11 +424,15 @@ void CostStore::AppendTurn(const std::string& session_id, const std::string& par
     // The commit point: until this write, the chunks just sealed are past
     // the stored count, never read, and the next seal overwrites them.
     storage_->Set(kStorageNamespace, HeadKey(session_id), value);
-    shared_->generation.fetch_add(1, std::memory_order_acq_rel);
+    Stamp(*shared_, session_id);
 }
 
 void CostStore::Save(const std::string& session_id, const SessionHistory& history) {
     if (storage_ == nullptr) return;  // degraded: no storage seam, no history
+    // AppendTurn's guard: an empty id is the degenerate "sessions/" head.
+    if (session_id.empty()) {
+        throw std::runtime_error("cost-tracker: no session to save the history under");
+    }
     const std::unique_lock<FairSharedMutex> lock(shared_->mu);
     // The generation being replaced. A head that cannot be read throws:
     // guessed at, its generation could be the one written below, over the
@@ -426,13 +462,19 @@ void CostStore::Save(const std::string& session_id, const SessionHistory& histor
     }
     for (std::size_t i = tail_from; i < turns.size(); ++i) head.tail.push_back(std::move(turns[i]));
     storage_->Set(kStorageNamespace, HeadKey(session_id), DumpHead(head));
-    shared_->generation.fetch_add(1, std::memory_order_acq_rel);
-    if (head.chunk_gen == old_gen) return;
+    Stamp(*shared_, session_id);
     // Past the commit: the new history has landed, so a failed cleanup is
-    // logged, never thrown -- it only leaves chunks no head counts.
+    // logged, never thrown -- it only leaves chunks no head counts. Every
+    // such chunk goes, not just the replaced generation's counted ones: a
+    // write that failed part way, or an earlier cleanup that did, left
+    // others the heads since never counted. A Save is a rewind: rare enough
+    // to list the session's chunks.
+    const std::string prefix = kHistoryChunkKeyPrefix + session_id + "/";
     try {
-        for (std::int64_t i = 0; i < old_chunks; ++i) {
-            storage_->Delete(kStorageNamespace, ChunkKey(session_id, old_gen, i));
+        for (const auto& key : storage_->Keys(kStorageNamespace, prefix)) {
+            if (!CountedChunk(std::string_view(key).substr(prefix.size()), head)) {
+                storage_->Delete(kStorageNamespace, key);
+            }
         }
     } catch (const std::exception& error) {
         common::DefaultLogger().warn(
@@ -443,17 +485,30 @@ void CostStore::Save(const std::string& session_id, const SessionHistory& histor
 
 SessionHistory CostStore::Load(const std::string& session_id) const {
     if (storage_ == nullptr) return {};
-    const std::shared_lock<FairSharedMutex> lock(shared_->mu);
-    const auto head = ReadHead(*storage_, session_id);
-    if (!head) return {};
-    SessionHistory history = head->fields;
-    for (std::int64_t i = 0; i < head->chunks; ++i) {
-        const auto chunk = storage_->Get(kStorageNamespace, ChunkKey(session_id, head->chunk_gen, i));
-        if (!chunk) {
-            throw std::runtime_error("cost-tracker: stored history for session " + session_id +
-                                     " is missing chunk " + std::to_string(i));
+    // The values are read under the lock, one whole history; decoded past
+    // it, so an append waits on the reads alone, never on decoding them.
+    std::optional<Head> head;
+    std::vector<std::string> chunks;
+    {
+        const std::shared_lock<FairSharedMutex> lock(shared_->mu);
+        head = ReadHead(*storage_, session_id);
+        if (!head) return {};
+        chunks.reserve(static_cast<std::size_t>(head->chunks));
+        for (std::int64_t i = 0; i < head->chunks; ++i) {
+            auto chunk =
+                storage_->Get(kStorageNamespace, ChunkKey(session_id, head->chunk_gen, i));
+            if (!chunk) {
+                throw std::runtime_error("cost-tracker: stored history for session " +
+                                         session_id + " is missing chunk " + std::to_string(i));
+            }
+            chunks.push_back(std::move(*chunk));
         }
-        AppendChunk(ParseOrThrow(*chunk, session_id), session_id, i, history.turns);
+    }
+    SessionHistory history = std::move(head->fields);
+    for (std::size_t i = 0; i < chunks.size(); ++i) {
+        const auto index = static_cast<std::int64_t>(i);
+        AppendChunk(ParseOrThrow(chunks[i], session_id), session_id, index, history.turns);
+        chunks[i] = std::string();  // decoded: its text is no longer held
     }
     AppendChunk(head->tail, session_id, head->chunks, history.turns);
     return history;
@@ -464,6 +519,12 @@ SessionHistory CostStore::LoadFields(const std::string& session_id) const {
     const std::shared_lock<FairSharedMutex> lock(shared_->mu);
     auto head = ReadHead(*storage_, session_id);
     return head ? std::move(head->fields) : SessionHistory{};
+}
+
+std::uint64_t CostStore::session_generation(const std::string& session_id) const {
+    const std::lock_guard<std::mutex> lock(shared_->stamps_mu);
+    const auto it = shared_->stamps.find(session_id);
+    return it == shared_->stamps.end() ? 0 : it->second;
 }
 
 std::vector<std::string> CostStore::SessionIds() const {

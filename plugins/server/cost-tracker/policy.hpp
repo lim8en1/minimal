@@ -48,8 +48,21 @@ inline constexpr std::chrono::seconds kIncompleteReportRetry{30};
 // One `totals_many` call's session ids: a list view's page of rows (the
 // member tree's live runs whole plus a stored page) stays well under it.
 // It bounds the answer and the subtree walks; the histories read are the
-// union of the ids' subtrees, each read once a call, and the call holds
-// turn commits back while it reads -- a few hundred rows, not a store.
+// union of the ids' subtrees, each read once a call (and only when written
+// since the last call: kMaxRememberedFolds) -- a few hundred rows, not a
+// store.
 inline constexpr std::size_t kMaxTotalsManySessions = 1000;
+
+// How often a reader of the store and the in-flight table reads the store
+// outside the commit lock before it reads it under the lock instead
+// (commit_read.hpp): a write landing in between is once a turn, so a second
+// try almost always holds; a third would only wait out a busy server.
+inline constexpr int kStoredReadAttempts = 2;
+
+// Folded stored totals remembered per session (the totals pushes, the budget
+// gate): the live sessions of a busy server, and a page of rows, fit well
+// under it. Past it the memory starts over -- a cost of a re-read, never of
+// a wrong figure.
+inline constexpr std::size_t kMaxRememberedFolds = 4096;
 
 }  // namespace minimal::cost_tracker

@@ -578,3 +578,39 @@ TEST_CASE("the spend cache sees writes made through another store over the same 
     CHECK(cache.Get(harness.store, harness.rates, SpendPeriod::kDay, 1, FixedClock())
               .window.total_turns == 2);
 }
+
+// --- pre-1.3 review fixes ---------------------------------------------------
+
+TEST_CASE("a project scope never decodes a history its head places elsewhere",
+          "[cost_tracker][project][regression]") {
+    // Every session's whole history was decoded before the scope, which
+    // needs the head's project_root alone.
+    Harness harness;
+    harness.store.AppendTurn("here", "", "/work/repo", Turn(1));
+    // Elsewhere, and its counted chunk is missing: decoded, it would throw.
+    harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "there",
+                        R"({"project_root": "/other", "chunk_gen": 0, "chunks": 1, "turns": []})");
+    ProjectScope scope("/work/repo", StoredProjects{});
+    const StoredTurns scoped = CollectStoredTurns(harness.store, &scope);
+    CHECK(scoped.sessions == 1);
+    CHECK(scoped.skipped_sessions == 0);
+    const StoredTurns unscoped = CollectStoredTurns(harness.store, nullptr);
+    CHECK(unscoped.skipped_sessions == 1);
+
+    CostRpcService service(harness.store, harness.rates, CostSettings{}, harness.in_flight,
+                           harness.index);
+    const auto reply = service.Handle("list", R"({"project": "/work/repo"})");
+    REQUIRE(reply.ok);
+    CHECK(nlohmann::json::parse(reply.payload).at("sessions").size() == 1);
+}
+
+TEST_CASE("/cost by does not say 'no recorded cost' when histories were missed",
+          "[cost_tracker][spend][regression]") {
+    SpendReport report;
+    report.skipped_sessions = 1;
+    const std::string missed = FormatSpend(report);
+    CHECK(missed.find("no readable cost in the") != std::string::npos);
+    CHECK(missed.find("no recorded cost") == std::string::npos);
+    report.skipped_sessions = 0;
+    CHECK(FormatSpend(report).find("no recorded cost in the") != std::string::npos);
+}

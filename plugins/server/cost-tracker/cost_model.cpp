@@ -84,16 +84,22 @@ std::optional<double> OpenRouterPrice(const nlohmann::json& pricing, const char*
 
 }  // namespace
 
+namespace {
+
+// A count below zero is a backend's anomaly, never a refund: one negative
+// field beside a positive one would subtract from the bill. The stored
+// decode clamps the same way; live usage arrives as the backend sent it.
+double Tokens(std::int64_t count) { return static_cast<double>(std::max<std::int64_t>(count, 0)); }
+
+}  // namespace
+
 double CostFor(const Rate& rate, const UsageRecord& usage) {
     if (!usage.usage_reported) return 0.0;
-    const double in =
-        static_cast<double>(usage.input_tokens) / kTokensPerMtok * rate.input_per_mtok;
-    const double out =
-        static_cast<double>(usage.output_tokens) / kTokensPerMtok * rate.output_per_mtok;
-    const double cr = static_cast<double>(usage.cache_read_tokens) / kTokensPerMtok *
-                      rate.cache_read_per_mtok;
-    const double cw = static_cast<double>(usage.cache_write_tokens) / kTokensPerMtok *
-                      rate.cache_write_per_mtok;
+    const double in = Tokens(usage.input_tokens) / kTokensPerMtok * rate.input_per_mtok;
+    const double out = Tokens(usage.output_tokens) / kTokensPerMtok * rate.output_per_mtok;
+    const double cr = Tokens(usage.cache_read_tokens) / kTokensPerMtok * rate.cache_read_per_mtok;
+    const double cw =
+        Tokens(usage.cache_write_tokens) / kTokensPerMtok * rate.cache_write_per_mtok;
     return in + out + cr + cw;
 }
 
@@ -122,10 +128,11 @@ void TotalsAccumulator::Add(const TurnRecord& turn, const std::optional<Rate>& r
         totals.cost_known = false;
         return;
     }
-    totals.input_tokens += turn.usage.input_tokens;
-    totals.output_tokens += turn.usage.output_tokens;
-    totals.cache_read_tokens += turn.usage.cache_read_tokens;
-    totals.cache_write_tokens += turn.usage.cache_write_tokens;
+    // Clamped as CostFor clamps: the sums match the price.
+    totals.input_tokens += std::max<std::int64_t>(turn.usage.input_tokens, 0);
+    totals.output_tokens += std::max<std::int64_t>(turn.usage.output_tokens, 0);
+    totals.cache_read_tokens += std::max<std::int64_t>(turn.usage.cache_read_tokens, 0);
+    totals.cache_write_tokens += std::max<std::int64_t>(turn.usage.cache_write_tokens, 0);
     if (!rate) {
         ++totals.unpriced_turns;
         totals.cost_known = false;
@@ -230,21 +237,31 @@ std::map<std::string, Rate> ParseRateTable(const nlohmann::json& models_object) 
 
 namespace {
 
+// A remote's per-token price scaled to per-mtok: checked finite AFTER the
+// scaling, since a finite price near the double's limit overflows there,
+// and an infinite rate would turn every total it touches into +inf.
+std::optional<double> PerMtok(std::optional<double> per_token) {
+    if (!per_token) return std::nullopt;
+    const double scaled = *per_token * kTokensPerMtok;
+    if (!std::isfinite(scaled)) return std::nullopt;
+    return scaled;
+}
+
 // One entry in LiteLLM's per-token field schema, shared by the catalog and the
 // proxy's /model/info. nullopt when the entry is not a text-chat price: no
 // usable input cost, or (when `require_output`) no usable output cost.
 std::optional<Rate> LiteLlmEntryRate(const nlohmann::json& entry, bool require_output) {
-    const auto in = PositiveNumber(entry, kLiteLlmInput);
-    const auto out = PositiveNumber(entry, kLiteLlmOutput);
+    const auto in = PerMtok(PositiveNumber(entry, kLiteLlmInput));
+    const auto out = PerMtok(PositiveNumber(entry, kLiteLlmOutput));
     if (!in || (require_output && !out)) return std::nullopt;
     Rate rate;
-    rate.input_per_mtok = *in * kTokensPerMtok;
-    if (out) rate.output_per_mtok = *out * kTokensPerMtok;
-    if (const auto v = PositiveNumber(entry, kLiteLlmCacheRead)) {
-        rate.cache_read_per_mtok = *v * kTokensPerMtok;
+    rate.input_per_mtok = *in;
+    if (out) rate.output_per_mtok = *out;
+    if (const auto v = PerMtok(PositiveNumber(entry, kLiteLlmCacheRead))) {
+        rate.cache_read_per_mtok = *v;
     }
-    if (const auto v = PositiveNumber(entry, kLiteLlmCacheWrite)) {
-        rate.cache_write_per_mtok = *v * kTokensPerMtok;
+    if (const auto v = PerMtok(PositiveNumber(entry, kLiteLlmCacheWrite))) {
+        rate.cache_write_per_mtok = *v;
     }
     return rate;
 }
@@ -253,17 +270,17 @@ std::optional<Rate> LiteLlmEntryRate(const nlohmann::json& entry, bool require_o
 // a row without a usable pair of per-token prices is not a text-chat price.
 std::optional<Rate> OpenRouterRowRate(const nlohmann::json& pricing) {
     if (!pricing.is_object()) return std::nullopt;
-    const auto in = OpenRouterPrice(pricing, kOpenRouterPrompt);
-    const auto out = OpenRouterPrice(pricing, kOpenRouterCompletion);
+    const auto in = PerMtok(OpenRouterPrice(pricing, kOpenRouterPrompt));
+    const auto out = PerMtok(OpenRouterPrice(pricing, kOpenRouterCompletion));
     if (!in || !out) return std::nullopt;
     Rate rate;
-    rate.input_per_mtok = *in * kTokensPerMtok;
-    rate.output_per_mtok = *out * kTokensPerMtok;
-    if (const auto v = OpenRouterPrice(pricing, kOpenRouterCacheRead)) {
-        rate.cache_read_per_mtok = *v * kTokensPerMtok;
+    rate.input_per_mtok = *in;
+    rate.output_per_mtok = *out;
+    if (const auto v = PerMtok(OpenRouterPrice(pricing, kOpenRouterCacheRead))) {
+        rate.cache_read_per_mtok = *v;
     }
-    if (const auto v = OpenRouterPrice(pricing, kOpenRouterCacheWrite)) {
-        rate.cache_write_per_mtok = *v * kTokensPerMtok;
+    if (const auto v = PerMtok(OpenRouterPrice(pricing, kOpenRouterCacheWrite))) {
+        rate.cache_write_per_mtok = *v;
     }
     return rate;
 }

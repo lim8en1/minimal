@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <exception>
-#include <iterator>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
+#include "commit_read.hpp"
 #include "cost_command.hpp"
 #include "minimal/common/logger.hpp"
 #include "rpc_service.hpp"
@@ -58,44 +60,83 @@ GroupSpend CollectGroupSpend(const std::string& group_id, const std::vector<std:
     // must not happen under the commit lock the observer takes per turn.
     std::vector<std::vector<std::string>> subtrees;
     subtrees.reserve(members.size());
-    for (const auto& member : members) subtrees.push_back(index.Subtree(member));
-
-    std::vector<TurnRecord> all;
-    {
-        const auto commit = in_flight.LockCommits();
-        for (std::size_t i = 0; i < members.size(); ++i) {
-            MemberSpend row;
-            row.session_id = members[i];
-            row.includes_subagents = subtrees[i].size() > 1;
-            std::vector<TurnRecord> turns;
-            bool skipped = false;
-            for (const auto& id : subtrees[i]) {
-                try {
-                    SessionHistory history = store.Load(id);
-                    turns.insert(turns.end(), std::make_move_iterator(history.turns.begin()),
-                                 std::make_move_iterator(history.turns.end()));
-                } catch (const std::exception& error) {
-                    skipped = true;
-                    ++spend.skipped_sessions;
-                    common::DefaultLogger().warn(
-                        "cost-tracker: skipping unreadable cost history for session {}: {}", id,
-                        error.what());
-                }
-                auto live = in_flight.Records(id);
-                if (!live.empty()) row.in_flight = true;
-                turns.insert(turns.end(), std::make_move_iterator(live.begin()),
-                             std::make_move_iterator(live.end()));
-            }
-            row.totals = Aggregate(members[i], "", turns, resolve);
-            // What could not be read is not $0: the figure is a floor.
-            if (skipped) row.totals.total_cost_known = false;
-            if (row.in_flight) spend.in_flight = true;
-            all.insert(all.end(), std::make_move_iterator(turns.begin()),
-                       std::make_move_iterator(turns.end()));
-            spend.members.push_back(std::move(row));
+    std::vector<std::string> ids;
+    std::unordered_set<std::string> named;
+    for (const auto& member : members) {
+        subtrees.push_back(index.Subtree(member));
+        for (const auto& id : subtrees.back()) {
+            if (named.insert(id).second) ids.push_back(id);
         }
     }
-    spend.total = Aggregate("", "", all, resolve);
+
+    // Each history read once, outside the commit lock (commit_read.hpp);
+    // the rounds in flight under it, at the stored side's moment.
+    struct Stored {
+        std::vector<TurnRecord> turns;
+        std::string error;  // set when the history could not be read
+    };
+    std::unordered_map<std::string, Stored> stored;
+    const auto read_stored = [&] {
+        stored.clear();
+        for (const auto& id : ids) {
+            Stored& entry = stored[id];
+            try {
+                entry.turns = store.Load(id).turns;
+            } catch (const std::exception& error) {
+                entry.error = error.what();
+            }
+        }
+    };
+    std::unordered_map<std::string, std::vector<TurnRecord>> live;
+    {
+        const auto view = ReadThenLockCommits(store, in_flight, read_stored);
+        if (!view.stored_current) read_stored();
+        for (const auto& id : ids) {
+            auto records = in_flight.Records(id);
+            if (!records.empty()) live.emplace(id, std::move(records));
+        }
+    }
+
+    // Each member's subtree folded once; the group's total is the members'
+    // totals merged, never a second fold of the same turns.
+    RateMemo rate(resolve);
+    const auto add = [&rate](TotalsAccumulator& fold, const std::vector<TurnRecord>& turns) {
+        for (const auto& turn : turns) {
+            fold.Add(turn, turn.usage.usage_reported ? rate(turn.provider, turn.model)
+                                                     : std::nullopt);
+        }
+    };
+    TotalsAccumulator group_total;
+    for (std::size_t i = 0; i < members.size(); ++i) {
+        MemberSpend row;
+        row.session_id = members[i];
+        row.includes_subagents = subtrees[i].size() > 1;
+        TotalsAccumulator fold;
+        bool skipped = false;
+        for (const auto& id : subtrees[i]) {
+            const Stored& entry = stored.at(id);
+            if (!entry.error.empty()) {
+                skipped = true;
+                ++spend.skipped_sessions;
+                common::DefaultLogger().warn(
+                    "cost-tracker: skipping unreadable cost history for session {}: {}", id,
+                    entry.error);
+            } else {
+                add(fold, entry.turns);
+            }
+            if (const auto it = live.find(id); it != live.end()) {
+                row.in_flight = true;
+                add(fold, it->second);
+            }
+        }
+        row.totals = fold.Finish(members[i]);
+        // What could not be read is not $0: the figure is a floor.
+        if (skipped) row.totals.total_cost_known = false;
+        if (row.in_flight) spend.in_flight = true;
+        group_total.Merge(row.totals);
+        spend.members.push_back(std::move(row));
+    }
+    spend.total = group_total.Finish();
     if (spend.skipped_sessions > 0) spend.total.total_cost_known = false;
     std::stable_sort(spend.members.begin(), spend.members.end(),
                      [](const MemberSpend& a, const MemberSpend& b) {

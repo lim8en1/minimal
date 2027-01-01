@@ -8,7 +8,9 @@
 //     A plugin-domain refusal throws PluginRefusal: the caller gets the
 //     reason, and nothing is logged as a plugin fault.
 //   - Subscribe("totals", _) attaches the stream to the push hub
-//     (totals_hub.hpp); anything else is refused (NOT_FOUND).
+//     (totals_hub.hpp); anything else is refused (NOT_FOUND). A stream the
+//     hub cannot keep (it stopped, or its thread would not start) throws
+//     PluginRefusal with the reason.
 // ".rpc" stays Provided too: the convention's handler for a server-side
 // caller that resolves it directly.
 

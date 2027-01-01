@@ -50,6 +50,8 @@
 
 namespace minimal::cost_tracker {
 
+struct RatesFetchOutcome;  // rates_fetch.hpp
+
 // True when a server start should fetch, given one cached snapshot per
 // configured source: no sources never fetches; rates_refresh_days == 0
 // always fetches; otherwise any of -- no cached snapshot at all, a snapshot
@@ -83,6 +85,8 @@ public:
 
 private:
     void Run(const lifetime::PendingTask* task);
+    // The refresh's outcome, logged (Run's guard catches what it throws).
+    void Report(const RatesFetchOutcome& outcome);
 
     const CostSettings& settings_;
     CostStore& store_;

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <future>
 #include <initializer_list>
 #include <map>
 #include <memory>
@@ -33,11 +34,11 @@
 #include <sqlite3.h>
 
 #include "commands_core_fixture.hpp"
+#include "minimal/common/config_reader.hpp"
 #include "cost_command.hpp"
 #include "cost_observer.hpp"
 #include "cost_settings.hpp"
 #include "cost_store.hpp"
-#include "cost_tracking_service_impl.hpp"
 #include "minimal/plugins/plugin_refusal.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
 #include "minimal/lifetime/pending_tasks.hpp"
@@ -49,6 +50,7 @@
 // also ships an rpc_service.hpp -- quoted lookup finds that one first. This
 // plugin's own headers are reached the same way commands_core_fixture.hpp
 // reaches its plugin: a relative path.
+#include "../plugins/server/cost-tracker/commit_read.hpp"
 #include "../plugins/server/cost-tracker/policy.hpp"
 #include "../plugins/server/cost-tracker/rpc_service.hpp"
 #include "../plugins/server/cost-tracker/rates_fetch.hpp"
@@ -1771,37 +1773,17 @@ TEST_CASE("the .rpc totals_many answers totals for a page of sessions in one cal
     }
 
     // Nested ids share their blobs; a corrupt one is skipped for each of
-    // them alike, and the rest still answers.
+    // them alike, and the rest still answers. A service that has not folded
+    // the blob yet: one that has remembers it until the store writes it.
     harness.storage.Set("cost-tracker", "sessions/child", "{not json");
+    CostRpcService fresh(harness.store, rates, CostSettings{}, harness.in_flight, harness.index);
     const auto skipped =
-        service.Handle("totals_many", R"({"session_ids": ["root", "child"]})");
+        fresh.Handle("totals_many", R"({"session_ids": ["root", "child"]})");
     REQUIRE(skipped.ok);
     const auto skipped_totals = nlohmann::json::parse(skipped.payload).at("totals");
     CHECK(skipped_totals.at("root").at("total_cost") == 2.25);   // its own $2 + the live $0.25
     CHECK(skipped_totals.at("child").at("total_cost") == 0.25);
-}
-
-TEST_CASE("the tracking service reads the same store, degrading to nullopt",
-          "[cost_tracker]") {
-    Harness harness;
-    RateSources sources;
-    sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 0.0}})");
-    RateTable rates(sources, &harness.storage);
-    CostTrackingServiceImpl service(harness.store, rates);
-
-    CHECK(!service.Totals("s1"));
-    harness.store.AppendTurn("s1", "", "", Turn("m1", 1000000, 0));
-    const auto totals = service.Totals("s1");
-    REQUIRE(totals);
-    CHECK(totals->total_cost == 2.0);
-    REQUIRE(service.SessionIds().size() == 1);
-    CHECK(service.SessionIds()[0] == "s1");
-
-    // Null storage is "no data", the ServiceRegistry runtime condition.
-    CostStore orphan(nullptr);
-    CostTrackingServiceImpl degraded(orphan, rates);
-    CHECK(!degraded.Totals("s1"));
-    CHECK(degraded.SessionIds().empty());
+    CHECK(skipped_totals.at("root").at("total_cost_known") == false);
 }
 
 TEST_CASE("cost-tracker: a stop abandons the rates download instead of waiting it out",
@@ -2753,4 +2735,255 @@ TEST_CASE("/cost group shows the session's group total, split by member",
         CHECK(result.status == Status::kError);
         CHECK(result.message.find("unknown argument 'research'") != std::string::npos);
     }
+}
+
+// --- pre-1.3 review fixes ---------------------------------------------------
+
+TEST_CASE("a turn whose record cannot be stored keeps its rounds in flight",
+          "[cost_tracker][regression]") {
+    // The rounds were cleared whether or not the append landed: on a storage
+    // failure the spend existed nowhere, and a budget check failed open.
+    Harness harness;
+    CostSessionObserver observer(harness.store, harness.in_flight);
+    agent::SessionInfo info;
+    info.session_id = "s1";
+    agent::RoundUsage round;
+    round.model = "m1";
+    round.usage = llm::Usage{1000, 10, 0, 0};
+    round.turn = 1;
+    observer.OnProviderRound(info, round);
+    // A head the append cannot read refuses the append.
+    harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "s1", "{nope");
+    agent::TurnSummary summary;
+    summary.model = "m1";
+    summary.turn = 1;
+    summary.turn_usage = llm::Usage{1000, 10, 0, 0};
+    observer.OnTurnCompleted(info, summary);
+    const auto live = harness.in_flight.Records("s1");
+    REQUIRE(live.size() == 1);
+    CHECK(live[0].usage.input_tokens == 1000);
+}
+
+TEST_CASE("a stored read before the commit lock is redone when a write raced it",
+          "[cost_tracker][regression]") {
+    // /cost, the group roll-up and the totals decoded whole histories under
+    // the commit lock every turn's commit waits on.
+    Harness harness;
+    int reads = 0;
+    SECTION("the read runs outside the lock, and is current when nothing raced it") {
+        bool lock_free_while_reading = false;
+        const auto view = ReadThenLockCommits(harness.store, harness.in_flight, [&] {
+            ++reads;
+            // Another thread can take the commit lock meanwhile: it is not held.
+            auto taken = std::async(std::launch::async,
+                                    [&] { (void)harness.in_flight.LockCommits(); });
+            lock_free_while_reading =
+                taken.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+        });
+        CHECK(lock_free_while_reading);
+        CHECK(view.stored_current);
+        CHECK(view.lock.owns_lock());
+        CHECK(reads == 1);
+    }
+    SECTION("a write during the read makes it read again") {
+        const auto view = ReadThenLockCommits(harness.store, harness.in_flight, [&] {
+            if (++reads == 1) harness.store.AppendTurn("s1", "", "", Turn("m1", 1, 0));
+        });
+        CHECK(view.stored_current);
+        CHECK(reads == 2);
+    }
+    SECTION("writes racing every attempt leave the last read to redo under the lock") {
+        const auto view = ReadThenLockCommits(harness.store, harness.in_flight, [&] {
+            ++reads;
+            harness.store.AppendTurn("s1", "", "", Turn("m1", 1, 0));
+        });
+        CHECK_FALSE(view.stored_current);
+        CHECK(view.lock.owns_lock());
+        CHECK(reads == kStoredReadAttempts);
+    }
+}
+
+TEST_CASE("totals: an unreadable member makes the total a floor, never a whole figure",
+          "[cost_tracker][rpc][regression]") {
+    Harness harness;
+    RateSources sources;
+    sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 0.0}})");
+    RateTable rates(sources, &harness.storage);
+    harness.store.AppendTurn("root", "", "", Turn("m1", 1000000, 0));     // $2
+    harness.store.AppendTurn("child", "root", "", Turn("m1", 500000, 0));  // $1, then lost
+    CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
+                           harness.index);
+    (void)harness.index.Subtree("root");   // the edge known before the blob breaks
+    harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "child", "{nope");
+
+    const auto reply = service.Handle("totals", R"({"session_id": "root"})");
+    REQUIRE(reply.ok);
+    const auto body = nlohmann::json::parse(reply.payload);
+    CHECK(body.at("total_cost") == 2.0);
+    CHECK(body.at("total_cost_known") == false);
+    CHECK(body.at("skipped_sessions") == 1);
+
+    // The unreadable session itself is not "nothing recorded": refused as
+    // unreadable, and its body carries no turn count a reader takes for $0.
+    const auto own = service.Handle("totals", R"({"session_id": "child"})");
+    REQUIRE_FALSE(own.ok);
+    CHECK(own.error.find("cannot be read") != std::string::npos);
+    const auto bodies = service.SubtreeTotalsMany({"child"});
+    REQUIRE(bodies.size() == 1);
+    REQUIRE(bodies[0].has_value());
+    CHECK_FALSE(bodies[0]->contains("turns"));
+    CHECK(bodies[0]->at("skipped_sessions") == 1);
+    CHECK(bodies[0]->at("parent_session_id") == "root");   // from the index
+}
+
+TEST_CASE("totals: a session's fold is read again only when its history or the rates move",
+          "[cost_tracker][rpc][regression]") {
+    // Every push re-read every subtree member's whole history, and any
+    // session's write made every member's stale.
+    Harness harness;
+    RateSources sources;
+    sources.config_rates = nlohmann::json::parse(R"({"m1": {"input": 2.0, "output": 0.0}})");
+    RateTable rates(sources, &harness.storage);
+    harness.store.AppendTurn("root", "", "", Turn("m1", 1000000, 0));     // $2
+    harness.store.AppendTurn("child", "root", "", Turn("m1", 500000, 0));  // $1
+    CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
+                           harness.index);
+    const auto total = [&] {
+        return service.SubtreeTotalsMany({"root"}).front()->at("total_cost").get<double>();
+    };
+    CHECK(total() == 3.0);
+    // Replaced behind the store's back (no write through it): a read of it
+    // would fail, so a figure that holds shows it was not read.
+    harness.storage.Set(kStorageNamespace, std::string(kSessionKeyPrefix) + "child", "{nope");
+    CHECK(total() == 3.0);
+    // Another session's write leaves the child's fold as it was...
+    harness.store.AppendTurn("root", "", "", Turn("m1", 500000, 0));       // +$1
+    CHECK(total() == 4.0);
+    // ...a rates change folds every member again, and meets the broken blob.
+    rates.SetConfigRates(nlohmann::json::parse(R"({"m1": {"input": 4.0, "output": 0.0}})"));
+    const auto body = service.SubtreeTotalsMany({"root"}).front();
+    CHECK(body->at("total_cost") == 6.0);
+    CHECK(body->at("skipped_sessions") == 1);
+}
+
+TEST_CASE("totals: a session with only live rounds names the parent the index knows",
+          "[cost_tracker][rpc]") {
+    Harness harness;
+    RateTable rates(RateSources{}, &harness.storage);
+    harness.index.Note("child", "root");
+    agent::RoundUsage round;
+    round.model = "m1";
+    round.usage = llm::Usage{1000, 0, 0, 0};
+    harness.in_flight.RecordRound("child", round);
+    CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
+                           harness.index);
+    const auto reply = service.Handle("totals", R"({"session_id": "child"})");
+    REQUIRE(reply.ok);
+    CHECK(nlohmann::json::parse(reply.payload).at("parent_session_id") == "root");
+}
+
+TEST_CASE("a deleted session's dropped rounds are pushed to its totals' subscribers",
+          "[cost_tracker][rpc]") {
+    Harness harness;
+    RateTable rates(RateSources{}, &harness.storage);
+    CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
+                           harness.index);
+    TotalsHub hub(harness.index,
+                  [&service](const std::vector<std::string>& ids) {
+                      return service.SubtreeTotalsMany(ids);
+                  },
+                  std::chrono::milliseconds(10), std::chrono::milliseconds(1));
+    CostSessionObserver observer(harness.store, harness.in_flight, &harness.index, &hub);
+    auto sink = std::make_shared<RecordingSink>();
+    REQUIRE(hub.AddSink(sink));
+    observer.OnSessionDeleted("s1");
+    REQUIRE(WaitUntil([&] { return sink->Totals("s1").has_value(); }));
+    CHECK(sink->Totals("s1")->at("turns") == 0);
+    hub.Shutdown();
+}
+
+TEST_CASE("the totals stream is refused, with a reason, once the hub cannot keep it",
+          "[cost_tracker][rpc]") {
+    // Subscribe answered true for a sink the hub dropped: an open stream
+    // nothing would ever push to.
+    Harness harness;
+    RateTable rates(RateSources{}, &harness.storage);
+    CostRpcService service(harness.store, rates, CostSettings{}, harness.in_flight,
+                           harness.index);
+    TotalsHub hub(harness.index, [&service](const std::vector<std::string>& ids) {
+        return service.SubtreeTotalsMany(ids);
+    });
+    CostEndpoint endpoint(service, hub);
+    hub.Shutdown();
+    CHECK_FALSE(hub.AddSink(std::make_shared<RecordingSink>()));
+    CHECK_THROWS_AS(endpoint.Subscribe("totals", "{}", std::make_shared<RecordingSink>()),
+                    plugins::PluginRefusal);
+}
+
+TEST_CASE("a negative token count never subtracts from a cost", "[cost_tracker][regression]") {
+    Rate rate;
+    rate.input_per_mtok = 1.0;
+    rate.output_per_mtok = 1.0;
+    const UsageRecord usage{1000000, -500000, 0, 0, true};
+    CHECK(CostFor(rate, usage) == 1.0);
+    TurnRecord turn = Turn("m1", 1000000, -500000);
+    const auto totals = Aggregate("s", "", {turn}, [&rate](const PricedProvider&, const std::string&) {
+        return std::optional<Rate>(rate);
+    });
+    CHECK(totals.total_cost == 1.0);
+    REQUIRE(totals.models.size() == 1);
+    CHECK(totals.models[0].output_tokens == 0);
+}
+
+TEST_CASE("a remote price that overflows once scaled prices nothing, never $inf",
+          "[cost_tracker][regression]") {
+    const auto litellm = IngestPrices(
+        RateFormat::kLiteLlm,
+        nlohmann::json::parse(R"({"big": {"input_cost_per_token": 1e303,
+                                          "output_cost_per_token": 1e-6,
+                                          "litellm_provider": "openai"},
+                                  "ok": {"input_cost_per_token": 1e-6,
+                                         "output_cost_per_token": 2e-6,
+                                         "litellm_provider": "openai"}})"));
+    CHECK(litellm.count("big") == 0);
+    CHECK(litellm.count("ok") == 1);
+    const auto openrouter = IngestPrices(
+        RateFormat::kOpenRouter,
+        nlohmann::json::parse(R"({"data": [{"id": "big", "pricing": {"prompt": "1e303",
+                                                                     "completion": "1e-6"}}]})"));
+    CHECK(openrouter.count("big") == 0);
+}
+
+TEST_CASE("a configured rate with neither an input nor an output price is refused",
+          "[cost_tracker]") {
+    CHECK_THROWS_AS(ParseCostSettings(nlohmann::json::parse(R"({"rates": {"m1": {"cache_read": 1.25}}})"),
+                                      nullptr),
+                    config::ConfigError);
+    CHECK_THROWS_AS(ParseCostSettings(nlohmann::json::parse(R"({"rates": {"m1": {}}})"), nullptr),
+                    config::ConfigError);
+    CHECK_NOTHROW(ParseCostSettings(nlohmann::json::parse(R"({"rates": {"m1": {"output": 0}}})"),
+                                    nullptr));
+}
+
+TEST_CASE("rates refresh: a start with nothing to fetch says so", "[cost_tracker][rates_refresh]") {
+    Harness harness;
+    RateTable rates(RateSources{}, &harness.storage);
+    auto sink = std::make_shared<LineSink>();
+    const auto previous = spdlog::default_logger();
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>("capture", sink));
+    {
+        CostSettings settings;
+        settings.rate_sources.clear();
+        RatesRefresher refresher(settings, harness.store, rates, &harness.storage, nullptr);
+        refresher.MaybeStart();
+        refresher.Shutdown();
+        CostStore orphan(nullptr);
+        RatesRefresher no_storage(settings, orphan, rates, nullptr, nullptr);
+        no_storage.MaybeStart();
+        no_storage.Shutdown();
+    }
+    spdlog::set_default_logger(previous);
+    REQUIRE(sink->lines.size() == 2);
+    CHECK(sink->lines[0] == "cost-tracker: no rate_sources configured; not refreshing at startup");
+    CHECK(sink->lines[1].find("no plugin storage") != std::string::npos);
 }
