@@ -19,6 +19,10 @@
 //            makes what a catalog read upstream moot: it advertises no ladder
 //            (EffortLadder: empty, which stands over any catalog's). Without
 //            them the row says nothing about reasoning (nullopt).
+//   count    the server renders a request's chat template (/apply-template,
+//            the chat body as sent) and tokenizes the prompt (/tokenize), at
+//            its root beside /v1: the exact input count, for provider-openai's
+//            "openai" token counter (CountTokens).
 //   rungs    the chat template reads the effort: every rung goes verbatim as
 //            reasoning_effort, and "none" turns thinking off as llama.cpp
 //            spells it for the template, chat_template_kwargs.enable_thinking
@@ -51,6 +55,9 @@ public:
         const nlohmann::json& metadata) const override;
     std::optional<nlohmann::json> EffortParameters(const std::string& word,
                                                    const nlohmann::json& metadata) const override;
+    std::optional<std::int64_t> CountTokens(const llm::ProviderConfig& config,
+                                            const std::string& chat_body,
+                                            const ext::provider_openai::CountPost& post) const override;
 };
 
 }  // namespace minimal::openai_llamacpp

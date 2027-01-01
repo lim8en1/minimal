@@ -68,6 +68,21 @@ It has no options.
   The same goes for a static model's declared `variants` and for a rung
   taken on trust before the server was ever listed: the rungs follow the
   entry's dialect, not the listing.
+- **The token count.** With `"token_counter": "openai"` on the entry (or a
+  model), provider-openai's counter asks this dialect, which has the server
+  count the request itself: `POST /apply-template` with the chat body as it
+  would be sent renders the model's chat template (tools included), and
+  `POST /tokenize` of that prompt (`add_special: false`,
+  `parse_special: true`; a router picks the model by the body's `model`)
+  gives its tokens. Both sit at the server's root, beside `/v1`. The figure
+  is the `prompt_tokens` the server then reports for that request -- two
+  calls instead of the bytes/4 guess, which core makes only when no report
+  anchors the size or it nears the compaction trigger or the window.
+
+  ```json
+  "local": { "backend": "openai", "url": "http://localhost:8000/v1",
+             "dialect": "llamacpp", "discover": true, "token_counter": "openai" }
+  ```
 
 Its errors need no dialect: provider-openai reads `exceed_context_size_error`
 (a request error, not retried; the loop's compaction recovery acts on

@@ -613,7 +613,7 @@ name, and core treats every counter alike.
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `counter` | string | `"estimate"` | the counter a model that names none of its own uses (providers.json `token_counter`, [Per provider](#per-provider)). `"estimate"` is the `tokens-estimate` plugin's serialized-bytes guess (`plugins.d/tokens-estimate.json` `bytes_per_token`, default `4`). `""` counts nothing. A provider plugin's exact count is opt-in per entry or model: `"anthropic"` (provider-anthropic, the Messages API's `count_tokens`) |
+| `counter` | string | `"estimate"` | the counter a model that names none of its own uses (providers.json `token_counter`, [Per provider](#per-provider)). `"estimate"` is the `tokens-estimate` plugin's serialized-bytes guess (`plugins.d/tokens-estimate.json` `bytes_per_token`, default `4`). `""` counts nothing. A provider plugin's exact count is opt-in per entry or model: `"anthropic"` (provider-anthropic, the Messages API's `count_tokens`), `"openai"` (provider-openai, counted by the entry's dialect: `llamacpp` has llama-server count it) |
 
 The figure is calibrated against the backend: after a response reports its
 usage, the next request is that report plus a count of what was added since,

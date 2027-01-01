@@ -86,6 +86,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     openai_options_test.cpp
     openai_reasoning_test.cpp
     openai_reasoning_live_test.cpp
+    openai_token_count_live_test.cpp
     plugin_loader_test.cpp
     config_check_test.cpp
     plugin_discovery_test.cpp
@@ -244,6 +245,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     openai_litellm_test.cpp
     openai_vllm_test.cpp
     openai_llamacpp_test.cpp
+    openai_token_counter_test.cpp
     openai_deepseek_test.cpp
     anthropic_provider_test.cpp
     anthropic_token_counter_test.cpp

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cctype>
 #include <initializer_list>
+#include <stdexcept>
+#include <string>
 
 #include "minimal/llm/json_depth.hpp"
 
@@ -191,6 +193,53 @@ std::optional<json> LlamaCppDialect::EffortParameters(const std::string& word,
                     {"chat_template_kwargs", json{{"enable_thinking", false}}}};
     }
     return json{{"reasoning_effort", word}};
+}
+
+namespace {
+
+// llama-server's own endpoints sit at the server's root; an entry's base_url
+// is the OpenAI-compatible one under it ("http://host:8080/v1").
+std::string ServerRoot(std::string base_url) {
+    while (!base_url.empty() && base_url.back() == '/') base_url.pop_back();
+    constexpr std::string_view kOpenAiPath = "/v1";
+    if (base_url.size() >= kOpenAiPath.size() &&
+        std::string_view(base_url).substr(base_url.size() - kOpenAiPath.size()) == kOpenAiPath) {
+        base_url.resize(base_url.size() - kOpenAiPath.size());
+    }
+    return base_url;
+}
+
+json ParseReply(const std::string& body, std::string_view endpoint) {
+    json doc = llm::JsonDepthWithinLimit(body) ? json::parse(body, nullptr, false) : json();
+    if (!doc.is_object()) {
+        throw std::runtime_error(std::string(endpoint) + ": response is not a JSON object");
+    }
+    return doc;
+}
+
+}  // namespace
+
+std::optional<std::int64_t> LlamaCppDialect::CountTokens(
+    const llm::ProviderConfig& config, const std::string& chat_body,
+    const ext::provider_openai::CountPost& post) const {
+    const std::string root = ServerRoot(config.base_url);
+    // The prompt the chat template renders from this very body -- tools,
+    // reasoning and all -- then its tokens. Special tokens are the template's
+    // own text, so they are parsed as such and none is added.
+    const json rendered = ParseReply(post(root + "/apply-template", chat_body), "apply-template");
+    const auto prompt = rendered.find("prompt");
+    if (prompt == rendered.end() || !prompt->is_string()) {
+        throw std::runtime_error("apply-template: response carries no prompt");
+    }
+    json tokenize = {{"content", *prompt}, {"add_special", false}, {"parse_special", true}};
+    // A router picks the model by the body's, as it does for a chat request.
+    if (!config.model_name.empty()) tokenize["model"] = config.model_name;
+    const json tokens = ParseReply(post(root + "/tokenize", tokenize.dump()), "tokenize");
+    const auto list = tokens.find("tokens");
+    if (list == tokens.end() || !list->is_array()) {
+        throw std::runtime_error("tokenize: response carries no tokens");
+    }
+    return static_cast<std::int64_t>(list->size());
 }
 
 }  // namespace minimal::openai_llamacpp

@@ -93,6 +93,12 @@ struct ReasoningReplay {
 // degrades on any failure catches std::exception.
 using CatalogFetch = std::function<std::string(std::string_view endpoint)>;
 
+// POSTs `body`, a JSON document, to `url` with the entry's auth and headers
+// and within the count's deadline; returns the 2xx response's body. A
+// refusal throws llm::LlmError (classified as the chat path's would be), a
+// failure below HTTP the transport's std::runtime_error.
+using CountPost = std::function<std::string(const std::string& url, const std::string& body)>;
+
 class Dialect {
 public:
     virtual ~Dialect() = default;
@@ -251,6 +257,22 @@ public:
                                                            const nlohmann::json& metadata) const {
         (void)word;
         (void)metadata;
+        return std::nullopt;
+    }
+
+    // --- token counting -------------------------------------------------------
+
+    // The input tokens of `chat_body` -- the chat completion request as it
+    // would be sent, not streamed -- by the platform's own count, asked
+    // through `post`. nullopt: the platform has no count, and the "openai"
+    // token counter answers that it cannot count (core moves on to the next
+    // counter). Throws for a count that failed.
+    virtual std::optional<std::int64_t> CountTokens(const llm::ProviderConfig& config,
+                                                    const std::string& chat_body,
+                                                    const CountPost& post) const {
+        (void)config;
+        (void)chat_body;
+        (void)post;
         return std::nullopt;
     }
 };
