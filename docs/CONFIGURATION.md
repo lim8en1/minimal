@@ -2301,9 +2301,10 @@ typed while you are typing never answers (the **typing guard**): a prompt
 that appears within `typing_guard_ms` (600 ms) of your last key -- typed
 into the prompt, say -- takes every key but Escape as typing, its digits and
 Enter included, until you stop typing for that long; then it takes its keys
-(the footer says `typing went here` until then). ↑/↓, Tab or a click
-anywhere in it arms it at once. A key that is none of its own (a letter, a
-space between words) is typing too, and the wait starts again -- so a
+(once a key went to it, the footer says `typing went here` until then).
+↑/↓ (←/→ in a confirmation), Tab or a click anywhere in it arms it at once.
+A key that is none of its own (a letter) is typing too, and the wait starts
+again -- so a
 sentence that starts with `1` answers nothing. A prompt that appears while
 you are not typing answers its first key: `1` allows. The window is the
 `consent-prompts` plugin's setting, in `client-plugins.d/consent-prompts.json`:

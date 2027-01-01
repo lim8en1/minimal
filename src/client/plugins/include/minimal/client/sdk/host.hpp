@@ -235,7 +235,8 @@ public:
     // none), wherever it went -- the prompt editor, a panel, a modal. What a
     // modal that must not take a sentence's next key as its answer reads
     // when it appears: the keys typed before it went elsewhere, unseen by
-    // it. Steady clock. (The default: none known.)
+    // it. Steady clock; UI thread, like the other reads. (The default: none
+    // known.)
     virtual std::optional<std::chrono::steady_clock::time_point> LastKeyAt() const {
         return std::nullopt;
     }
