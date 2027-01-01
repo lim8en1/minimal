@@ -2104,8 +2104,8 @@ Owned by the `mcp` plugin, which validates it and reports problems as startup
 warnings under its own name: stdio `command` not on PATH, http `url` not
 well-formed, a `name` that cannot prefix tool names. A tool the server lists is
 skipped (logged) when `mcp__<server>__<tool>` is not a name providers accept --
-ASCII letters, digits, `_` and `-`, at most 64 characters -- or its name
-contains `__`; it is never renamed, so two tools cannot collide. With the plugin disabled the file is ignored.
+ASCII letters, digits, `_` and `-`, at most 64 characters -- or its name is
+empty or contains `__`; it is never renamed, so two tools cannot collide. With the plugin disabled the file is ignored.
 
 ## channels.json
 

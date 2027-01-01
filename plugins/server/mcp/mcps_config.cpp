@@ -80,6 +80,15 @@ McpsConfig ParseMcpsConfig(const nlohmann::json& doc) {
             if (!node.is_object()) {
                 throw ConfigError("mcps.json: " + EntryPath(node, i) + ": must be an object");
             }
+            // Reader's unknown-field message quotes a key verbatim: one with a
+            // control byte would split or forge the line.
+            for (const auto& [key, unused] : node.items()) {
+                (void)unused;
+                if (HasControl(key)) {
+                    throw ConfigError("mcps.json: " + EntryPath(node, i) +
+                                      ": has a field name with a control character");
+                }
+            }
             Reader reader(node, "mcps.json", EntryPath(node, i));
             if (!reader.Has("transport")) reader.Fail("transport", "is required");
             McpServerEntry entry = ParseEntry(reader);

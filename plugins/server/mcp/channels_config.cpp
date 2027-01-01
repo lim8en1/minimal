@@ -1,5 +1,7 @@
 #include "minimal/mcp/channels_config.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <unordered_set>
 
 #include "minimal/common/json_config_loader.hpp"
@@ -73,6 +75,17 @@ ChannelsConfig ParseChannelsConfig(const nlohmann::json& doc) {
             const std::string where =
                 IsValidSignalName(name) ? name : std::string("(invalid channel name)");
             if (!value.is_object()) throw ConfigError("channels.json: " + where + ": must be an object");
+            // Reader's unknown-field message quotes a key verbatim: one with a
+            // control byte would split or forge the line.
+            for (const auto& [key, unused] : value.items()) {
+                (void)unused;
+                if (std::any_of(key.begin(), key.end(), [](char c) {
+                        return std::iscntrl(static_cast<unsigned char>(c)) != 0;
+                    })) {
+                    throw ConfigError("channels.json: " + where +
+                                      ": has a field name with a control character");
+                }
+            }
             Reader reader(value, "channels.json", where);
             config.entries.push_back(ParseEntry(name, reader));
         } catch (const ConfigError& error) {
