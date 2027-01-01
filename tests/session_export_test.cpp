@@ -226,6 +226,33 @@ TEST_CASE("session-export: a notice the server wrote is headed System, not User"
     const std::string doc = Render(transcript, options).document;
     CHECK(Contains(doc, "=== User ===\n"));
     CHECK(Contains(doc, "=== System ===\n"));
+    // Its body, as the chat shows it: not the tags that frame it.
+    CHECK(Contains(doc, "the turn stopped: budget"));
+    CHECK_FALSE(Contains(doc, "<turn-end>"));
+}
+
+TEST_CASE("session-export: a task another session sent is headed by its sender",
+          "[session_export][regression]") {
+    Transcript transcript;
+    auto task = UserText(0, "map the callers\n\n(Budget: 12 rounds)");
+    task.set_sent_by_session_id("s-abcdef123456");
+    transcript.messages = {task};
+    ExportOptions options;
+    options.session_id = "child";
+    const std::string doc = Render(transcript, options).document;
+    INFO(doc);
+    CHECK(Contains(doc, "## Task from s-abcdef\n\nmap the callers\n"));
+    CHECK_FALSE(Contains(doc, "(Budget:"));
+    CHECK_FALSE(Contains(doc, "## User"));
+}
+
+TEST_CASE("session-export: a start point keeps a line's own leading characters",
+          "[session_export]") {
+    Transcript transcript;
+    transcript.messages = {UserText(0, "-5 degrees and **bold**")};
+    CHECK(BuildStartPoints(transcript)[0].label == "from start  ·  -5 degrees and **bold**");
+    transcript.messages = {UserText(0, "> - # quoted heading")};
+    CHECK(BuildStartPoints(transcript)[0].label == "from start  ·  quoted heading");
 }
 
 TEST_CASE("session-export: a delivered signal is labelled as the chat labels it",

@@ -15,6 +15,10 @@ inline constexpr int kPageSize = 200;
 // enough words to recognize the conversation by.
 inline constexpr std::size_t kPreviewColumns = 72;
 
+// The start of a sending session's id that names it in a task's heading
+// (the export has no session names; the chat view's crumbs cut ids alike).
+inline constexpr std::size_t kSenderIdChars = 8;
+
 // The default file name: "<prefix><session id>-<local YYYYmmdd-HHMMSS>.md",
 // in the directory the client was started from.
 inline constexpr const char* kFileNamePrefix = "minimal-";
