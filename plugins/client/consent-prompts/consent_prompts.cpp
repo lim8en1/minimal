@@ -16,6 +16,17 @@ namespace {
 
 using nlohmann::json;
 
+// The array at `key` (none when absent). A field of another type is a
+// malformed payload, refused: value() hands it back as it is, and iterating a
+// string or an object yields options or grants core never sent.
+const json& ArrayAt(const json& object, const char* key) {
+    static const json kNone = json::array();
+    const auto it = object.find(key);
+    if (it == object.end()) return kNone;
+    if (!it->is_array()) throw std::invalid_argument(std::string(key) + " is not an array");
+    return *it;
+}
+
 PendingPermission ParsePermission(const json& payload) {
     if (!payload.is_object()) throw std::invalid_argument("permission payload is not an object");
     PendingPermission request;
@@ -25,7 +36,7 @@ PendingPermission ParsePermission(const json& payload) {
     request.complete = payload.value("complete", false);
     request.reason = payload.value("reason", "");
     request.preview = payload.value("preview", "");
-    for (const auto& grant : payload.value("grants", json::array())) {
+    for (const auto& grant : ArrayAt(payload, "grants")) {
         v1::GrantOffer offer;
         offer.set_key(grant.value("key", ""));
         offer.set_label(grant.value("label", ""));
@@ -39,7 +50,9 @@ plugins::PromptOrigin ParseOrigin(const json& origin) {
     if (!origin.is_object()) return out;
     out.session_id = origin.value("session_id", "");
     out.elsewhere = origin.value("elsewhere", false);
-    for (const auto& crumb : origin.value("path", json::array())) {
+    const auto path = origin.find("path");
+    if (path == origin.end() || !path->is_array()) return out;   // display only: no path shown
+    for (const auto& crumb : *path) {
         if (!crumb.is_object()) continue;
         out.path.push_back({crumb.value("session_id", ""), crumb.value("title", "")});
     }
@@ -76,7 +89,7 @@ PendingConfirmation ParseConfirmation(const json& payload) {
     request.kind = payload.value("kind", "");
     request.title = payload.value("title", "");
     request.detail = payload.value("detail", "");
-    for (const auto& option : payload.value("options", json::array())) {
+    for (const auto& option : ArrayAt(payload, "options")) {
         if (option.is_string()) request.options.push_back(option.get<std::string>());
     }
     // No option is no answer: the modal would wait forever, and the asker
