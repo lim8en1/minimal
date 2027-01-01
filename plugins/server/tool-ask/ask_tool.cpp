@@ -10,6 +10,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace minimal::tool_ask {
@@ -119,7 +120,9 @@ bool LongerThan(const std::string& text, std::size_t max_chars) {
 }
 
 // Reads an OPTIONAL string field, folded (one line unless `keep_newlines`):
-// absent or null leaves `out` alone; present but not a string, or longer than
+// absent or null leaves `out` alone, and so does one with nothing visible (a
+// blank header would be a blank title, not the question's); present but not
+// a string, or longer than
 // `max_chars` as folded -- the form shown, where each ill-formed byte is one
 // U+FFFD -- is an error: a wrong type is never silently dropped.
 std::optional<std::string> OptionalString(const nlohmann::json& object, const char* key,
@@ -130,11 +133,12 @@ std::optional<std::string> OptionalString(const nlohmann::json& object, const ch
     if (!value.is_string()) {
         return std::string("ask_user \"") + key + "\" must be a string";
     }
-    out = common::FoldControls(value.get<std::string>(), keep_newlines);
-    if (LongerThan(out, max_chars)) {
+    std::string folded = common::FoldControls(value.get<std::string>(), keep_newlines);
+    if (LongerThan(folded, max_chars)) {
         return std::string("ask_user \"") + key + "\" is longer than " +
                std::to_string(max_chars) + " characters";
     }
+    if (folded.find_first_not_of(" \n") != std::string::npos) out = std::move(folded);
     return std::nullopt;
 }
 
@@ -192,7 +196,7 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
     }
     for (const auto& item : questions) {
         if (!item.is_object() || !NonEmptyString(item.value("question", nlohmann::json{}))) {
-            return std::string("each question requires a non-empty \"question\" string");
+            return std::string("each question requires a \"question\" string with visible text");
         }
         if (auto error = UnknownField(item, "question",
                                       {"question", "header", "options", "multiple", "allow_other"})) {
@@ -219,7 +223,7 @@ std::optional<std::string> ParseQuestions(const nlohmann::json& input,
         }
         for (const auto& option : item.at("options")) {
             if (!option.is_object() || !NonEmptyString(option.value("label", nlohmann::json{}))) {
-                return std::string("each option requires a non-empty \"label\" string");
+                return std::string("each option requires a \"label\" string with visible text");
             }
             if (auto error = UnknownField(option, "option", {"label", "description"})) {
                 return error;
