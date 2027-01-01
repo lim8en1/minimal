@@ -81,6 +81,12 @@ void ParseSlice(const nlohmann::json& slice, const char* where, bool from_preset
                                              "\"]: name the host alone (no port, and an IPv6 "
                                              "address without brackets)");
                 }
+                // A URL's host is judged without its FQDN dot (url_policy.cpp),
+                // so a glob ending in one could never match.
+                if (glob.back() == '.') {
+                    throw std::runtime_error(std::string(where) + ".hosts[\"" + glob +
+                                             "\"]: write the host without its trailing dot");
+                }
                 rules[Lower(glob)] = Rule{
                     ParseMode(mode, std::string(where) + ".hosts[\"" + glob + "\"]"), from_preset};
             }

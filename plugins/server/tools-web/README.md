@@ -52,7 +52,7 @@ per tool. Every field is optional; an unknown field (top level, `fetch` or
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `fetch.timeout_ms` | `15000` | Hard wall-clock bound on a fetch, every redirect hop included. A cancelled turn stops a transfer mid-hop. |
+| `fetch.timeout_ms` | `15000` | Hard wall-clock bound on a fetch, every redirect hop and host lookup included (a lookup under way finishes first). A cancelled turn stops a transfer mid-hop. |
 | `fetch.max_redirects` | `5` | Redirect follow limit. |
 | `fetch.default_max_bytes` | `65536` (64 KiB) | Text returned when the model supplies no `max_bytes`. |
 | `fetch.max_bytes` | `262144` (256 KiB) | Absolute ceiling on the model-supplied `max_bytes`; a ceiling below `fetch.default_max_bytes` is a config error. |
@@ -115,9 +115,10 @@ What a search does, whichever the backend: a missing, non-string or blank
 integer) and capped at `search.max_results` (the result says so), the
 backend's options are validated and its request built, the request must be
 `http(s)` on `api_url`'s scheme, host and port, it is sent within `search.timeout_ms` and
-stopped by a cancelled turn, and the backend reads the answer. Rows without a
-URL are dropped, a row without a title shows its URL, and at most
-`max_results` are numbered. A backend that reports itself degraded (SearXNG
+stopped by a cancelled turn, and the backend reads an answer of at most
+2 MiB. Rows without a URL, or with one over 4 KiB, are dropped, a row without
+a title shows its URL, a title and a snippet are each kept to one line and
+1 KiB, and at most `max_results` are numbered. A backend that reports itself degraded (SearXNG
 engines that did not answer) gets a `[degraded: ...]` note, and an empty
 result says so instead of a bare `no results`. The note and a failure's
 message are the backend's own text (an option error, a transport error too):
@@ -213,7 +214,8 @@ plugins:
   in a rule as in a URL: fetches of the Unicode spelling are refused, and a
   rule spelled in Unicode is a config error.
 - A host's trailing dot (`example.com.`, the FQDN spelling) is dropped before
-  any rule sees it: it names the same host.
+  any rule sees it: it names the same host. A rule is written without one; a
+  glob ending in a dot is a config error.
 - Keys starting with `//` are comments, at the top level and inside `hosts`;
   any other unknown key is an error, so a typo'd rule never reads as absent.
 - A preset's rule replaces the default for the same glob; distinct globs

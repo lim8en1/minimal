@@ -28,16 +28,18 @@ ToolResult Error(std::string message) { return ToolResult{true, std::move(messag
 constexpr unsigned char kAsciiDelete = 0x7F;  // NOLINT(readability-magic-numbers): ASCII DEL
 constexpr std::string_view kCutMark = " …";
 
-// A backend's own text -- an error message, the degraded note -- on one line
-// and bounded before it reaches the model: the backend is a plugin, and the
-// result is the host's. The cut mark counts toward the bound.
-std::string Bounded(std::string text) {
+// A backend's own text -- an error message, the degraded note -- and a
+// result's remote-authored fields, on one line and bounded before they reach
+// the model: the backend is a plugin, and the result is the host's. A newline
+// in a title would also start a forged result. The cut mark counts toward the
+// bound.
+std::string Bounded(std::string text, std::size_t max_bytes = kMaxBackendTextBytes) {
     for (char& c : text) {
         const auto byte = static_cast<unsigned char>(c);
         if (byte < ' ' || byte == kAsciiDelete) c = ' ';
     }
-    if (text.size() > kMaxBackendTextBytes) {
-        text = common::TruncateUtf8Bytes(text, kMaxBackendTextBytes - kCutMark.size()) +
+    if (text.size() > max_bytes) {
+        text = common::TruncateUtf8Bytes(text, max_bytes - kCutMark.size()) +
                std::string(kCutMark);
     }
     return text;
@@ -190,9 +192,14 @@ public:
         int count = 0;
         for (const auto& row : results.rows) {
             if (count >= max_results) break;
-            if (row.url.empty()) continue;   // a result naming no URL is useless to the model
-            out << (count + 1) << ". " << (row.title.empty() ? row.url : row.title) << "\n" << row.url;
-            if (!row.snippet.empty()) out << "\n" << row.snippet;
+            // A result naming no URL, or one no link is that long, is useless
+            // to the model.
+            if (row.url.empty() || row.url.size() > kMaxSearchUrlBytes) continue;
+            const std::string url = Bounded(row.url, kMaxSearchUrlBytes);
+            out << (count + 1) << ". "
+                << (row.title.empty() ? url : Bounded(row.title, kMaxSearchRowTextBytes)) << "\n"
+                << url;
+            if (!row.snippet.empty()) out << "\n" << Bounded(row.snippet, kMaxSearchRowTextBytes);
             out << "\n\n";
             ++count;
         }
@@ -306,7 +313,11 @@ std::variant<SearchRequest, SearchFailure> PrepareSearch(const SearchBackend& ba
     // bound to it: a request for another host -- or the same host over
     // another scheme or port, cleartext where the operator set https --
     // would go where nobody vouched for.
-    if (OriginOf(request.url) != OriginOf(settings.search_api_url)) {
+    const auto configured_origin = OriginOf(settings.search_api_url);
+    if (!configured_origin) {
+        return Unavailable("search.api_url", "not an http(s) URL with a host");
+    }
+    if (OriginOf(request.url) != configured_origin) {
         return Unavailable("search.backend",
                            Bounded("backend '" + settings.search_backend +
                                    "' built a request for another scheme, host or port than "
@@ -330,6 +341,7 @@ std::variant<SearchResults, SearchFailure> RunSearch(const SearchBackend& backen
     request.headers = built.headers;
     request.request_timeout = timeout;
     request.should_abort = should_abort;
+    request.max_response_bytes = kMaxSearchResponseBytes;
     net::HttpResponse response;
     try {
         if (built.method == SearchMethod::kPost) {
