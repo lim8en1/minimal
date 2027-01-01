@@ -34,6 +34,7 @@
 #include "minimal/llm/metadata_catalog.hpp"
 #include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
+#include "minimal/llm/token_counter.hpp"
 #include "minimal/llm/variant_params.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/plugin_storage.hpp"
@@ -88,6 +89,8 @@ using RegisterMetadataCatalogsFn =
     void (*)(llm::MetadataCatalogRegistry&, const PluginRegistrationContext&);
 using RegisterVariantParamsFn =
     void (*)(llm::VariantParamsRegistry&, const PluginRegistrationContext&);
+using RegisterTokenCountersFn =
+    void (*)(llm::TokenCounterRegistry&, const PluginRegistrationContext&);
 using RegisterCompactionStrategiesFn =
     void (*)(agent::CompactionStrategyRegistry&, const PluginRegistrationContext&);
 using RegisterServicesFn =
@@ -453,6 +456,8 @@ void PluginLoader::BuildTargets() {
               });
     AddTarget(targets_, "minimal_plugin_register_variant_params", "variant", registries_.variant_params,
               KindsOwned<llm::VariantParamsRegistry>);
+    AddTarget(targets_, "minimal_plugin_register_token_counters", "token counter",
+              registries_.token_counters, KindsOwned<llm::TokenCounterRegistry>);
     AddTarget(targets_, "minimal_plugin_register_compaction_strategies", "compaction",
               registries_.compaction_strategies, KindsOwned<agent::CompactionStrategyRegistry>);
     AddTarget(targets_, "minimal_plugin_register_provider_config_extensions", "providers.json",

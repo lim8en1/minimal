@@ -33,6 +33,8 @@ add_subdirectory(memory)
 add_subdirectory(decision-advisor)
 add_subdirectory(skills)
 add_subdirectory(compaction-structured)
+# The bytes-per-token token counter settings.json's default names.
+add_subdirectory(tokens-estimate)
 add_subdirectory(project-context)
 add_subdirectory(permissions-brief)
 add_subdirectory(node)
