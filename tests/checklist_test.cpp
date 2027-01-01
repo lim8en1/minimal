@@ -99,6 +99,8 @@ TEST_CASE("the checklist row summary says what the call does to the list",
     CHECK(f.update->Summary(Fixture::Update(1, "completed", "a")) == "#1 -> completed");
     CHECK(f.view->Summary(nlohmann::json::object()).empty());
     CHECK(f.update->Summary({{"id", "x"}}).empty());   // never throws
+    // An id Run accepts, the row names: 1.0 is item 1.
+    CHECK(f.update->Summary({{"id", 1.0}, {"status", "completed"}}) == "#1 -> completed");
 }
 
 TEST_CASE("set assigns ids, stores, and renders the tasklist", "[checklist][tool]") {

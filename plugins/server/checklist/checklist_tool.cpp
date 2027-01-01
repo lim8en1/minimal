@@ -19,6 +19,15 @@
 namespace minimal::checklist {
 namespace {
 
+// JSON Schema's integer: a number with no fractional part, 1.0 included.
+// Run and Summary read an id the same way.
+bool IsIntegral(const nlohmann::json& value) {
+    if (value.is_number_integer()) return true;
+    if (!value.is_number_float()) return false;
+    const double number = value.get<double>();
+    return std::isfinite(number) && std::trunc(number) == number;
+}
+
 // Shared by checklist_set and checklist_update so the two enforcement
 // points can't silently diverge.
 
@@ -246,8 +255,8 @@ public:
 
     std::string Summary(const nlohmann::json& input) const override {
         std::string summary;
-        if (const auto id = input.find("id"); id != input.end() && id->is_number_integer()) {
-            summary = "#" + std::to_string(id->get<std::int64_t>());
+        if (const auto id = input.find("id"); id != input.end() && IsIntegral(*id)) {
+            summary = "#" + std::to_string(tools::IntegerArgument(*id));
         }
         if (const auto status = input.find("status"); status != input.end() && status->is_string()) {
             summary += (summary.empty() ? "" : " ") + std::string("-> ") +
@@ -261,11 +270,7 @@ private:
         // JSON Schema's integer: 1.0 is one. Saturated, so a huge id is
         // "no item", not an exception.
         const auto* raw = body.contains("id") ? &body.at("id") : nullptr;
-        const bool integral =
-            raw != nullptr &&
-            (raw->is_number_integer() ||
-             (raw->is_number_float() && std::isfinite(raw->get<double>()) &&
-              std::trunc(raw->get<double>()) == raw->get<double>()));
+        const bool integral = raw != nullptr && IsIntegral(*raw);
         if (!integral) return Error("checklist_update: 'id' must be an integer item number");
         const auto id = tools::IntegerArgument(*raw);
         const auto status = ReadStatus(spec_.name, body);
