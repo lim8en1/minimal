@@ -759,7 +759,8 @@ asked again), `quit` exits without deciding, and Escape leaves it undecided
 (asked next start). It asks only under mode `"trusted"`, never headless; a
 resumed session is asked about its own project. `/trust-directory` shows the
 directory and what it would enable and asks for confirmation;
-`/untrust-directory` revokes and records a no. Both answers live in
+`/untrust-directory` revokes and records a no (under mode `"all"`, where
+everything loads whatever is recorded, it refuses). Both answers live in
 `<config dir>/trusted_projects.json` (`trusted` and `declined` lists; operator
 state — not hand-edited settings); an unreadable file trusts nothing and decides
 nothing. A grant takes effect for what is

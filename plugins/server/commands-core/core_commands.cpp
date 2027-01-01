@@ -930,7 +930,8 @@ private:
         if (text == "~" || text.rfind("~/", 0) == 0) {
             const auto home = common::LookupEnv("HOME");
             if (!home) {
-                error = "HOME is not set, so '" + given + "' cannot be resolved; give an absolute path";
+                error = "HOME is not set, so '" + common::FoldControls(given) +
+                        "' cannot be resolved; give an absolute path";
                 return std::nullopt;
             }
             text = *home + text.substr(1);
@@ -940,7 +941,7 @@ private:
             const std::filesystem::path root =
                 context.has_session() ? context.session().project_root() : std::filesystem::path();
             if (root.empty()) {
-                error = "'" + given +
+                error = "'" + common::FoldControls(given) +
                         "' is relative and there is no session directory to resolve it against; "
                         "give an absolute or ~/ path";
                 return std::nullopt;
@@ -983,16 +984,28 @@ private:
         const auto importers = Importers();
         if (importers.empty()) {
             return CommandResult::Error(
-                "no loaded plugin imports secret files, so there is no format to read " + given +
+                "no loaded plugin imports secret files, so there is no format to read " +
+                common::FoldControls(given) +
                 " as; store the key with /secret set");
         }
         std::vector<std::string> known;
         for (const auto& named : importers) known.push_back(named.type);
+        const NamedImporter* chosen = nullptr;
+        if (type) {
+            for (const auto& named : importers) {
+                if (named.type == *type) chosen = &named;
+            }
+            if (chosen == nullptr) {
+                return CommandResult::Error("unknown format '" + common::FoldControls(*type) +
+                                            "' (known: " + Join(known) + ")");
+            }
+        }
 
         std::string error;
         const auto path = ResolvePath(context, given, error);
         if (!path) return CommandResult::Error(error);
-        const std::string shown = path->string();
+        // Echoed on one line whatever the name holds.
+        const std::string shown = common::FoldControls(path->string());
 
         // What goes wrong reading the file is said in our words, never the
         // parser's: nlohmann's message quotes the text it read last, and in a
@@ -1038,16 +1051,7 @@ private:
             document = std::move(*parsed);
         }
 
-        const NamedImporter* chosen = nullptr;
-        if (type) {
-            for (const auto& named : importers) {
-                if (named.type == *type) chosen = &named;
-            }
-            if (chosen == nullptr) {
-                return CommandResult::Error("unknown format '" + *type + "' (known: " +
-                                            Join(known) + ")");
-            }
-        } else {
+        if (chosen == nullptr) {
             std::vector<const NamedImporter*> matches;
             std::vector<std::string> matched;
             for (const auto& named : importers) {
@@ -1069,7 +1073,8 @@ private:
                                ? "Known formats: " + Join(known) + ".\n"
                                : "The following formats were found compatible: " + Join(matched) +
                                      ".\n";
-                message += "Please use /secret import --type <selected-format> " + given +
+                message += "Please use /secret import --type <selected-format> " +
+                           common::FoldControls(given) +
                            " to import this configuration";
                 return CommandResult::Error(message);
             }
@@ -1205,28 +1210,18 @@ private:
                 }
             }
         }
+        const nlohmann::json before = doc;
         const std::string message = edit(doc);
-        const common::WriteOutcome written = common::write_file(
-            path, doc.dump() + "\n",
-            std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+        // An edit that changed nothing (a delete of a name not stored) writes
+        // nothing: no empty store appears where there was none.
+        if (doc == before) return CommandResult::Ok(message);
+        // Owner-only whatever mode an existing store had: the new inode is
+        // 0600 before it holds a key, with no chmod by path after the rename.
+        const common::WriteOutcome written =
+            common::write_owner_only_file(path, doc.dump() + "\n");
         if (!written.ok) {
             return CommandResult::Error("could not write " + path.string() + ": " +
                                         written.error);
-        }
-        // 0600, enforced EXPLICITLY and only after the write: this file holds
-        // live keys, but write_file preserves an existing file's mode (the
-        // atomic rename swaps inodes wholesale, so create_perms only applies
-        // to a fresh file) -- a pre-existing secrets.json created with wider
-        // permissions would stay wide no matter what was passed above.
-        // Failing closed: reporting an error is better than silently leaving
-        // a secret group/other-readable.
-        std::error_code ec;
-        std::filesystem::permissions(path, std::filesystem::perms::owner_read |
-                                               std::filesystem::perms::owner_write,
-                                     std::filesystem::perm_options::replace, ec);
-        if (ec) {
-            return CommandResult::Error("updated but could not restrict " + path.string() +
-                                        " to owner-only: " + ec.message());
         }
         return CommandResult::Ok(message);
     }
@@ -1311,6 +1306,18 @@ public:
     CommandResult Execute(CommandContext& context, const CommandArgs&) override {
         minimal::config::ProjectTrust* trust = context.presets().project_trust();
         if (trust == nullptr) return CommandResult::Error("project trust is not configured");
+        // A recorded "no" changes nothing under either of these modes.
+        if (trust->mode() == minimal::config::ProjectLocalMode::kAll) {
+            return CommandResult::Error(
+                "project_local.mode is \"all\": every project's own agents, skills and "
+                "commands load whatever is recorded. Set it to \"trusted\" in settings.json "
+                "to use /untrust-directory");
+        }
+        if (trust->mode() == minimal::config::ProjectLocalMode::kNone) {
+            return CommandResult::Ok(
+                "project_local.mode is \"none\": project-local content never loads, nothing "
+                "to untrust");
+        }
         const std::filesystem::path root =
             minimal::config::ProjectTrust::RootFor(context.session().project_root());
         if (root.empty()) return CommandResult::Error("this session has no project directory");

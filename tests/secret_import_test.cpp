@@ -247,6 +247,15 @@ TEST_CASE("/secret import --type: an unknown format lists the known ones; a file
     const auto unknown = f.Run({"import", "--type", "nope", path.string()});
     CHECK(unknown.status == Status::kError);
     CHECK(unknown.message == "unknown format 'nope' (known: hostbound, keyfile)");
+    // Said before the file is touched: a typo'd format with a missing file
+    // still lists the formats, and a path is echoed on one line.
+    const auto missing = f.files.path() / "missing.json";
+    const auto both = f.Run({"import", "--type", "nope", missing.string()});
+    CHECK(both.message == "unknown format 'nope' (known: hostbound, keyfile)");
+    const auto escape = f.files.path() / "a\x1b[2Jb";
+    const auto odd = f.Run({"import", "--type", "hostbound", escape.string()});
+    CHECK(odd.status == Status::kError);
+    CHECK(odd.message.find('\x1b') == std::string::npos);
 
     const auto other = f.Write("other.json", R"({"token": "abc"})");
     const auto refused = f.Run({"import", "--type", "hostbound", other.string()});
