@@ -40,8 +40,9 @@ caret leaves the visible rows; `↑` and
 Core supplies what it edits against -- the submit paths, the command catalog
 for the focused tab, `@`-mention answers, the shared history -- so a
 replacement editor (a vim mode, say) gets the same. To use one, disable this
-plugin in `client-plugins.json` and enable it. With no editor the TUI refuses
-to start.
+plugin in `client-plugins.json` and enable the replacement. With no editor
+the TUI refuses to start; an editor whose factory throws leaves that tab
+without a prompt (logged).
 
 ## Configuration
 

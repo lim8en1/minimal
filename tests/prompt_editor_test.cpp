@@ -470,6 +470,31 @@ TEST_CASE("PromptEditor: a command line before the catalog arrives drops a menti
     CHECK_FALSE(state.query_pending_hint.load());
 }
 
+TEST_CASE("PromptEditor: an accepted file mention leaves Enter to send",
+          "[prompt_editor][suggest]") {
+    std::vector<std::string> sent;
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(
+        TestTheme(), state, [&](const std::string& text) { sent.push_back(text); }, {},
+        [](const std::string&) {
+            return std::optional<std::vector<std::string>>(std::vector<std::string>{"src/a.cpp"});
+        });
+    const auto answer_now = [&] {
+        ToText(editor, 40, 6);   // arms the query for the token at the cursor
+        state.query_at = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+        ToText(editor, 40, 6);   // the answer lands
+    };
+    TypeInto(editor, "see @sr");
+    answer_now();
+    REQUIRE(state.list_open);
+    REQUIRE(editor->OnEvent(ftxui::Event::Tab));
+    REQUIRE(state.content == "see @src/a.cpp");
+    answer_now();   // "src/a.cpp" answers itself
+    CHECK_FALSE(state.list_open);
+    REQUIRE(editor->OnEvent(ftxui::Event::Return));
+    CHECK(sent == std::vector<std::string>{"see @src/a.cpp"});
+}
+
 TEST_CASE("PromptEditor: a paste cut off by a modal is still one undo step",
           "[prompt_editor][undo][paste]") {
     // The end marker never reached the editor: OnFocusLost cleared the flag.
@@ -539,6 +564,22 @@ TEST_CASE("PromptEditor: prompt.clear is content mid-paste and follows key_match
     CHECK(state.content.find("abc") == 0);
     REQUIRE(editor->OnEvent(Key("ctrl+alt+x")));
     CHECK(state.content.empty());
+}
+
+TEST_CASE("PromptEditor: prompt.newline rebound to a printable key is content mid-paste",
+          "[prompt_editor][paste]") {
+    PromptEditorState state;
+    auto editor = MakeTestPromptEditor(
+        TestTheme(), state, {}, {}, {}, nullptr, nullptr, nullptr, nullptr,
+        [](std::string_view action, const ftxui::Event& event) {
+            return action == "prompt.newline" && event == ftxui::Event::Character("~");
+        });
+    REQUIRE(editor->OnEvent(ftxui::Event::Special("\x1b[200~")));
+    TypeInto(editor, "a~b");
+    REQUIRE(editor->OnEvent(ftxui::Event::Special("\x1b[201~")));
+    CHECK(state.content == "a~b");
+    REQUIRE(editor->OnEvent(ftxui::Event::Character("~")));   // typed: the action
+    CHECK(state.content == "a~b\n");
 }
 
 namespace {
@@ -705,6 +746,19 @@ TEST_CASE("PromptEditor instance: SetText is one undo step and drops the old red
     CHECK(editor->Text() == "second");
     CHECK(component->OnEvent(Key("alt+z")));
     CHECK(editor->Text() == "first");
+}
+
+TEST_CASE("PromptEditor instance: mid-paste the editor claims every key ahead of bindings",
+          "[prompt_editor][claims][paste]") {
+    auto& host = minimal_test::NewFakeEditorHost();
+    auto editor = minimal::client::prompt_editor::Factory().Make(host, TestTheme());
+    auto component = editor->component();
+    CHECK_FALSE(editor->Claims(Key("ctrl+o")));
+    REQUIRE(component->OnEvent(ftxui::Event::Special("\x1b[200~")));
+    CHECK(editor->Claims(Key("ctrl+o")));
+    CHECK(editor->Claims(ftxui::Event::Character("a")));
+    REQUIRE(component->OnEvent(ftxui::Event::Special("\x1b[201~")));
+    CHECK_FALSE(editor->Claims(Key("ctrl+o")));
 }
 
 TEST_CASE("PromptEditor instance: an open suggestion list claims its keys ahead of bindings",

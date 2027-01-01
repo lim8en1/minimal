@@ -35,6 +35,10 @@ public:
 
     bool Claims(const ftxui::Event& event) const override {
         using ftxui::Event;
+        // Mid-paste every key is the paste's: a pasted control byte or an
+        // escape sequence spelling a binding's key (0x0F, ESC o) ran that
+        // binding before the editor could drop it as content.
+        if (*pasting_) return !event.is_mouse() && event != Event::Custom;
         // An open @/-suggestion list owns its navigation, accept and dismiss
         // keys ahead of every binding (busy-turn Escape, a focused panel's
         // Tab/arrows/Return).
