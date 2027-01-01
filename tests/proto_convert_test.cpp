@@ -725,6 +725,16 @@ TEST_CASE("turn results, session rows and stored attribution are scrubbed too",
     command.result.view_hint = bad;
     const auto command_event = ToProto("s1", agent::SessionEvent{command});
     CHECK(command_event.command_result().view_hint() == "x\xEF\xBF\xBDy");
+
+    // The client-made ids echoed back, on every event that carries one.
+    command.request_id = bad;
+    CHECK(ToProto("s1", agent::SessionEvent{command}).command_result().request_id() ==
+          "x\xEF\xBF\xBDy");
+    agent::TurnQueued queued{1, "hi", false, bad};
+    CHECK(ToProto("s1", agent::SessionEvent{queued}).turn_queued().request_id() ==
+          "x\xEF\xBF\xBDy");
+    summary.retention_source = bad;
+    CHECK(ToProto(summary).retention_source() == "x\xEF\xBF\xBDy");
 }
 
 TEST_CASE("tool names and ids are scrubbed like free text", "[proto_convert][regression]") {

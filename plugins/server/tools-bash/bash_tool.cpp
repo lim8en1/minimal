@@ -1126,7 +1126,10 @@ private:
         const std::string lost = outcome.io_error ? "[failed reading command output: " +
                                                         outcome.io_error_message + "]"
                                                   : std::string();
-        return ToolResult{false, ComposeResult(outcome.output, footer, lost),
+        // Ahead of the footer, which says the output above is all so far.
+        return ToolResult{false,
+                          ComposeResult(outcome.output, lost.empty() ? footer : lost + "\n" + footer,
+                                        ""),
                           std::move(display)};
     }
 

@@ -108,7 +108,9 @@ std::optional<Target> Open(const std::filesystem::path& config_dir, const std::s
         return std::nullopt;
     } catch (...) {
         // A plugin's parser may throw anything (plugin_config_schema.hpp).
-        std::fprintf(stderr, "minimal: plugin '%s' threw describing its configuration\n",
+        std::fprintf(stderr,
+                     "minimal: plugin '%s': reading its configuration threw a non-standard "
+                     "exception\n",
                      name.c_str());
         return std::nullopt;
     }

@@ -63,8 +63,17 @@ TEST_CASE("concurrent Stops from other threads all return with the task stopped"
     *go = true;
     REQUIRE(first.Ready());
     REQUIRE(second.Ready());
-    task->Stop();  // idempotent: the worker is joined, nothing left to wait on
-    SUCCEED();
+    // Get() rethrows what a Stop threw (a join raced into a system_error).
+    CHECK(first.Get());
+    CHECK(second.Get());
+    // Idempotent: the worker is joined, nothing left to wait on -- bounded
+    // all the same.
+    auto again = minimal::testing::RunInBackground([task] {
+        task->Stop();
+        return true;
+    });
+    REQUIRE(again.Ready());
+    CHECK(again.Get());
 }
 
 TEST_CASE("a task stopped by its tick asks its interval no more", "[periodic_task][regression]") {
