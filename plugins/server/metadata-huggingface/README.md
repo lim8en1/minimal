@@ -82,9 +82,13 @@ comments -- and it is never run:
 | only interpolates `reasoning_effort` (gpt-oss: `"Reasoning: " + reasoning_effort`) | nothing: it renders any word, so it does not say which the model takes |
 | neither (Llama 3, Mistral, Gemma, ...) | nothing |
 
-An attribute of the same name (`message.reasoning_effort`), a `for`,
-macro, `with` or block `set` binding `enable_thinking` and a `{% raw %}`
-section are not the variable, and a word
+An attribute of the same name (`message.reasoning_effort`) and a `{% raw %}`
+section are not the variable. Neither is `enable_thinking` where the
+template binds it -- a `for` variable, a macro or call parameter, a `with`
+name, an import, a `set` target -- nor a read of it inside that `for`,
+macro, call or `with` block, or after a `set` of it (to the end of the
+block the `set` is in). The values such a tag reads (a loop's iterable or
+filter, a parameter's default, a `with` value) still count. A word
 outside the effort vocabulary (`none`, `minimal`, `low`,
 `medium`, `high`, `xhigh`, `max`) is dropped. A named list, dict or alias
 counts only when it is set exactly once, to that literal or name, and bound

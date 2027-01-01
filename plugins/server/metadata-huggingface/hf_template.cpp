@@ -378,6 +378,79 @@ void Collect(const std::vector<Token>& tokens, bool statement, Names& names) {
     }
 }
 
+// Which of a statement's tokens are names it binds rather than reads: a
+// set's targets, a loop's variables, a macro's or call block's parameters
+// (not their defaults), a with block's names (not their values), every name
+// an import brings. What else the statement holds -- a loop's iterable and
+// filter, a default, a value -- is read.
+std::vector<bool> BindingPositions(const std::vector<Token>& tokens) {
+    std::vector<bool> bound(tokens.size(), false);
+    const auto variables = [&](std::size_t from, std::size_t to) {
+        for (std::size_t j = from; j < to && j < tokens.size(); ++j) {
+            if (IsAnyVariable(tokens, j) && !Is(tokens, j + 1, ".")) bound[j] = true;
+        }
+    };
+    // A parenthesized parameter list opening at `open`: the names right
+    // after its "(" or a "," at its own depth.
+    const auto parameters = [&](std::size_t open) {
+        std::size_t depth = 0;
+        for (std::size_t j = open; j < tokens.size(); ++j) {
+            if (tokens[j].kind == Token::Kind::kString) continue;
+            const std::string& text = tokens[j].text;
+            if (text == "(" || text == "[" || text == "{") {
+                ++depth;
+            } else if (text == ")" || text == "]" || text == "}") {
+                if (depth <= 1) return;
+                --depth;
+            } else if (depth == 1 && IsAnyVariable(tokens, j) &&
+                       (Is(tokens, j - 1, "(") || Is(tokens, j - 1, ","))) {
+                bound[j] = true;
+            }
+        }
+    };
+    const auto find = [&](std::string_view text) {
+        std::size_t j = 1;
+        while (j < tokens.size() && !Is(tokens, j, text)) ++j;
+        return j;
+    };
+    if (Is(tokens, 0, "set")) {
+        // A block {% set name %} has no "=": its name, up to a filter.
+        const std::size_t eq = find("=");
+        variables(1, eq < tokens.size() ? eq : find("|"));
+    } else if (Is(tokens, 0, "for")) {
+        variables(1, find("in"));
+    } else if (Is(tokens, 0, "macro")) {
+        variables(1, 2);
+        if (Is(tokens, 2, "(")) parameters(2);
+    } else if (Is(tokens, 0, "call")) {
+        if (Is(tokens, 1, "(")) parameters(1);
+    } else if (Is(tokens, 0, "with")) {
+        std::size_t depth = 0;
+        for (std::size_t j = 1; j < tokens.size(); ++j) {
+            if (tokens[j].kind == Token::Kind::kString) continue;
+            const std::string& text = tokens[j].text;
+            if (text == "(" || text == "[" || text == "{") ++depth;
+            if ((text == ")" || text == "]" || text == "}") && depth > 0) --depth;
+            if (depth == 0 && IsAnyVariable(tokens, j) && Is(tokens, j + 1, "=")) bound[j] = true;
+        }
+    } else if (Is(tokens, 0, "import") || Is(tokens, 0, "from")) {
+        variables(1, tokens.size());
+    }
+    return bound;
+}
+
+// Whether a block tag opens (1) or closes (-1) a scope its names live in,
+// or neither (0).
+int ScopeStep(const std::vector<Token>& tokens) {
+    for (const char* opener : {"for", "macro", "call", "with"}) {
+        if (Is(tokens, 0, opener)) return 1;
+    }
+    for (const char* closer : {"endfor", "endmacro", "endcall", "endwith"}) {
+        if (Is(tokens, 0, closer)) return -1;
+    }
+    return 0;
+}
+
 // What a template's effort is compared with: the values, appended to
 // `literals`.
 struct Effort {
@@ -470,20 +543,29 @@ TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
     TemplateFacts facts;
     std::vector<std::string> compared;
     std::vector<std::string> defaults;
+    // Where `enable_thinking` no longer names the caller's switch: each open
+    // for, macro, call or with block, true when it (or a set inside it)
+    // binds the name; `thinking_set` for a set outside them all. Jinja
+    // scopes a set to its loop or macro; an if is no scope.
+    std::vector<bool> scopes;
+    bool thinking_set = false;
+    const auto thinking_shadowed = [&] {
+        return thinking_set || std::find(scopes.begin(), scopes.end(), true) != scopes.end();
+    };
     for (const Lexed& block : blocks) {
         const std::vector<Token>& tokens = block.tokens;
-        // A loop variable, macro parameter, with or import name of that name
-        // binds it, and so does a block {% set name %}; it does not read the
-        // caller's switch.
-        const bool block_set = Is(tokens, 0, "set") &&
-                               std::none_of(tokens.begin(), tokens.end(),
-                                            [](const Token& token) {
-                                                return token.kind != Token::Kind::kString && token.text == "=";
-                                            });
-        const bool binds = block.statement && !tokens.empty() &&
-                           (Is(tokens, 0, "for") || Is(tokens, 0, "macro") || Is(tokens, 0, "call") ||
-                            Is(tokens, 0, "with") || Is(tokens, 0, "import") || Is(tokens, 0, "from") ||
-                            block_set);
+        const std::vector<bool> bound =
+            block.statement ? BindingPositions(tokens) : std::vector<bool>(tokens.size(), false);
+        bool binds_thinking = false;
+        for (std::size_t j = 0; j < tokens.size(); ++j) {
+            if (bound[j] && tokens[j].text == "enable_thinking") binds_thinking = true;
+        }
+        const int step = block.statement ? ScopeStep(tokens) : 0;
+        if (step < 0 && !scopes.empty()) scopes.pop_back();
+        // A scope's own header reads in the enclosing scope ({% for x in
+        // y if enable_thinking %}, a macro parameter's default), so the
+        // reads below see the scopes as they were; the new one opens after.
+        const bool shadowed = thinking_shadowed();
         for (std::size_t i = 0; i < tokens.size(); ++i) {
             // 'low' == reasoning_effort
             if (tokens[i].kind == Token::Kind::kString) {
@@ -498,7 +580,7 @@ TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
             if (name == "reasoning_content") facts.renders_reasoning = true;
             if (name == "tool_calls") facts.renders_tool_calls = true;
             const bool assigned = i > 0 && Is(tokens, i - 1, "set") && Is(tokens, i + 1, "=");
-            if (IsVariable(tokens, i, "enable_thinking") && !assigned && !binds) {
+            if (IsVariable(tokens, i, "enable_thinking") && !bound[i] && !shadowed) {
                 facts.thinking_toggle = true;
             }
             if (!is_effort(tokens, i)) continue;
@@ -516,6 +598,16 @@ TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
             // reasoning_effort | default('medium'), and a comparison after it
             if (const auto end = DefaultCall(tokens, i + 1, defaults); end && operand) {
                 Compared(tokens, *end, effort, compared);
+            }
+        }
+        if (step > 0) scopes.push_back(binds_thinking);
+        // A set's value was read above (set enable_thinking = enable_thinking
+        // | default(true) reads the switch); from here on the name is its.
+        if (binds_thinking && step == 0) {
+            if (scopes.empty()) {
+                thinking_set = true;
+            } else {
+                scopes.back() = true;
             }
         }
     }
