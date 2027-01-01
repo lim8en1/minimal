@@ -32,6 +32,7 @@ migrates the config dir as it does for 1.2 (steps below); by hand it is
 |---|---|---|
 | a preset's `tools:`, `plugins:` list, `tool_config:`, `tool_sources:` | one `plugins:` map, an entry per plugin: `{enabled_tools, permissions, options}` | [One `plugins:` map per preset](#one-plugins-map-per-preset) |
 | `tool_config: {subagents: {allowed: [...]}}` (and the map's first form, `subagents: {options: {allowed: [...]}}`) | `subagents: {permissions: [...]}`: the presets listed are allowed, every other denied -- and a listed one now starts without asking even where `plugins.d/subagents.json` asks or denies | [Spawn targets are permissions](#spawn-targets-are-permissions) |
+| `settings.json` `compaction.estimate_zero_usage` | removed: a round the backend reports no usage for is counted by the token counter (`tokens.counter`); `--migrate-config` drops the key and, where it was `false`, says `tokens.counter: ""` is how to count nothing (it does not set it) | [Token counting](#tokens) |
 
 ### One `plugins:` map per preset
 
@@ -558,10 +559,9 @@ When and how a session's history is compacted. Was `memory` (see
 |---|---|---|---|
 | `auto_compact` | bool | `true` | |
 | `context_compaction_trigger` | object | absent = **never** (auto-compaction then never fires; the bundled file sets `percent: 80`) | **exactly one** of `percent` (1–100), `tokens` (> 0), `buffer_tokens` (> 0) |
-| `compaction_keep_recent_tokens` | int | `0` | absolute keep-verbatim budget (estimated tokens, newest first); when > 0 it overrides `compaction_replace_percent`. Keep it well below the trigger |
-| `compaction_replace_percent` | int | `80` | 1–100. Share of the working history (by estimated tokens, oldest first) that a compaction **replaces** with the summary; the rest stays verbatim after it. The summarizer always reads the **whole** history — its request is the session's own system prompt, tools and messages plus one appended instruction, so a provider with prefix caching serves it from cache. `100` replaces everything but the newest message. On the Anthropic provider, thinking blocks in the kept part are dropped from the working set (newer Claude models reject replaying thinking after the preceding context changed); on chat-completions backends the kept part's reasoning stays and is sent back to the model that wrote it (provider-openai's `options.reasoning_replay`), as DeepSeek's tool use requires: the plain protocol does not tie reasoning to the context it was written against |
+| `compaction_keep_recent_tokens` | int | `0` | absolute keep-verbatim budget (counted tokens, newest first); when > 0 it overrides `compaction_replace_percent`. Keep it well below the trigger. With no token counter (see [`tokens.*`](#tokens)) the budget keeps the last turn |
+| `compaction_replace_percent` | int | `80` | 1–100. Share of the working history (by counted tokens, oldest first) that a compaction **replaces** with the summary; the rest stays verbatim after it. The summarizer always reads the **whole** history — its request is the session's own system prompt, tools and messages plus one appended instruction, so a provider with prefix caching serves it from cache. `100` replaces everything but the newest message. On the Anthropic provider, thinking blocks in the kept part are dropped from the working set (newer Claude models reject replaying thinking after the preceding context changed); on chat-completions backends the kept part's reasoning stays and is sent back to the model that wrote it (provider-openai's `options.reasoning_replay`), as DeepSeek's tool use requires: the plain protocol does not tie reasoning to the context it was written against |
 | `compaction_strategy` | string | `"summarize"` (seeded: `"structured"`) | name of a registered strategy (core built-in `summarize`, or plugin-registered — `structured` is the `compaction-structured` plugin). **Live from `/config`**: new sessions (tabs, resumes, subagents) use it at once, a running session after its `/reload` (the strategy's tools are part of every request, so switching mid-session would re-send the context uncached); `/config` refuses changing it to a name no loaded plugin registered, listing the ones that are (the file stays saved; a restart warns and falls back). Unknown name at startup → warning, falls back to `summarize`. An agent preset's `compaction_strategy:` frontmatter overrides this per agent. `structured` asks the model to call the strict `record_summary` tool, which is therefore declared on every request of a session compacting with it (names and types only, ~190 tokens; `summarize` sessions do not carry it; the field guidance is sent with the compaction instruction; a stray call outside compaction is a no-op); a model that answers in text instead degrades to the free-text summary. A custom `compression_prompt:` (preset frontmatter or `/compact <name>`) runs as free text, though a `record_summary` call in reply is still taken as the summary |
-| `estimate_zero_usage` | bool | `true` | when a turn's backend usage is all zero (some OpenAI-compatible proxies), seed occupancy from the request's bytes/4 estimate so the compaction trigger arms, and flag the turn's wire usage `usage_estimated`. Estimates are never priced by cost tracking and never enter cumulative totals |
 | `compaction_model` | string | `""` | `"<provider>/<model>"` for the compaction summarizer only; unset/unresolvable (a warning) → each session compacts on its own model. The summarizer reads the whole working history, so this model's window must fit the compaction trigger; a different model also gets no prompt-cache reuse. Was the top-level `small_model`, now a load error naming this key (`minimal-server --migrate-config` moves it) |
 
 Compaction instructions are prompt files in the config dir, sent verbatim as
@@ -590,15 +590,48 @@ Auto-compaction guards (manual `/compact` skips the first two):
 Notices and warnings render as compaction rows in the TUI, are kept in
 scrollback, and appear on the headless `compaction` JSONL line.
 
-A compaction row's before and after sizes are bytes/4 estimates of the whole
-context, and say so: `~118k -> ~40k tokens (estimated; last reported 110k)`.
-The last figure is what the backend counted for the last request before the
-fold — the status bar's basis, so the two line up; it is left out when the
-backend reported nothing. session-export words the figures the same way, and
-the JSONL line carries them as `tokens_before`, `tokens_after` and
-`reported_tokens_before`. After a compaction the bar shows the estimated
-size, marked `~`, until the next response reports real usage; a skipped
+A compaction row's before and after sizes are the token counter's figures
+for the whole context (see [`tokens.*`](#tokens)), and say so: `~118k -> ~40k
+tokens (estimated; last reported 110k)`. The last figure is what the backend
+counted for the last request before the fold — the status bar's basis, so
+the two line up; it is left out when the backend reported nothing. With no
+token counter the row gives no sizes. session-export words the figures the
+same way, and the JSONL line carries them as `tokens_before`, `tokens_after`
+(`0` when nothing counted) and `reported_tokens_before`. After a compaction
+the bar shows the counted size, marked `~`, until the next response reports
+real usage (with no counter it shows no size until then); a skipped
 compaction folded nothing and leaves the bar alone.
+
+### `tokens.*`
+
+How the server sizes a request before the backend reports on it: the
+compaction trigger, what a compaction keeps, the output cap clamped to the
+room the window has left, the room a tool result gets, a round gate's
+estimate (cost-tracker budgets), `/reload`'s figure, and the status bar
+after a fold. Counting is a plugin's: a **token counter** is registered by
+name, and core treats every counter alike.
+
+| Field | Type | Default | Notes |
+|---|---|---|---|
+| `counter` | string | `"estimate"` | the counter a model that names none of its own uses (providers.json `token_counter`, [Per provider](#per-provider)). `"estimate"` is the `tokens-estimate` plugin's serialized-bytes guess (`plugins.d/tokens-estimate.json` `bytes_per_token`, default `4`). `""` counts nothing |
+
+A model's counter is asked first, then this default. A counter that cannot
+count a request, fails, or takes longer than 2 s hands it on to the next;
+one that fails three times in a row is left alone for a minute, and its
+first failure is logged once per session. A name no loaded plugin registers
+is a startup warning (`minimal-server --check`) and is skipped.
+
+When nothing counts, the server knows a context's size only from the
+backend's usage report for the last request: auto-compaction waits for a
+report (the session logs it once), the output cap is sent as configured,
+a tool result gets no window-based room, a round gate gets no estimate, and
+a round the backend reports no usage for is recorded as zero. The backend's
+own overflow handling is the backstop.
+
+A round the backend reports no usage for (some OpenAI-compatible proxies) is
+counted: the figure sizes the status bar and arms the compaction trigger,
+and the round is flagged `usage_estimated` on the wire. A counted figure is
+never priced by cost tracking and never enters cumulative totals.
 
 ### `tools.*`
 
@@ -737,6 +770,13 @@ in `plugins.json` -- disabling the plugin is the off switch. Its
 (`{"default": mode, "targets": {"<preset>": mode}}`; see
 [Plugins with their own slice shape](#plugins-with-their-own-slice-shape)). See
 [plugins/server/subagents/README.md](../plugins/server/subagents/README.md).
+
+**`tokens-estimate`** — flat object, read at startup: `bytes_per_token`
+(int, `4`, 1–16), the bytes of serialized request -- text, tool inputs and
+definitions -- counted as one token by the `estimate` [token
+counter](#tokens). Lower counts more tokens for the same text (code and
+non-Latin scripts run nearer 2–3). See
+[plugins/server/tokens-estimate/README.md](../plugins/server/tokens-estimate/README.md).
 
 The per-preset DECLARED package contract is NOT plugin config — it lives in
 `agents/<name>.md` frontmatter, as the `tools-python` entry's `options`
@@ -1134,6 +1174,7 @@ is a commented starting point.
 | `max_tokens` | no | int | — | required for the `anthropic` backend (here or per-model) or every request fails |
 | `timeouts` | no | object | see right | transport timeouts in milliseconds, each a positive integer: `connect_ms` (5000), `request_ms` (120000, non-streaming calls), `stream_idle_ms` (60000, silence between bytes once the response started), `first_byte_ms` (600000, wait for the first response byte after the request was sent — raise for local backends prefilling very large prompts) |
 | `context_window_tokens` | no | int | — | per provider = default for all its models |
+| `token_counter` | no | string | settings.json `tokens.counter` | the [token counter](#tokens) this entry's models are counted with, the default after it; a discovered model takes its entry's. `""` counts nothing for them, whatever the default. A name no loaded plugin registers, or a counter that cannot count for this backend, is a startup warning |
 | `variants` | no | array or object | — | effort variants applied to every model under the entry that declares none of its own — see [Reasoning-effort variants](#reasoning-effort-variants) below. For a `discover: true` entry this is the autodiscovery recipe (with none, discovery autodetects: every model whose catalog advertises an effort ladder gets that ladder verbatim) |
 | `whitelist` / `blacklist` | no | string list | — | picker filters on base model ids (see Filtering below) |
 | `metadata` | no | bool | `true` | fill what the entry's models leave unset — context window, output cap, effort ladder — from a metadata catalog plugin; see [Metadata enrichment](#metadata-enrichment). `false` declines it for the entry |
@@ -1335,6 +1376,7 @@ read at startup:
 | `max_tokens` | no | inherits from provider when absent |
 | `parameters` | no | **replaces** the provider's `parameters` when present |
 | `variants` | no | effort variants of THIS model (replaces the provider-level recipe) — see below |
+| `token_counter` | no | replaces the provider's `token_counter`; `""` counts nothing for this model. Its `@effort` variants take it |
 
 The model *key* is sent on the wire verbatim as the request's `model` field —
 it must be the backend's real model id, unlike the provider name which is
@@ -2127,8 +2169,9 @@ it. `core.session_created` and `core.session_ended` carry
 before store v17; a hook reading that key gets nothing now.)
 
 A successful `core.post_compact` carries `folded_messages`,
-`context_tokens_before` and `context_tokens_after` -- both bytes/4 estimates of
-the whole context, so they compare -- and `reported_tokens_before`, the
+`context_tokens_before` and `context_tokens_after` -- both the token
+counter's figures for the whole context, so they compare; `0` with no
+[token counter](#tokens) -- and `reported_tokens_before`, the
 backend's own count of the last request's context (input + cache, the status
 bar's basis; `0` when none was reported). A failed or skipped attempt carries
 `error` or `skipped` instead.
@@ -2539,8 +2582,9 @@ prompt-cache reads and writes, not the response's output (reasoning tokens
 are counted there and never sent back) — over the model's
 `context_window_tokens`. It only grows within a session, apart from
 compaction and rewind (a rewind keeps the figure until the next request
-reports the shorter context). A `~` marks a bytes/4 estimate: a backend that reports
-no usage, or the size after a compaction until the next report.
+reports the shorter context). A `~` marks a figure the server counted rather
+than the backend reported (the [token counter](#tokens)'s): a backend that
+reports no usage, or the size after a compaction until the next report.
 
 `model_metadata` reads `fetching model metadata` while the server fetches a
 model listing, a metadata catalog or a price list, whichever tab is focused,
