@@ -253,8 +253,7 @@ nlohmann::json PatternField() {
 nlohmann::json PathField() {
     return {{"type", "string"},
             {"description", "File or directory to search (default: project root), relative to "
-                            "the project root, or absolute. A path outside the project needs "
-                            "permission and may be refused."}};
+                            "the project root, or absolute."}};
 }
 nlohmann::json GlobField() {
     return {{"type", "string"},
@@ -294,13 +293,11 @@ public:
                 "Search file contents with a regex (RE2 syntax: no backreferences or "
                 "lookarounds) and return the matching lines: `path:N:text` per matching line, "
                 "`path-N:text` per context line, `--` between context blocks. Each line is "
-                "matched on its own: a pattern cannot span lines, and `^`/`$` anchor at each "
-                "line's start and end. Paths are relative to the project root, not to `path`; "
+                "matched on its own: a pattern cannot span lines. Paths are relative to the project root, not to `path`; "
                 "absolute (canonical) when `path` is outside the project. Gitignored paths, "
                 "binary files, symlinks and .git/.hg are skipped and not counted, unless `path` "
                 "names a gitignored or .git/.hg directory itself; the footer reports other "
-                "skipped files, an early stop, and a cut by head_limit with the offset of the "
-                "next page. To list only the files that match, use {tool:grep_files}. If the "
+                "skipped files, an early stop, and a cut by head_limit. To list only the files that match, use {tool:grep_files}. If the "
                 "total is far more than you need, narrow pattern, path or glob instead of "
                 "paging.";
             spec_.definition.input_schema = {
