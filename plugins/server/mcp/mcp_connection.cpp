@@ -1016,14 +1016,19 @@ struct McpConnection::WorkerState {
     // JOIN the thread rather than detach (see McpConnection::Teardown).
     bool exited = false;
 
-    bool Push(Job job) {
+    enum class Pushed { kQueued, kStopped, kBusy };
+
+    // `idle_only`: queued only when no job runs or waits -- decided under the
+    // same lock that queues it, so no call can slip in ahead.
+    Pushed Push(Job job, bool idle_only = false) {
         {
             std::lock_guard<std::mutex> lock(mu);
-            if (stopped) return false;  // teardown: the caller completes its slot instead
+            if (stopped) return Pushed::kStopped;  // teardown: the caller completes its slot
+            if (idle_only && (running || !jobs.empty())) return Pushed::kBusy;
             jobs.push_back(std::move(job));
         }
         cv.notify_all();
-        return true;
+        return Pushed::kQueued;
     }
 
     // The thread lambda holds the shared_ptrs to this state and to the
@@ -1076,9 +1081,11 @@ void CompleteOnce(Slot<T>& slot, std::string error) {
 // the race, or thrown out of -- a caller must never burn its full deadline on a
 // completion that cannot come. Each path notifies the caller's token after the
 // slot mutex is released, the lock discipline WaitSlot documents.
+// False only for an `idle_only` job refused because the worker is busy: the
+// slot is then untouched and nothing was sent.
 template <typename Worker, typename T, typename Work>
-void Submit(Worker& worker, const std::shared_ptr<Slot<T>>& slot, const CallerWait& wait,
-            Work work) {
+bool Submit(Worker& worker, const std::shared_ptr<Slot<T>>& slot, const CallerWait& wait,
+            Work work, bool idle_only = false) {
     auto job = [slot, wait, work = std::move(work)](bool run) mutable {
         std::string skipped = run ? wait.Abandoned() : std::string(kShuttingDown);
         if (!skipped.empty()) {
@@ -1098,9 +1105,12 @@ void Submit(Worker& worker, const std::shared_ptr<Slot<T>>& slot, const CallerWa
         }
         TokenFor(wait.cancel).Notify();
     };
-    if (worker.Push(std::move(job))) return;
+    const auto pushed = worker.Push(std::move(job), idle_only);
+    if (pushed == Worker::Pushed::kQueued) return true;
+    if (pushed == Worker::Pushed::kBusy) return false;
     slot->Complete(std::nullopt, kShuttingDown);
     TokenFor(wait.cancel).Notify();
+    return true;  // completed with the refusal: the caller reads it as any answer
 }
 
 }  // namespace
@@ -1266,11 +1276,6 @@ std::string McpConnection::ServerCapabilitiesJson() const {
 
 std::string McpConnection::Instructions() const { return transport_->Instructions(); }
 
-bool McpConnection::Busy() const {
-    if (!worker_) return false;  // torn down
-    std::lock_guard<std::mutex> lock(worker_->mu);
-    return worker_->running || !worker_->jobs.empty();
-}
 
 bool McpConnection::Ping(const tools::CancelTokenPtr& cancel, Failure& error) {
     auto slot = std::make_shared<Slot<bool>>();
@@ -1279,6 +1284,21 @@ bool McpConnection::Ping(const tools::CancelTokenPtr& cancel, Failure& error) {
     const bool completed =
         WaitSlot(*slot, cancel, wait.deadline, error.message) == WaitResult::kCompleted;
     if (!completed) return false;
+    std::lock_guard<std::mutex> lock(slot->mu);
+    return slot->value.value_or(false);
+}
+
+std::optional<bool> McpConnection::PingIfIdle(Failure& error) {
+    auto slot = std::make_shared<Slot<bool>>();
+    const CallerWait wait{nullptr, std::chrono::steady_clock::now() + request_timeout_};
+    if (!Submit(
+            *worker_, slot, wait, [transport = transport_](Slot<bool>& s) { transport->Ping(s); },
+            /*idle_only=*/true)) {
+        return std::nullopt;
+    }
+    if (WaitSlot(*slot, nullptr, wait.deadline, error.message) != WaitResult::kCompleted) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(slot->mu);
     return slot->value.value_or(false);
 }

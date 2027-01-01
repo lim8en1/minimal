@@ -37,7 +37,8 @@ ChannelEntry ParseEntry(const std::string& name, Reader& entry) {
         }
         for (const auto& signal : result.signals) {
             if (!IsValidSignalName(signal)) {
-                entry.Fail("signals", "signal '" + signal + "' must match [a-z0-9._-]");
+                // Not quoted: an invalid name may carry a line break.
+                entry.Fail("signals", "has a signal name that does not match [a-z0-9._-]");
             }
         }
     }
@@ -67,11 +68,12 @@ ChannelsConfig ParseChannelsConfig(const nlohmann::json& doc) {
         if (IsCommentKey(name)) continue;
         // A bad entry degrades to a recorded reason; the good ones survive.
         try {
-            if (!value.is_object()) throw ConfigError("channels.json: " + name + ": must be an object");
             // An invalid name is refused by ParseEntry; as the diagnostic's
             // path it could carry a line break into the message.
-            Reader reader(value, "channels.json",
-                          IsValidSignalName(name) ? name : std::string("(invalid channel name)"));
+            const std::string where =
+                IsValidSignalName(name) ? name : std::string("(invalid channel name)");
+            if (!value.is_object()) throw ConfigError("channels.json: " + where + ": must be an object");
+            Reader reader(value, "channels.json", where);
             config.entries.push_back(ParseEntry(name, reader));
         } catch (const ConfigError& error) {
             config.errors.push_back(error.what());

@@ -127,11 +127,11 @@ public:
     // exception: a dead server is an expected state, not a crash.
     bool Ping(const tools::CancelTokenPtr& cancel, Failure& error);
 
-    // Whether the worker is running or holding a request. A ping would queue
-    // behind them, so a busy connection is judged by those requests instead:
-    // each is bounded by the request timeout, and one that times out marks
-    // the connection dead.
-    bool Busy() const;
+    // Ping, but only on an idle worker: nullopt, and nothing sent, while a
+    // request runs or waits. A ping would queue behind them, so a busy
+    // connection is judged by those requests instead: each is bounded by the
+    // request timeout, and one that times out marks the connection dead.
+    std::optional<bool> PingIfIdle(Failure& error);
 
     // tools/list. nullopt with `error` set on failure.
     std::optional<std::vector<ToolListing>> ListTools(const tools::CancelTokenPtr& cancel,
