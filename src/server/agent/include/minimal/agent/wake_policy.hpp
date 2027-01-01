@@ -47,14 +47,18 @@ inline bool WorkerShouldProceed(const WakeInputs& in) {
     // idle exit, SIGTERM, a kill -- still finds it on the row. Session's
     // worker writes and waits again; it takes no item for this.
     if (in.pause_unsaved) return true;
-    if (!in.queue_empty) {
-        // Queued work: run it unless the pause holds every item (turns only).
-        // Queued-but-held work never falls through to the wake paths -- a
-        // paused session makes no provider call nobody asked for.
-        return in.queue_has_runnable;
-    }
-    // Idle: the wake paths. All of them hold while paused.
-    if (in.paused) return false;
+    // Queued work: run it unless the pause holds every item (turns only).
+    if (in.queue_has_runnable) return true;
+    // Paused, the worker still writes down what arrives -- a signal, a
+    // task's result, a steered message -- as a flush-only item with no
+    // provider call, so nothing the session holds is lost if it closes
+    // before the resume (Session::RunArrivalsFlush). Held turns beside it
+    // stay held.
+    if (in.paused) return in.worker_idle && in.injections_pending;
+    // Queued-but-held work never falls through to the wake paths -- and
+    // unpaused, every queued item is runnable.
+    if (!in.queue_empty) return false;
+    // Idle and not paused: the wake paths.
     // An out-of-band message wakes an idle worker only when the setting says so
     // -- a wake is a real provider call the user did not ask for.
     if (in.wake_on_injection && in.worker_idle && in.injections_pending) return true;

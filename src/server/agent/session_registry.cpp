@@ -1362,10 +1362,11 @@ void SessionRegistry::ReapOnce() {
             // a child a client once showed stayed live for the whole TTL after
             // its siblings had ended. The guard gives a launcher's continue,
             // which finds the child and then starts its task, the window the
-            // never-shown rule gives it. A paused child keeps the TTL: its
-            // pause and continuation live only here.
-            if (is_child && !session->owned() && !session->paused() &&
-                quiet_for >= initial_attach_guard_ && detached_for >= initial_attach_guard_) {
+            // never-shown rule gives it. A paused child goes too: its pause,
+            // what it owes and what arrived are all stored, and its reopen
+            // is paused again.
+            if (is_child && !session->owned() && quiet_for >= initial_attach_guard_ &&
+                detached_for >= initial_attach_guard_) {
                 reap(it, "session " + it->first +
                              ": finished child session was detached; collecting");
                 continue;

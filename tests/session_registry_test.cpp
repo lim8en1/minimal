@@ -437,12 +437,13 @@ TEST_CASE("an attached session outlives the guard", "[session_registry]") {
     CHECK_FALSE(session->terminated());
 }
 
-TEST_CASE("a finished child once attached is collected when detached, not after the idle TTL",
+TEST_CASE("a finished child once attached is collected when detached, paused or not",
           "[session_registry][subagent]") {
     // A child a client showed and then let go: its task is over, so it goes
-    // as a never-shown sibling does, after the same guard. The TTL is for
-    // sessions a person may come back to -- a top-level one detached beside
-    // it stays, and so does a paused child, whose pause lives only here.
+    // as a never-shown sibling does, after the same guard -- paused or not:
+    // a pause is stored, and the child's reopen is paused again. The TTL is
+    // for sessions a person may come back to: a top-level one detached
+    // beside it stays.
     RegistryFixture fixture(200ms);
     fixture.config.WriteDefaults();
     fixture.options.reaper.detached_idle_ttl = std::chrono::hours(1);
@@ -455,7 +456,7 @@ TEST_CASE("a finished child once attached is collected when detached, not after 
     auto paused_params = OwnedChild("paused", "p");
     paused_params.on_turn_finished = nullptr;
     auto paused = fixture.registry->Create(std::move(paused_params));
-    paused->SetPaused(true);   // its pause lives only in the live session
+    paused->SetPaused(true);   // stored: the collection loses nothing
     auto top = fixture.registry->Create(Params("top"));
     const auto parent_sub = Subscribe(*parent);
     {
@@ -468,15 +469,16 @@ TEST_CASE("a finished child once attached is collected when detached, not after 
     }
 
     const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (!shown->terminated() && std::chrono::steady_clock::now() < deadline) {
+    while ((!shown->terminated() || !paused->terminated()) &&
+           std::chrono::steady_clock::now() < deadline) {
         std::this_thread::sleep_for(10ms);
     }
     CHECK(shown->terminated());
     CHECK(fixture.registry->Find("shown") == nullptr);
+    CHECK(paused->terminated());
+    CHECK(fixture.registry->Find("paused") == nullptr);
     CHECK_FALSE(top->terminated());
     CHECK(fixture.registry->Find("top") != nullptr);
-    CHECK_FALSE(paused->terminated());
-    CHECK(fixture.registry->Find("paused") != nullptr);
 }
 
 TEST_CASE("two detached quiescent sessions are both reaped by the idle TTL, on schedule",
@@ -3222,4 +3224,64 @@ TEST_CASE("a resume that closes the live paused session reopens it paused",
     REQUIRE(f.fixture.registry->ReleaseForResume(f.id));
     CHECK(f.Stored() == session::PauseState::kPaused);
     CHECK(f.Open(true)->paused());
+}
+
+TEST_CASE("what arrived while paused survives a restart, and the resume answers it",
+          "[session_registry][pause][resume]") {
+    PauseRestartFixture f;
+    auto session = f.Open(false);
+    session->SetPaused(true);
+    REQUIRE(session->WaitForIdleForTesting(5s));
+    REQUIRE(session->QueueInjectedMessage(
+        llm::Message{llm::Role::User, {llm::TextBlock{"<signal source=\"test\">mango</signal>"}}}));
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (f.Stored() != session::PauseState::kPausedWithContinuation &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(f.Stored() == session::PauseState::kPausedWithContinuation);
+    CHECK(f.providers.last->call_count() == 0);
+    session.reset();
+
+    f.RestartServer();
+    auto reopened = f.Open(true);
+    CHECK(reopened->paused());
+    auto& provider = *f.providers.last;
+    provider.PushResponse(testing::TextResponse("MANGO"));
+    reopened->SetPaused(false);
+    REQUIRE(WaitForCalls(provider, 1));
+    REQUIRE(reopened->WaitForIdleForTesting(5s));
+    const auto& last = provider.requests().front().messages.back();
+    REQUIRE_FALSE(last.content.empty());
+    const auto* text = std::get_if<llm::TextBlock>(&last.content.front());
+    REQUIRE(text != nullptr);
+    CHECK(text->text.find("mango") != std::string::npos);
+}
+
+TEST_CASE("a detached paused session holds the server only for a turn held behind the pause",
+          "[session_registry][pause]") {
+    PauseRestartFixture f;
+    auto params = Params(f.id);
+    params.pause_auto_resume_on_submit = false;
+    auto session = f.fixture.registry->Create(std::move(params));
+    REQUIRE(session != nullptr);
+    const auto handle = Subscribe(*session);
+    Unsubscribe(*session, handle);
+    session->SetPaused(true);
+    REQUIRE(session->QueueInjectedMessage(
+        llm::Message{llm::Role::User, {llm::TextBlock{"<signal source=\"test\">later</signal>"}}}));
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (f.Stored() != session::PauseState::kPausedWithContinuation &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(session->WaitForIdleForTesting(5s));
+    // Written down: nothing in memory, the server may go.
+    CHECK(session->settled());
+    CHECK_FALSE(f.fixture.registry->AnySessionHolds());
+
+    // A message held behind the pause is in memory only: it holds.
+    REQUIRE(session->SubmitTurn("wait for me"));
+    CHECK_FALSE(session->settled());
+    CHECK(f.fixture.registry->AnySessionHolds());
 }

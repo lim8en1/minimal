@@ -1288,6 +1288,88 @@ TEST_CASE("a fire into a reaped session reopens it from the store", "[scheduler]
     CHECK(f.TranscriptHas(id, "done"));
 }
 
+namespace {
+
+// A scheduler firing through the delivery fixture's real target, on a test
+// clock: what the plugin runs, minus its timer thread.
+struct FiringScheduler {
+    explicit FiringScheduler(FireTarget& target)
+        : scheduler(Scheduler::Deps{store, target, clock, &pending, common::DefaultLogger(),
+                                    false}) {
+        scheduler.Start();
+    }
+    // Sets one prompt due a minute from now and fires it.
+    void FireOnce(const std::string& session_id, const std::string& prompt) {
+        const auto due = clock.NowMillis() + 60'000;
+        MustAdd(scheduler.AddOnce(session_id, due, prompt));
+        clock.Set(due);
+        scheduler.RunDue();
+    }
+    testing::TempDir dir;
+    plugins::PluginStorage storage{dir.path() / "plugins.db"};
+    ScheduleStore store{&storage};
+    ManualClock clock{LocalMillis(2027, 1, 1, 10, 0)};
+    lifetime::PendingTasks pending;
+    Scheduler scheduler;
+};
+
+}  // namespace
+
+TEST_CASE("a fire into a paused session is written down, and answered at the resume",
+          "[scheduler][delivery][pause]") {
+    // The fire used to wait in the session's memory, the schedule already
+    // gone, while the paused session let the server exit: the prompt was
+    // lost. Now it is in the transcript before the server can go.
+    DeliveryFixture f;
+    const std::string id = f.Launch();
+    const auto live = f.registry->Find(id);
+    REQUIRE(live != nullptr);
+    live->SetPaused(true);
+    REQUIRE(live->WaitForIdleForTesting(5s));
+
+    FiringScheduler timer(*f.target);
+    timer.FireOnce(id, "check the nightly build");
+    CHECK(timer.scheduler.List().empty());   // delivered, so removed
+    CHECK(f.TranscriptHas(id, "check the nightly build"));
+    REQUIRE(live->WaitForIdleForTesting(5s));
+    CHECK(live->paused());
+    CHECK(live->settled());   // nothing in memory: the server may exit
+    CHECK_FALSE(f.TranscriptHas(id, "done", 0ms));   // not answered while paused
+    CHECK(f.db->GetSession(id)->pause_state == session::PauseState::kPausedWithContinuation);
+
+    live->SetPaused(false);
+    CHECK(f.TranscriptHas(id, "done"));
+}
+
+TEST_CASE("a fire into a session closed while paused reopens it paused, and waits for the resume",
+          "[scheduler][delivery][pause]") {
+    // The schedule came due while the session was closed (the server was
+    // down, or the reaper took it): the reopen must not run a turn in a
+    // session the person paused.
+    DeliveryFixture f;
+    const std::string id = f.Launch();
+    auto live = f.registry->Find(id);
+    REQUIRE(live != nullptr);
+    live->SetPaused(true);
+    REQUIRE(live->WaitForIdleForTesting(5s));
+    live.reset();
+    f.registry->Terminate(id);
+    REQUIRE(f.registry->Find(id) == nullptr);
+
+    FiringScheduler timer(*f.target);
+    timer.FireOnce(id, "reply with the word MANGO");
+    CHECK(timer.scheduler.List().empty());
+    const auto reopened = f.registry->Find(id);
+    REQUIRE(reopened != nullptr);
+    CHECK(reopened->paused());
+    CHECK(f.TranscriptHas(id, "reply with the word MANGO"));
+    REQUIRE(reopened->WaitForIdleForTesting(5s));
+    CHECK_FALSE(f.TranscriptHas(id, "done", 0ms));
+
+    reopened->SetPaused(false);
+    CHECK(f.TranscriptHas(id, "done"));
+}
+
 TEST_CASE("a fire for a deleted session is gone, and the scheduler drops it",
           "[scheduler][delivery]") {
     DeliveryFixture f;
