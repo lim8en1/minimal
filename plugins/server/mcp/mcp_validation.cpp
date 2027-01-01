@@ -21,17 +21,13 @@ bool CommandResolves(const std::string& command) {
     if (command.empty()) return false;
     const auto executable = [](const std::filesystem::path& path) {
         std::error_code ec;
-        // `is_regular_file` writes ec; testing it BEFORE the call tested a
-    // default-constructed value, so `!ec` was unconditionally true and the code
-    // the call reported was never read. Written correctly at bash_tool.cpp:439
-    // and again below in this same file -- three copies, one inert.
-    const bool regular = std::filesystem::is_regular_file(path, ec);
-    // faccessat with AT_EACCESS, not access(2): access tests the REAL uid,
-    // but the server's actual authority is its EFFECTIVE uid (a setuid-gid
-    // deployment or a privileged helper would pass access and still fail
-    // execve -- or vice versa).
-    return regular && !ec &&
-           ::faccessat(AT_FDCWD, path.c_str(), X_OK, AT_EACCESS) == 0;
+        // `ec` is read after the call that writes it.
+        const bool regular = std::filesystem::is_regular_file(path, ec);
+        // faccessat with AT_EACCESS, not access(2): access tests the REAL uid,
+        // but the server's actual authority is its EFFECTIVE uid (a setuid-gid
+        // deployment or a privileged helper would pass access and still fail
+        // execve -- or vice versa).
+        return regular && !ec && ::faccessat(AT_FDCWD, path.c_str(), X_OK, AT_EACCESS) == 0;
     };
     if (command.find('/') != std::string::npos) {
         return executable(command);
@@ -84,8 +80,11 @@ std::vector<std::string> ValidateMcpConfig(const config::McpsConfig& servers,
                               "' does not resolve on PATH");
             }
         } else if (!UrlLooksWellFormed(entry.url)) {
-            out.push_back("mcps.json entry '" + entry.name + "': url '" + entry.url +
-                          "' is not a well-formed http(s) url");
+            // Not echoed: a url can carry a token or userinfo, the reason the
+            // plugin never prints env or header values either.
+            out.push_back("mcps.json entry '" + entry.name +
+                          "': url is not a well-formed http(s) url (a scheme of http or "
+                          "https, a host, and no spaces or control characters)");
         }
     }
     for (const auto& entry : channels.entries) {

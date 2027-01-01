@@ -12,6 +12,9 @@ namespace minimal::mcp {
 ChannelWiring MakeChannelWiring(config::ChannelsConfig channels, agent::SignalService* signals) {
     ChannelWiring wiring;
     wiring.config = std::move(channels);
+    // No service, no sink: the plugin warned once at load, and a log line per
+    // frame from the read thread would only repeat it.
+    if (signals == nullptr) return wiring;
     wiring.on_notification = [signals](const std::string& channel, const std::string& raw) {
         // Runs on the channel's read thread: decode, hand over, never block.
         SignalFrame frame;
@@ -22,15 +25,10 @@ ChannelWiring MakeChannelWiring(config::ChannelsConfig channels, agent::SignalSe
             }
             return;
         }
-        if (signals == nullptr) {
-            common::DefaultLogger().warn(
-                "signal channel '{}': no signal service in this host; dropped", channel);
-            return;
-        }
         signals->DeliverExternal(channel, frame.signal, frame.content, frame.meta);
     };
     wiring.on_connected = [signals](const std::string& channel, const std::string& instructions) {
-        if (signals != nullptr) signals->SetChannelInstructions(channel, instructions);
+        signals->SetChannelInstructions(channel, instructions);
     };
     return wiring;
 }

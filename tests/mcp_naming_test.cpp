@@ -53,6 +53,9 @@ TEST_CASE("IsValidMcpToolName uses the same rule", "[mcp_naming]") {
     CHECK(IsValidMcpToolName("list_instances"));
     CHECK_FALSE(IsValidMcpToolName("a__b"));
     CHECK_FALSE(IsValidMcpToolName(""));
+    CHECK_FALSE(IsValidMcpToolName("a b"));
+    // A trailing '_' is only ambiguous before the separator, in a server name.
+    CHECK(IsValidMcpToolName("list_"));
 }
 
 TEST_CASE("provider-safe names: ASCII letters, digits, '_' and '-', at most 64", "[mcp_naming]") {
@@ -152,6 +155,11 @@ TEST_CASE("InterpolateEnv supports ${NAME:-default}", "[mcp_naming]") {
     CHECK(InterpolateEnv("${MISSING:-}", lookup) == std::optional<std::string>(""));
     // A ":-" inside the default itself is not re-split.
     CHECK(InterpolateEnv("${MISSING:-a:-b}", lookup) == std::optional<std::string>("a:-b"));
+    // Markers do not nest: cut at the first '}', these left a stray brace or
+    // a raw marker in the value.
+    CHECK(InterpolateEnv("${SET:-{x}}", lookup) == std::nullopt);
+    CHECK(InterpolateEnv("${SET:-${MISSING}}", lookup) == std::nullopt);
+    CHECK(InterpolateEnv("${MISSING:-${SET}}", lookup) == std::nullopt);
 }
 
 TEST_CASE("InterpolateEnv warns on a bare $VAR without changing its passthrough value",

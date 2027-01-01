@@ -68,7 +68,10 @@ ChannelsConfig ParseChannelsConfig(const nlohmann::json& doc) {
         // A bad entry degrades to a recorded reason; the good ones survive.
         try {
             if (!value.is_object()) throw ConfigError("channels.json: " + name + ": must be an object");
-            Reader reader(value, "channels.json", name);
+            // An invalid name is refused by ParseEntry; as the diagnostic's
+            // path it could carry a line break into the message.
+            Reader reader(value, "channels.json",
+                          IsValidSignalName(name) ? name : std::string("(invalid channel name)"));
             config.entries.push_back(ParseEntry(name, reader));
         } catch (const ConfigError& error) {
             config.errors.push_back(error.what());

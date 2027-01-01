@@ -727,13 +727,18 @@ TEST_CASE("the mcp model skips comment keys and names rules that govern nothing"
     // would be accepted and match nothing: the startup check names it.
     const auto operator_findings = model->LintSlices(
         {{"tools", {{"//", "x"}, {"mcp__fs__read", "allow"}, {"mcp__gone__x", "deny"},
-                    {"read", "deny"}, {"mcp__fs__", "deny"}}}},
+                    {"read", "deny"}, {"mcp__fs__", "deny"}, {"mcp__fs__a__b", "deny"},
+                    {"mcp__fs__caf\xc3\xa9", "deny"}}}},
         nullptr);
-    REQUIRE(operator_findings.size() == 3);
+    // In key order; a tool part the manager would never register (a '__'
+    // in it, or a name providers refuse) governs nothing either.
+    REQUIRE(operator_findings.size() == 5);
     CHECK(operator_findings[0].find("'mcp__fs__'") != std::string::npos);  // no tool in it
     CHECK(operator_findings[0].find("not an MCP tool name") != std::string::npos);
-    CHECK(operator_findings[1].find("'gone'") != std::string::npos);
+    CHECK(operator_findings[1].find("not an MCP tool name") != std::string::npos);
     CHECK(operator_findings[2].find("not an MCP tool name") != std::string::npos);
+    CHECK(operator_findings[3].find("'gone'") != std::string::npos);
+    CHECK(operator_findings[4].find("not an MCP tool name") != std::string::npos);
     const auto preset_findings =
         model->LintSlices(nullptr, {{"servers", {{"fs", "ask"}, {"gh", "allow"}}}});
     REQUIRE(preset_findings.size() == 1);

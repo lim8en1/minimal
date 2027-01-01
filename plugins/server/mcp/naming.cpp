@@ -70,7 +70,11 @@ bool IsValidMcpServerName(std::string_view server_name) {
 }
 
 bool IsValidMcpToolName(std::string_view tool_name) {
-    return IsValidMcpServerName(tool_name);
+    // No trailing-'_' rule: that one keeps the SERVER segment unambiguous
+    // before the separator; the tool segment is the rest of the name, never
+    // split again.
+    return !tool_name.empty() && tool_name.find(kMcpSeparator) == std::string_view::npos &&
+           !HasDisallowedCharacter(tool_name);
 }
 
 std::string McpToolName(std::string_view server_name, std::string_view tool_name) {

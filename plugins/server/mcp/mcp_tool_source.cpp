@@ -51,11 +51,28 @@ bool McpToolSource::Activate(const std::string& member, std::string& error) {
     // starts with its group empty, and /mcp <name> enable connects it and
     // fills the group live. Enabling is an explicit user action.
     const auto status = manager_.StatusOf(member);
-    if (status.configured && !status.enabled) {
+    // A channels.json channel shares the handle map but publishes no tools:
+    // named in a preset's servers, it would spawn for an empty group.
+    if (status.configured) {
+        const auto servers = manager_.ToolServerNames();
+        if (std::find(servers.begin(), servers.end(), member) == servers.end()) {
+            error = "'" + member + "' is a signal channel (channels.json), not an MCP tool server";
+            return false;
+        }
+    }
+    const auto disabled = [this, &member] {
         logger_.info("MCP server '{}' is disabled; its tools appear when it is enabled", member);
         return true;
+    };
+    if (status.configured && !status.enabled) return disabled();
+    if (manager_.EnsureAlive(member, error)) return true;
+    // A disable that landed between the status read and the check is the
+    // same deliberate off, not a failure.
+    if (const auto now = manager_.StatusOf(member); now.configured && !now.enabled) {
+        error.clear();
+        return disabled();
     }
-    return manager_.EnsureAlive(member, error);
+    return false;
 }
 
 void McpToolSource::Close() {
