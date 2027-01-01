@@ -539,8 +539,9 @@ The pattern ("per-preset options"):
    service that takes the preset's whole `config::PresetStates` and reads
    YOUR entry from it (`config::PresetStateOf(states, "<plugin>")`) -- never
    another plugin's. `node`'s `ContractOf(states)` (read by `subagents`) and
-   memory's learned-skill visibility (`LearnedVisibility::Sees`, read by
-   `skills`) are the bundled ones. The states ride `AgentPreset::plugin_states`,
+   memory's learned-skill visibility (`LearnedVisibility::Sees` and
+   `SeesAny`, read by `skills`, which answers memory's `SkillNames::Find`
+   for the same states) are the bundled ones. The states ride `AgentPreset::plugin_states`,
    `AgentPresetSummary::states` (the listing) and `ToolContext::preset_states`.
 
 **Naming a tool in text** — an operator alias can rename any tool, so a
