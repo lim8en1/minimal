@@ -121,6 +121,9 @@ public:
     // (one a preset does not see) to the next, as if it were not there.
     std::vector<SkillMeta> DeclarationsFor(const std::filesystem::path& project_root,
                                            std::string_view name) const;
+    // Every name's, from one scan: each name's declarations in that order
+    // (AllFor keeps the first of each).
+    std::vector<SkillMeta> DeclarationsFor(const std::filesystem::path& project_root) const;
 
     // The body of the skill `meta` describes (LoadBody's read), for a
     // declaration DeclarationsFor chose rather than the nearest.

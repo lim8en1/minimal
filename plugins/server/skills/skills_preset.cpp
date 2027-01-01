@@ -1,6 +1,8 @@
 #include "skills_preset.hpp"
 
+#include <algorithm>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -38,25 +40,19 @@ std::vector<SkillMeta> SeenFor(const SkillRegistry& registry,
                                const plugins::ServiceRegistry* services,
                                const std::filesystem::path& project_root,
                                const config::PresetStates& states) {
-    auto merged = registry.AllFor(project_root);
     const auto* visibility = VisibilityIn(services);
-    if (visibility == nullptr) return merged;
+    if (visibility == nullptr) return registry.AllFor(project_root);
+    // One scan's declarations, each name's nearest first: the first the
+    // writer does not hide is the name's.
     std::vector<SkillMeta> seen;
-    seen.reserve(merged.size());
-    for (auto& meta : merged) {
-        if (!Hidden(*visibility, states, meta)) {
-            seen.push_back(std::move(meta));
-            continue;
-        }
-        // Rare (a name declared in two places, the nearer one hidden): the
-        // declarations again, past every hidden one.
-        for (auto& next : registry.DeclarationsFor(project_root, meta.name)) {
-            if (!Hidden(*visibility, states, next)) {
-                seen.push_back(std::move(next));
-                break;
-            }
-        }
+    std::unordered_set<std::string> decided;
+    for (auto& meta : registry.DeclarationsFor(project_root)) {
+        if (decided.contains(meta.name) || Hidden(*visibility, states, meta)) continue;
+        decided.insert(meta.name);
+        seen.push_back(std::move(meta));
     }
+    std::sort(seen.begin(), seen.end(),
+              [](const SkillMeta& a, const SkillMeta& b) { return a.name < b.name; });
     return seen;
 }
 

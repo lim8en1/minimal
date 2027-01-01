@@ -623,6 +623,20 @@ std::vector<SkillMeta> SkillRegistry::DeclarationsFor(const std::filesystem::pat
     return out;
 }
 
+std::vector<SkillMeta> SkillRegistry::DeclarationsFor(
+    const std::filesystem::path& project_root) const {
+    std::vector<SkillMeta> out;
+    std::lock_guard<std::mutex> lock(cache_->mu);
+    if (ProjectScoped(project_root)) {
+        const View& overlay = OverlayLocked(project_root);
+        out = overlay.skills;
+        out.insert(out.end(), overlay.shadowed.begin(), overlay.shadowed.end());
+    }
+    const auto& global = GlobalLocked().skills;
+    out.insert(out.end(), global.begin(), global.end());
+    return out;
+}
+
 std::optional<std::string> SkillRegistry::LoadBodyOf(const SkillMeta& meta) {
     return ReadSkillBody(meta);
 }

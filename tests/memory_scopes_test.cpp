@@ -27,6 +27,7 @@
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/preset_extensions.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/ext/skills/learned_visibility.hpp"
 #include "minimal/ext/skills/skill_names.hpp"
@@ -1039,6 +1040,15 @@ TEST_CASE("memory_save and memory_forget leave another scope's file alone when i
         CHECK(ReadAll(fact) == fact_before);
         CHECK(ReadAll(skill) == skill_before);
     }
+
+    // A hand-made file whose name holds a control byte is listed, and
+    // forgotten, by its folded name: still the other scope's file.
+    const fs::path odd = h.f.project / ".minimal" / "memory" / "odd\x01name.md";
+    WriteText(odd, "---\ndescription: odd.\n---\nBody.\n");
+    const std::string folded = minimal::common::FoldControls("odd\x01name");
+    REQUIRE(folded != "odd\x01name");
+    CHECK(h.Forget(Fixture::Named(folded, "fact", "project"), Slice("off", "read_write")).is_error);
+    CHECK(fs::exists(odd));
 
     // A new name is the target scope's to save.
     REQUIRE_FALSE(

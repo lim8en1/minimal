@@ -243,9 +243,12 @@ bool SharedWithUnwritableScope(const Entry& entry, const Locations& where,
     // A scope the session writes lists its entries too, and the scan's
     // refusal names them: nothing there is hidden.
     if (rules.Writes(other) && (other == Scope::kGlobal || where.project_trusted)) return false;
+    // By the file's own name: a scanned entry's `name` is folded for
+    // display.
     const std::filesystem::path theirs =
-        entry.type == EntryType::kFact ? FactsDir(other, where) / (entry.name + ".md")
-                                       : SkillsDir(other, where) / entry.name / "SKILL.md";
+        entry.type == EntryType::kFact
+            ? FactsDir(other, where) / entry.path.filename()
+            : SkillsDir(other, where) / entry.path.parent_path().filename() / "SKILL.md";
     std::error_code ec;
     if (!std::filesystem::exists(theirs, ec) || ec) return false;
     const auto mine_dir = std::filesystem::weakly_canonical(entry.path.parent_path(), ec);
