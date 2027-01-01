@@ -83,7 +83,11 @@ std::optional<BudgetGate::Spend> BudgetGate::StoredSpend(const std::string& sess
     const SessionTotals totals = Aggregate(session_id, "", history.turns, rates_.Resolver());
     const Spend spend{totals.total_cost, totals.unpriced_turns};
     const std::lock_guard<std::mutex> lock(spent_mtx_);
-    if (spent_.size() >= kMaxRememberedFolds) spent_.clear();
+    // Full: one entry goes for each new one, so a check over more sessions
+    // than the bound keeps most of what it just read.
+    if (spent_.size() >= kMaxRememberedFolds && !spent_.contains(session_id)) {
+        spent_.erase(spent_.begin());
+    }
     spent_.insert_or_assign(session_id, SpendMemo{written, rates_generation, spend});
     return spend;
 }

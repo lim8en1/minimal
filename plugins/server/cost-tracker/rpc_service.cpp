@@ -291,9 +291,12 @@ CostRpcService::StoredMembers CostRpcService::FoldStored(const std::vector<std::
         } catch (const std::exception& error) {
             // One corrupt blob loses one session's share of the subtotal, not
             // the whole answer -- the same skip rule the "list" path follows.
+            // Remembered like a fold: read (and logged) again only once the
+            // session is written.
             minimal::common::DefaultLogger().warn(
                 "cost-tracker: skipping unreadable cost history for session {}: {}", id,
                 error.what());
+            Remember(id, FoldMemo{written, rates_generation, std::nullopt});
             stored.emplace(id, std::nullopt);
             continue;
         }
@@ -303,14 +306,20 @@ CostRpcService::StoredMembers CostRpcService::FoldStored(const std::vector<std::
                                                      : std::nullopt);
         }
         StoredMember member{std::move(history.parent_session_id), fold.Finish()};
-        {
-            const std::lock_guard<std::mutex> lock(folds_mtx_);
-            if (folds_.size() >= kMaxRememberedFolds) folds_.clear();
-            folds_.insert_or_assign(id, FoldMemo{written, rates_generation, member});
-        }
+        Remember(id, FoldMemo{written, rates_generation, member});
         stored.emplace(id, std::move(member));
     }
     return stored;
+}
+
+void CostRpcService::Remember(const std::string& id, FoldMemo memo) {
+    const std::lock_guard<std::mutex> lock(folds_mtx_);
+    // Full: one entry goes for each new one, so a call over more sessions
+    // than the bound keeps most of what it just read.
+    if (folds_.size() >= kMaxRememberedFolds && !folds_.contains(id)) {
+        folds_.erase(folds_.begin());
+    }
+    folds_.insert_or_assign(id, std::move(memo));
 }
 
 plugins::PluginRpcHandler::Reply CostRpcService::GroupTotals(const nlohmann::json& group) {

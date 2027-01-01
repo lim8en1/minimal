@@ -2,6 +2,15 @@
 
 namespace minimal::cost_tracker {
 
+namespace {
+
+bool Reported(const llm::Usage& usage) {
+    return usage.input_tokens > 0 || usage.output_tokens > 0 ||
+           usage.cache_read_input_tokens > 0 || usage.cache_creation_input_tokens > 0;
+}
+
+}  // namespace
+
 void InFlightUsage::RecordRound(const std::string& session_id,
                                 const agent::RoundUsage& round) {
     PricedProvider provider = PricedProviderOf(round.provider);
@@ -54,7 +63,19 @@ std::vector<TurnRecord> InFlightUsage::Records(const std::string& session_id,
     std::vector<TurnRecord> records;
     for (const auto& [turn, models] : it->second) {
         if (except_turn != 0 && turn == except_turn) continue;
+        // A turn is unpriced only when none of its rounds reported -- its
+        // record's rule (cost_observer.cpp). A model slice that reported
+        // nothing beside one that did is left out, and the turn's other
+        // slices go partial: a floor, never an unpriced turn.
+        bool turn_reported = false;
+        bool turn_whole = true;
         for (const auto& [key, model_usage] : models) {
+            if (Reported(model_usage.usage)) turn_reported = true;
+            if (!model_usage.fully_reported) turn_whole = false;
+        }
+        for (const auto& [key, model_usage] : models) {
+            const bool reported = Reported(model_usage.usage);
+            if (turn_reported && !reported) continue;
             TurnRecord record;
             record.model = std::get<3>(key);
             record.provider = model_usage.provider;
@@ -62,11 +83,8 @@ std::vector<TurnRecord> InFlightUsage::Records(const std::string& session_id,
             record.usage.output_tokens = model_usage.usage.output_tokens;
             record.usage.cache_read_tokens = model_usage.usage.cache_read_input_tokens;
             record.usage.cache_write_tokens = model_usage.usage.cache_creation_input_tokens;
-            record.usage.usage_reported =
-                model_usage.usage.input_tokens > 0 || model_usage.usage.output_tokens > 0 ||
-                model_usage.usage.cache_read_input_tokens > 0 ||
-                model_usage.usage.cache_creation_input_tokens > 0;
-            record.usage.usage_partial = !model_usage.fully_reported;
+            record.usage.usage_reported = reported;
+            record.usage.usage_partial = !turn_whole;
             records.push_back(std::move(record));
         }
     }

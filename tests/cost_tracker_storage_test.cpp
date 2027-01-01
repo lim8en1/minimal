@@ -530,3 +530,13 @@ TEST_CASE("a session's write generation moves with its own writes alone",
     other.Save("a", SessionHistory{});
     CHECK(harness.store.session_generation("a") > a);
 }
+
+TEST_CASE("a Save that would store a generation the next read refuses writes nothing",
+          "[cost_tracker][storage][regression]") {
+    Harness harness;
+    const std::string key = std::string(kSessionKeyPrefix) + "s1";
+    const std::string head = R"({"chunk_gen": 2147483647, "chunks": 1, "turns": []})";
+    harness.storage.Set(kStorageNamespace, key, head);
+    CHECK_THROWS(harness.store.Save("s1", SessionHistory{}));
+    CHECK(harness.storage.Get(kStorageNamespace, key) == std::optional<std::string>(head));
+}

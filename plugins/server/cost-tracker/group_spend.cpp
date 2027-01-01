@@ -1,6 +1,7 @@
 #include "group_spend.hpp"
 
 #include <algorithm>
+#include <cstdint>
 #include <exception>
 #include <sstream>
 #include <stdexcept>
@@ -70,21 +71,31 @@ GroupSpend CollectGroupSpend(const std::string& group_id, const std::vector<std:
     }
 
     // Each history read once, outside the commit lock (commit_read.hpp);
-    // the rounds in flight under it, at the stored side's moment.
+    // the rounds in flight under it, at the stored side's moment. A read
+    // again (a write raced the last) reads only the histories written since:
+    // stamped before each load, an unchanged stamp is an unchanged history.
     struct Stored {
+        std::uint64_t written = 0;  // CostStore::session_generation at the load
+        bool readable = false;
         std::vector<TurnRecord> turns;
-        std::string error;  // set when the history could not be read
+        std::string error;  // why, when not readable
     };
     std::unordered_map<std::string, Stored> stored;
     const auto read_stored = [&] {
-        stored.clear();
         for (const auto& id : ids) {
-            Stored& entry = stored[id];
+            const std::uint64_t written = store.session_generation(id);
+            if (const auto it = stored.find(id); it != stored.end() && it->second.written == written) {
+                continue;
+            }
+            Stored entry;
+            entry.written = written;
             try {
                 entry.turns = store.Load(id).turns;
+                entry.readable = true;
             } catch (const std::exception& error) {
                 entry.error = error.what();
             }
+            stored.insert_or_assign(id, std::move(entry));
         }
     };
     std::unordered_map<std::string, std::vector<TurnRecord>> live;
@@ -115,7 +126,7 @@ GroupSpend CollectGroupSpend(const std::string& group_id, const std::vector<std:
         bool skipped = false;
         for (const auto& id : subtrees[i]) {
             const Stored& entry = stored.at(id);
-            if (!entry.error.empty()) {
+            if (!entry.readable) {
                 skipped = true;
                 ++spend.skipped_sessions;
                 common::DefaultLogger().warn(

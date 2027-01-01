@@ -61,8 +61,8 @@ inline constexpr int kStoredReadAttempts = 2;
 
 // Folded stored totals remembered per session (the totals pushes, the budget
 // gate): the live sessions of a busy server, and a page of rows, fit well
-// under it. Past it the memory starts over -- a cost of a re-read, never of
-// a wrong figure.
+// under it. Past it one entry goes for each one added -- a cost of a
+// re-read, never of a wrong figure.
 inline constexpr std::size_t kMaxRememberedFolds = 4096;
 
 }  // namespace minimal::cost_tracker
