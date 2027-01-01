@@ -6060,6 +6060,29 @@ TEST_CASE("a run record refuses resume and fork and pages as pruned",
     CHECK(messages.messages_size() == 0);
 }
 
+TEST_CASE("a fork of an unknown session is NOT_FOUND, as a resume of one is",
+          "[session_service][fork]") {
+    ServiceFixture fixture;
+    fixture.Start();
+    const auto sessions_before = fixture.db->ListSessions({}).size();
+
+    grpc::ClientContext resume_context;
+    v1::CreateSessionRequest resume;
+    resume.set_session_id("no-such-session");
+    v1::CreateSessionResponse ignored;
+    CHECK(fixture.stub->CreateSession(&resume_context, resume, &ignored).error_code() ==
+          grpc::StatusCode::NOT_FOUND);
+
+    grpc::ClientContext fork_context;
+    v1::ForkSessionRequest fork;
+    fork.set_source_session_id("no-such-session");
+    v1::ForkSessionResponse forked;
+    const auto status = fixture.stub->ForkSession(&fork_context, fork, &forked);
+    CHECK(status.error_code() == grpc::StatusCode::NOT_FOUND);
+    CHECK(status.error_message().find("no-such-session") != std::string::npos);
+    CHECK(fixture.db->ListSessions({}).size() == sessions_before);  // no fork row minted
+}
+
 TEST_CASE("UpdateSession sets a child session's own class and re-announces it on its tab",
           "[session_service][retention]") {
     ServiceFixture fixture;
