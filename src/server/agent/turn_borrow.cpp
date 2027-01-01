@@ -13,8 +13,17 @@ TurnBorrow::~TurnBorrow() {
     // landing DURING a borrowed turn would be reverted by a pop-time snapshot),
     // and read and applied under SetRunMode's lock, so one landing during the
     // restore is not overwritten by the value read just before it.
-    deps_.apply(deps_.session_preset, *deps_.session_provider);
-    deps_.apply_run_mode(std::nullopt);
+    // Each restore on its own, and neither may throw out of a destructor
+    // (std::terminate): a failed rebind must not also skip the run mode's.
+    // Nothing to report to -- the turn is already unwinding or done.
+    try {
+        deps_.apply(deps_.session_preset, *deps_.session_provider);
+    } catch (...) {
+    }
+    try {
+        deps_.apply_run_mode(std::nullopt);
+    } catch (...) {
+    }
 }
 
 std::optional<std::string> TurnBorrow::Begin(const QueuedTurn* overrides) {
@@ -70,9 +79,13 @@ std::optional<std::string> TurnBorrow::Begin(const QueuedTurn* overrides) {
         }
         // The borrowed preset's gates govern the borrowed turn. Its run mode can
         // only narrow the session's CURRENT posture, never the default from
-        // params/preset.
+        // params/preset. A model-only borrow brings no preset, so no ceiling:
+        // the session's own preset's run_mode is the settings default stamped
+        // at resolve, and clamping to it demoted a Bypass session's turn.
         deps_.apply(transient, borrowed_provider_ ? *borrowed_provider_ : *deps_.session_provider);
-        deps_.apply_run_mode(transient.run_mode);
+        deps_.apply_run_mode(overrides->agent_preset.empty()
+                                 ? std::nullopt
+                                 : std::optional<tools::PermissionRunMode>(transient.run_mode));
     } catch (const std::exception& error) {
         return std::string(error.what());
     }
