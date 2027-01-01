@@ -1765,10 +1765,8 @@ command. The literal targets beside it are still judged each on its own, so
 `echo a > .env && echo b > $OUT` is denied for `.env`. A relative target is
 judged where the command starts (the session's cwd): a `cd` in the command
 is not followed (`cd /tmp && echo x > f` is judged as `f` there). The output files
-of the readers below are writes too: `sort -o f`, `uniq in out`, `find
--fprint f`, and find's `-delete` as a write of its start paths; an unquoted
-expansion given to `sort`, `uniq` or `find` (`sort $OPTS f`, `find . $ACTIONS`)
-may be one of those, so it is a write the shell computes.
+of the readers below are writes too: `sort -o f`, `sort -T d`, `uniq in out`, `find
+-fprint f`, and find's `-delete` as a write of its start paths.
 
 A file a command **names as a read** is judged by the `bash_read` rule as
 the `read` tool judges a path: an input redirect's target (`head < f`), and
@@ -1805,8 +1803,10 @@ long option -- on a pipe, a long option makes the reader a stage that
 needs an allow; the bundled read-only presets allow no reader); the directory a `cd` moves to; what a computed word expands
 to (`cat "$F"` runs in a working preset wherever `$F` points, a dotenv
 file included, and so does `cat .e*` or `head < ~/x`: only a path the
-command names is judged); what lies under a directory a recursive read is
-given; a symlink, judged where it resolves (a link out of a skill
+command names is judged, and a write option, find action or uniq output a
+computed word may carry, `sort $OPTS f`, `find . $ACTIONS` or `uniq f $OUT`,
+is not seen); what lies
+under a directory a recursive read is given; a symlink, judged where it resolves (a link out of a skill
 directory leaves the read root). The protected routes for files are the `read`, `grep`, `grep_files`
 and `glob` tools.
 

@@ -131,14 +131,6 @@ void ApplyValue(ValueRole role, const ReaderArg& value, ReaderCall& call, bool& 
     }
 }
 
-// Whether some option or operand makes this reader write a file.
-bool CanWrite(std::string_view program, const Grammar& grammar) {
-    const auto writes = [](const auto& entry) { return entry.second == ValueRole::kWrite; };
-    return program == "uniq" ||
-           std::any_of(grammar.short_values.begin(), grammar.short_values.end(), writes) ||
-           std::any_of(grammar.long_values.begin(), grammar.long_values.end(), writes);
-}
-
 ReaderCall AnalyzeGeneric(std::string_view program, const Grammar& grammar,
                           const std::vector<ReaderArg>& args) {
     ReaderCall call;
@@ -146,14 +138,6 @@ ReaderCall AnalyzeGeneric(std::string_view program, const Grammar& grammar,
     bool pattern_given = false;
     bool recursive = false;
     std::vector<ReaderArg> operands;
-    // An unquoted expansion anywhere -- an operand or an option's value
-    // (`sort -k $K`) -- may be any number of words: a write option or uniq's
-    // output among them.
-    if (CanWrite(program, grammar) &&
-        std::any_of(args.begin(), args.end(),
-                    [](const ReaderArg& arg) { return arg.kind == Kind::kComputed; })) {
-        call.writes_unknown = true;
-    }
     for (std::size_t i = 0; i < args.size(); ++i) {
         const ReaderArg& arg = args[i];
         if (arg.kind == Kind::kComputed) {
@@ -277,31 +261,28 @@ ReaderCall AnalyzeFind(const std::vector<ReaderArg>& args) {
     std::size_t i = 0;
     // Options before the start paths are flags (-H -L -P, BSD's -E -X -d -s
     // -x -f, GNU's -D and -O), GNU's `-D` with its debug options as the
-    // next word.
+    // next word -- a literal one: an unquoted expansion there may carry the
+    // start paths too, so it stays one.
     while (i < args.size() && args[i].kind == Kind::kLiteral && args[i].text.size() > 1 &&
            args[i].text[0] == '-' &&
            (In(args[i].text, {"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x", "-f"}) ||
             args[i].text.compare(0, 2, "-O") == 0 || args[i].text.compare(0, 2, "-D") == 0)) {
-        i += args[i].text == "-D" && i + 1 < args.size() ? 2 : 1;
+        i += args[i].text == "-D" && i + 1 < args.size() && args[i + 1].kind == Kind::kLiteral
+                 ? 2
+                 : 1;
     }
     const auto expression_starts = [](const ReaderArg& arg) {
         if (arg.kind != Kind::kLiteral || arg.text.empty()) return false;
         return arg.text[0] == '-' || In(arg.text, {"(", ")", "!", ","});
     };
-    // An unquoted expansion, among the start paths or in the expression,
-    // may be any number of words and any action, -delete and -fprint among
-    // them: what the call reads and writes is unknown.
-    if (std::any_of(args.begin(), args.end(),
-                    [](const ReaderArg& arg) { return arg.kind == Kind::kComputed; })) {
-        call.reads_unknown = true;
-        call.writes_unknown = true;
-    }
     std::vector<ReaderArg> starts;
     for (; i < args.size() && !expression_starts(args[i]); ++i) starts.push_back(args[i]);
     if (starts.empty()) starts.push_back({".", Kind::kLiteral});
     call.reads = starts;
     for (; i < args.size(); ++i) {
         const ReaderArg& arg = args[i];
+        // A computed word may be any action: what the call does is unknown.
+        if (arg.kind == Kind::kComputed) call.reads_unknown = true;
         if (arg.kind != Kind::kLiteral) continue;
         if (arg.text == "-delete") {
             call.writes.insert(call.writes.end(), starts.begin(), starts.end());
@@ -332,7 +313,7 @@ ReaderCall AnalyzeReader(std::string_view program, const std::vector<ReaderArg>&
 
 bool IsPureFilter(const ReaderCall& call) {
     return call.reads_stdin && call.reads.empty() && !call.reads_unknown && call.writes.empty() &&
-           !call.writes_unknown && !call.long_option;
+           !call.long_option;
 }
 
 }  // namespace minimal::tools_bash
