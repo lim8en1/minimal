@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -290,4 +291,46 @@ TEST_CASE("AnthropicProvider::StreamComplete: a connection lost after message_st
     CHECK(answer.stop_reason == llm::StopReason::EndTurn);
     REQUIRE(answer.content.size() == 1);
     CHECK(std::get<llm::TextBlock>(answer.content[0]).text == "done");
+}
+
+TEST_CASE("AnthropicProvider::StreamComplete: a sink throwing while blocks close is classified",
+          "[anthropic_provider][invariant]") {
+    // Regression: the finish steps caught only AnthropicParseError, so any
+    // other exception out of the sink escaped the provider unclassified.
+    const std::string body =
+        Frame(nlohmann::json::parse(
+            R"({"type":"message_start","message":{"id":"msg_1","model":"m","usage":{"input_tokens":1}}})")) +
+        Frame(nlohmann::json::parse(
+            R"({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})")) +
+        Frame(nlohmann::json::parse(
+            R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"part"}})"));
+    const auto throwing_stop = [](const llm::StreamEvent& event) -> bool {
+        if (std::holds_alternative<llm::ContentBlockStopEvent>(event)) {
+            throw std::runtime_error("sink failed");
+        }
+        return true;
+    };
+
+    SECTION("a stream ended without a completion") {
+        LoopbackHttpServer server({HttpResponseOf(200, "OK", "text/event-stream", body)});
+        Request fixture;
+        CHECK_THROWS_AS(ProviderFor(server).StreamComplete(fixture.request, throwing_stop),
+                        llm::LlmError);
+    }
+    SECTION("a completed stream with a block opened after its stop_reason") {
+        std::string whole = body;
+        whole += Frame(nlohmann::json::parse(
+            R"({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}})"));
+        whole += Frame(nlohmann::json::parse(
+            R"({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}})"));
+        LoopbackHttpServer server({HttpResponseOf(200, "OK", "text/event-stream", whole)});
+        Request fixture;
+        const auto throwing_late_stop = [](const llm::StreamEvent& event) -> bool {
+            const auto* stop = std::get_if<llm::ContentBlockStopEvent>(&event);
+            if (stop && stop->block_index == 1) throw std::runtime_error("sink failed");
+            return true;
+        };
+        CHECK_THROWS_AS(ProviderFor(server).StreamComplete(fixture.request, throwing_late_stop),
+                        llm::LlmError);
+    }
 }

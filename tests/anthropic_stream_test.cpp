@@ -574,3 +574,94 @@ TEST_CASE("AnthropicStreamReassembler: content a block's start carries is kept",
     CHECK(std::get<llm::ToolUseBlock>(response.content[3]).input ==
           nlohmann::json{{"path", "b"}});
 }
+
+TEST_CASE("AnthropicStreamReassembler: redacted data and tool ids count against the content cap",
+          "[anthropic_stream]") {
+    // Regression: these were kept until Finalize without being charged, so
+    // blocks of them grew past llm::kMaxStreamContentBytes unchecked.
+    const std::string filler(llm::kMaxStreamContentBytes - 4, 'x');
+    const auto fill = [&](AnthropicStreamReassembler& reassembler) {
+        nlohmann::json delta = nlohmann::json::parse(
+            R"({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":""}})");
+        delta["delta"]["text"] = filler;
+        REQUIRE(reassembler.FeedFrame(delta.dump(), nullptr));
+    };
+    SECTION("redacted_thinking data") {
+        AnthropicStreamReassembler reassembler;
+        fill(reassembler);
+        CHECK_THROWS_AS(reassembler.FeedFrame(
+                            R"({"type":"content_block_start","index":1,)"
+                            R"("content_block":{"type":"redacted_thinking","data":"0123456789"}})",
+                            nullptr),
+                        AnthropicParseError);
+    }
+    SECTION("a tool_use id and name") {
+        AnthropicStreamReassembler reassembler;
+        fill(reassembler);
+        CHECK_THROWS_AS(reassembler.FeedFrame(
+                            R"({"type":"content_block_start","index":1,)"
+                            R"("content_block":{"type":"tool_use","id":"toolu_1","name":"read","input":{}}})",
+                            nullptr),
+                        AnthropicParseError);
+    }
+}
+
+TEST_CASE("AnthropicStreamReassembler: a sparse index's holes get no stop", "[anthropic_stream]") {
+    // Regression: every default Block a sparse index resized in was "open",
+    // so the sink got stops for blocks it was never told about.
+    AnthropicStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    auto sink = CollectInto(events);
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_start","index":3,"content_block":{"type":"text","text":"hi"}})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"message_delta","delta":{"stop_reason":"end_turn"}})", sink));
+    std::vector<int> stops;
+    for (const auto& event : events) {
+        if (const auto* stop = std::get_if<llm::ContentBlockStopEvent>(&event)) {
+            stops.push_back(stop->block_index);
+        }
+    }
+    CHECK(stops == std::vector<int>{3});
+}
+
+TEST_CASE("AnthropicStreamReassembler: a stop refused during message_stop leaves CloseOpenBlocks "
+          "the rest",
+          "[anthropic_stream]") {
+    // Regression: message_stop marked the stream finished before its stops,
+    // so CloseOpenBlocks after a refusal there returned without closing.
+    AnthropicStreamReassembler reassembler;
+    std::vector<llm::StreamEvent> events;
+    bool refuse_stops = false;
+    llm::StreamEventSink sink = [&](const llm::StreamEvent& event) {
+        events.push_back(event);
+        return !(refuse_stops && std::holds_alternative<llm::ContentBlockStopEvent>(event));
+    };
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_start","index":0,"content_block":{"type":"text","text":"a"}})",
+        sink));
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_start","index":1,"content_block":{"type":"text","text":"b"}})",
+        sink));
+    refuse_stops = true;
+    CHECK_FALSE(reassembler.FeedFrame(R"({"type":"message_stop"})", sink));
+    refuse_stops = false;
+    reassembler.CloseOpenBlocks(sink);
+    REQUIRE(Has<llm::ContentBlockStopEvent>(events, events.size() - 1));
+    CHECK(As<llm::ContentBlockStopEvent>(events, events.size() - 1).block_index == 1);
+}
+
+TEST_CASE("AnthropicStreamReassembler: a signature on a thinking block's start is kept",
+          "[anthropic_stream]") {
+    AnthropicStreamReassembler reassembler;
+    REQUIRE(reassembler.FeedFrame(
+        R"({"type":"content_block_start","index":0,)"
+        R"("content_block":{"type":"thinking","thinking":"hm","signature":"sig"}})",
+        nullptr));
+    REQUIRE(reassembler.FeedFrame(R"({"type":"content_block_stop","index":0})", nullptr));
+    const llm::ChatResponse response = reassembler.Finalize();
+    REQUIRE(response.content.size() == 1);
+    CHECK(ReadThinkingRecord(std::get<llm::ThinkingBlock>(response.content[0])).signature ==
+          std::optional<std::string>("sig"));
+}

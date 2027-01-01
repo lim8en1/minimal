@@ -121,11 +121,15 @@ bool AnthropicStreamReassembler::Dispatch(const nlohmann::json& event, std::stri
         const auto& content_block = event.at("content_block");
         const std::string block_type = StringOr(content_block, "type");
         if (index >= blocks_.size()) blocks_.resize(index + 1);
+        blocks_[index].announced = true;
 
         if (block_type == "tool_use") {
             blocks_[index].kind = Block::Kind::ToolUse;
             blocks_[index].id = StringOr(content_block, "id");
             blocks_[index].name = StringOr(content_block, "name");
+            // Kept until Finalize like content, so charged like it: 4096
+            // blocks of wire-sized ids would otherwise ride outside the cap.
+            Accumulate(accumulated_bytes_, blocks_[index].id.size() + blocks_[index].name.size());
             // Anthropic starts every tool_use with `input: {}` and streams the
             // arguments; a proxy may carry them here instead. Used only when
             // no input_json_delta arrives (Finalize).
@@ -147,12 +151,19 @@ bool AnthropicStreamReassembler::Dispatch(const nlohmann::json& event, std::stri
             if (block_type == "redacted_thinking" && content_block.contains("data") &&
                 content_block.at("data").is_string()) {
                 blocks_[index].redacted_data = content_block.at("data").get<std::string>();
+                Accumulate(accumulated_bytes_, blocks_[index].redacted_data->size());
             }
             // No dedicated "block started" event for text/thinking in
             // stream_event.hpp -- the first delta implies it, same as
             // provider-openai's text blocks. A seed the start carries (empty
             // from Anthropic; a proxy may fill it) is that first delta.
             if (block_type == "thinking") {
+                // A proxy that delivers a whole block on its start carries
+                // the signature there too; no signature_delta follows.
+                if (std::string signature = StringOr(content_block, "signature"); !signature.empty()) {
+                    Accumulate(accumulated_bytes_, signature.size());
+                    blocks_[index].signature = std::move(signature);
+                }
                 std::string seed = StringOr(content_block, "thinking");
                 if (!seed.empty()) {
                     Accumulate(accumulated_bytes_, seed.size());
@@ -177,6 +188,7 @@ bool AnthropicStreamReassembler::Dispatch(const nlohmann::json& event, std::stri
     if (type == "content_block_delta") {
         const std::size_t index = CheckedBlockIndex(IndexOr(event, "index"));
         if (index >= blocks_.size()) blocks_.resize(index + 1);
+        blocks_[index].announced = true;   // a delta implies the start, as for text
         const auto& delta = event.at("delta");
         const std::string delta_type = StringOr(delta, "type");
 
@@ -227,7 +239,6 @@ bool AnthropicStreamReassembler::Dispatch(const nlohmann::json& event, std::stri
                 // stops BEFORE MessageDeltaEvent (blocks close, then the
                 // message ends -- the same order a well-formed stream uses).
                 if (!EmitStopsForOpenBlocks(sink)) return false;
-                finished_ = true;
                 completed_ = true;
                 if (sink && !sink(llm::MessageDeltaEvent{stop_reason_})) return false;
             }
@@ -257,7 +268,6 @@ bool AnthropicStreamReassembler::Dispatch(const nlohmann::json& event, std::stri
         // Blocks close before the message ends, here as on message_delta: a
         // stream that skipped both content_block_stop and the stop_reason
         // otherwise sent its stops after MessageStop (CloseOpenBlocks).
-        finished_ = true;
         if (!EmitStopsForOpenBlocks(sink)) return false;
         if (sink && !sink(llm::MessageStopEvent{})) return false;
         return true;
@@ -288,17 +298,17 @@ bool AnthropicStreamReassembler::StopBlock(std::size_t index, const llm::StreamE
 
 bool AnthropicStreamReassembler::EmitStopsForOpenBlocks(const llm::StreamEventSink& sink) {
     for (std::size_t i = 0; i < blocks_.size(); ++i) {
-        if (!blocks_[i].stopped && !StopBlock(i, sink)) return false;
+        // A hole a sparse index left was never announced: no stop for it.
+        if (blocks_[i].announced && !blocks_[i].stopped && !StopBlock(i, sink)) return false;
     }
     return true;
 }
 
 void AnthropicStreamReassembler::CloseOpenBlocks(const llm::StreamEventSink& sink) {
-    // Idempotent against the message_delta path via finished_, same as
-    // provider-openai's CloseOpenBlocks. Nothing follows the stops here, so a
-    // sink that refuses one needs no answer.
-    if (finished_) return;
-    finished_ = true;
+    // Idempotent against the message_delta path via each block's stopped
+    // flag. No "finished" guard: message_stop set one before its stops, so a
+    // sink refusing one there left the rest open for good. Nothing follows
+    // the stops here, so a sink that refuses one needs no answer.
     (void)EmitStopsForOpenBlocks(sink);
 }
 

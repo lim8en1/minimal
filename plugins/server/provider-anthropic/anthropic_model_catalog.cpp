@@ -19,11 +19,31 @@ using nlohmann::json;
 
 constexpr const char* kAnthropicVersion = "2023-06-01";
 
+// The cursor is the remote's text: percent-encoded, a `&`, `#` or space in
+// it cannot change the query or fail the next page's request.
+std::string PercentEncoded(std::string_view text) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    for (const char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        if ((byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
+            (byte >= '0' && byte <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+            out += c;
+        } else {
+            out += '%';
+            out += kHex[byte >> 4];
+            // NOLINTNEXTLINE(readability-magic-numbers) -- a byte's low hex digit
+            out += kHex[byte & 0xF];
+        }
+    }
+    return out;
+}
+
 std::string ModelsUrl(const std::string& base_url, const std::optional<std::string>& after_id) {
     std::string url = base_url;
     while (!url.empty() && url.back() == '/') url.pop_back();
     url += "/v1/models?limit=" + std::to_string(kModelsPageLimit);
-    if (after_id) url += "&after_id=" + *after_id;
+    if (after_id) url += "&after_id=" + PercentEncoded(*after_id);
     return url;
 }
 
@@ -56,8 +76,9 @@ ModelListPage ParseModelListPage(const std::string& body) {
         throw std::runtime_error("model list: expected an object with a \"data\" array");
     }
 
+    // Not reserved for the array's length (provider-openai's rule): a body
+    // of skipped rows would reserve for models never kept.
     ModelListPage page;
-    page.models.reserve(doc.at("data").size());
     for (auto& entry : doc.at("data")) {
         if (!entry.is_object() || !entry.contains("id") || !entry.at("id").is_string() ||
             entry.at("id").get<std::string>().empty()) {

@@ -13,7 +13,8 @@ namespace minimal::provider_anthropic {
 // thinking budget each rung gets on models that only take a budget
 // (pre-adaptive: Haiku 4.5 and older). A scale, not data: each rung doubles
 // the last, all well under every such model's output cap (the caller clamps
-// against max_tokens when known). "minimal" has no rung: no thinking block.
+// against max_tokens when known). "minimal" has no rung, and no Anthropic
+// reading: DeriveParameters refuses it ("none" omits thinking instead).
 inline constexpr std::pair<std::string_view, int> kThinkingBudgets[] = {
     {"low", 4096}, {"medium", 8192}, {"high", 16384}, {"xhigh", 32768}, {"max", 65536},
 };

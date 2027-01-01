@@ -24,6 +24,23 @@ constexpr const char* kAnthropicVersion = "2023-06-01";
     throw llm::LlmError(llm::LlmErrorCategory::ParseError, error.what());
 }
 
+// The stream's last steps -- closing its blocks through the sink, assembling
+// the response -- with the feed path's classification: an exception out of
+// the sink or Finalize other than a parse error escaped StreamComplete
+// unclassified from here (same helper as provider-openai's).
+template <typename Step>
+llm::ChatResponse ClassifiedFinish(Step&& step) {
+    try {
+        return step();
+    } catch (const AnthropicParseError& error) {
+        RethrowParseErrorAsLlmError(error);
+    } catch (const llm::LlmError&) {
+        throw;
+    } catch (const std::exception& error) {
+        throw llm::LlmError(llm::LlmErrorCategory::ParseError, error.what());
+    }
+}
+
 // BuildRequestBody runs OUTSIDE the transport try/catch blocks below, so an
 // exception out of it used to escape the provider unclassified. The string
 // escaping now replaces invalid UTF-8 rather than throwing; any residual
@@ -224,7 +241,7 @@ llm::ChatResponse AnthropicProvider::StreamComplete(const llm::ChatRequest& requ
             throw ClassifyHttpFailure(response_status, error_body, response_headers);
         }
         if (cancelled_by_sink || error.kind() == net::HttpErrorKind::Cancelled) {
-            try {
+            return ClassifiedFinish([&] {
                 // Blocks announced but never closed: a user cancel is
                 // reported as Cancelled, not a parse failure -- same
                 // tolerance mode as provider-openai's.
@@ -233,21 +250,17 @@ llm::ChatResponse AnthropicProvider::StreamComplete(const llm::ChatRequest& requ
                     reassembler.Finalize(/*tolerate_malformed_tool_calls=*/true);
                 response.stop_reason = llm::StopReason::Cancelled;
                 return StampProducer(std::move(response), request.model);
-            } catch (const AnthropicParseError& parse_error) {
-                RethrowParseErrorAsLlmError(parse_error);
-            }
+            });
         }
         // The connection dropped AFTER message_stop but before a tidy close:
         // the answer is whole and already billed. Finalized as a Transport
         // failure, it was thrown away and re-billed on retry -- the branch
         // provider-openai has for the same case.
         if (!is_error_status && reassembler.completed()) {
-            try {
+            return ClassifiedFinish([&] {
                 reassembler.CloseOpenBlocks(sink);
                 return StampProducer(reassembler.Finalize(), request.model);
-            } catch (const AnthropicParseError& parse_error) {
-                RethrowParseErrorAsLlmError(parse_error);
-            }
+            });
         }
         if (is_error_status && response_status != 0) {
             throw ClassifyHttpFailure(response_status, error_body, response_headers);
@@ -266,18 +279,18 @@ llm::ChatResponse AnthropicProvider::StreamComplete(const llm::ChatRequest& requ
     // timeout is -- the only difference is who closed the connection. Same
     // posture as provider-openai's completed() check.
     if (!reassembler.completed()) {
-        reassembler.CloseOpenBlocks(sink);
+        ClassifiedFinish([&] {
+            reassembler.CloseOpenBlocks(sink);
+            return llm::ChatResponse{};
+        });
         throw llm::LlmError(llm::LlmErrorCategory::Transport,
                             "stream ended without a completion (no stop_reason, no message_stop)");
     }
 
-    try {
+    return ClassifiedFinish([&] {
         reassembler.CloseOpenBlocks(sink);
         return StampProducer(reassembler.Finalize(), request.model);
-    } catch (const AnthropicParseError& error) {
-        RethrowParseErrorAsLlmError(error);
-    }
-    __builtin_unreachable();  // RethrowParseErrorAsLlmError always throws
+    });
 }
 
 }  // namespace minimal::provider_anthropic

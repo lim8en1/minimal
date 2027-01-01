@@ -25,7 +25,7 @@ std::optional<int> AnthropicBudgetFor(const std::string& effort_word) {
     for (const auto& [word, budget] : kThinkingBudgets) {
         if (effort_word == word) return budget;
     }
-    return std::nullopt;  // "minimal": no thinking block at all
+    return std::nullopt;  // "minimal" (or any other word): no Anthropic reading; the caller refuses it
 }
 
 bool Supported(const json& node) {

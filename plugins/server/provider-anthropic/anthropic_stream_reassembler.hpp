@@ -78,10 +78,10 @@ private:
         std::string id, name, input_json;      // Kind::ToolUse
         std::string start_input;               // Kind::ToolUse: a non-empty start `input`, dumped
         bool stopped = false;                  // content_block_stop already seen
+        bool announced = false;                // a start or delta named it; a sparse-index hole is not
     };
 
     bool message_started_ = false;
-    bool finished_ = false;    // a stop_reason was processed -- blocks closed, MessageDeltaEvent sent
     bool completed_ = false;
     std::string id_, model_;
     std::vector<Block> blocks_;   // indexed by Anthropic's OWN content_block index -- no remapping

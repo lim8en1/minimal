@@ -148,6 +148,20 @@ TEST_CASE("AnthropicModelCatalog: follows the cursor across pages, with Anthropi
     CHECK(requests[0].find("x-gateway-tenant: t1") != std::string::npos);
 }
 
+TEST_CASE("AnthropicModelCatalog: the cursor is percent-encoded", "[anthropic_catalog]") {
+    // Regression: the remote's last_id went into the query as is, so an `&`
+    // or a space in it changed the query or failed the next page.
+    constexpr const char* kOdd =
+        R"({"data": [{"id": "m"}], "has_more": true, "last_id": "a b&c=d#e"})";
+    LoopbackHttpServer server({HttpResponseOf(200, "OK", "application/json", kOdd),
+                               HttpResponseOf(200, "OK", "application/json", kPageTwo)});
+    (void)AnthropicModelCatalog(net::HttpClient{}).List(ConfigFor(server));
+    const auto requests = server.requests();
+    REQUIRE(requests.size() == 2);
+    CHECK(requests[1].find("GET /v1/models?limit=1000&after_id=a%20b%26c%3Dd%23e ") !=
+          std::string::npos);
+}
+
 TEST_CASE("AnthropicModelCatalog: a non-2xx answer throws, classified", "[anthropic_catalog]") {
     LoopbackHttpServer server({HttpResponseOf(
         401, "Unauthorized", "application/json",
