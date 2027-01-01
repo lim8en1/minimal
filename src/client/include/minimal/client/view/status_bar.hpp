@@ -64,7 +64,9 @@ std::vector<StatusBarPart> ResolveStatusBar(const std::vector<StatusSegment>& fo
 // column of padding at each edge, so values never touch the frame. The TUI
 // and `minimal status-bar` both resolve at this, so the sample's drops are
 // the TUI's.
-// Under three columns there is no room for a value: 0.
+// Under three columns there is no room for a value: 0 -- not to be handed to
+// ResolveStatusBar, which reads <= 0 as "no bound" (RenderStatusBar draws
+// nothing then).
 inline int StatusBarContentWidth(int terminal_width) {
     return terminal_width > 2 ? terminal_width - 2 : 0;
 }

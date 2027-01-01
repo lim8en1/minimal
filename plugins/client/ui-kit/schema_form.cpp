@@ -206,7 +206,7 @@ private:
 
     static std::size_t Indent(const FormRow& row) {
         if (IsEntryRow(row)) return kNestedIndent;
-        if (row.field.is_object() && row.field.value("member", false)) return 0;
+        if (SchemaFlag(row.field, "member")) return 0;
         return !row.header && row.path.find('.') != std::string::npos ? kNestedIndent : 0;
     }
 
@@ -221,7 +221,7 @@ private:
     // was typed. Its items' own forms edit it, masked. A secret field itself
     // is not refused: its editor starts empty and types masked.
     bool RefuseSecretEdit(const FormRow& row) {
-        if (!row.holds_secret || row.field.value("secret", false)) return false;
+        if (!row.holds_secret || SchemaFlag(row.field, "secret")) return false;
         armed_message_ = row.label + " holds a secret: edit its items -- the whole value would "
                                      "show it";
         return true;
@@ -289,6 +289,9 @@ private:
             describe["checks"] = ChecksUnder(checks_, top_row_.path + "." + frame.key + ".");
         }
         rows_ = BuildFormRows(describe);
+        // A finding about the entry itself (path "" under it): no field row
+        // holds it, so it is drawn above the fields, as the plugin's are.
+        entry_checks_ = PluginChecks(describe);
         selected_ = keep_selection && was >= 0 && was < static_cast<int>(rows_.size())
                         ? was
                         : NextFieldRow(rows_, -1, +1);
@@ -446,7 +449,7 @@ private:
 
     void OpenEditor(const FormRow& row, std::string text, EditorFor purpose = EditorFor::kField) {
         edit_text_ = std::move(text);
-        secret_edit_ = purpose == EditorFor::kField && row.field.value("secret", false);
+        secret_edit_ = purpose == EditorFor::kField && SchemaFlag(row.field, "secret");
         editor_for_ = purpose;
         editing_row_ = RowKey(row);
         editing_ = true;
@@ -543,6 +546,11 @@ private:
             // What the check said about the plugin as a whole: no field row
             // holds it, and it went unshown.
             for (const FormRow& finding : PluginChecks(state.describe)) {
+                lines.push_back(hbox({text(" "), CheckLine(finding)}));
+            }
+        }
+        if (!frames_.empty()) {
+            for (const FormRow& finding : entry_checks_) {
                 lines.push_back(hbox({text(" "), CheckLine(finding)}));
             }
         }
@@ -783,7 +791,7 @@ private:
             const bool whole =
                 (row->type == "object_list" || row->type == "object_map") && row->overridden;
             const bool asks =
-                entry || whole || (row->field.value("secret", false) && row->overridden);
+                entry || whole || (SchemaFlag(row->field, "secret") && row->overridden);
             if (asks && unset_armed_ != key) {
                 unset_armed_ = key;
                 armed_message_ =
@@ -880,7 +888,7 @@ private:
             // saved until the level is left -- except a set secret, which
             // asks first as it does on the plugin's form: leaving the level
             // sends the erasure.
-            const bool secret = row->field.value("secret", false) && row->overridden;
+            const bool secret = SchemaFlag(row->field, "secret") && row->overridden;
             if (node || secret) {
                 const std::string key = (node ? "node#" : "secret#") + row->path;
                 if (unset_armed_ != key) {
@@ -923,6 +931,7 @@ private:
     // and as the levels change it.
     std::vector<Frame> frames_;
     nlohmann::json checks_;   // the plugin's last config check (describe "checks")
+    std::vector<FormRow> entry_checks_;   // the open entry's own findings (RebuildFrameRows)
     std::uint64_t checks_generation_ = 0;   // the description `checks_` is from
     FormRow top_row_;
     json top_;

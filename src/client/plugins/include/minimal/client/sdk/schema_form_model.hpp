@@ -92,6 +92,10 @@ int NextFieldRow(const std::vector<FormRow>& rows, int from, int step);
 
 // The list an item row (or the list row, or its add row) belongs to.
 nlohmann::json ListOf(const FormRow& row);
+// A schema field's boolean key ("member", "secret"): false when absent or of
+// another type -- json::value() threw type_error on a wrong-typed one, out of
+// a render or a keypress.
+bool SchemaFlag(const nlohmann::json& field, const char* key);
 // The check findings about one entry, its paths relative to it: what an
 // entry's own form shows. `prefix` is "list[2]." or "map.<name>.".
 nlohmann::json ChecksUnder(const nlohmann::json& checks, const std::string& prefix);

@@ -61,6 +61,12 @@ TEST_CASE("modal reveal gate: a modal waits for typing to settle, then stays sho
         CHECK(revealed_for == "r1");
     }
 
+    SECTION("nobody typing, the clock near its epoch: shown at once") {
+        // The last key was the clock's epoch: a process whose steady clock
+        // started recently held its first modal though nobody typed.
+        CHECK_FALSE(gate.HoldUntil(revealed_for, "r1", Clock::time_point{} + std::chrono::milliseconds(1)).has_value());
+    }
+
     SECTION("typing: held until the keys stop, then shown for good") {
         gate.NoteKeystroke(t0);
         const auto hold = gate.HoldUntil(revealed_for, "r1", t0 + std::chrono::milliseconds(10));

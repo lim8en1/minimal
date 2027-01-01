@@ -113,10 +113,11 @@ private:
         // latch stays set on a throw, so from then on its Render() drew
         // "Not implemented component". A line says what happened, and Escape
         // still closes it. Per view: another one in the slot is asked.
-        if (!faulted_.expired() && faulted_.lock() == *slot_) {
+        const auto cannot_draw = [] {
             return SealedEdges(text(" this view cannot draw (the client log says why) -- esc "
                                     "closes it "));
-        }
+        };
+        if (Faulted()) return cannot_draw();
         try {
             return SealedEdges((*slot_)->Render());
         } catch (const std::exception& error) {
@@ -125,10 +126,18 @@ private:
             common::DefaultLogger().error("plugin modal threw a non-standard exception");
         }
         faulted_ = *slot_;
-        return emptyElement();
+        return cannot_draw();   // this frame too: nothing may draw another
     }
+    bool Faulted() const { return !faulted_.expired() && faulted_.lock() == *slot_; }
     bool OnEvent(Event event) override {
         if (!*show_ || !*slot_) return false;
+        // A view that cannot draw acts on nothing it is not seen doing:
+        // Escape closes it (it is not asked whether to claim it), every
+        // other key is taken here.
+        if (Faulted()) {
+            if (event == Event::Escape && close_) close_();
+            return true;
+        }
         if (event == Event::Escape) {
             // dynamic_cast across the plugin boundary is sound: EscapeAware's
             // key function (its destructor) lives in client core, so there
@@ -151,6 +160,7 @@ private:
                 return true;
             }
         }
+
         // Plugin component code: a throw escaping into the ftxui loop would
         // std::terminate the process. Logged, and the event treated as
         // consumed.
