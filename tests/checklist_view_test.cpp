@@ -708,8 +708,9 @@ TEST_CASE("a feed whose parser throws skips that payload and keeps running",
 
 TEST_CASE("the panel scrolls a list taller than itself, its banner and count in view",
           "[checklist_view][panel][regression]") {
-    // Review: no key scrolled, and the stale banner and the done count sat
-    // inside the scrolled frame, pushed out of view by a long list.
+    // Review: no key scrolled, and the stale banner sat inside the scrolled
+    // rows, pushed out of view by a long list. (The host frames the whole
+    // panel: there a long list still pushes the count below the fold.)
     StreamApi api;
     StubFocus focus;
     focus.Set("s1", {{"t1", "s1", "first tab"}});
@@ -740,6 +741,35 @@ TEST_CASE("the panel scrolls a list taller than itself, its banner and count in 
     CHECK(draw().find("item-39") != std::string::npos);
     REQUIRE(component->OnEvent(ftxui::Event::Home));   // back to the top
     CHECK(draw().find("item-1 ") != std::string::npos);
+}
+
+TEST_CASE("a scroll key while following starts from the item in progress, not the top",
+          "[checklist_view][panel][regression]") {
+    StreamApi api;
+    StubFocus focus;
+    focus.Set("s1", {{"t1", "s1", "first tab"}});
+    nlohmann::json items = nlohmann::json::array();
+    for (int k = 1; k <= 40; ++k) {
+        items.push_back(ItemJson(k, "item-" + std::to_string(k), k == 30 ? "in_progress" : "pending"));
+    }
+    api.SetList("s1", items);
+    auto theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    auto feed = std::make_shared<ChecklistFeed>(&api, &focus, kFastTiming);
+    ChecklistPanelView view(feed, &focus, nullptr);
+    view.OnTheme(theme);
+    ftxui::Component component = view.component();
+    REQUIRE(WaitFor([&] { return feed->Session("s1").items.size() == 40; }));
+    const auto draw = [&] {
+        auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(30), ftxui::Dimension::Fixed(12));
+        ftxui::Render(screen, component->Render());
+        return screen.ToString();
+    };
+    (void)draw();   // following item-30
+    REQUIRE(component->OnEvent(ftxui::Event::ArrowDown));
+    const std::string frame = draw();
+    INFO(frame);
+    CHECK(frame.find("item-31") != std::string::npos);
+    CHECK(frame.find("item-1 ") == std::string::npos);
 }
 
 TEST_CASE("the summary says fetching, not \"no tabs with tasks\", before the tabs answered",

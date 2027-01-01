@@ -198,9 +198,10 @@ public:
     }
 
 private:
-    // Built once: the form keeps a reference to the view's theme, which
-    // OnTheme (and /theme) updates in place -- a rebuild would only throw
-    // away an open editor, a level's draft and a pending commit.
+    // Built once per plugin shown: the form keeps a reference to the view's
+    // theme, which OnTheme (and /theme) updates in place -- a rebuild for it
+    // would only throw away an open editor, a level's draft and a pending
+    // commit. Sync builds it again when the plugin shown changes.
     void BuildForm() {
         form_ = widgets_->SchemaForm(
             [feed = feed_] { return feed->form(); },
@@ -227,10 +228,11 @@ private:
     void Sync() {
         const std::string open = feed_->open_plugin();
         // Another plugin opened while a form was up (`/config <name>` with
-        // the view closed on a level): the form starts over -- its open
-        // level, editor and chooser were the other plugin's, and leaving the
-        // level sent that draft's path against this one.
-        if (!open.empty() && open != form_for_) {
+        // the view closed on a level), or back on the list: the form starts
+        // over -- its open level, editor and chooser were the other plugin's
+        // (leaving the level sent that draft's path against this one), or
+        // the left one's, back again on its next open.
+        if (open != form_for_) {
             if (!form_for_.empty()) {
                 choosing_ = false;
                 BuildForm();

@@ -916,6 +916,16 @@ TEST_CASE("config-view: another plugin opened over an open level gets a fresh fo
     view.feed().Open("other");   // as `/config other` does
     REQUIRE(Eventually([&] { return !view.feed().form().describe.is_null(); }));
     CHECK(minimal::testing::RenderFrame(component, 100, 30).find("sources › #1") == std::string::npos);
+
+    // Back on the list and the same plugin again: no level left over either.
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);   // item #1
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
+    REQUIRE(minimal::testing::RenderFrame(component, 100, 30).find("sources › #1") != std::string::npos);
+    view.feed().Back();   // as a bare `/config` does
+    (void)minimal::testing::RenderFrame(component, 100, 30);
+    view.feed().Open("other");
+    REQUIRE(Eventually([&] { return !view.feed().form().describe.is_null(); }));
+    CHECK(minimal::testing::RenderFrame(component, 100, 30).find("sources › #1") == std::string::npos);
 }
 
 TEST_CASE("config-view: a client plugin toggle refused at once stays off",

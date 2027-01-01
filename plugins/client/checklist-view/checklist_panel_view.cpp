@@ -72,10 +72,10 @@ bool ChecklistPanelView::OnEvent(const ftxui::Event& event) {
         scroll_.reset();
         return true;
     }
-    // Scrolling: from where the panel shows (the top, when it followed the
-    // item in progress), by a row or a page; Home goes back to following.
+    // Scrolling: from where the panel shows (the item in progress, when it
+    // followed one), by a row or a page; Home goes back to following.
     const int last = std::max(0, row_count_ - 1);
-    const int at = scroll_.value_or(0);
+    const int at = scroll_.value_or(std::max(0, follow_row_));
     if (Is(minimal::client::kListFirst, event)) {
         scroll_.reset();
     } else if (Is(minimal::client::kListLast, event)) {
@@ -255,14 +255,19 @@ ftxui::Element ChecklistPanelView::RenderBody() const {
     // is showing, and the key that flips it (the panel receives events only
     // while focused). Short enough for the side column's 30 inner columns;
     // the title strip above already says "checklist".
+    const std::string surface_key =
+        keys_ != nullptr ? keys_->KeyFor(kSurfaceAction) : std::string("tab");
     auto header = hbox({
         text(mode_ == Mode::Focused ? " this tab" : " all tabs") |
             color(ColorFor("syntax_function")),
-        text(" (tab switches)") | color(ColorFor("system_message")) | flex_shrink,
+        // The bound key's name: the action is rebindable (unbound: no hint).
+        text(surface_key.empty() ? std::string() : " (" + surface_key + " switches)") |
+            color(ColorFor("system_message")) | flex_shrink,
     });
     SettleWaits();
     Surface surface = mode_ == Mode::Focused ? FocusedSurface() : SummarySurface();
     row_count_ = static_cast<int>(surface.rows.size());
+    follow_row_ = surface.follow;
     Elements rows;
     if (scroll_) {
         // Scrolled: from that row down, the rows above counted, and no row
@@ -281,8 +286,9 @@ ftxui::Element ChecklistPanelView::RenderBody() const {
         rows = std::move(surface.rows);
         if (surface.follow >= 0) rows[static_cast<std::size_t>(surface.follow)] |= focus;
     }
-    // The banner and the footer stay in view; the rows between give way
-    // (yflex_shrink), so a short list keeps its footer right under it.
+    // The banner sits above the rows, in view once they scroll (the first
+    // shown row takes the focus). The host frames the panel's whole body,
+    // so a long list still pushes the footer below the fold.
     Elements column{std::move(header)};
     for (auto& element : surface.head) column.push_back(std::move(element));
     column.push_back(vbox(std::move(rows)) | vscroll_indicator | yframe | yflex_shrink);

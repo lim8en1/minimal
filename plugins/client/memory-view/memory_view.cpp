@@ -105,6 +105,7 @@ public:
 
 private:
     void RebuildIfStale() {
+        bool reopened = false;
         // Reopened: back to the list. The component outlives a close, and a
         // reopen landed in the entry -- or the delete confirmation -- left up.
         if (const auto opens = feed_->opens(); opens != seen_opens_) {
@@ -112,9 +113,14 @@ private:
             mode_ = Mode::kList;
             scroll_ = 0;
             row_skip_ = 0;
+            // And a fresh list: the last open's filter hid entries the
+            // reopen did not mention.
+            memory_->filter.clear();
+            memory_->selected_id.clear();
+            reopened = true;
         }
         const auto generation = feed_->generation();
-        if (menu_ && generation == built_generation_) return;
+        if (menu_ && generation == built_generation_ && !reopened) return;
         built_generation_ = generation;
         const auto listing = feed_->listing();
         const std::string status = feed_->status();

@@ -225,12 +225,11 @@ std::vector<std::unique_ptr<plugins::StatusSegment>> MakeSegments(const plugins:
         if (tab.state == "thinking") {
             value = {client::SpinnerFrame() + " thinking…", "thinking"};
         } else if (tab.state == "working") {
+            // A tool's name is a plugin's: a newline in it made the one-row
+            // bar two (and a name of nothing else is no name).
+            const std::string tool = client::StripControlChars(tab.running_tool);
             value = {client::SpinnerFrame() + " " +
-                         (tab.running_tool.empty()
-                              ? "working…"
-                              // A tool's name is a plugin's: a newline in
-                              // it made the one-row bar two.
-                              : "running " + client::StripControlChars(tab.running_tool) + "…"),
+                         (tool.empty() ? std::string("working…") : "running " + tool + "…"),
                      "working"};
         } else if (tab.state == "waiting") {
             value = {"waiting", "attention"};

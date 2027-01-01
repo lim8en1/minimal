@@ -451,7 +451,7 @@ Core kinds (v1):
 |---|---|---|
 | `diff` | `path`, `created`, `hunks[]{old_start, old_count, new_start, new_count, lines[]{op, text}}`; `op` is `" "`, `"-"` or `"+"`, and an empty side's start is the line before the hunk | `edit`, `write` |
 | `file` | `path`, `start_line`, `end_line`, `total_lines`, `truncated`, `lines[]` (raw, unnumbered) | `read` |
-| `process` | `command`, `cwd`, `duration_ms`, `exit_code` or `signal` (neither when unknown), `cancelled`, `timed_out`, `output` (a tail of at most 16 KiB), `output_truncated` | `bash` |
+| `process` | `command`, `cwd`, `duration_ms`, `exit_code` or `signal` (neither when unknown), `cancelled`, `timed_out`, `output` (a tail of at most 16 KiB), `output_truncated`, `background_task` (the task id, when the command was handed to the background: no exit status yet) | `bash` |
 | `markdown` | `text` (optional; absent means the result text) | the checklist tools, `skill` |
 
 A `diff` row starts expanded (it is the review surface for a change the model just made); every other tool row keeps the collapsed default unless its kind's `DisplayRenderer` says otherwise through `collapsed_by_default()` (the least-specific tier; chat-view's `fold_tools` setting and per-row toggles still win). Plugin kinds live beside the core ones: `ask` (the `tool-ask`/`ask-view` pair: `outcome`, `questions[]{header, question, selected[], other}`) starts expanded because it is the user's only record of what they answered.

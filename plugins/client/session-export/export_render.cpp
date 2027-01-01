@@ -236,6 +236,8 @@ std::string DisplayDetail(const nlohmann::json& display) {
             detail += "  signal " + std::to_string(*signal);
         } else if (const auto code = int_at("exit_code")) {
             if (*code != 0) detail += "  exit " + std::to_string(*code);
+        } else if (const std::string task = string_at("background_task"); !task.empty()) {
+            detail += "  background task " + task;   // no exit status yet, not a failure
         } else {
             detail += "  exit ?";
         }
@@ -326,7 +328,12 @@ std::string NoticeBody(std::string_view text) {
     const auto open_end = text.find('>');
     if (open_end == std::string_view::npos) return std::string(text);
     std::string_view body = text.substr(open_end + 1);
-    if (const auto close = body.rfind("</"); close != std::string_view::npos) {
+    while (!body.empty() && (body.back() == '\n' || body.back() == '\r')) body.remove_suffix(1);
+    // The closing tag, when the text ends with one: an unclosed notice keeps
+    // a "</" of its own body (a path, a snippet of markup).
+    if (const auto close = body.rfind("</"); close != std::string_view::npos &&
+                                             !body.empty() && body.back() == '>' &&
+                                             body.find('\n', close) == std::string_view::npos) {
         body = body.substr(0, close);
     }
     while (!body.empty() && (body.front() == '\n' || body.front() == '\r')) body.remove_prefix(1);

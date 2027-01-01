@@ -757,8 +757,11 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
         row_cache_.clear();
         thinking_render_cache_.clear();
         assembly_valid_ = false;
-        ++collapse_epoch_;   // forces RebuildRows below (spans stay: heights are unchanged)
-        spans_epoch_ = collapse_epoch_;
+        // Forces RebuildRows below. The spans stay (heights are unchanged)
+        // unless they were stale already: a pending InvalidateSpans holds.
+        const bool spans_current = spans_epoch_ == collapse_epoch_;
+        ++collapse_epoch_;
+        if (spans_current) spans_epoch_ = collapse_epoch_;
     }
     // Sent rows are named after their senders (MarkSenders): a new name
     // re-renders them, and a height can change (the budget line goes), so the
@@ -873,11 +876,9 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
             const int margin = std::clamp(viewport / 2, 10, 80);
             window = SelectRowWindow(spans, sel_top, sel_top + viewport - 1,
                                      margin, force);
-            // Consumed: kept until a selection runs, or a full-assembly frame
-            // (a toggle's) dropped the just-toggled row it was for.
-            force_include_next_.clear();
         }
     }
+    force_include_next_.clear();
     const bool windowed = window.has_value();
     if (!windowed) {
         // The full-assembly path re-measures every row (its layout pass runs
