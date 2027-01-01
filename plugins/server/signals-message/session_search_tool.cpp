@@ -44,11 +44,11 @@ public:
         spec_.name = "search_sessions";
         spec_.definition.name = spec_.name;
         // The caps are part of the contract: a pattern that finds nothing may
-        // only mean the match is older than the stored scan reached, and the
-        // result says so when it does.
+        // only mean the match is older than the stored scan reached (the
+        // result says so when it does).
         spec_.definition.description =
-            "List sessions on this server with their ids, newest activity first. By default "
-            "only live sessions in your project. One line per session: id, relation to you "
+            "List sessions on this server with their ids, newest activity first. One line per "
+            "session: id, relation to you "
             "(self, parent, child, sibling (same parent), other), live or stored, agent "
             "preset, name -- and, "
             "when project is false, the session's project root in parentheses. At most " +
@@ -74,8 +74,7 @@ public:
                  "true (default): only live (open) sessions. false: stored ones too, but only "
                  "the " +
                      std::to_string(kStoredSessionScanLimit) +
-                     " most recently active are searched, before the pattern applies; the result "
-                     "says when older ones went unchecked. Stored runs whose launcher or group is "
+                     " most recently active are searched, before the pattern applies. Stored runs whose launcher or group is "
                      "still in the same project are not listed; live ones always are."}}}}}};
         spec_.definition.input_schema["additionalProperties"] = false;
     }

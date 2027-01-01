@@ -26,8 +26,7 @@ const std::int64_t kMaxDelayMinutes = kMaxHorizon.count();
 constexpr char kArrives[] =
     " It arrives as <signal source=\"scheduler\" ... schedule=\"<id>\"> around your prompt, "
     "even with nobody attached: an idle session wakes for it, a busy one reads it between its "
-    "steps, a paused one when resumed. The result names the schedule's id, for "
-    "{tool:cancel_schedule}.";
+    "steps, a paused one when resumed.";
 
 nlohmann::json PromptField() {
     return {{"type", "string"},
