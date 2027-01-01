@@ -28,14 +28,18 @@ public:
                                                const std::string& request_id,
                                                Clock::time_point now) const {
         if (revealed_for == request_id) return std::nullopt;
-        const auto settled_at = last_key_ + kModalRevealSettle;
-        if (now < settled_at) return settled_at;
+        if (last_key_.has_value()) {
+            const auto settled_at = *last_key_ + kModalRevealSettle;
+            if (now < settled_at) return settled_at;
+        }
         revealed_for = request_id;
         return std::nullopt;
     }
 
 private:
-    Clock::time_point last_key_{};   // the epoch: nobody typed, nothing held
+    // None: nobody typed, nothing held. Not the clock's epoch -- steady_clock's
+    // is unspecified, and a process started near it held the first modal.
+    std::optional<Clock::time_point> last_key_;
 };
 
 }  // namespace minimal::client

@@ -22,13 +22,43 @@ int SegmentPriority(std::string_view id, const std::map<std::string, int>& prior
     return kPluginStatusSegmentPriority;
 }
 
-// The split counts as the gap it guarantees between the two groups.
-std::size_t PartsWidth(const std::vector<StatusBarPart>& parts) {
-    std::size_t width = 0;
+// Whether the split has a value on both sides: only then does it hold the
+// gap between the groups. One side empty, it is only where the other starts.
+bool SplitSeparates(const std::vector<StatusBarPart>& parts) {
+    bool left = false;
+    bool split = false;
     for (const auto& part : parts) {
-        width += part.is_split ? kStatusGroupGap : Utf8ColumnWidth(part.text);
+        if (part.is_split) {
+            split = true;
+        } else if (!part.is_literal) {
+            if (split) return left;
+            left = true;
+        }
+    }
+    return false;
+}
+
+// The split counts as the gap it guarantees between the two groups -- when
+// there are two: a right-only bar charged a gap it never drew, and dropped
+// a segment that fit.
+std::size_t PartsWidth(const std::vector<StatusBarPart>& parts) {
+    std::size_t width = SplitSeparates(parts) ? kStatusGroupGap : 0;
+    for (const auto& part : parts) {
+        if (!part.is_split) width += Utf8ColumnWidth(part.text);
     }
     return width;
+}
+
+// A split with no value after it right-aligns nothing: gone, so an all-empty
+// bar is no bar at all.
+void PruneSplit(std::vector<StatusBarPart>& parts) {
+    const auto split = std::find_if(parts.begin(), parts.end(),
+                                    [](const StatusBarPart& part) { return part.is_split; });
+    if (split == parts.end()) return;
+    const bool right = std::any_of(std::next(split), parts.end(), [](const StatusBarPart& part) {
+        return !part.is_literal && !part.is_split;
+    });
+    if (!right) parts.erase(split);
 }
 
 // Removes the value at `index` and the ONE literal that joined it to its
@@ -88,11 +118,22 @@ std::vector<StatusBarPart> ResolveStatusBar(const std::vector<StatusSegment>& fo
         group_empty = false;
     }
 
+    PruneSplit(parts);
     if (max_width <= 0) return parts;
     const std::size_t max_width_u = static_cast<std::size_t>(max_width);
 
-    // The capped segments first, in bar order: each is cut to its cap and to
-    // what the rest leaves it, or dropped when the rest alone overflows.
+    // Every capped segment at most its cap first: what each of the others
+    // leaves the next is then what they will take, not their full text --
+    // measured uncut, two capped segments that fit at their caps dropped one.
+    for (auto& part : parts) {
+        const auto cap = layout.caps.find(part.segment_id);
+        if (part.segment_id.empty() || cap == layout.caps.end() || cap->second == 0) continue;
+        if (Utf8ColumnWidth(part.text) > cap->second) {
+            part.text = TruncateUtf8Columns(part.text, cap->second);
+        }
+    }
+    // Then in bar order: each is cut to what the rest leaves it, or dropped
+    // when the rest alone overflows.
     for (std::size_t index = 0; index < parts.size();) {
         const auto cap = layout.caps.find(parts[index].segment_id);
         if (parts[index].segment_id.empty() || cap == layout.caps.end() || cap->second == 0) {
@@ -125,6 +166,7 @@ std::vector<StatusBarPart> ResolveStatusBar(const std::vector<StatusSegment>& fo
         if (!victim) break;   // only literals left: nothing more to give
         DropSegment(parts, *victim);
     }
+    PruneSplit(parts);   // the drops may have emptied the right group
     return parts;
 }
 
@@ -140,13 +182,15 @@ ftxui::Element RenderStatusBar(const std::vector<StatusSegment>& format,
     const Color value_color = theme.ColorFor("assistant_message");
     Elements elements{text(" ")};
     bool split = false;
+    const bool gap = SplitSeparates(parts);
     for (const auto& part : parts) {
         if (part.is_split) {
             // filler(), not a second hbox: it takes the row's remaining flex
             // space inside the SAME hbox the bgcolor decorates below, so the
             // background spans the full width and the right group sits flush
-            // right.
-            elements.push_back(text(std::string(kStatusGroupGap, ' ')));
+            // right. The gap only between two groups, as ResolveStatusBar
+            // counted it.
+            if (gap) elements.push_back(text(std::string(kStatusGroupGap, ' ')));
             elements.push_back(filler());
             split = true;
             continue;

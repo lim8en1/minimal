@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <map>
 
+#include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/plugin_config_store.hpp"
 
 namespace minimal::client {
@@ -10,10 +11,24 @@ namespace {
 
 using nlohmann::json;
 
+// A schema field's boolean key: false when absent or of another type.
+// json::value() threw type_error on a wrong-typed one -- out of a keypress.
+bool FlagOf(const json& field, const char* key) {
+    const auto it = field.find(key);
+    return it != field.end() && it->is_boolean() && it->get<bool>();
+}
+
+// A schema field's array key ("choices", "items"): empty when absent or of
+// another type.
+json ArrayOf(const json& field, const char* key) {
+    const auto it = field.find(key);
+    return it != field.end() && it->is_array() ? *it : json::array();
+}
+
 // A "member" field names one key (or array index) of its config as it is,
 // dots included -- a model id "gpt-4.1" is not a group -- rather than a
 // dotted path into it.
-bool IsMember(const json& field) { return field.value("member", false); }
+bool IsMember(const json& field) { return FlagOf(field, "member"); }
 
 const json* MemberOf(const json& config, const std::string& key) {
     if (config.is_object()) {
@@ -103,7 +118,9 @@ FormRow FieldRow(const json& field, const json& describe, const std::string& lab
     row.shown = structured ? NodeSummary(row.value) : common::DisplayValue(field, row.value);
     row.holds_secret = common::HoldsMaskedSecret(field, row.value);
     if (row.value.is_string() && row.shown == row.value.dump()) {
-        row.shown = row.value.get<std::string>();  // plain text, not a JSON literal
+        // Plain text, not a JSON literal -- and no raw control character
+        // (a newline, an ESC) from a config value or a default on screen.
+        row.shown = StripControlChars(row.value.get_ref<const std::string&>());
         if (row.shown.empty()) row.shown = "\"\"";
     }
     if (const auto it = describe.find("pending"); it != describe.end() && it->is_array()) {
@@ -137,7 +154,9 @@ std::string ItemSummary(const json& items, const json& item) {
         const json value = set != nullptr ? *set : field.value("default", json());
         if (value.is_null() || (value.is_string() && value.get<std::string>().empty())) continue;
         std::string shown = common::DisplayValue(field, value);
-        if (value.is_string() && shown == value.dump()) shown = value.get<std::string>();
+        if (value.is_string() && shown == value.dump()) {
+            shown = StripControlChars(value.get_ref<const std::string&>());
+        }
         out += (out.empty() ? "" : "  ") + shown;
     }
     return out.empty() ? "(empty)" : out;
@@ -166,6 +185,9 @@ void AppendMap(std::vector<FormRow>& rows, FormRow row, const json& describe) {
     add.label = "+";
     add.shown = "add an entry";
     add.overridden = false;
+    // The list's mark is the list row's: on "+" it read as about the new entry.
+    add.check_level.clear();
+    add.check_message.clear();
     rows.push_back(std::move(add));
 }
 
@@ -199,6 +221,9 @@ void AppendField(std::vector<FormRow>& rows, FormRow row, const json& describe) 
     add.label = "+";
     add.shown = "add an entry";
     add.overridden = false;
+    // The list's mark is the list row's: on "+" it read as about the new entry.
+    add.check_level.clear();
+    add.check_message.clear();
     rows.push_back(std::move(add));
 }
 
@@ -265,19 +290,24 @@ FormAction ActionFor(const FormRow& row, bool can_pick) {
 
 std::string NextValueText(const FormRow& row) {
     if (row.type == "boolean") return row.value == true ? "false" : "true";
-    const json choices = row.field.value("choices", json::array());
+    const json choices = ArrayOf(row.field, "choices");
     if (choices.empty()) return row.value.is_string() ? row.value.get<std::string>() : "";
+    // A choice of another type reads as its JSON text: get<std::string>()
+    // threw out of the key handler.
+    const auto text_of = [](const json& choice) {
+        return choice.is_string() ? choice.get<std::string>() : choice.dump();
+    };
     for (std::size_t i = 0; i < choices.size(); ++i) {
-        if (choices[i] == row.value) return choices[(i + 1) % choices.size()].get<std::string>();
+        if (choices[i] == row.value) return text_of(choices[(i + 1) % choices.size()]);
     }
-    return choices[0].get<std::string>();
+    return text_of(choices[0]);
 }
 
 std::string EditText(const FormRow& row) {
     // A structured value holding an item's secret (an object list's or map's
     // own row) would dump the literal key into the editor: the rows mask it,
     // so the editor must too.
-    if (row.field.value("secret", false) || row.holds_secret) return {};
+    if (FlagOf(row.field, "secret") || row.holds_secret) return {};
     // A json field edits as JSON: an unquoted string (or an empty null) was
     // text its own parser then refused, unchanged.
     if (row.type == "json") return row.value.dump();
@@ -287,7 +317,7 @@ std::string EditText(const FormRow& row) {
 }
 
 bool SubmitSaves(const FormRow& row, const std::string& text) {
-    return !(row.field.value("secret", false) && text.empty());
+    return !(FlagOf(row.field, "secret") && text.empty());
 }
 
 int NextFieldRow(const std::vector<FormRow>& rows, int from, int step) {
@@ -308,9 +338,13 @@ json ChecksUnder(const json& checks, const std::string& prefix) {
     for (const auto& result : *results) {
         if (!result.is_object()) continue;
         const std::string path = TextOf(result, "path");
-        if (path.rfind(prefix, 0) != 0) continue;
+        // A finding about the entry itself (its path without the trailing
+        // separator, as EntryCheck matches it) is the entry form's own:
+        // dropped, it showed on the list's row and vanished inside.
+        const bool itself = !prefix.empty() && path == prefix.substr(0, prefix.size() - 1);
+        if (!itself && path.rfind(prefix, 0) != 0) continue;
         json relative = result;
-        relative["path"] = path.substr(prefix.size());
+        relative["path"] = itself ? std::string() : path.substr(prefix.size());
         out["results"].push_back(std::move(relative));
     }
     return out;
@@ -322,6 +356,9 @@ std::string CheckSummary(const json& describe) {
     }
     const json& checks = describe.at("checks");
     if (TextOf(checks, "state") == "running") return "checking...";
+    // A check hook that has not run yet: said, so its `c` has a line to
+    // stand under.
+    if (TextOf(checks, "state") == "idle") return "checks: not run yet";
     if (TextOf(checks, "state") != "done") return {};
     int errors = 0;
     int warnings = 0;
@@ -375,7 +412,7 @@ json ItemDraft(const FormRow& row) {
 }
 
 json ItemDescribe(const FormRow& list_row, const json& item) {
-    json fields = list_row.field.value("items", json::array());
+    json fields = ArrayOf(list_row.field, "items");
     if (list_row.type == "object_map") {
         // The entry's name, first: what the key describes (its doc, format --
         // a model id gets the model chooser), required.
@@ -425,12 +462,24 @@ json* MemberSlot(json& draft, const FormRow& row) {
     return &draft[row.path];
 }
 
-void SetNode(json& parent, const FormRow& row, json value) {
+bool SetNode(json& parent, const FormRow& row, json value, std::string& error) {
     if (!IsMember(row.field)) {
-        common::ConfigSet(parent, row.path, std::move(value));
-        return;
+        // A value in the way of the path (a string where an object goes, in
+        // a hand-edited file): said, not thrown out of the key handler.
+        // On a copy: ConfigSet may have made intermediate objects when it
+        // throws, and a refused write leaves the draft as it was.
+        json updated = parent;
+        try {
+            common::ConfigSet(updated, row.path, std::move(value));
+        } catch (const std::exception& failure) {
+            error = failure.what();
+            return false;
+        }
+        parent = std::move(updated);
+        return true;
     }
     if (json* slot = MemberSlot(parent, row)) *slot = std::move(value);
+    return true;
 }
 
 bool SetItemField(json& item, const FormRow& row, const std::string& text, std::string& error) {

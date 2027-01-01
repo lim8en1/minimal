@@ -334,6 +334,21 @@ TEST_CASE("a first message's choice lands on its own tab, wherever focus went",
     CHECK(f.app->SelectionFor(other).agent.empty());
 }
 
+TEST_CASE("a first message for a tab already closed is cancelled, not sent",
+          "[app_state][picker]") {
+    // Every other path cancelled it; this one sent into a tab that was gone.
+    PickerFixture f;
+    const auto tab = f.Tab();
+    f.app->CloseTab(tab);
+    client::PickerController picker({*f.fixture.client, *f.app, [] { return std::string(); },
+                                     [](const std::string&) { return true; }});
+    bool sent = false;
+    bool cancelled = false;
+    picker.EnsureSelectionThen(tab, [&] { sent = true; }, [&] { cancelled = true; });
+    CHECK(cancelled);
+    CHECK_FALSE(sent);
+}
+
 TEST_CASE("a first message whose tab closed while the listings ran asks nothing",
           "[app_state][picker]") {
     PickerFixture f;

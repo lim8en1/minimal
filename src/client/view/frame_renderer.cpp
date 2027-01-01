@@ -101,7 +101,10 @@ ftxui::Elements FrameRenderer::RenderStartViews(const std::string& session_id) {
     Elements out;
     for (const auto& view : deps_.start_view_registry.All()) {
         GuardPluginCall(view.get(), "start view", view->spec().id, [&] {
-            out.push_back(view->Render(session_id, deps_.theme) | center);
+            // A null Element is "nothing to draw": decorated, it crashed.
+            if (Element drawn = view->Render(session_id, deps_.theme)) {
+                out.push_back(std::move(drawn) | center);
+            }
         });
     }
     return out;
@@ -175,6 +178,8 @@ ftxui::Element FrameRenderer::Render() {
             row != nullptr) {
             fixed_rows += RowsOf(row);
             tab_bar_row = std::move(row);
+        } else {
+            tab_hits_.cells.clear();   // what it filled before failing was never drawn
         }
     }
 
@@ -189,6 +194,8 @@ ftxui::Element FrameRenderer::Render() {
             notices != nullptr) {
             fixed_rows += RowsOf(notices);
             rows.push_back(std::move(notices));
+        } else {
+            notice_hits_.close_drawn = false;   // not drawn: nothing to click
         }
     };
 
@@ -319,12 +326,16 @@ ftxui::Element FrameRenderer::Render() {
         // ui.json's status_segments name.
         const std::string& id = deps_.status_registry.surfaces()[i];
         if (!deps_.status_ids_in_format.count(id)) continue;   // not shown: not asked
+        // Every plugin call first, then the commit: one that threw after
+        // Render left its value shown without its priority or cap.
         GuardPluginCall(segment.get(), "status segment", id, [&] {
             plugins::StatusValue value = segment->Render(status);
+            const int priority = segment->priority();
+            const std::size_t cap = segment->max_columns();
             if (!value.role.empty()) emphasis[id] = deps_.theme.ColorFor(value.role);
             values[id] = std::move(value.text);
-            layout.priorities[id] = segment->priority();
-            if (const std::size_t cap = segment->max_columns(); cap > 0) layout.caps[id] = cap;
+            layout.priorities[id] = priority;
+            if (cap > 0) layout.caps[id] = cap;
         });
     }
     Element status_bar = RenderStatusBar(deps_.status_format, values, deps_.theme,
@@ -422,6 +433,17 @@ ftxui::Element FrameRenderer::Render() {
         panels.push_back({entry, std::move(body)});
     }
     if (deps_.panel_rows) deps_.panel_rows(0);
+    // A focused panel left out of this frame -- no room for it, or it could
+    // not draw -- gives the keyboard back to the prompt, as the side view
+    // does: keys sent to a panel nobody sees are lost.
+    for (auto& entry : deps_.plugin_views) {
+        if (entry.view->spec().placement != plugins::ViewPlacement::Panel || !entry.focused) {
+            continue;
+        }
+        const bool drawn = std::any_of(panels.begin(), panels.end(),
+                                       [&entry](const Panel& panel) { return panel.entry == &entry; });
+        if (!drawn) entry.focused = false;
+    }
 
     // Plugin PANEL views (the tools panel is one), above the editor. Events
     // reach the FOCUSED one through the frame's CatchEvent (see with_keys and

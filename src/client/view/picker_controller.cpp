@@ -264,8 +264,15 @@ void PickerController::EnsureSelectionThen(const std::string& tab, std::function
     // Behind an older message for the tab whose listings are still out, the
     // newer one takes the same FIFO path, so the older goes first.
     const bool behind = Asking(tab);
-    if (!selection.exists || (!behind && (selection.sessioned || (has_agent && has_model)))) {
-        SettlePendingFor(tab, selection.exists);
+    // The tab is gone (closed while this was on its way): cancelled, as the
+    // messages queued for it are -- not sent into nothing.
+    if (!selection.exists) {
+        SettlePendingFor(tab, /*tab_exists=*/false);
+        if (cancel) cancel();
+        return;
+    }
+    if (!behind && (selection.sessioned || (has_agent && has_model))) {
+        SettlePendingFor(tab, /*tab_exists=*/true);
         send();
         return;
     }

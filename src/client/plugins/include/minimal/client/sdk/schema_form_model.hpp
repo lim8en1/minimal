@@ -96,7 +96,8 @@ nlohmann::json ListOf(const FormRow& row);
 // entry's own form shows. `prefix` is "list[2]." or "map.<name>.".
 nlohmann::json ChecksUnder(const nlohmann::json& checks, const std::string& prefix);
 // The describe's check summary for its header: "checking..." while one
-// runs, "checks: 1 error, 2 warnings" after, "" when there is none.
+// runs, "checks: 1 error, 2 warnings" after, "checks: not run yet" before the
+// first, "" when the plugin has no check.
 std::string CheckSummary(const nlohmann::json& describe);
 // The findings about the plugin as a whole (path ""): no field row holds
 // them, so the form shows them below its summary. Each row carries only
@@ -113,8 +114,10 @@ bool MapWithEntry(nlohmann::json& map, const std::string& old_key, nlohmann::jso
                   std::string& error);
 nlohmann::json MapWithout(const nlohmann::json& map, const std::string& key);
 // `value` set into `parent` at `row`: a member by its key or index, a
-// described field by its path.
-void SetNode(nlohmann::json& parent, const FormRow& row, nlohmann::json value);
+// described field by its path. False, with `error`, when the path cannot be
+// made (a value of another type in its way; `parent` is unchanged).
+bool SetNode(nlohmann::json& parent, const FormRow& row, nlohmann::json value,
+             std::string& error);
 // A typed value for a schema-less member: JSON when it parses ("3", "true",
 // "[1]"), the text itself otherwise.
 nlohmann::json ParseLooseValue(const std::string& text);

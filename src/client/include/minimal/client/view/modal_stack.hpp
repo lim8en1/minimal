@@ -31,6 +31,12 @@ enum class ModalId : std::size_t {
 
 class ModalStack {
 public:
+    // Not copied or moved: Build() hands each layer's Modal a pointer into
+    // flags_, which a copy would leave watching the original.
+    ModalStack() = default;
+    ModalStack(const ModalStack&) = delete;
+    ModalStack& operator=(const ModalStack&) = delete;
+
     // The visibility flag, by reference: components and controllers that
     // open and close a modal hold it (MakeModalHost binds it by reference).
     bool& Flag(ModalId id) { return flags_[Index(id)]; }

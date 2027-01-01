@@ -711,9 +711,59 @@ TEST_CASE("list: the keyboard steps into an unfolded node's next page, not past 
     REQUIRE(queued.SelectedRow()->id == "a-kid1");
     queued.Move(1);
     CHECK(queued.SelectedRow()->id == "a-kid1");
+    // A second press while the page is still on its way waits too: it
+    // stepped past the loading line onto a-leaf.
+    queued.Move(1);
+    CHECK(queued.SelectedRow()->id == "a-kid1");
     drain();
     queued.Move(1);
     CHECK(queued.SelectedRow()->id == "a-kid2");
+}
+
+TEST_CASE("list: rows the cursor cannot rest on do not hide the next page from it",
+          "[list_model]") {
+    // A page ending in a group label before its "more": Down stopped on the
+    // last row and the rows behind "more" were out of the keyboard's reach.
+    auto source = std::make_shared<FakeSource>();
+    source->tree[""] = {Row("a0"), Row("a-label", false, false), Row("a2"), Row("a3")};
+    ListModel model(source, Paged(2));
+    model.Pump();
+    REQUIRE(Ids(model) == std::vector<std::string>{"a0", "a-label", "<more>"});
+    model.Move(1);
+    CHECK(model.SelectedRow()->id == "a2");
+
+    // A first page of labels only: nothing to select, and Down fetches on.
+    auto notes = std::make_shared<FakeSource>();
+    notes->tree[""] = {Row("a-n0", false, false), Row("a-n1", false, false), Row("a2")};
+    ListModel labels(notes, Paged(2));
+    labels.Pump();
+    REQUIRE(labels.SelectedRow() == nullptr);
+    labels.Move(1);
+    REQUIRE(labels.SelectedRow() != nullptr);
+    CHECK(labels.SelectedRow()->id == "a2");
+}
+
+TEST_CASE("list: a scope returned to gets its cursor and scroll past the first page back",
+          "[list_model]") {
+    auto source = std::make_shared<FakeSource>();
+    source->tree[""] = Numbered("a", 12);
+    ListModel model(source, Paged(4));
+    model.SetScope("one");
+    model.Pump();
+    model.Move(9);   // into the third page
+    REQUIRE(model.SelectedRow()->id == "a9");
+    const int scroll = model.Viewport(3).first;
+    REQUIRE(scroll > 0);
+
+    model.SetScope("two");
+    model.Pump();
+    (void)model.Viewport(3);   // a frame on the other scope
+    model.SetScope("one");
+    (void)model.Viewport(3);   // a frame before its page lands keeps the scroll
+    model.Pump();
+    REQUIRE(model.SelectedRow() != nullptr);
+    CHECK(model.SelectedRow()->id == "a9");
+    CHECK(model.Viewport(3).first == scroll);
 }
 
 TEST_CASE("list: a node whose first page failed asks again when it is opened again",

@@ -1212,12 +1212,63 @@ TEST_CASE("form rows carry the plugin's check findings; an entry the worst of it
     CHECK(rows[2].check_level == "error");
     CHECK(rows[2].check_message == "HTTP 404");
     CHECK(rows[4].check_level == "ok");   // timeout_ms
+    // The "+" row carries no mark: the list's is the list row's.
+    REQUIRE(rows[3].add_item);
+    CHECK(rows[3].check_level.empty());
     CHECK(client::CheckSummary(describe) == "checks: 1 error, 1 warning");
     describe["checks"]["state"] = "running";
     CHECK(client::CheckSummary(describe) == "checking...");
+    // A hook that has not run: said, not blank (no hook at all: null, blank).
+    describe["checks"]["state"] = "idle";
+    CHECK(client::CheckSummary(describe) == "checks: not run yet");
+    CHECK(client::CheckSummary(json{{"checks", nullptr}}).empty());
+    describe["checks"]["state"] = "done";
     const json under = client::ChecksUnder(describe["checks"], "sources[1].");
     REQUIRE(under.at("results").size() == 2);
     CHECK(under.at("results")[0].at("path") == "url");
+}
+
+TEST_CASE("form helpers: wrong-typed schema keys and values in the way answer, never throw",
+          "[schema_form]") {
+    // Each threw json::type_error (or ConfigSet's invalid_argument) out of
+    // a key handler, which ended the TUI.
+    client::FormRow row;
+    row.type = "enum";
+    row.field = {{"path", "level"}, {"choices", {1, 2}}, {"secret", "yes"}};
+    row.value = 1;
+    CHECK(client::NextValueText(row) == "2");
+    row.value = "other";
+    CHECK(client::NextValueText(row) == "1");
+    row.field["choices"] = "not a list";
+    CHECK_NOTHROW(client::NextValueText(row));
+    CHECK_NOTHROW(client::EditText(row));
+    CHECK(client::SubmitSaves(row, ""));   // "secret": "yes" is no flag
+
+    client::FormRow nested;
+    nested.path = "auth.key";
+    nested.field = {{"path", "auth.key"}, {"type", "string"}};
+    json parent = {{"auth", "a string in the way"}};
+    const json before = parent;
+    std::string error;
+    CHECK_FALSE(client::SetNode(parent, nested, "v", error));
+    CHECK_FALSE(error.empty());
+    CHECK(parent == before);
+    json fine = json::object();
+    CHECK(client::SetNode(fine, nested, "v", error));
+    CHECK(fine == json{{"auth", {{"key", "v"}}}});
+}
+
+TEST_CASE("an entry's own finding shows inside its form, as on its row", "[schema_form][config_check]") {
+    // EntryCheck matched a finding at "sources[1]" itself; ChecksUnder dropped
+    // it, so the entry's form said nothing of the error its row showed.
+    const json checks = {
+        {"state", "done"},
+        {"results", {{{"path", "sources[1]"}, {"level", "error"}, {"message", "duplicate"}},
+                     {{"path", "sources[10].url"}, {"level", "error"}, {"message", "other"}}}}};
+    const json under = client::ChecksUnder(checks, "sources[1].");
+    REQUIRE(under.at("results").size() == 1);
+    CHECK(under.at("results")[0].at("path") == "");
+    CHECK(under.at("results")[0].at("message") == "duplicate");
 }
 
 TEST_CASE("schema form: findings show on their fields, `c` checks again, an entry shows its own",

@@ -308,8 +308,7 @@ private:
                     parent = frame.draft;
                     return true;
                 }
-                SetNode(parent, frame.owner, frame.draft);
-                return true;
+                return SetNode(parent, frame.owner, frame.draft, error);
         }
         return true;
     }

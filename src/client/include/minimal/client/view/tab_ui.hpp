@@ -175,6 +175,8 @@ struct UnitPromptUi {
     // user has worked in it (single_touched).
     std::string single_key;
     std::string single_question;
+    // The UnitPrompt::key the single prompt was built for ("" none).
+    std::string single_prompt;
     ftxui::Component single;
     // Set once the single prompt takes an event (MakeFailClosedModal): what
     // the user did in it would go with a rebuild, so a new asker's name
@@ -219,9 +221,10 @@ struct UnitPromptUi {
     // replay after a reattach) is a new question.
     std::map<std::string, std::uint64_t> settled;
     // The item the user opened from a batch (PermissionBatch::opened, taken
-    // over by the pass after the reply): answered in its own prompt, kept
-    // open across the batch's rebuilds -- a new batch asks the rest -- until
-    // it is answered. "" none.
+    // over by the pass after the reply), or a lone permission they worked in
+    // when another arrived: answered in its own prompt, kept open across the
+    // batch's rebuilds -- a new batch asks the rest -- until it is answered.
+    // "" none.
     std::string opened;
 };
 
@@ -231,6 +234,9 @@ struct TabUi {
     // tab B's whenever the versions collided -- one pane per tab makes that
     // impossible by construction. Null until the tab first needs one.
     std::unique_ptr<plugins::ChatPane> chat;
+    // How often the chat surface failed to make `chat` (threw, or gave
+    // none): at kMaxPluginThrows it is asked no more for this tab.
+    int chat_make_failures = 0;
     // VIEW-display notice side-effects fire ONCE per notice, keyed on the
     // notice's sequence number (see TabMaintenance::HandleNotice).
     uint64_t handled_notice_seq = 0;
@@ -332,8 +338,9 @@ public:
 
     // True once a scrollback refresh held back by the failure backoff is due
     // to retry. Nothing else wakes an idle frame for it (a failed fetch moves
-    // no UiVersion once it has resolved), so the render pump polls this --
-    // it is the one method safe to call from the pump thread.
+    // no UiVersion once it has resolved), so the render pump polls this.
+    // Safe from the pump thread, as RerunDue and ModalRevealDue below are;
+    // nothing else here is.
     bool RefreshRetryDue(std::chrono::steady_clock::time_point now =
                              std::chrono::steady_clock::now()) const;
 

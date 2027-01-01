@@ -143,6 +143,9 @@ bool ListModel::Pump() {
 void ListModel::SetScope(const std::string& key) {
     if (key == scope_) return;
     remembered_[scope_] = Memory();
+    if (const auto top = nodes_.find(""); top != nodes_.end()) {
+        remembered_[scope_].top_rows = static_cast<int>(top->second.rows.size());
+    }
     const auto touch = [this](const std::string& scope) {
         recency_.erase(std::remove(recency_.begin(), recency_.end(), scope), recency_.end());
         recency_.push_back(scope);
@@ -162,6 +165,9 @@ void ListModel::SetScope(const std::string& key) {
         recency_.erase(recency_.begin());
     }
     selected_ = -1;
+    // Back where it was: as many rows as it held, so a cursor (and the
+    // scroll) past the first page have their row to come back to.
+    restore_rows_ = memory_.top_rows;
     Restart();
 }
 
@@ -199,12 +205,15 @@ void ListModel::StepChoice(const std::string& filter_id, int direction) {
         }
         const std::string current = memory_.filter.ChoiceOf(filter_id);
         const int count = static_cast<int>(filter.choices.size());
-        int at = 0;
+        // -1 when the current choice is not listed (gone from the list):
+        // forward then lands on the first, back on the last.
+        int at = -1;
         for (int i = 0; i < count; ++i) {
             if (filter.choices[static_cast<std::size_t>(i)].id == current) at = i;
         }
         const int step = direction < 0 ? -1 : 1;
-        SetChoice(filter_id, filter.choices[static_cast<std::size_t>((at + step + count) % count)].id);
+        const int next = at < 0 ? (step > 0 ? 0 : count - 1) : (at + step + count) % count;
+        SetChoice(filter_id, filter.choices[static_cast<std::size_t>(next)].id);
         return;
     }
 }
@@ -274,6 +283,12 @@ void ListModel::Anchor() {
 void ListModel::Move(int delta) {
     if (selected_ < 0) {
         selected_ = FirstSelectable(0, 1);
+        // Nothing selectable loaded (a page of notes): down asks for the
+        // page behind them, or nothing could be reached from the keyboard.
+        if (selected_ < 0 && delta > 0 && FetchAfter(-1)) {
+            Pump();
+            selected_ = FirstSelectable(0, 1);
+        }
         Anchor();
         return;
     }
@@ -303,10 +318,15 @@ void ListModel::Move(int delta) {
 }
 
 bool ListModel::FetchAfter(int index) {
-    // The first non-row line after `index` that is a node's "more".
+    // The first line after `index` the cursor could not rest on that is a
+    // node's "more" -- past rows it cannot rest on either (a group label
+    // before it blocked the page for good).
     for (int i = index + 1; i < static_cast<int>(lines_.size()); ++i) {
         const Line& line = lines_[static_cast<std::size_t>(i)];
-        if (line.kind == Line::Kind::Row) return false;
+        if (line.kind == Line::Kind::Row && line.row.selectable) return false;
+        // A page on its way: wait for it, not past it to a sibling (or an
+        // ancestor's next page).
+        if (line.kind == Line::Kind::Loading) return true;
         if (line.kind == Line::Kind::More) {
             Request(line.parent_id, /*append=*/true, options_.page_size);
             Rebuild();
@@ -446,12 +466,15 @@ ListModel::Window ListModel::Viewport(int height) {
     last_height_ = height;
     const auto lay_out = [this, height] {
         const int size = static_cast<int>(lines_.size());
-        int& scroll = memory_.scroll;
+        int scroll = memory_.scroll;
         if (selected_ >= 0) {
             if (selected_ < scroll) scroll = selected_;
             if (selected_ >= scroll + height) scroll = selected_ - height + 1;
         }
         scroll = std::clamp(scroll, 0, std::max(0, size - height));
+        // Kept as remembered until the top level lands: clamped to the
+        // placeholder line, a scope's scroll was lost on every return.
+        if (Loaded()) memory_.scroll = scroll;
         return Window{scroll, std::min(height, size - scroll)};
     };
     // A More line in view asks for its page -- not after its node's last
@@ -597,7 +620,9 @@ void ListModel::Apply(Landed landed) {
 void ListModel::AppendNode(const std::string& parent_id, int depth,
                            std::set<std::string>& path) {
     if (nodes_.count(parent_id) == 0 || !nodes_[parent_id].requested) {
-        Request(parent_id, /*append=*/false, options_.page_size);
+        int limit = options_.page_size;
+        if (parent_id.empty()) limit = std::max(limit, std::exchange(restore_rows_, 0));
+        Request(parent_id, /*append=*/false, limit);
     }
     const Node& node = nodes_[parent_id];
     for (const auto& row : node.rows) {

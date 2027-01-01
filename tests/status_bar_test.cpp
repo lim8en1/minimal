@@ -202,6 +202,52 @@ TEST_CASE("a full bar keeps a gap between its two groups", "[status_bar]") {
               .size() == 5);
 }
 
+TEST_CASE("a split with one side empty takes no gap, and one with nothing after it goes",
+          "[status_bar]") {
+    // A right-only bar charged the gap it never drew: at exactly its value's
+    // width the only segment was dropped.
+    const auto right_only = ParseStatusFormat("{>}{model}");
+    const std::map<std::string, std::string> model = {{"model", "local/m"}};
+    const auto fits = ResolveStatusBar(right_only, model, /*max_width=*/7, kLayout);
+    REQUIRE(fits.size() == 2);
+    CHECK(fits[0].is_split);
+    CHECK(fits[1].text == "local/m");
+
+    // Nothing on the right (unfilled, or dropped): no split left behind, and
+    // a bar with no value at all has no parts.
+    const auto both = ParseStatusFormat("{version}{>}{model}");
+    CHECK(Texts(ResolveStatusBar(both, {{"version", "1.0"}}, 0, kLayout)) ==
+          std::vector<std::string>{"1.0"});
+    CHECK(ResolveStatusBar(right_only, {}, 0, kLayout).empty());
+    const auto dropped = ResolveStatusBar(
+        ParseStatusFormat("{permission_mode}{>}{version}"),
+        {{"permission_mode", "bypass"}, {"version", std::string(20, 'v')}}, /*max_width=*/8,
+        kLayout);
+    CHECK(Texts(dropped) == std::vector<std::string>{"bypass"});
+}
+
+TEST_CASE("capped segments that fit at their caps all stay", "[status_bar]") {
+    // Each was measured against the others' UNCUT widths: two 24-column caps
+    // on a 60-column bar dropped the first, though 24 + 3 + 24 fits.
+    const StatusLayout layout = {.caps = {{"session", 24}, {"member", 24}}};
+    const auto format = ParseStatusFormat("{session} · {member}");
+    const std::map<std::string, std::string> values = {{"session", std::string(40, 's')},
+                                                       {"member", std::string(40, 'm')}};
+    const auto parts = ResolveStatusBar(format, values, /*max_width=*/60, layout);
+    REQUIRE(parts.size() == 3);
+    CHECK(minimal::client::Utf8ColumnWidth(parts[0].text) == 24);
+    CHECK(minimal::client::Utf8ColumnWidth(parts[2].text) == 24);
+}
+
+TEST_CASE("a terminal under three columns leaves the bar no content columns", "[status_bar]") {
+    // 1 and 2 came back as themselves, and the two edge spaces took the bar
+    // past the terminal.
+    CHECK(minimal::client::StatusBarContentWidth(1) == 0);
+    CHECK(minimal::client::StatusBarContentWidth(2) == 0);
+    CHECK(minimal::client::StatusBarContentWidth(3) == 1);
+    CHECK(minimal::client::StatusBarContentWidth(80) == 78);
+}
+
 TEST_CASE("a plugin segment gives way by its own declared priority", "[status_bar]") {
     // Core knows no plugin segment by name: {low} and {high} are both plugin
     // ids, ranked only by the priority each declared.

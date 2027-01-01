@@ -26,6 +26,7 @@
 #include "minimal/client/plugins/plugin_view_entry.hpp"
 #include "minimal/client/sdk/client_registries.hpp"
 #include "minimal/client/sdk/theme.hpp"
+#include "minimal/client/ui_policy.hpp"
 #include "minimal/client/view/tab_ui.hpp"
 
 using namespace minimal::client::consent_prompts;
@@ -1324,7 +1325,11 @@ struct LayerHarness {
             .show_confirmation = show_confirmation,
             .prompt_child = prompt_child,
             .show_prompt = show_prompt,
-            .make_chat_pane = [](const std::string&) { return nullptr; },
+            .make_chat_pane =
+                [this](const std::string&) -> std::unique_ptr<plugins::ChatPane> {
+                ++chat_makes;
+                return nullptr;
+            },
             .forget_view = {}});
     }
 
@@ -1351,9 +1356,21 @@ struct LayerHarness {
     std::shared_ptr<ftx::Component> prompt_child = std::make_shared<ftx::Component>();
     bool show_prompt = false;
     std::unique_ptr<client::TabMaintenance> layer;
+    int chat_makes = 0;
 };
 
 }  // namespace
+
+TEST_CASE("a chat surface that cannot make a tab's pane is asked a bounded number of times",
+          "[consent_prompts][unit][layer]") {
+    // The frame asks for a missing pane on every render: a Make that threw
+    // was called -- and logged -- at frame rate.
+    LayerHarness h;
+    client::TabUi ui;
+    for (int i = 0; i < 10; ++i) h.layer->EnsureChatPane("tab", ui);
+    CHECK(h.chat_makes == client::kMaxPluginThrows);
+    CHECK(ui.chat == nullptr);
+}
 
 TEST_CASE("approvals: a prompt the user worked in is not rebuilt for its asker's name",
           "[consent_prompts][unit][layer]") {
@@ -1384,6 +1401,37 @@ TEST_CASE("approvals: a prompt the user worked in is not rebuilt for its asker's
     h.layer->MaintainModals({worked});
     CHECK(*h.permission_child == built);
     CHECK(h.Shown().find("[x] ") != std::string::npos);
+}
+
+TEST_CASE("approvals: a lone prompt the user is in stays up when a second permission arrives",
+          "[consent_prompts][unit][layer]") {
+    // The second request turned the layer into a list: the prompt the user
+    // had ticked a grant in was destroyed, and the list held back unshown.
+    LayerHarness h;
+    const auto offer = MakeGrant("bash:/usr/bin/rg", "/usr/bin/rg *");
+    const auto first = UnitPermission("c1", "s-c1", "read docs", false, {offer});
+    h.layer->MaintainModals({first});
+    const ftx::Component built = *h.permission_child;
+    REQUIRE(h.Send(ftx::Event::ArrowUp));            // arms; onto the grant
+    REQUIRE(h.Send(ftx::Event::Character(" ")));     // tick it
+    REQUIRE(h.Shown().find("[x] ") != std::string::npos);
+
+    const auto second = UnitPermission("c2", "s-c2", "write docs", false, {offer});
+    h.layer->MaintainModals({first, second});
+    CHECK(*h.permission_child == built);
+    CHECK(h.Shown().find("[x] ") != std::string::npos);
+    CHECK(h.Shown().find("of 2 waiting") == std::string::npos);   // not a list
+
+    // Answered, it goes; the one behind it is asked next.
+    h.layer->MaintainModals({second});
+    CHECK(*h.permission_child != built);
+    CHECK(h.Shown().find("run c2") != std::string::npos);
+
+    // Untouched, the two are one list, as before.
+    LayerHarness fresh;
+    fresh.layer->MaintainModals({first});
+    fresh.layer->MaintainModals({first, second});
+    CHECK(fresh.Shown().find("2 of 2 waiting") != std::string::npos);
 }
 
 TEST_CASE("approvals: a batch the user worked in is not rebuilt for an asker's name",
