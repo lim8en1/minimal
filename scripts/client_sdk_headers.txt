@@ -24,6 +24,7 @@ minimal/common/count_format.hpp
 minimal/common/env.hpp
 minimal/common/model_ref.hpp
 minimal/common/notice_tags.hpp       # the server-written notices a chat tells apart
+minimal/common/signal_frame.hpp      # a delivered signal's frame (chat_model.hpp's Signal rows)
 minimal/common/numeric.hpp            # struct_json.hpp includes it
 minimal/common/logger.hpp
 minimal/common/plugin_config_label.hpp
