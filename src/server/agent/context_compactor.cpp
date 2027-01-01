@@ -1,5 +1,6 @@
 #include "minimal/agent/context_compactor.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <string>
 #include <variant>
@@ -174,6 +175,19 @@ std::optional<CompactionResult> compact_messages(
         logger.error("{}compaction stopped by {}; skipping", where,
                      response.stop_reason == llm::StopReason::ContentFilter ? "a content filter"
                                                                             : "a refusal");
+        return std::nullopt;
+    }
+
+    // A reply that calls a tool (the request keeps the tools, for the cache
+    // prefix) is a preamble before the call, not a summary: accepting its
+    // text would fold the compacted half into a sentence or two.
+    const bool calls_tool =
+        response.stop_reason == llm::StopReason::ToolUse ||
+        std::any_of(response.content.begin(), response.content.end(), [](const auto& block) {
+            return std::holds_alternative<llm::ToolUseBlock>(block);
+        });
+    if (calls_tool) {
+        logger.error("{}compaction reply called a tool instead of summarizing; skipping", where);
         return std::nullopt;
     }
 

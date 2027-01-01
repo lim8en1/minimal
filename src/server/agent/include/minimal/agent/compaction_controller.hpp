@@ -66,9 +66,11 @@ public:
     // messages folded, or nullopt when nothing was compacted.
     std::optional<std::size_t> Compact(std::string_view trigger,
                                        std::string_view prompt_override = {});
-    // Whether the last Compact, finding no safe boundary to fold at, elided a
-    // tool result in place instead: nothing folded, but the context shrank,
-    // so a request it refused for size is worth sending again.
+    // Whether the last Compact elided tool results in place without folding
+    // -- finding no safe boundary, or with its summarizer failing (or, after
+    // a failure earlier in the turn, not run) once it had elided to fit:
+    // nothing folded, but the context shrank, so a request refused for size
+    // is worth sending again.
     bool elided_instead() const { return elided_instead_; }
 
     // Drops ThinkingBlocks from messages [first, last) -- the ones a compaction
@@ -93,6 +95,11 @@ private:
     // A compaction that did NOT fold (a guard stopped it): logged, sent to the
     // client as a skipped CompactionEvent, and recorded for scrollback.
     void EmitCompactionNotice(std::string_view trigger, std::string warning);
+    // Elides the largest tool results in place until the context fits
+    // `window` with the compaction headroom kept free; how many it elided.
+    // After a provider overflow the estimate counts at
+    // kConservativeBytesPerToken. In memory only, and never moves a message.
+    std::size_t ElideToFit(std::optional<std::int64_t> window, bool overflowed);
 
     const AgentPreset& preset_;
     const LoopConfig& config_;

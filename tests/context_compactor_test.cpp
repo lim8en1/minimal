@@ -198,6 +198,17 @@ TEST_CASE("a filtered or refused summary is refused", "[compactor][invariant]") 
     CHECK_FALSE(agent::compact_messages(MixedHistory(), provider, Params(10)).has_value());
 }
 
+TEST_CASE("a summarizer reply that calls a tool is refused", "[compactor][invariant]") {
+    // The request keeps the tools; a reply with a preamble and a tool call
+    // carries text, but it is no summary of the compacted half.
+    FakeLlmProvider provider;
+    auto reply = TextResponse("Let me look at the files first.", llm::StopReason::ToolUse);
+    reply.content.push_back(llm::ToolUseBlock{"call-1", "read", nlohmann::json::object()});
+    provider.PushResponse(reply);
+
+    CHECK_FALSE(agent::compact_messages(MixedHistory(), provider, Params(10)).has_value());
+}
+
 TEST_CASE("the summarizer's usage is reported even when its summary is refused",
           "[compactor][billing]") {
     // The backend billed the call whether or not the summary is usable.

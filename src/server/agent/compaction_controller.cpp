@@ -352,13 +352,56 @@ std::optional<std::size_t> CompactionController::ChooseCut(std::string_view trig
     return cut;
 }
 
+std::size_t CompactionController::ElideToFit(std::optional<std::int64_t> window, bool overflowed) {
+    if (!window || *window <= 0) return 0;
+    const std::int64_t limit = *window - RequestBuilder::CompactionHeadroomTokens(*window);
+    const auto context_tokens = [&] {
+        const std::int64_t estimate = request_.EstimateContextTokens();
+        return overflowed ? estimate * kEstimatedBytesPerToken / kConservativeBytesPerToken
+                          : std::max(estimate, working_.tokens().last_occupancy());
+    };
+    std::size_t elided = 0;
+    while (context_tokens() > limit &&
+           working_.MutateInPlace([](std::vector<llm::Message>& messages) {
+               return ElideLargestToolResult(messages);
+           })) {
+        ++elided;
+        // The report described the context before this elision.
+        working_.tokens().SeedOccupancy(request_.EstimateContextTokens());
+    }
+    return elided;
+}
+
 std::optional<std::size_t> CompactionController::Compact(std::string_view trigger,
                                               std::string_view prompt_override) {
     elided_instead_ = false;
     Compactor summarizer = ResolveSummarizer();
     if (!summarizer) return std::nullopt;
     if (working_.messages().size() < 2) return std::nullopt;
-    if (compaction_failed_this_turn_) return std::nullopt;
+    if (compaction_failed_this_turn_) {
+        // The summarizer failed earlier this turn: not again. A provider
+        // overflow still gets the elision, though -- the request is refused
+        // as it stands, and shrinking an oversized tool result may be all it
+        // needs. The estimate says it fits (or the window is unknown) when the
+        // provider says otherwise, so the largest result goes regardless.
+        if (trigger == "overflow") {
+            std::size_t elided = ElideToFit(preset_.context_window_tokens, /*overflowed=*/true);
+            if (elided == 0 && working_.MutateInPlace([](std::vector<llm::Message>& messages) {
+                    return ElideLargestToolResult(messages);
+                })) {
+                working_.tokens().SeedOccupancy(request_.EstimateContextTokens());
+                elided = 1;
+            }
+            if (elided > 0) {
+                elided_instead_ = true;
+                session_.logger.warn(
+                    "session {}: compaction already failed this turn; elided {} tool result(s) "
+                    "so the refused request can be resent (the transcript keeps the text)",
+                    session_.session_id, elided);
+            }
+        }
+        return std::nullopt;
+    }
 
     // Every exit from here on defaults to "failed this turn" -- only the
     // success return at the bottom clears it, replacing what used to be a
@@ -409,29 +452,15 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
         const std::optional<std::int64_t> window =
             alternate ? config_.compaction_model->context_window_tokens
                       : preset_.context_window_tokens;
-        if (window && *window > 0) {
-            const std::int64_t limit = *window - RequestBuilder::CompactionHeadroomTokens(*window);
-            const bool overflowed = trigger == "overflow";
-            const auto context_tokens = [&] {
-                const std::int64_t estimate = request_.EstimateContextTokens();
-                return overflowed ? estimate * kEstimatedBytesPerToken / kConservativeBytesPerToken
-                                  : std::max(estimate, working_.tokens().last_occupancy());
-            };
-            std::size_t elided = 0;
-            while (context_tokens() > limit &&
-                   working_.MutateInPlace([](std::vector<llm::Message>& messages) {
-                       return ElideLargestToolResult(messages);
-                   })) {
-                ++elided;
-                // The report described the context before this elision.
-                working_.tokens().SeedOccupancy(request_.EstimateContextTokens());
-            }
-            if (elided > 0) {
-                session_.logger.warn(
-                    "session {}: elided {} tool result(s) so the compaction request fits the "
-                    "{}-token window (the transcript keeps the text as it was)",
-                    session_.session_id, elided, *window);
-            }
+        const std::size_t elided = ElideToFit(window, trigger == "overflow");
+        if (elided > 0) {
+            // A summarizer that fails after this still leaves a smaller
+            // context: the overflow rescue resends it (elided_instead()).
+            elided_instead_ = true;
+            session_.logger.warn(
+                "session {}: elided {} tool result(s) so the compaction request fits the "
+                "{}-token window (the transcript keeps the text as it was)",
+                session_.session_id, elided, *window);
         }
     }
 
@@ -513,8 +542,13 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
         const std::optional<std::int64_t> window =
             alternate ? config_.compaction_model->context_window_tokens
                       : preset_.context_window_tokens;
-        const std::int64_t input_tokens = std::max(
-            params.last_reported_input_tokens, request_.EstimateContextTokens(params.system, params.tools));
+        // After an overflow, on the same conservative basis the elision
+        // measured at: bytes/4 undercounts the dense context that overflowed.
+        std::int64_t estimate = request_.EstimateContextTokens(params.system, params.tools);
+        if (trigger == "overflow") {
+            estimate = estimate * kEstimatedBytesPerToken / kConservativeBytesPerToken;
+        }
+        const std::int64_t input_tokens = std::max(params.last_reported_input_tokens, estimate);
         params.max_tokens = FitOutputCap(params.max_tokens, window, input_tokens);
     }
 

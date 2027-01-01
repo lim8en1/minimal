@@ -2929,6 +2929,132 @@ TEST_CASE("after an overflow, compaction elides tool results until its own reque
     CHECK(ResultBytes(*one) == 60000);
 }
 
+namespace {
+
+// The tu1 result's size in the last request sent; nullopt when absent.
+std::optional<std::size_t> ResentResultBytes(const FakeLlmProvider& provider, const std::string& id) {
+    const auto& resent = provider.requests().back();
+    for (const auto& message : resent.messages) {
+        for (const auto& block : message.content) {
+            const auto* r = std::get_if<llm::ToolResultBlock>(&block);
+            if (r != nullptr && r->tool_use_id == id) return ResultBytes(*r);
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+TEST_CASE("an overflow whose summarizer fails still resends what it elided to fit",
+          "[agent_loop][compaction][regression]") {
+    // The elision before the summarizer shrank the context; a summarizer
+    // that then returns nothing must not turn that into the turn's failure.
+    Harness h;
+    h.registry.Register(std::make_unique<FakeTool>("one", std::string(60000, '1')));
+    h.registry.Register(std::make_unique<FakeTool>("two", std::string(30000, '2')));
+    h.provider.PushResponse(ToolUseResponse("tu1", "one"));
+    h.provider.PushResponse(ToolUseResponse("tu2", "two"));
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::RequestError,
+                                       "prompt is too long: 45000 tokens > 40000 maximum", 400));
+    h.provider.PushResponse(TextResponse("done"));
+    auto compactor = [](std::span<const llm::Message>, llm::LlmProvider&,
+                        const agent::CompactionRequest&) -> std::optional<agent::CompactionResult> {
+        return std::nullopt;
+    };
+    agent::AgentPreset preset;
+    preset.context_window_tokens = 40000;
+    agent::LoopConfig config;
+    config.auto_compact = true;
+    config.max_tool_result_bytes = 0;
+    config.max_tool_result_window_percent = 0;
+    h.Build(std::move(preset), config, compactor);
+
+    agent::TurnResult result;
+    REQUIRE_NOTHROW(result = h.loop->RunTurn(UserText("go")));
+    CHECK(result.final_text == "done");
+    const auto resent = ResentResultBytes(h.provider, "tu1");
+    REQUIRE(resent.has_value());
+    CHECK(*resent < 2000);
+}
+
+TEST_CASE("a compaction failed earlier in the turn still lets an overflow elide",
+          "[agent_loop][compaction][regression]") {
+    // The turn's first compaction fails (the summarizer returns nothing),
+    // which latches the summarizer off for the turn. The provider then
+    // refuses the request as too large: the rescue must still elide the
+    // oversized result and resend.
+    Harness h;
+    h.registry.Register(std::make_unique<FakeTool>("one", std::string(60000, '1')));
+    h.provider.PushResponse(ToolUseResponse("tu1", "one"));
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::RequestError,
+                                       "prompt is too long: 45000 tokens > 40000 maximum", 400));
+    h.provider.PushResponse(TextResponse("done"));
+    int compactions = 0;
+    auto compactor = [&compactions](std::span<const llm::Message>, llm::LlmProvider&,
+                                    const agent::CompactionRequest&)
+        -> std::optional<agent::CompactionResult> {
+        ++compactions;
+        return std::nullopt;
+    };
+    agent::AgentPreset preset;
+    preset.context_window_tokens = 40000;
+    agent::LoopConfig config{.auto_compact = true, .compaction_trigger = FixedTrigger(10)};
+    config.max_tool_result_bytes = 0;
+    config.max_tool_result_window_percent = 0;
+    h.Build(std::move(preset), config, compactor);
+
+    agent::TurnResult result;
+    REQUIRE_NOTHROW(result = h.loop->RunTurn(UserText("go")));
+    CHECK(compactions == 1);  // the latch holds: the summarizer ran once
+    CHECK(result.final_text == "done");
+    const auto resent = ResentResultBytes(h.provider, "tu1");
+    REQUIRE(resent.has_value());
+    CHECK(*resent < 2000);
+}
+
+TEST_CASE("after an overflow, the summarizer's output cap fits the conservative estimate",
+          "[agent_loop][compaction][regression]") {
+    // The elision measures the overflowed context at 2 bytes a token; the
+    // summarizer's max_tokens must leave room on the same basis, or input
+    // plus output overflows the window again.
+    Harness h;
+    h.registry.Register(std::make_unique<FakeTool>("one", std::string(60000, '1')));
+    h.registry.Register(std::make_unique<FakeTool>("two", std::string(30000, '2')));
+    h.provider.PushResponse(ToolUseResponse("tu1", "one"));
+    h.provider.PushResponse(ToolUseResponse("tu2", "two"));
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::RequestError,
+                                       "prompt is too long: 45000 tokens > 40000 maximum", 400));
+    h.provider.PushResponse(TextResponse("done"));
+    std::optional<int> summarizer_cap;
+    std::int64_t history_bytes = 0;
+    auto compactor = [&](std::span<const llm::Message> messages, llm::LlmProvider&,
+                         const agent::CompactionRequest& request) {
+        summarizer_cap = request.max_tokens;
+        history_bytes = 0;
+        for (const auto& message : messages) {
+            for (const auto& block : message.content) {
+                if (const auto* r = std::get_if<llm::ToolResultBlock>(&block)) {
+                    history_bytes += static_cast<std::int64_t>(ResultBytes(*r));
+                }
+            }
+        }
+        return agent::CompactionResult{UserText("[summary]"), 0};
+    };
+    agent::AgentPreset preset;
+    preset.context_window_tokens = 40000;
+    preset.max_tokens = 30000;
+    agent::LoopConfig config;
+    config.auto_compact = true;
+    config.max_tool_result_bytes = 0;
+    config.max_tool_result_window_percent = 0;
+    h.Build(std::move(preset), config, compactor);
+
+    h.loop->RunTurn(UserText("go"));
+    REQUIRE(summarizer_cap.has_value());
+    // The tool results alone, at 2 bytes a token, plus the cap fit the window.
+    CHECK(*summarizer_cap + history_bytes / 2 <= 40000);
+}
+
 TEST_CASE("an unrelated request error is not mistaken for an overflow", "[agent_loop][compaction]") {
     Harness h;
     h.provider.PushResponse(TextResponse("one"));
