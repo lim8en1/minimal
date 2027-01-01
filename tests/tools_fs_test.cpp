@@ -598,8 +598,9 @@ TEST_CASE("every optional fs tool field says what omitting it does", "[tools_fs]
         }
     }
     const auto read = tools_fs::MakeReadTool(f.settings);
-    CHECK_THAT(read->spec().definition.description,
-               Catch::Matchers::ContainsSubstring("Without `offset`, a read starts at line 1."));
+    CHECK_THAT(read->spec().definition.input_schema["properties"]["offset"]["description"]
+                   .get<std::string>(),
+               Catch::Matchers::ContainsSubstring("Omitted: line 1."));
 }
 
 TEST_CASE("write and edit are not parallel-safe", "[tools_fs][invariant]") {

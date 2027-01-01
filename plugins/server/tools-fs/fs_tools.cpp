@@ -37,11 +37,8 @@ nlohmann::json StringProperty(const char* description) {
 }
 
 // confine() does not refuse a path outside the project: the executor's
-// out_of_workdir check decides it, so the model is told it may be asked or
-// refused rather than that such paths do not exist.
-constexpr const char* kPathDescription =
-    "File path, relative to the project root, or absolute. A path outside the project needs "
-    "permission and may be refused.";
+// out_of_workdir check decides it, and its refusal or prompt says so.
+constexpr const char* kPathDescription = "File path, relative to the project root, or absolute.";
 
 // Resolves the model-supplied path for OPERATION. ToolExecutor has already
 // resolved it once to CLASSIFY permission -- different question, and a tool must
@@ -342,22 +339,19 @@ public:
             "A line over the length cap ends with `" + tools::LineTruncatedMarker() +
             "`, and a line cut at a NUL byte with `" + tools::NulTruncatedMarker() +
             "`; neither marker is file content. If the file is longer than the window, the "
-            "footer gives the total and the offset to continue from. Without `offset`, a read "
-            "starts at line 1.";
+            "footer gives the total and the offset to continue from.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
              {{"path", StringProperty(kPathDescription)},
               {"offset",
                {{"type", "integer"},
-                {"description", "Line to start from, 1-based. Omitted: line 1. To continue a read "
-                                "that was cut off, pass the offset its footer gives."}}},
+                {"description", "Line to start from, 1-based. Omitted: line 1."}}},
               {"limit",
                {{"type", "integer"},
                 {"description", "Maximum lines to return. Omitted: a default window. 0, or more "
-                                "than one read allows, reads the most one read allows, and the "
-                                "result says so when that cut the read short. A size limit can "
-                                "stop the read sooner; the result says that too."}}}}},
+                                "than one read allows: the most one read allows. The result "
+                                "says when a limit cut the read short."}}}}},
             {"required", nlohmann::json::array({"path"})},
             {"additionalProperties", false}};
     }
@@ -430,8 +424,7 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             "Create or overwrite a file with the given content; missing parent directories "
-            "are created. Returns whether it created or overwrote the file, and the bytes "
-            "written. For changing part of an existing file, use {tool:edit}.";
+            "are created. For changing part of an existing file, use {tool:edit}.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
