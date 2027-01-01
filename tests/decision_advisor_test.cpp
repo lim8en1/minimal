@@ -1566,8 +1566,12 @@ TEST_CASE("decision-advisor a server's error text is one clean line, with the ke
     // echoing the rejected key quoted it.
     std::string message = "bad key sk-secret\r\nforged\x1b[31m ";
     constexpr std::size_t kCut = 200;  // the plugin's kMaxErrorDetailBytes
-    while (message.size() < kCut - 1) message += "x";
-    message += "\xC3\xA9\xC3\xA9";  // a two-byte character across the cut
+    // Masked, "sk-secret" is 6 bytes shorter. Padded so the masked text puts
+    // a two-byte character across the cut (the cap less the ellipsis) and
+    // runs past the cap.
+    constexpr std::size_t kMaskShrink = 6;
+    while (message.size() < kCut - 4 + kMaskShrink) message += "x";
+    for (int i = 0; i < 4; ++i) message += "\xC3\xA9";
     const nlohmann::json body{{"error", {{"message", message}}}};
     LoopbackServer server({HttpResponseOf(401, "Unauthorized", body.dump())});
     auto settings = FastSettings();
@@ -1582,6 +1586,7 @@ TEST_CASE("decision-advisor a server's error text is one clean line, with the ke
     CHECK(minimal::common::ScrubUtf8(reason) == reason);
     // "HTTP 401 (<detail>)": the detail, ellipsis included, within the cap.
     constexpr std::size_t kFrame = 11;  // "HTTP 401 (" and ")"
+    CHECK(reason.ends_with("...)"));
     CHECK(reason.size() <= kFrame + kCut);
 }
 
@@ -1600,6 +1605,7 @@ TEST_CASE("decision-advisor a key across the error text's cut leaves no prefix",
                                       nlohmann::json::object(), Questions(), [] { return false; });
     CHECK_FALSE(outcome.ok);
     CHECK(outcome.abstain_reason.find("sk-") == std::string::npos);
+    CHECK(outcome.abstain_reason.ends_with("...)"));
 }
 
 namespace {
