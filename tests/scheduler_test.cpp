@@ -646,6 +646,23 @@ TEST_CASE("a slow fire that asks for a retry waits the retry delay from when it 
     CHECK(*wait == std::chrono::duration_cast<std::chrono::milliseconds>(kRetryDelay).count());
 }
 
+TEST_CASE("a slow late fire goes on from when it started, skipping no run it did not count",
+          "[scheduler][catchup][regression]") {
+    // Hourly, due 11:00, fired at 12:20 (the note counts 12:00 as missed),
+    // returning at 13:05: the next run is 13:00, not 14:00 -- measured from
+    // the return, 13:00 was neither delivered nor counted.
+    Harness h(LocalMillis(2027, 1, 1, 10, 30));
+    MustAdd(h.scheduler->AddRecurring("s1", "0 * * * *", "hourly"));
+    h.clock.Set(LocalMillis(2027, 1, 1, 12, 20));
+    h.target.during = [&] { h.clock.Advance(std::chrono::minutes(45)); };
+    h.scheduler->RunDue();
+    REQUIRE(h.target.fired().size() == 1);
+    CHECK_THAT(h.target.fired()[0].content, ContainsSubstring("1 later run was missed"));
+    const auto listed = h.scheduler->List();
+    REQUIRE(listed.size() == 1);
+    CHECK(listed[0].due_ms == LocalMillis(2027, 1, 1, 13, 0));
+}
+
 TEST_CASE("the missed-run count stops at its cap, and says so past it", "[scheduler][catchup]") {
     const auto late_by = [](int minutes) {
         Harness h(LocalMillis(2027, 1, 1, 10, 0) + 30'000);
