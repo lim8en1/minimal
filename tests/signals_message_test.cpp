@@ -226,9 +226,11 @@ class ScriptedSessionSupport final : public agent::SessionSupportService {
 public:
     std::vector<agent::SessionListing> sessions;
     agent::SessionListQuery last_query;
-    // Apply roots_only to every launched row. The store folds only where the
-    // launcher (or run group) is in the same project; every launched row here
-    // has its launcher in /proj, so that condition always holds.
+    // Apply roots_only to every launched row. The store folds a run only
+    // while its launcher is a listable session, or its run group is not
+    // deleted, in the same project (session_database.hpp); here every
+    // launched row's launcher is a live /proj session and no group is
+    // modelled, so folding every launched row is that rule.
     bool fold_launched = false;
 
     std::optional<agent::SessionLlm> LlmForSession(const std::string&) override { return {}; }
