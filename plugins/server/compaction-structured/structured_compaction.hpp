@@ -85,12 +85,14 @@ std::string RenderStructuredSummary(const StructuredSummary& summary);
 // without a name are filtered with a warn; duplicate topics/important names
 // are kept with a warn (the list shape makes them detectable, which a dynamic
 // key object would not be). REFUSAL (nullopt) is reserved for: no tool call
-// with no usable text (the free-text fallback's own refusal), and tool-call
+// with no usable text (the free-text fallback's own refusal), text beside a
+// call to another tool (the model carrying on, not summarizing), and tool-call
 // args that do not parse as JSON at all. A provider that ignored tool_choice
 // but produced text degrades to a framed free-text summary, logged -- the
 // same head shape compact_messages returns.
-// `instruction` is prompts/compression-structured.md's body; blank (or a
-// custom prompt on the request) degrades to core's free-text summarizer.
+// `instruction` is prompts/compression-structured.md's body; blank degrades
+// to core's free-text summarizer. A custom prompt on the request is sent in
+// its place: text is its expected reply, and a record_summary call is taken.
 std::optional<CompactionResult> compact_messages_structured(
     std::span<const llm::Message> messages_to_compact, llm::LlmProvider& provider,
     const CompactionRequest& request, const std::string& instruction);

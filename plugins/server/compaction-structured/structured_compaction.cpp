@@ -210,7 +210,10 @@ std::vector<ImportantItem> ParseImportant(const nlohmann::json& input,
         parsed.why = why->get<std::string>();
         const auto how = item.find("how");
         if (how != item.end() && how->is_string()) {
-            parsed.how = how->get<std::string>();
+            // Blank is absent: no empty "(how: )" suffix.
+            if (!IsBlank(how->get_ref<const std::string&>())) {
+                parsed.how = how->get<std::string>();
+            }
         } else if (how != item.end() && !how->is_null()) {
             logger.warn("{}summary field 'important' has a non-string how; ignored", where);
         }
@@ -279,9 +282,11 @@ std::optional<CompactionResult> compact_messages_structured(
                                   ? std::string{}
                                   : "session " + std::string(params.session_label) + ": ";
 
-    // A custom prompt (preset frontmatter, /compact <name>) describes its own
-    // output shape; the schema would override it. Free text honors it. So does
-    // a missing prompts/compression-structured.md (the sanity check says so).
+    // A missing prompts/compression-structured.md (the sanity check says so)
+    // runs core's free-text summarizer; so does a blank custom prompt, which
+    // it refuses. A non-blank custom prompt (preset frontmatter, /compact
+    // <name>) describes its own output shape and is sent here in place of
+    // the instruction, nothing added to its request.
     if (IsBlank(instruction) || (params.custom_prompt && IsBlank(params.compression_prompt))) {
         return compact_messages(messages_to_compact, provider, params);
     }
