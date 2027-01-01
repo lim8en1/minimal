@@ -72,7 +72,8 @@ public:
 
     // Startup-only in production (plugin load, core wiring). `name` labels
     // the cache's lines in /reload's answer ("skills", "commands"). A refresh
-    // registered outside an attribution window is attributed to "core".
+    // registered outside an attribution window is attributed to "core". An
+    // empty `reload` registers nothing.
     void Register(std::string name, ReloadFn reload);
     // Registration-time rollback for a plugin whose hook threw.
     void RemoveByAttribution(std::string plugin_name);
