@@ -1956,6 +1956,31 @@ TEST_CASE("a round guard's stop ends the turn Guarded after the round commits",
     CHECK(std::holds_alternative<llm::ToolResultBlock>(h.store.messages.back().content.front()));
 }
 
+TEST_CASE("a round guard's stop on the last round reports the guard, not the ceiling",
+          "[agent_loop][round_guard]") {
+    // The ceiling flag is set once the last round's response arrives; a
+    // guard that then stops the turn is why it ended.
+    Harness h;
+    h.AddTool("read");
+    for (int i = 0; i < 3; ++i) {
+        h.provider.PushResponse(ToolUseResponse("tu" + std::to_string(i), "read"));
+    }
+    agent::RoundGuardRegistry guards(minimal::common::DefaultLogger());
+    guards.SetAttribution("looper");
+    guards.Register(std::make_shared<CountingRoundGuard>(2));
+    guards.ClearAttribution();
+    agent::LoopConfig config;
+    config.max_turns = 2;
+    config.round_guards = &guards;
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("read it"));
+
+    CHECK(result.stop_reason == llm::StopReason::Guarded);
+    CHECK_FALSE(result.hit_max_turns);
+    CHECK(h.provider.call_count() == 2);   // no yank follows the stop
+}
+
 TEST_CASE("a throwing round guard is dropped for the rest of the turn",
           "[agent_loop][round_guard]") {
     Harness h;
@@ -4481,6 +4506,27 @@ TEST_CASE("deny and stop ends the turn: no call of the round runs, no provider c
     CHECK(ResultText(results_message, 1).find("stopped the turn here") != std::string::npos);
     CHECK(ResultText(results_message, 2).find("not run: the user stopped the turn") !=
           std::string::npos);
+}
+
+TEST_CASE("deny and stop on the last round reports the stop, not the ceiling",
+          "[agent_loop][permissions]") {
+    Harness h;
+    h.checker_override = std::make_unique<ScriptedPermissionChecker>(
+        std::vector<tools::PermissionResponse>{
+            {tools::PermissionDecision::Deny, {}, {}, /*stop_turn=*/true}});
+    // It ends the turn, so the last round still gates it rather than
+    // refusing it unrun.
+    auto& tool = AddGatedTool(h);
+    tool.set_turn_result(nlohmann::json(1));
+    h.provider.PushResponse(MultiToolUseResponse({{"t1", "gated"}}));
+    h.Build({}, agent::LoopConfig{.max_turns = 1});
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.stop_reason == llm::StopReason::Cancelled);
+    CHECK_FALSE(result.hit_max_turns);
+    CHECK(h.provider.call_count() == 1);
+    CHECK(tool.calls.empty());
 }
 
 TEST_CASE("deny with message hands the message to the model and the turn goes on",
