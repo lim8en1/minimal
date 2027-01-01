@@ -282,19 +282,20 @@ std::optional<CompactionResult> compact_messages_structured(
                                   ? std::string{}
                                   : "session " + std::string(params.session_label) + ": ";
 
-    // A missing prompts/compression-structured.md (the sanity check says so)
-    // runs core's free-text summarizer; so does a blank custom prompt, which
-    // it refuses. A non-blank custom prompt (preset frontmatter, /compact
-    // <name>) describes its own output shape and is sent here in place of
-    // the instruction, nothing added to its request.
-    if (IsBlank(instruction) || (params.custom_prompt && IsBlank(params.compression_prompt))) {
+    // A non-blank custom prompt (preset frontmatter, /compact <name>)
+    // describes its own output shape and is sent here in place of the
+    // instruction, nothing added to its request. So is the free-text prompt
+    // when prompts/compression-structured.md is missing or blank (the
+    // load warned). A blank prompt to send goes to core's free-text
+    // summarizer, which refuses it.
+    const bool custom = params.custom_prompt || IsBlank(instruction);
+    if (custom && IsBlank(params.compression_prompt)) {
         return compact_messages(messages_to_compact, provider, params);
     }
-    // With the strategy on, the session's tools still offer record_summary
-    // (the request stays the loop's prefix, for the cache), so a custom
-    // prompt's reply may be that call: taken as the summary, not refused --
-    // a refusal re-fires every turn. Text is its expected reply.
-    const bool custom = params.custom_prompt;
+    // The session's tools still offer record_summary (the request stays the
+    // loop's prefix, for the cache), so a free-text prompt's reply may be
+    // that call: taken as the summary, not refused -- a refusal re-fires
+    // every turn. Text is its expected reply.
 
     // THE structural difference from compact_messages: the output is a
     // record_summary call, not prose. Not FORCED -- a forced tool_choice
