@@ -680,22 +680,30 @@ private:
 HostMarkdownEngine::HostMarkdownEngine(const MarkdownEngineRegistry& registry)
     : registry_(&registry), plain_(MakePlainMarkdownEngine()) {}
 
+void HostMarkdownEngine::Detach() {
+    const std::unique_lock lock(mtx_);
+    registry_ = nullptr;
+}
+
 ftxui::Element HostMarkdownEngine::Render(std::string_view markdown_text,
                                           const Theme& theme) const {
+    const std::shared_lock lock(mtx_);
     return Engine().Render(markdown_text, theme);
 }
 
 ftxui::Element HostMarkdownEngine::RenderWith(std::string_view markdown_text, const Theme& theme,
                                               const MarkdownOptions& options) const {
+    const std::shared_lock lock(mtx_);
     return Engine().RenderWith(markdown_text, theme, options);
 }
 
 std::unique_ptr<MarkdownEngine::Stream> HostMarkdownEngine::MakeStream() const {
+    const std::shared_lock lock(mtx_);
     return Engine().MakeStream();
 }
 
 const MarkdownEngine& HostMarkdownEngine::Engine() const {
-    const MarkdownEngineRegistry* registry = registry_.load();
+    const MarkdownEngineRegistry* registry = registry_;
     if (registry == nullptr) return *plain_;   // detached: its registry is going
     const MarkdownEngine* engine = registry->get();
     // Throws while the slot is empty -- only during registration.
