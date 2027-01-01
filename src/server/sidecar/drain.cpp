@@ -436,7 +436,15 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
             const ssize_t n = read(proc.parent_fds[i].get(), chunk, sizeof(chunk));
             if (n > 0) {
                 feed(i, std::string_view(chunk, static_cast<std::size_t>(n)));
-            } else if (n == 0 || errno != EINTR) {
+            } else if (n == 0) {
+                open[i] = false;
+            } else if (errno != EINTR) {
+                // As the main loop: a lost rest is reported, not passed off
+                // as EOF.
+                if (!outcome.io_error) {
+                    outcome.io_error = true;
+                    outcome.io_error_message = std::string("read: ") + std::strerror(errno);
+                }
                 open[i] = false;
             }
         }

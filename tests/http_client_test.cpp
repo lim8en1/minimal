@@ -1002,7 +1002,10 @@ TEST_CASE("a streaming POST is not refused for a stated length past the Post cap
     // The buffered modes' early abort applied to streaming too, though its
     // sink owns the bytes: the stream was refused before its first event.
     std::string response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ";
-    response += std::to_string(kMaxPostBodyBytes + 1);
+    // Past the old early abort's threshold (the cap plus its framing slack),
+    // not just the cap: below it the old code never refused.
+    response += std::to_string(kMaxPostBodyBytes + kMaxPostBodyBytes / kEncodedFramingShare +
+                               kEncodedFramingFloorBytes + 1);
     response += "\r\nConnection: close\r\n\r\ndata: {}\n\n";
     LoopbackServer server({response});
     HttpRequest request;
@@ -1376,5 +1379,6 @@ TEST_CASE("a stream's first-byte limit holds without an idle limit", "[http_clie
         kind = error.kind();
     }
     CHECK(kind == HttpErrorKind::Timeout);
-    CHECK(failure.find("stream idle timeout exceeded") != std::string::npos);
+    // Named as the limit that fired, not the idle one there is none of.
+    CHECK(failure.find("first-byte timeout") != std::string::npos);
 }

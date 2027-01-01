@@ -839,6 +839,12 @@ public:
                                   rest.state_payload.size() > kMaxStatePayloadBytes;
             // Never adopted once over: not kept either, or it grew per press.
             if (rest.state_overflow) rest.state_payload.clear();
+            // A pipe an earlier drain lost stays lost (drain.hpp: io_error
+            // survives a handoff).
+            if (outcome.io_error && !rest.io_error) {
+                rest.io_error = true;
+                rest.io_error_message = std::move(outcome.io_error_message);
+            }
             outcome = std::move(rest);
         }
         FinishSpill(outcome, spill);
