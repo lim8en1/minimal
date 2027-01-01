@@ -102,8 +102,8 @@ ToolResult CreateParents(const std::filesystem::path& absolute_path) {
 
 // A write's or edit's text for the permission prompt: each line prefixed
 // (`+ ` added, `- ` removed), at most kPermissionPreviewMaxLines lines and
-// kPermissionPreviewMaxBytes bytes over every Add, and one footer saying how
-// much was left out. Bytes too: the model's content is not size-checked before
+// kPermissionPreviewMaxBytes bytes over every Add, and a footer saying how
+// much was left out (a cut line, omitted lines). Bytes too: the model's content is not size-checked before
 // the prompt, and one minified line of megabytes was copied whole into the
 // modal. Counted across calls: edit's old_str filling the cap used to leave
 // new_str shown not at all, under a second footer.

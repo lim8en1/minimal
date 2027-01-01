@@ -285,7 +285,8 @@ TEST_CASE("the reshaped tools cost about what they did", "[tool_conformance]") {
     // review's corrections (124, net): glob's trailing-`/` rule and its
     // file-valued path, what case_insensitive does (grep and grep_files),
     // python_exec's safety limit killing like a timeout, python_output's
-    // loop advice narrowed to polling for a result.
+    // loop advice narrowed to polling for a result (less grep's `--` wording,
+    // one byte shorter).
     constexpr std::size_t kWordingAddedSince = 89 + 124;
     INFO("after: " << total << " bytes, before: " << kBytesBefore);
     CHECK(total * 100 <= kBytesBefore * 105 + kWordingAddedSince * 100);
