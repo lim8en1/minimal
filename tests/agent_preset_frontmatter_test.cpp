@@ -3,6 +3,7 @@
 
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/testing/temp_dir.hpp"
@@ -538,4 +539,33 @@ TEST_CASE("ParseAgentPresetFrontmatter: a key starting with // is refused, at an
                           "---\nb\n");
     CHECK(ok.description == "// not a key");
     CHECK(ok.plugins.at("tools-bash").permissions.at("allow") == json::array({"rm -* //*"}));
+}
+
+TEST_CASE("ParseAgentPresetFrontmatter: fallback_models is absent, empty or a list of refs",
+          "[agent_preset_frontmatter][fallback]") {
+    // Absent: the settings list applies.
+    CHECK_FALSE(Parse("---\nname: build\n---\nbody\n").fallback_models.has_value());
+    // []: fallback off for this preset -- present, and empty.
+    const auto off = Parse("---\nname: build\nfallback_models: []\n---\nbody\n");
+    REQUIRE(off.fallback_models.has_value());
+    CHECK(off.fallback_models->empty());
+    const auto listed = Parse(
+        "---\nname: build\nfallback_models: [openrouter/anthropic/claude-sonnet-4-5, "
+        "local/qwen4]\n---\nbody\n");
+    REQUIRE(listed.fallback_models.has_value());
+    CHECK(*listed.fallback_models ==
+          std::vector<std::string>{"openrouter/anthropic/claude-sonnet-4-5", "local/qwen4"});
+    // A bare key says neither, a malformed entry is caught here, and so is a
+    // list past the bound.
+    CHECK_THROWS_AS(Parse("---\nname: build\nfallback_models:\n---\nbody\n"), std::runtime_error);
+    CHECK_THROWS_AS(Parse("---\nname: build\nfallback_models: local/qwen4\n---\nbody\n"),
+                    std::runtime_error);
+    CHECK_THROWS_AS(Parse("---\nname: build\nfallback_models: [qwen4]\n---\nbody\n"),
+                    std::runtime_error);
+    CHECK_THROWS_AS(Parse("---\nname: build\nfallback_models: [[local/a]]\n---\nbody\n"),
+                    std::runtime_error);
+    CHECK_THROWS_AS(
+        Parse("---\nname: build\nfallback_models: [a/1, a/2, a/3, a/4, a/5, a/6, a/7, a/8, "
+              "a/9]\n---\nbody\n"),
+        std::runtime_error);
 }

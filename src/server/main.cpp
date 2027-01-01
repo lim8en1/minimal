@@ -1375,6 +1375,7 @@ static int RunServer(int argc, char** argv) {
             try {
                 const auto settings = minimal::config::ParseSettingsConfig(file);
                 presets->SetDefaults(settings.default_agent_preset, settings.default_model);
+                presets->SetFallbackModels(settings.fallback_models);
             } catch (const std::exception& e) {
                 error = e.what();
                 return false;

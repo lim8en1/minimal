@@ -455,6 +455,25 @@ void AgentPresetRegistry::SetDefaults(std::string default_agent_preset,
     settings_.default_model = std::move(default_model);
 }
 
+void AgentPresetRegistry::SetFallbackModels(std::vector<std::string> fallback_models) {
+    std::lock_guard<std::mutex> lock(defaults_mu_);
+    settings_.fallback_models = std::move(fallback_models);
+}
+
+std::vector<config::ModelRef> AgentPresetRegistry::FallbackModels() const {
+    std::vector<std::string> texts;
+    {
+        std::lock_guard<std::mutex> lock(defaults_mu_);
+        texts = settings_.fallback_models;
+    }
+    // Shapes were checked by the settings parser.
+    std::vector<config::ModelRef> refs;
+    for (const auto& text : texts) {
+        if (auto ref = config::SplitModelRef(text)) refs.push_back(*ref);
+    }
+    return refs;
+}
+
 std::string AgentPresetRegistry::DefaultAgentPresetSetting() const {
     std::lock_guard<std::mutex> lock(defaults_mu_);
     return settings_.default_agent_preset;
@@ -719,6 +738,13 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     // preset's permission models are bound -- they read them.
     preset.system_prompt = raw.body;
     preset.model_declared = for_child && !model_override && !raw.model.empty();
+    if (raw.fallback_models) {
+        // Shapes were checked by the frontmatter parser.
+        preset.fallback_models.emplace();
+        for (const auto& text : *raw.fallback_models) {
+            if (auto ref = config::SplitModelRef(text)) preset.fallback_models->push_back(*ref);
+        }
+    }
     preset.preset_parameters = raw.extra_parameters;
     ApplyModel(preset, *resolved_model);
     // The `plugins:` entries resolve HERE, into plain permission keys,

@@ -2,6 +2,7 @@
 
 #include "minimal/config/retention.hpp"
 
+#include "minimal/config/policy.hpp"
 #include "minimal/config/providers_config.hpp"
 
 #include <algorithm>
@@ -81,6 +82,7 @@ AgentMode DecodeMode(const YAML::Node& node) {
 bool IsKnownKey(const std::string& key) {
     static const std::unordered_map<std::string, char> kKnown{
         {"name", 0},          {"description", 0},   {"model", 0},
+        {"fallback_models", 0},
         {"plugins", 0},
         {"compression_prompt", 0}, {"compaction_strategy", 0},
         {"mode", 0},          {"disable", 0},       {"hidden", 0},
@@ -296,6 +298,35 @@ nlohmann::json DecodeExtraParameters(const YAML::Node& node, Lowering& lower) {
     return extras;
 }
 
+// fallback_models: [<provider>/<model>, ...]. Present-vs-absent is semantic
+// (`[]` turns fallback off; absent leaves the settings list), so a bare key
+// is refused rather than read as either. Shapes only: whether an entry
+// resolves is asked when a turn falls back (a discovered model may not be
+// listed yet).
+std::optional<std::vector<std::string>> DecodeFallbackModels(const YAML::Node& node) {
+    const YAML::Node list = node["fallback_models"];
+    if (!list) return std::nullopt;
+    if (!list.IsSequence()) {
+        throw std::runtime_error(
+            "agent preset: fallback_models must be a list of <provider>/<model> ([] for none)");
+    }
+    if (list.size() > config::kMaxFallbackModels) {
+        throw std::runtime_error("agent preset: fallback_models has " +
+                                 std::to_string(list.size()) + " entries; at most " +
+                                 std::to_string(config::kMaxFallbackModels));
+    }
+    std::vector<std::string> models;
+    for (const auto& item : list) {
+        if (!item.IsScalar() || !config::SplitModelRef(item.as<std::string>())) {
+            throw std::runtime_error(
+                "agent preset: fallback_models entries must be <provider>/<model>, e.g. "
+                "local/qwen4");
+        }
+        models.push_back(item.as<std::string>());
+    }
+    return models;
+}
+
 // context_contributors: {enable: [...]} or {disable: [...]}. Present-vs-absent
 // is semantic for `enable` (`enable: []` = no sections at all), so it is an
 // optional, not an empty list. Both at once is refused: "exactly these, minus
@@ -467,6 +498,7 @@ AgentPresetFrontmatter ParseAgentPresetFrontmatter(const config::ParsedFrontmatt
         throw std::runtime_error("agent preset '" + result.name + "': model '" + result.model +
                                  "' must be <provider>/<model>, e.g. local/qwen4");
     }
+    result.fallback_models = DecodeFallbackModels(node);
     // One budget for every lowered value in the file (Lowering).
     Lowering lower;
     result.plugins = DecodePlugins(node, lower);

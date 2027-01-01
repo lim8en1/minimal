@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 #include "minimal/common/policy.hpp"
+#include "minimal/config/policy.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/testing/temp_dir.hpp"
 
@@ -535,4 +536,48 @@ TEST_CASE("the settings schema lists retention_defaults as its fields, not also 
     }
     CHECK_FALSE(section);
     CHECK(leaves == 3);
+}
+
+TEST_CASE("ParseSettingsConfig: fallback_models is a bounded list of model refs",
+          "[settings_config][fallback]") {
+    CHECK(ParseSettingsConfig(nlohmann::json::object()).fallback_models.empty());
+    const auto config = ParseSettingsConfig(
+        {{"fallback_models", {"openrouter/anthropic/claude-sonnet-4-5", "local/qwen3.5-4b"}}});
+    CHECK(config.fallback_models ==
+          std::vector<std::string>{"openrouter/anthropic/claude-sonnet-4-5", "local/qwen3.5-4b"});
+
+    const auto message = [](const nlohmann::json& doc) {
+        try {
+            ParseSettingsConfig(doc);
+        } catch (const std::runtime_error& error) {
+            return std::string(error.what());
+        }
+        return std::string();
+    };
+    CHECK(message({{"fallback_models", {"qwen4"}}}).find("must be <provider>/<model>") !=
+          std::string::npos);
+    CHECK(message({{"fallback_models", "local/qwen4"}}).find("fallback_models") !=
+          std::string::npos);
+    nlohmann::json too_many = nlohmann::json::array();
+    for (std::size_t i = 0; i <= kMaxFallbackModels; ++i) {
+        std::string ref = "local/m";
+        ref += std::to_string(i);
+        too_many.push_back(ref);
+    }
+    CHECK(message({{"fallback_models", too_many}}).find("at most") != std::string::npos);
+}
+
+TEST_CASE("the settings schema offers fallback_models as a live list",
+          "[settings_config][fallback]") {
+    // Live: /config's edit reaches the registry (SetFallbackModels), and a
+    // running session reads it when a turn falls back.
+    const auto schema = minimal::config::DescribeSettingsConfig();
+    bool found = false;
+    for (const auto& field : schema.at("fields")) {
+        if (field.value("path", "") != "fallback_models") continue;
+        found = true;
+        CHECK(field.value("type", "") == "string_list");
+        CHECK(field.value("apply", "") == "live");
+    }
+    CHECK(found);
 }

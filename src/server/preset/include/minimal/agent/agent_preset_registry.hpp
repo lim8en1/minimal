@@ -271,6 +271,13 @@ public:
     // keeps its own. Any thread.
     void SetDefaults(std::string default_agent_preset, std::string default_model);
 
+    // settings.json `fallback_models`: the models a turn falls back to when
+    // its model is unavailable, for a preset that names none of its own.
+    // Read when a turn falls back, not when a session starts, so /config's
+    // edit (SetFallbackModels) reaches a long-lived session. Any thread.
+    std::vector<config::ModelRef> FallbackModels() const;
+    void SetFallbackModels(std::vector<std::string> fallback_models);
+
 private:
     // settings.json default_model when a session could start on it, else
     // nullopt: the first half of both rules above.
@@ -336,8 +343,9 @@ private:
     std::unique_ptr<config::ProvidersConfig> owned_providers_;
     const config::ProvidersConfig& providers_;
     config::SettingsConfig settings_;
-    // settings_'s default_agent_preset and default_model, which /config
-    // replaces while sessions start (SetDefaults): read only through these.
+    // settings_'s default_agent_preset, default_model and fallback_models,
+    // which /config replaces while sessions start (SetDefaults,
+    // SetFallbackModels): read only through these.
     std::string DefaultAgentPresetSetting() const;
     std::string DefaultModelSetting() const;
     mutable std::mutex defaults_mu_;

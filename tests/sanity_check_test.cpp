@@ -494,6 +494,39 @@ TEST_CASE("compaction.compaction_model is shape- and resolution-checked at start
     }
 }
 
+TEST_CASE("fallback_models entries are resolution-checked at startup",
+          "[sanity_check][fallback_models]") {
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.RegisterTool("tools-bash", "bash");
+    f.Write("providers.json",
+            R"({"providers":{"fixture-main":{"backend":"fixture",)"
+            R"("url":"http://localhost:1/v1","models":{"test-model":{},"spare":{}}}}})");
+
+    // A resolvable entry is silent.
+    {
+        f.Write("settings.json",
+                R"({"default_agent_preset":"build","default_model":"fixture-main/test-model",
+                    "fallback_models":["fixture-main/spare"]})");
+        CHECK(ByCheck(RunChecks(f), "fallback_models").empty());
+    }
+    // An entry naming nothing warns, naming it; so does the default model,
+    // which a turn on it would skip.
+    {
+        f.Write("settings.json",
+                R"({"default_agent_preset":"build","default_model":"fixture-main/test-model",
+                    "fallback_models":["fixture-main/ghost","fixture-main/test-model"]})");
+        const auto results = RunChecks(f);
+        const auto hits = ByCheck(results, "fallback_models");
+        REQUIRE(hits.size() == 2);
+        CHECK(hits[0]->severity == CheckSeverity::Warning);
+        CHECK(hits[0]->message.find("fixture-main/ghost") != std::string::npos);
+        CHECK(hits[1]->severity == CheckSeverity::Warning);
+        CHECK(hits[1]->message.find("default model") != std::string::npos);
+    }
+}
+
 TEST_CASE("two plugins registering one provider kind warns", "[sanity_check][provider_kinds]") {
     Fixture f;
     WriteGoodConfig(f.config_dir);
