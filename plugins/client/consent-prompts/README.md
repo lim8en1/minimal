@@ -89,13 +89,15 @@ call nobody read. A prompt that appears within `typing_guard_ms` of the
 user's last key, wherever it went (the host's `HostUi::LastKeyAt`: the
 prompt editor's keys included), takes every key but Escape as typing -- its
 digits and the sentence's Enter too -- until the keys stop for that long;
-then it arms by itself, and the footer's `typing went here` gives way to the
-usual hints. An arrow, Tab or a left click anywhere in the modal arms it at
-once; a click on a row does what that row does. A key that is none of the
-prompt's own (a letter, a space on an answer row, a Backspace) is typing
-too, armed or not, and the wait starts again. A prompt that appears while
-the user is idle takes its first key: `1` allows. Escape always answers.
-Ctrl+C is the turn's cancel, never the prompt's.
+then it arms by itself, and the footer's `typing went here` (shown once a key
+went to it) gives way to the usual hints. ↑/↓ (←/→ in the confirmation),
+Tab or a left click anywhere in the modal arms it at once; a click on a row
+does what that row does. A key that is none of the prompt's own (a letter, a
+space on an answer row, a Backspace) is typing too, armed or not, and the
+wait starts again. A prompt that appears while the user is idle takes its
+first key: `1` allows. Escape is never typing: it denies (in the
+confirmation it picks the safe option, and does nothing without one). Ctrl+C
+is the turn's cancel, never the prompt's.
 
 ## Configuration
 

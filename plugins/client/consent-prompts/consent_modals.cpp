@@ -494,10 +494,8 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
         // THE TYPING GUARD: while the user is typing, every key -- its own
         // included, and the sentence's Enter -- is text meant for somewhere
         // else; so is any key that is none of its own (and it starts the
-        // quiet window again).
-        if (!state->guard.Key(pick >= 0 || toggle_grant)) {
-            return event.is_character() || event == Event::Return;
-        }
+        // quiet window again). Taken, answering nothing.
+        if (!state->guard.Key(pick >= 0 || toggle_grant)) return true;
 
         if (toggle_grant) {
             const auto idx = static_cast<std::size_t>(state->cursor);
@@ -629,7 +627,8 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
             return false;
         }
         // A click in the modal arms it; a button under it answers (the
-        // buttons' own mouse handling -- a click is aimed, never typing).
+        // buttons' own mouse handling -- a click is aimed, never typing), so
+        // the click goes on to them.
         if (event.is_mouse()) {
             Event copy = event;   // mouse() is not const
             const auto& mouse = copy.mouse();
@@ -653,9 +652,10 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
             return false;   // the buttons move their focus
         }
         if (event != Event::Return) {
-            // No character is one of its keys: all are typing.
+            // No character is one of its keys: every other key is typing,
+            // taken and answering nothing.
             state->guard.Key(/*own=*/false);
-            return event.is_character();
+            return true;
         }
         if (!state->guard.Key(/*own=*/true)) return true;   // the sentence's Enter
         const bool touched = state->touched;
@@ -1009,10 +1009,9 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
         // THE TYPING GUARD (the permission modal's): while the user is
         // typing every key is text meant elsewhere, an action key too, so
         // prose that starts with one answers nothing; so is any key that is
-        // none of the list's.
-        if (!state->guard.Key(action != nullptr)) {
-            return event.is_character() || event == Event::Return;
-        }
+        // none of the list's. Taken, answering nothing.
+        if (!state->guard.Key(action != nullptr)) return true;
+        state->touched = true;   // the frame follows the cursor its answers move
 
         const std::string_view id = action;
         const int at = state->cursor;

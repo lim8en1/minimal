@@ -98,11 +98,12 @@ struct PermissionVerdict {
 // to a plain Deny), Escape backs out to the list. THE TYPING GUARD
 // (typing_guard.hpp): a prompt that appears while the user is typing takes
 // every key but Escape as typing -- its digits and the sentence's Enter
-// included -- until the keys stop for the quiet window, or an arrow, Tab or
-// a click anywhere in the modal arms it; so does a key that is none of its
-// own (a letter, a space on an answer row). One that appears while they are
-// not answers its first key. Ctrl+C always falls through to the root
-// dispatch's turn-cancel branch.
+// included -- until the keys stop for the quiet window, or ↑/↓, Tab or a
+// click anywhere in the modal arms it. A key that is none of its own (a
+// letter, a space on an answer row) is typing too, armed or not, and starts
+// the window again. One that appears while they are not typing answers its
+// first key. Ctrl+C always falls through to the root dispatch's turn-cancel
+// branch.
 // `asker`/`origin`: who asks (PromptView's); marked when it is another
 // member than the one the chat shows. `timing`: the guard's clock and the
 // host's last key (null: no guard).
@@ -112,8 +113,8 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
                                      std::string asker = {}, plugins::PromptOrigin origin = {},
                                      std::shared_ptr<const KeyTiming> timing = nullptr);
 
-// The guard as above; ←/→ and Tab move between the options and arm it, a
-// click on one answers. With no safe option the first Enter on a modal
+// The guard as above, with ←/→ (not ↑/↓) and Tab: they move between the
+// options and arm it; a click on one answers. With no safe option the first Enter on a modal
 // nothing touched yet only arms it.
 ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
                                        const plugins::WidgetKit& widgets, const Theme& theme,

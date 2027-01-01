@@ -47,6 +47,8 @@ std::vector<std::unique_ptr<plugins::PromptRenderer>> MakeRenderers(
 
 // The guard's timing in the TUI: the configured window, the steady clock,
 // and the host's last key and frame timer (`ui` null: its own keys only).
+// `ui` is the registration context's seam, which outlives the renderers and
+// every prompt they build.
 std::shared_ptr<const KeyTiming> HostTiming(const ConsentConfig& config, plugins::HostUi* ui);
 
 }  // namespace minimal::client::consent_prompts
