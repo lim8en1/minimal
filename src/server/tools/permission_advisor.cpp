@@ -135,11 +135,16 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
             abandoned_count_->load(std::memory_order_relaxed), request.tool_name);
         return FallThrough(request, cancel_source_->CheckProbe(), release);
     }
-    if (advisor_threads_ && advisor_threads_->count() >= kMaxAdvisorThreads) {
+    // Held BEFORE the ceiling is read, so checkers racing here each count
+    // the others: a check-then-take let all of them pass the same reading.
+    common::InFlight::Hold hold(advisor_threads_);
+    if (const std::size_t in_flight = advisor_threads_ ? advisor_threads_->count() : 0;
+        in_flight > kMaxAdvisorThreads) {
+        hold.Release();
         common::DefaultLogger().warn(
             "permission advisors have {} threads in flight across sessions; skipping the advisor "
             "for tool '{}'",
-            advisor_threads_->count(), request.tool_name);
+            in_flight - 1, request.tool_name);
         return FallThrough(request, cancel_source_->CheckProbe(), release);
     }
     // Advise runs on its own thread so a plugin that ignores the cancellation
@@ -193,8 +198,7 @@ PermissionResponse AdvisedPermissionChecker::CheckWithTimeout(const PermissionRe
         // waits for it before the plugins stop
         // (PermissionAdvisorRegistry::WaitForAdvisorThreads).
         auto boxed = std::make_unique<decltype(task)>(std::move(task));
-        worker = std::thread([boxed = std::move(boxed),
-                              hold = common::InFlight::Hold(advisor_threads_)]() mutable {
+        worker = std::thread([boxed = std::move(boxed), hold = std::move(hold)]() mutable {
             (*boxed)();
             boxed.reset();
             hold.Release();
