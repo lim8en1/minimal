@@ -30,7 +30,9 @@ make asan-test     # AddressSanitizer
 make tsan-test     # ThreadSanitizer, for anything touching threads
 ```
 
-A pull request should pass `make test` on your platform. The suite includes
+A pull request should pass `make test` on your platform; it also runs the
+tests of any user plugins in your tree (`ctest --preset default -LE
+user-plugin` leaves them out). The suite includes
 gates beyond unit tests: `policy_constants` (no bare numeric literals for
 limits and timeouts -- name them in a `policy.hpp`; needs clang-tidy) and
 `plugin_conformance`. CI builds Linux on every pull request.

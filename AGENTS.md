@@ -13,6 +13,7 @@ make                 # configure (first run) + build; no test binaries
 make test            # build test binaries + run ctest
 cmake --build --preset default --target minimal_tests   # rebuild tests only
 build/tests/minimal_tests "[tools_bash]"                 # one Catch2 tag
+ctest --preset default -L user-plugin                    # only user plugins' tests (<name>-tests)
 ```
 
 A git worktree's first `make` bootstraps its own `.vcpkg/` clone; set
