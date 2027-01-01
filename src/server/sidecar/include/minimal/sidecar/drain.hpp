@@ -115,7 +115,12 @@ struct DrainOutcome {
     // DrainOptions::handoff fired. `proc` is the still-running child, NOT
     // reaped; every other status field is unset. A kSource sink's `payload`
     // has its already-written prefix removed, so a resumed drain continues
-    // the feed instead of repeating it.
+    // the feed instead of repeating it. A kBounded sink passed back in keeps
+    // accumulating into its `text`. A kCapped sink does not: its head+tail
+    // buffer lives in one drain, so a resumed drain's `text` and `total` are
+    // that drain's alone (its spill starts at its own cap) -- the caller
+    // keeps this drain's text and joins the parts, as bash's refused
+    // ctrl+alt+b does.
     bool handed_off = false;
     Launched proc;
 };
