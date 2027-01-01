@@ -309,6 +309,11 @@ TEST_CASE("CleanTitle drops control bytes instead of rendering them", "[auto_nam
     CHECK(CleanTitle("fix\x01" "the\x7F" "bug") == "fixthebug");
     // Whitespace semantics unchanged.
     CHECK(CleanTitle("fix\tthe\r\nbug") == "fix the bug");
+    // A C1 control (U+009B, a one-character CSI) is a code point, not a byte:
+    // it used to pass the byte test.
+    CHECK(CleanTitle("red\xC2\x9B" "31mbug") == "red31mbug");
+    // Ill-formed bytes become U+FFFD, never raw.
+    CHECK(CleanTitle("fix\xFF" "bug") == "fix\xEF\xBF\xBD" "bug");
 }
 
 TEST_CASE("CleanTitle strips the decoration models add anyway", "[auto_naming]") {
@@ -325,6 +330,9 @@ TEST_CASE("CleanTitle strips the decoration models add anyway", "[auto_naming]")
     // Inner markup is content, not decoration.
     CHECK(CleanTitle("Fix *the* bug") == "Fix *the* bug");
     CHECK(CleanTitle("**").empty());
+    // A period outside the decoration does not pin it.
+    CHECK(CleanTitle("\"Fix the bug\".") == "Fix the bug");
+    CHECK(CleanTitle("**Fix the bug**.") == "Fix the bug");
 }
 
 TEST_CASE("ProcessJob titles from the session's own model by default", "[auto_naming]") {
