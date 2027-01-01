@@ -68,7 +68,7 @@ A preset that turns a memory scope `off` (the memory plugin's
 listing or preloads, and named directly it is refused exactly as a name no
 skill has: the gate rules on it as on such a name (a deny, unless a `*`
 rule lets the call through), and the tool answers "unknown skill". A skill
-that fails to load in the global `skills/` or a project's `.minimal/skills/`
+that fails to load in the global `skills/` or the worktree root's `.minimal/skills/`
 is judged the same way, since its frontmatter cannot say it is not learned:
 in an `off` scope its load error is not shown. A hidden skill shadows
 nothing: where it would hide another skill of its name (a global one, or one

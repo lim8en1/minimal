@@ -84,6 +84,17 @@ bool StaysInside(const std::filesystem::path& path, const std::filesystem::path&
                .first == boundary.end();
 }
 
+// A link to nothing: it stats as absent (with ENOENT or no error, by
+// library), which would read as "no such entry" -- said as itself. A loop
+// (ELOOP) is a stat failure of its own, not this.
+bool IsDanglingLink(const std::filesystem::path& path) {
+    std::error_code ec;
+    if (!std::filesystem::is_symlink(path, ec)) return false;
+    const auto type = std::filesystem::status(path, ec).type();
+    return type == std::filesystem::file_type::not_found &&
+           (!ec || ec == std::errc::no_such_file_or_directory);
+}
+
 // `*` and `@...` are the access selectors' names (`*`, `@learned`): a skill
 // under one would be governed by the selector, not by its own entry.
 bool IsReservedSkillName(std::string_view name) { return name == "*" || name.starts_with('@'); }
@@ -106,8 +117,10 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate,
     // holding a newline or an escape would add lines of its own. Kept,
     // folded, so the problem is named.
     if (std::string folded = common::FoldControls(meta.name); folded != meta.name) {
+        meta.load_error = common::ScrubUtf8(meta.name) != meta.name
+                              ? "the directory name is not valid UTF-8"
+                              : "the directory name holds a control character";
         meta.name = std::move(folded);
-        meta.load_error = "the directory name holds a control character";
         return meta;
     }
     if (IsReservedSkillName(meta.name)) {
@@ -123,16 +136,7 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate,
     // A stat that FAILED (ELOOP, EACCES) is reported as itself: folding it
     // into the shape errors sent the operator to fix a layout that was fine.
     std::error_code ec;
-    // A link to nothing stats as absent (an error or none, by library):
-    // said as itself.
-    const auto dangling = [](const std::filesystem::path& path) {
-        std::error_code link_ec;
-        // Not a loop (ELOOP), which is a stat failure of its own.
-        return std::filesystem::is_symlink(path, link_ec) &&
-               std::filesystem::status(path, link_ec).type() ==
-                   std::filesystem::file_type::not_found;
-    };
-    if (dangling(candidate)) {
+    if (IsDanglingLink(candidate)) {
         meta.load_error = "the skill directory is a link to nothing";
         return meta;
     }
@@ -146,7 +150,7 @@ SkillMeta LoadCandidate(const std::filesystem::path& candidate,
         return meta;
     }
 
-    if (dangling(skill_md)) {
+    if (IsDanglingLink(skill_md)) {
         meta.load_error = "SKILL.md is a link to nothing";
         return meta;
     }
@@ -344,6 +348,10 @@ void ScanGlobal(const std::filesystem::path& config_dir, std::vector<SkillMeta>&
                 std::vector<SkillRegistry::Stamp>& stamps, std::string& scan_error) {
     const std::filesystem::path skills_dir = config_dir / "skills";
     AddStamp(skills_dir, stamps);
+    if (IsDanglingLink(skills_dir)) {
+        scan_error = skills_dir.string() + " is a link to nothing";
+        return;
+    }
     std::error_code ec;
     const bool is_dir = std::filesystem::is_directory(skills_dir, ec);
     if (ec == std::errc::no_such_file_or_directory || ec == std::errc::not_a_directory) return;
@@ -424,7 +432,19 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
         for (const auto& skills_dir : skills_dirs) {
             AddStamp(skills_dir, stamps);
             std::error_code ec;
-            if (!std::filesystem::is_directory(skills_dir, ec) || ec) continue;
+            if (!std::filesystem::is_directory(skills_dir, ec) || ec) {
+                // Absent is normal; there but no directory (a file, a link
+                // to nothing) is said, as the global one is.
+                std::error_code there_ec;
+                if (IsDanglingLink(skills_dir) ||
+                    (!ec && std::filesystem::exists(
+                                std::filesystem::symlink_status(skills_dir, there_ec)))) {
+                    common::DefaultLogger().warn(
+                        "project skills path {} is not a directory; not scanned",
+                        skills_dir.string());
+                }
+                continue;
+            }
             if (!StaysInside(skills_dir, boundary)) {
                 common::DefaultLogger().warn("project skills directory {} links outside the "
                                              "project; not scanned",

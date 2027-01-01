@@ -29,12 +29,13 @@ struct SkillMeta {
     // plugin's memory_save). Access policy can address learned skills as a
     // class (`@learned`, skill_access.hpp); deleting the line promotes the
     // skill to an ordinary curated one. Honoured only where memory writes --
-    // the global skills/ and a project's .minimal/skills/: in .claude/skills/
-    // or .agents/skills/ the flag is a claim the repository makes, and the
-    // skill is not learned.
+    // the global skills/ and the worktree root's .minimal/skills/: anywhere
+    // else in the repository (.claude/skills/, .agents/skills/, a
+    // subdirectory's .minimal/skills/) the flag is a claim the repository
+    // makes, and the skill is not learned.
     bool learned = false;
-    // The entry lies where `learned` is honoured (the global skills/, a
-    // project directory's .minimal/skills/). A skill there that failed to
+    // The entry lies where `learned` is honoured (the global skills/, the
+    // worktree root's .minimal/skills/). A skill there that failed to
     // load may be a learned one its frontmatter no longer says is, so it is
     // judged by the writer's visibility as a learned one is.
     bool learned_root = false;
