@@ -11,9 +11,10 @@
 //     SessionRegistry::AnySessionHolds);
 //   - a task is pending (lifetime::PendingTasks) -- a model-metadata fetch
 //     aside, a cache refresh nobody waits on -- "awaiting first client"
-//     among them: registered at construction, it ends with the first call or
-//     after first_client_wait, so a server whose spawner never connects
-//     still goes away.
+//     among them: registered at construction, it ends with the first call,
+//     once the client that spawned the server is gone without one, or after
+//     first_client_wait, so a server whose spawner never connects still goes
+//     away.
 // Once none of that has been true for idle_grace -- any call admitted since
 // the last tick restarts it -- the drain runs (CallGate, and the spawn lock
 // of common/server_handover.hpp):
@@ -65,6 +66,12 @@ public:
         // client" is one. Null: no tasks, and no first-client wait.
         lifetime::PendingTasks* tasks = nullptr;
         std::chrono::milliseconds first_client_wait = kFirstClientWait;
+        // Whether the client that spawned this server has let go of it (its
+        // end of the liveness pipe is closed: it exited, or it holds the
+        // server by a call by now). Ends the first-client wait early when no
+        // call came: nobody is coming. Empty: no spawner (a server started
+        // by hand), and the wait runs first_client_wait.
+        std::function<bool()> spawner_gone;
         // Anything else that holds the server (attached clients, live
         // sessions). Empty: nothing.
         std::function<bool()> holds;

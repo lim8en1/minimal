@@ -53,6 +53,13 @@ void ServerHousekeeping::Tick(std::chrono::steady_clock::time_point now) {
     if (awaiting_first_client_ != nullptr) {
         if (gate->admitted() > 0) {
             awaiting_first_client_.reset();
+        } else if (config_.spawner_gone && config_.spawner_gone() && gate->admitted() == 0) {
+            // It quit before calling (admitted read again: a spawner lets go
+            // only once its hold is in): the wait would only keep a server
+            // nobody is coming to.
+            common::DefaultLogger().info(
+                "the client that started the server left before calling it; it exits once idle");
+            awaiting_first_client_.reset();
         } else if (now >= first_client_deadline_) {
             common::DefaultLogger().info(
                 "no client arrived within {} ms of the server starting; it exits once idle",

@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <future>
 #include <mutex>
 #include <sstream>
@@ -29,6 +30,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <spawn.h>
@@ -89,6 +91,19 @@ SpawnOptions ColdStartOptions() {
     options.startup_timeout = std::chrono::seconds(60);
     return options;
 }
+
+// The read end of a spawned server's liveness pipe (EnsureServerRunning's
+// `liveness`), kept while the test goes on to use the server: closed before
+// any call, it tells the server its spawner is gone, and it exits.
+struct Liveness {
+    int fd = -1;
+    Liveness() = default;
+    Liveness(const Liveness&) = delete;
+    Liveness& operator=(const Liveness&) = delete;
+    ~Liveness() {
+        if (fd >= 0) ::close(fd);
+    }
+};
 
 void SeedConfig(const std::filesystem::path& dir) {
     std::filesystem::create_directories(dir / "agents");
@@ -825,8 +840,10 @@ TEST_CASE("a client with no server spawns one, uses it, and the server exits on 
     // out is diagnosed by the LINES IT PRINTED (which startup step stalled),
     // and the test's TempDir -- with the server's own spawn log -- is already
     // gone by the time the failure is read.
-    const bool up = EnsureServerRunning(target, options,
-                                        [&](const std::string& line) { progress.push_back(line); });
+    Liveness liveness;
+    const bool up = EnsureServerRunning(
+        target, options, [&](const std::string& line) { progress.push_back(line); }, nullptr,
+        &liveness.fd);
     for (const auto& line : progress) UNSCOPED_INFO("progress: " << line);
     if (!up) {
         // The spawned server's own diagnostics: it logs startup, bind and
@@ -856,6 +873,7 @@ TEST_CASE("a client with no server spawns one, uses it, and the server exits on 
         CHECK(client.ListSessions(list_options).status.ok());
         CHECK(std::filesystem::exists(socket_path));
     }  // gone before the wait: nothing of this test's stays connected
+    ::close(std::exchange(liveness.fd, -1));
 
     // The client goes away; nothing holds the server, so it exits once
     // server.idle_grace_ms has passed -- the self-cleanup half of the
@@ -877,6 +895,40 @@ TEST_CASE("a client with no server spawns one, uses it, and the server exits on 
 
 }
 
+TEST_CASE("a server whose spawner quits before calling it exits without awaiting it",
+          "[server_spawn][e2e]") {
+    // The bug: `minimal` quit (ctrl+c) while the server it started was
+    // still coming up, and the server waited kFirstClientWait (30 s) for a
+    // client that was gone. The spawner's end of the liveness pipe closes
+    // with it -- here when EnsureServerRunning returns, no liveness asked
+    // for -- and the server stops waiting. The reason it logs is the proof:
+    // a server that waited out the 30 s logs that no client arrived.
+    minimal::testing::TempDir dir;
+    const auto config_dir = dir.path() / "config";
+    SeedConfig(config_dir);
+    ScopedEnv config_env("MINIMAL_CONFIG_DIR", config_dir.string().c_str());
+    ScopedEnv data_env("XDG_DATA_HOME", dir.path().string().c_str());
+    ScopedEnv server_env("MINIMAL_SERVER_BIN", MINIMAL_SPAWN_TEST_SERVER);
+    const auto socket_path = minimal::common::DataDir() / "spawner-gone.sock";
+    const std::string target = "unix://" + socket_path.string();
+
+    bool spawned = false;
+    REQUIRE(EnsureServerRunning(target, ColdStartOptions(), {}, &spawned));
+    CHECK(spawned);
+
+    const auto deadline = std::chrono::steady_clock::now() + 60s;
+    while (std::filesystem::exists(socket_path) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(100ms);
+    }
+    CHECK_FALSE(std::filesystem::exists(socket_path));
+    std::ifstream log_file(minimal::common::DataDir() / "minimal.log");
+    const std::string log((std::istreambuf_iterator<char>(log_file)),
+                          std::istreambuf_iterator<char>());
+    INFO(log);
+    CHECK(log.find("left before calling it") != std::string::npos);
+    CHECK(log.find("no client arrived") == std::string::npos);
+}
+
 TEST_CASE("back-to-back clients reuse one server within the grace; it exits after the last",
           "[server_spawn][e2e]") {
     // `minimal run` in a loop: each run holds the server while it runs, and
@@ -896,7 +948,8 @@ TEST_CASE("back-to-back clients reuse one server within the grace; it exits afte
     const std::string target = "unix://" + socket_path.string();
 
     const auto run = [&target](bool& spawned) {
-        REQUIRE(EnsureServerRunning(target, ColdStartOptions(), {}, &spawned));
+        Liveness liveness;  // until the hold is in, as ConnectAndHold keeps it
+        REQUIRE(EnsureServerRunning(target, ColdStartOptions(), {}, &spawned, &liveness.fd));
         client::SessionClient client{target};
         REQUIRE(client.WaitForConnected(30s));
         REQUIRE(client.HoldServer(30s).ok());
@@ -970,12 +1023,14 @@ TEST_CASE("two clients finding no server at once spawn one, and both reach it",
         bool up = false;
         bool spawned = false;
         std::vector<std::string> progress;
+        Liveness liveness;  // the spawner's, kept until the server is stopped below
     };
     Outcome first, second;
     const auto run = [&target](Outcome& out) {
         out.up = EnsureServerRunning(
             target, ColdStartOptions(),
-            [&out](const std::string& line) { out.progress.push_back(line); }, &out.spawned);
+            [&out](const std::string& line) { out.progress.push_back(line); }, &out.spawned,
+            &out.liveness.fd);
     };
     std::thread a(run, std::ref(first));
     std::thread b(run, std::ref(second));
@@ -1126,9 +1181,10 @@ TEST_CASE("a stale socket file is spawned over, not waited on", "[server_spawn][
 
     std::vector<std::string> progress;
     bool spawned = false;
+    Liveness liveness;
     const bool up = EnsureServerRunning(
         target, ColdStartOptions(), [&](const std::string& line) { progress.push_back(line); },
-        &spawned);
+        &spawned, &liveness.fd);
     for (const auto& line : progress) UNSCOPED_INFO("progress: " << line);
     REQUIRE(up);
     CHECK(spawned);

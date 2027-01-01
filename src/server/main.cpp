@@ -211,6 +211,8 @@ static int RunServer(int argc, char** argv) {
     // are what it migrates onto.
     bool migrate_config = false;
     bool dry_run = false;
+    // The spawning client's liveness pipe (--spawn-status-fd), or -1.
+    int spawner_pipe_fd = -1;
     for (int i = 1; i < argc; ++i) {
         // A next word that is a flag is not a path: `--listen --check` would
         // otherwise start a server on a socket named "--check".
@@ -240,6 +242,7 @@ static int RunServer(int argc, char** argv) {
             if (fd > STDERR_FILENO) {
                 const int as_int = static_cast<int>(fd);
                 ::fcntl(as_int, F_SETFD, ::fcntl(as_int, F_GETFD) | FD_CLOEXEC);
+                spawner_pipe_fd = as_int;
             }
         } else if (std::strcmp(argv[i], "--version") == 0) {
             std::printf("minimal-server %s\n", minimal::common::Version());
@@ -1562,6 +1565,13 @@ static int RunServer(int argc, char** argv) {
     housekeeping_config.idle_grace = std::chrono::milliseconds(settings.server.idle_grace_ms);
     housekeeping_config.gate = &service.gate();
     housekeeping_config.tasks = &pending_tasks;
+    // The spawner keeps its end of the pipe until its hold is in: closed
+    // before any call, it quit, and nobody is coming (server_handover.hpp).
+    if (spawner_pipe_fd >= 0) {
+        housekeeping_config.spawner_gone = [spawner_pipe_fd] {
+            return minimal::common::PipeReaderClosed(spawner_pipe_fd);
+        };
+    }
     housekeeping_config.holds = [&service, &sessions] {
         return service.attached_clients() > 0 || sessions.AnySessionHolds();
     };
