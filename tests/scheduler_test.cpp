@@ -338,7 +338,7 @@ TEST_CASE("a one-time schedule fires once into its session, then is gone", "[sch
     CHECK(fired[0].session_id == "s1");
     CHECK(fired[0].content == "check the build");  // on time: no late note
     CHECK(fired[0].meta.at("schedule") == "sch-1");
-    CHECK(fired[0].meta.at("due") == FormatLocalMinute(due));
+    CHECK_FALSE(fired[0].meta.contains("due"));    // on time: its due minute is now
     CHECK(h.scheduler->ListFor("s1").empty());
 
     // Once: a later pass does not fire it again.
@@ -532,7 +532,14 @@ TEST_CASE("a run missed while the server was down fires once, late, saying when 
     const auto fired = h.target.fired();
     REQUIRE(fired.size() == 2);
     std::map<std::string, std::string> by_session;
-    for (const auto& one : fired) by_session[one.session_id] = one.content;
+    std::map<std::string, std::map<std::string, std::string>> meta_by_session;
+    for (const auto& one : fired) {
+        by_session[one.session_id] = one.content;
+        meta_by_session[one.session_id] = one.meta;
+    }
+    // A late one's frame names when it was due, beside the note.
+    CHECK(meta_by_session["s1"].at("due") == "2027-01-01 10:30");
+    CHECK(meta_by_session["s2"].at("due") == "2027-01-01 11:00");
 
     CHECK_THAT(by_session["s1"],
                ContainsSubstring("(This scheduled prompt is late: it was due at 2027-01-01 10:30.)"));
@@ -556,6 +563,29 @@ TEST_CASE("a run missed while the server was down fires once, late, saying when 
     h.scheduler->RunDue();
     REQUIRE(h.target.fired().size() == 3);
     CHECK(h.target.fired().back().content == "hourly");
+    CHECK_FALSE(h.target.fired().back().meta.contains("due"));
+}
+
+TEST_CASE("a fire names its due minute only once it is late", "[scheduler][catchup]") {
+    // The chat shows the frame's attributes: a due minute on every fire said
+    // "due now" on the on-time ones. It comes with the late note, and only
+    // with it.
+    const auto fire_after = [](std::chrono::milliseconds delay) {
+        Harness h(LocalMillis(2027, 1, 1, 10, 0));
+        const auto due = LocalMillis(2027, 1, 1, 10, 30);
+        MustAdd(h.scheduler->AddOnce("s1", due, "x"));
+        h.clock.Set(due + delay.count());
+        h.scheduler->RunDue();
+        REQUIRE(h.target.fired().size() == 1);
+        return h.target.fired()[0];
+    };
+    const auto just_in_time = fire_after(kLateAfter - 1ms);
+    CHECK_FALSE(just_in_time.meta.contains("due"));
+    CHECK(just_in_time.content == "x");
+    const auto late = fire_after(kLateAfter);
+    CHECK(late.meta.at("due") == "2027-01-01 10:30");
+    CHECK(late.meta.at("schedule") == "sch-1");
+    CHECK_THAT(late.content, ContainsSubstring("it was due at 2027-01-01 10:30."));
 }
 
 TEST_CASE("the missed-run count stops at its cap, and says so past it", "[scheduler][catchup]") {

@@ -4,6 +4,8 @@
 #include <charconv>
 #include <chrono>
 #include <exception>
+#include <map>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -23,6 +25,20 @@ constexpr const char* kHoldName = "scheduler: pending schedules";
 std::int64_t Millis(std::chrono::milliseconds duration) { return duration.count(); }
 
 std::int64_t ToSeconds(std::int64_t ms) { return common::MillisToSeconds(ms); }
+
+// Fired well after it was due (the server was down, the machine asleep): the
+// prompt says so, and its frame names when it was due.
+bool IsLate(const Schedule& schedule, std::int64_t now_ms) {
+    return now_ms - schedule.due_ms >= Millis(kLateAfter);
+}
+
+// The frame's attributes: which schedule, and -- only when it is late --
+// when it was due. On time, the due minute is now, and says nothing.
+std::map<std::string, std::string> FireMeta(const Schedule& schedule, std::int64_t now_ms) {
+    std::map<std::string, std::string> meta{{"schedule", schedule.id}};
+    if (IsLate(schedule, now_ms)) meta.emplace("due", FormatLocalMinute(schedule.due_ms));
+    return meta;
+}
 
 // The number in "sch-<n>"; 0 for anything else.
 std::uint64_t IdNumber(const std::string& id) {
@@ -293,8 +309,7 @@ std::optional<std::int64_t> Scheduler::RunDue() {
         FireResult result;
         try {
             result = target_.Fire(schedule.session_id, Compose(schedule, now),
-                                  {{"schedule", schedule.id},
-                                   {"due", FormatLocalMinute(schedule.due_ms)}});
+                                  FireMeta(schedule, now));
         } catch (const std::exception& e) {
             result = {FireOutcome::kLost, e.what()};
         } catch (...) {
@@ -315,7 +330,7 @@ std::optional<std::int64_t> Scheduler::RunDue() {
 }
 
 std::string Scheduler::Compose(const Schedule& schedule, std::int64_t now_ms) const {
-    if (now_ms - schedule.due_ms < Millis(kLateAfter)) return schedule.prompt;
+    if (!IsLate(schedule, now_ms)) return schedule.prompt;
     std::string note =
         "(This scheduled prompt is late: it was due at " + FormatLocalMinute(schedule.due_ms) + ".";
     if (schedule.recurring()) {
@@ -374,7 +389,7 @@ void Scheduler::ApplyLocked(const Schedule& fired, const FireResult& result,
         case FireOutcome::kDelivered:
             logger_.info("scheduler: fired schedule {} into session {} (due {}{})", fired.id,
                          fired.session_id, FormatLocalMinute(fired.due_ms),
-                         now_ms - fired.due_ms >= Millis(kLateAfter) ? ", late" : "");
+                         IsLate(fired, now_ms) ? ", late" : "");
             AdvanceLocked(fired.id, now_ms);
             break;
         case FireOutcome::kGone: {

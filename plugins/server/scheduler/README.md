@@ -34,10 +34,15 @@ A due schedule's prompt arrives in its session as a signal on this plugin's
 `scheduler` channel:
 
 ```
-<signal source="scheduler" signal="prompt" due="2027-01-15 09:30" schedule="sch-3">
+<signal source="scheduler" signal="prompt" schedule="sch-3">
 check whether the nightly build passed
 </signal>
 ```
+
+A late one (below) also names when it was due, `due="2027-01-15 09:30"`,
+beside the note its prompt opens with. In the chat it reads as a notice, not
+as your message: `↯ scheduler · prompt  schedule sch-3`, the prompt under it
+(late: `↯ scheduler · prompt  due 2027-01-15 09:30 · schedule sch-3`).
 
 It takes the path every signal takes: an idle session wakes for a turn of
 its own; a busy one reads it between its model rounds; a paused one holds it
@@ -71,7 +76,8 @@ The user cancelled scheduled prompt sch-3 ("check whether the nightly build pass
 </signal>
 ```
 
-The model's own `cancel_schedule` sends nothing: it knows. A schedule being
+The chat shows it as `↯ scheduler · cancelled  schedule sch-3`, the notice
+under it. The model's own `cancel_schedule` sends nothing: it knows. A schedule being
 fired as you cancel it is told once that fire is over: its prompt may still
 arrive, and the notice comes after it. The notice takes
 the signal path too, so it wakes an idle session for a short turn of its own
@@ -99,8 +105,9 @@ Schedules are kept in plugin storage and survive a restart. If the server was
 not running (or the machine was asleep) when a schedule came due, it fires
 once when the server is back, best effort:
 
-- the prompt opens with a note saying it is late and when it was due (when
-  it is 2 minutes late or more: a fire a moment late is just on time);
+- the prompt opens with a note saying it is late and when it was due, and
+  its frame carries `due` (when it is 2 minutes late or more: a fire a
+  moment late is just on time, and its due minute is now);
 - a recurring schedule's runs missed after that one are not replayed: the note
   counts them, and the schedule goes on from now (its next run after the
   moment it fired late). Past 1000 missed runs the note says "more than
