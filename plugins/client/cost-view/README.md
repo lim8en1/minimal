@@ -27,8 +27,11 @@ and 40), and are unfilled until the session has spent something.
    2026-12-16 Wed                             -
   ```
 
-  Newest first, each bucket with a bar proportional to the window's largest.
-  `Tab`, while the panel has focus, cycles hour / day / week / month; `p`
+  Newest first, each bucket with a bar proportional to the window's largest;
+  the list keys (`list.up`/`list.down`, the page keys, Home/End) scroll toward
+  older buckets, `↑ N newer` counting those above.
+  `Tab` (`cost.panel.period`), while the panel has focus, cycles hour / day /
+  week / month; `p` (`cost.panel.scope`, the hint names the bound keys)
   switches between every session and **this project** -- the sessions
   started in the client's working directory or under it (the header then
   reads `spend · project · by day`, with the directory beneath, symlinks

@@ -112,7 +112,8 @@ void minimal_client_plugin_register_views(
     auto feed = std::make_shared<minimal::client::cost_view::SpendFeed>(context.client_api);
     feed->SetHostUi(context.ui);
     registry.Register(
-        std::make_unique<minimal::client::cost_view::SpendPanelView>(std::move(feed), context.ui));
+        std::make_unique<minimal::client::cost_view::SpendPanelView>(std::move(feed), context.ui,
+                                                                     context.keys));
 }
 
 // Runs after register_status_segments (the host's hook order): no feed

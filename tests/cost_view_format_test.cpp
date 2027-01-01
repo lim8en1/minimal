@@ -50,6 +50,12 @@ TEST_CASE("unknown or anomalous cost renders as cost?, never as $0.0000") {
     // written before it existed) rendered "$0.0000" -- free. The default is
     // now unknown.
     CHECK(FormatTotals(nlohmann::json{{"turns", 3}}).value_or("") == "cost?");
+    // Known with no figure to know: not "$0.0000".
+    CHECK(FormatTotals(nlohmann::json{{"turns", 3}, {"total_cost_known", true}}).value_or("") ==
+          "cost?");
+    CHECK(FormatTotals(nlohmann::json{{"turns", 3}, {"total_cost_known", true},
+                                      {"total_cost", "1.5"}})
+              .value_or("") == "cost?");
     // An explicit false keeps the marker.
     CHECK(FormatTotals(nlohmann::json{{"turns", 3}, {"total_cost_known", false}})
               .value_or("") == "cost?");

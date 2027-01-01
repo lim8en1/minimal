@@ -12,6 +12,9 @@
 
 #include <memory>
 
+#include <string>
+#include <string_view>
+
 #include <ftxui/component/component.hpp>
 #include <ftxui/dom/elements.hpp>
 
@@ -25,8 +28,10 @@ using minimal::client::Theme;
 
 class SpendPanelView final : public plugins::View {
 public:
-    // `ui` may be null: no refresh frames, no remembered period.
-    SpendPanelView(std::shared_ptr<SpendFeed> feed, plugins::HostUi* ui);
+    // `ui` may be null: no refresh frames, no remembered period. `keys` may
+    // be null: the panel's actions answer on their default keys.
+    SpendPanelView(std::shared_ptr<SpendFeed> feed, plugins::HostUi* ui,
+                   const plugins::ActionKeys* keys = nullptr);
 
     const plugins::ViewSpec& spec() const override;
     ftxui::Component component() override;
@@ -41,9 +46,15 @@ private:
     ftxui::Color ColorFor(const char* role) const;
     ftxui::Element RenderBody() const;
     void SaveChoices() const;
+    // Whether `event` is the declared action's key (its default without a
+    // keymap), and the key's name for the hint.
+    bool Is(std::string_view action, const ftxui::Event& event) const;
+    std::string KeyName(std::string_view action) const;
+    bool OnEvent(const ftxui::Event& event);
 
     std::shared_ptr<SpendFeed> feed_;
     plugins::HostUi* ui_;
+    const plugins::ActionKeys* keys_;
     plugins::ViewSpec spec_;
     ftxui::Component component_;
     // Behind pointers: OnShow() is const (the host's dispatch surface) and
@@ -51,6 +62,11 @@ private:
     std::shared_ptr<SpendPeriod> period_ = std::make_shared<SpendPeriod>(SpendPeriod::kDay);
     std::shared_ptr<SpendScope> scope_ = std::make_shared<SpendScope>(SpendScope::kAll);
     std::shared_ptr<bool> restored_ = std::make_shared<bool>(false);
+    // The first bucket drawn (newest first); the list keys move it, a new
+    // period or scope starts at the newest again. Clamped at each frame
+    // (mutable: render), as is the last frame's count the keys clamp to.
+    mutable int scroll_ = 0;
+    mutable int bucket_count_ = 0;
     Theme theme_;
 };
 

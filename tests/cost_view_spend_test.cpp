@@ -239,13 +239,26 @@ TEST_CASE("the spend model parses the report and never prices the unknown as zer
     CHECK_FALSE(ParseSpend(R"({"buckets": 3})").has_value());
     CHECK_FALSE(ParseSpend("[]").has_value());
     const auto hostile = ParseSpend(
-        R"({"buckets": [{"label": 7, "cost": -1.0, "cost_known": true, "turns": "x"}, 5]})");
+        R"({"buckets": [{"label": 7, "cost": -1.0, "cost_known": true, "turns": "x"}, 5],
+            "total": {}})");
     REQUIRE(hostile.has_value());
     CHECK(hostile->buckets[0].label.empty());
     CHECK_FALSE(hostile->buckets[0].cost_known);
     CHECK(hostile->buckets[0].turns == 0);
     // A missing cost_known is unknown, not free.
-    CHECK_FALSE(ParseSpend(R"({"buckets": [{"cost": 0.0, "turns": 1}]})")->buckets[0].cost_known);
+    CHECK_FALSE(ParseSpend(R"({"buckets": [{"cost": 0.0, "turns": 1}], "total": {}})")
+                    ->buckets[0]
+                    .cost_known);
+    // Known with no figure (missing or mistyped) is unknown too: it read $0.
+    const auto figureless = ParseSpend(
+        R"({"buckets": [{"cost_known": true, "turns": 1}, {"cost": "2", "cost_known": true,
+            "turns": 1}], "total": {}})");
+    REQUIRE(figureless.has_value());
+    CHECK(FormatSpendCost(figureless->buckets[0]) == "cost?");
+    CHECK(FormatSpendCost(figureless->buckets[1]) == "cost?");
+    // No window total is no report: its line would read $0 over real spend.
+    CHECK_FALSE(ParseSpend(R"({"buckets": []})").has_value());
+    CHECK_FALSE(ParseSpend(R"({"buckets": [], "total": 5})").has_value());
 }
 
 TEST_CASE("spend bars are proportional to the largest bucket", "[cost_view][spend]") {
@@ -361,6 +374,40 @@ TEST_CASE("the spend panel renders the summary and newest-first bars; Tab cycles
     SpendPanelView reopened(feed, &ui);
     reopened.OnShow();
     CHECK(reopened.period() == SpendPeriod::kWeek);
+}
+
+TEST_CASE("the spend panel scrolls its buckets toward older ones", "[cost_view][spend][panel][regression]") {
+    // Review: buckets past the panel's height could never be seen.
+    SpendApi api;
+    nlohmann::json buckets = nlohmann::json::array();
+    for (int day = 1; day <= 30; ++day) {
+        buckets.push_back(Row("day-" + std::to_string(day), 1.0, true, 1));
+    }
+    api.SetReport("day", nlohmann::json{{"by", "day"}, {"buckets", buckets},
+                                        {"total", Row("", 30.0, true, 30)}}
+                             .dump());
+    auto feed = std::make_shared<SpendFeed>(&api, kFastTiming);
+    SpendPanelView view(feed, nullptr);
+    view.OnTheme(Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor));
+    view.OnShow();
+    ftxui::Component component = view.component();
+    REQUIRE(WaitFor([&] { return feed->Get({SpendPeriod::kDay}).snapshot != nullptr; }));
+    const auto draw = [&] {
+        auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(60), ftxui::Dimension::Fixed(10));
+        ftxui::Render(screen, component->Render());
+        return screen.ToString();
+    };
+    CHECK(draw().find("day-30 ") != std::string::npos);   // the newest first
+    CHECK(draw().find("day-1 ") == std::string::npos);
+    REQUIRE(component->OnEvent(ftxui::Event::End));
+    const std::string oldest = draw();
+    CHECK(oldest.find("day-1 ") != std::string::npos);
+    CHECK(oldest.find("29 newer") != std::string::npos);
+    REQUIRE(component->OnEvent(ftxui::Event::Tab));   // a new period starts at its newest
+    REQUIRE(component->OnEvent(ftxui::Event::Tab));
+    REQUIRE(component->OnEvent(ftxui::Event::Tab));
+    REQUIRE(component->OnEvent(ftxui::Event::Tab));   // back to days
+    CHECK(draw().find("newer") == std::string::npos);
 }
 
 TEST_CASE("the spend panel says when cost-tracker cannot answer", "[cost_view][spend][panel]") {

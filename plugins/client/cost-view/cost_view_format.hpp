@@ -132,7 +132,10 @@ inline std::optional<std::string> FormatTotals(const nlohmann::json& totals) {
     // The DEFAULT is unknown: the field's own default-true made any blob
     // written before the field existed (or with the fields missing) render
     // "$0.0000" -- free. A NEGATIVE total is the same kind of anomaly.
-    const bool known = SafeValue<bool>(totals, "total_cost_known", false);
+    // Known only with a figure: a missing or mistyped total read as 0.0.
+    const auto figure = totals.find("total_cost");
+    const bool known = SafeValue<bool>(totals, "total_cost_known", false) &&
+                       figure != totals.end() && figure->is_number();
     const double total = SafeValue<double>(totals, "total_cost", 0.0);
     if (!std::isfinite(total)) {
         text = "cost?";

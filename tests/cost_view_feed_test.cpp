@@ -14,6 +14,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -71,6 +72,7 @@ public:
         std::lock_guard<std::mutex> lock(mtx_);
         const auto session_id = nlohmann::json::parse(payload).value("session_id", "");
         ++calls_[session_id];
+        if (throw_) throw std::runtime_error("seam bug");
         const auto it = totals_.find(session_id);
         if (it == totals_.end()) return std::nullopt;
         return it->second;
@@ -92,6 +94,7 @@ public:
         const std::function<bool(const std::string&)>& on_payload) override {
         std::unique_lock<std::mutex> lock(mtx_);
         ++subscribes_;
+        if (throw_) throw std::runtime_error("seam bug");
         if (refuse_) return minimal::client::SubscribeOutcome::kError;
         for (;;) {
             cv_.wait_for(lock, 10ms, [this] { return end_ || !queue_.empty(); });
@@ -125,6 +128,10 @@ public:
         }
         cv_.notify_all();
     }
+    void SetThrow(bool value) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        throw_ = value;
+    }
     void SetRefuse(bool refuse) {
         std::lock_guard<std::mutex> lock(mtx_);
         refuse_ = refuse;
@@ -148,6 +155,7 @@ private:
     std::deque<std::string> queue_;
     bool end_ = false;
     bool refuse_ = false;
+    bool throw_ = false;
     int subscribes_ = 0;
     std::map<std::string, std::string> totals_;
     std::map<std::string, int> calls_;
@@ -223,6 +231,19 @@ TEST_CASE("a server without cost-tracker is not hammered", "[cost_view]") {
     CHECK(api.Subscribes() <= 5);
     CHECK(api.Calls("s1") <= 25);
     CHECK(api.Calls("s1") >= 1);
+}
+
+TEST_CASE("a seam that throws costs the feed its answers, not the client", "[cost_view][regression]") {
+    // Review: an escape from PluginSubscribe/PluginCall ended the worker
+    // thread, uncaught: std::terminate.
+    StreamApi api;
+    api.SetThrow(true);
+    TotalsFeed feed(&api, kFastTiming);
+    feed.SetFocus("s1");
+    REQUIRE(WaitFor([&] { return api.Subscribes() >= 2 && api.Calls("s1") >= 1; }));
+    api.SetThrow(false);
+    api.SetTotals("s1", TotalsPush("s1", 1.0));
+    CHECK(WaitFor([&] { return feed.Render("s1", TotalsField::kCost) == "$1.00"; }));
 }
 
 TEST_CASE("a dead stream marks figures stale, polls, and resubscribes", "[cost_view]") {

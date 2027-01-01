@@ -80,7 +80,11 @@ inline SpendRow ParseSpendRow(const nlohmann::json& row) {
     SpendRow parsed;
     parsed.label = SafeValue<std::string>(row, "label", "");
     parsed.cost = SafeValue<double>(row, "cost", 0.0);
-    parsed.cost_known = SafeValue<bool>(row, "cost_known", false);
+    // Known only with a figure to be known: a missing or mistyped cost read
+    // as the fallback 0.0 rendered "$0.0000".
+    const auto cost = row.is_object() ? row.find("cost") : row.end();
+    parsed.cost_known = SafeValue<bool>(row, "cost_known", false) && cost != row.end() &&
+                        cost->is_number();
     parsed.turns = std::max(SafeValue<int>(row, "turns", 0), 0);
     parsed.unpriced_turns = std::max(SafeValue<int>(row, "unpriced_turns", 0), 0);
     // A negative or non-finite figure is corruption: unknown, not a refund.
@@ -105,9 +109,11 @@ inline std::optional<SpendSnapshot> ParseSpend(const std::string& payload) {
     SpendSnapshot snapshot;
     snapshot.project = SafeValue<std::string>(body, "project", "");
     for (const auto& bucket : *buckets) snapshot.buckets.push_back(ParseSpendRow(bucket));
-    if (const auto total = body.find("total"); total != body.end()) {
-        snapshot.total = ParseSpendRow(*total);
-    }
+    // No window total is no report: the panel's total line would read $0
+    // over buckets that show real spend.
+    const auto total = body.find("total");
+    if (total == body.end() || !total->is_object()) return std::nullopt;
+    snapshot.total = ParseSpendRow(*total);
     if (const auto current = body.find("current");
         current != body.end() && current->is_object()) {
         const auto pick = [&current](const char* key) -> std::optional<SpendRow> {
