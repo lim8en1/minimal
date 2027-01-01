@@ -633,17 +633,19 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
     // ENCODED bytes, which exceed the decoded ones by the codec's framing for
     // an incompressible body: the threshold allows that much, so a body
     // within the decoded cap is never refused by its wire size.
-    std::size_t early_abort = state.body_cap;
+    // Not for Streaming: its sink owns the bytes and OnBody caps none of
+    // them, so a stated length past the Post cap is no reason to refuse.
     if (mode != Mode::Streaming) {
         const std::size_t framing = state.body_cap / kEncodedFramingShare + kEncodedFramingFloorBytes;
-        early_abort = state.body_cap > std::numeric_limits<std::size_t>::max() - framing
-                          ? std::numeric_limits<std::size_t>::max()
-                          : state.body_cap + framing;
+        const std::size_t early_abort =
+            state.body_cap > std::numeric_limits<std::size_t>::max() - framing
+                ? std::numeric_limits<std::size_t>::max()
+                : state.body_cap + framing;
+        curl_easy_setopt(handle, CURLOPT_MAXFILESIZE_LARGE,
+                         static_cast<curl_off_t>(std::min<std::size_t>(
+                             early_abort,
+                             static_cast<std::size_t>(std::numeric_limits<curl_off_t>::max()))));
     }
-    curl_easy_setopt(handle, CURLOPT_MAXFILESIZE_LARGE,
-                     static_cast<curl_off_t>(std::min<std::size_t>(
-                         early_abort,
-                         static_cast<std::size_t>(std::numeric_limits<curl_off_t>::max()))));
 
     // The cap is total, not per-phase, in EVERY mode: a streaming server that
     // accepts the connection and then goes silent must degrade to a bounded
@@ -843,9 +845,20 @@ struct ResetOnScopeExit {
     ~ResetOnScopeExit() { curl_easy_reset(handle); }
 };
 
+// The reset does not clear the handle's DNS cache, and a CURLOPT_RESOLVE pin
+// lives there: it would steer a later, unpinned transfer to the same
+// host:port. Pinning callers use HttpClient's per-call handles.
+void RefusePins(const HttpRequest& request) {
+    if (!request.pinned_resolves.empty()) {
+        throw HttpError(HttpErrorKind::LocalFailure,
+                        "a reused HTTP session cannot pin addresses");
+    }
+}
+
 }  // namespace
 
 HttpResponse HttpSession::Post(const HttpRequest& request) const {
+    RefusePins(request);
     CURL* curl = AsCurl(handle_);
     ResetOnScopeExit reset{curl};
     return ConfigureAndPerform(curl, request, Mode::Blocking, nullptr, nullptr);
@@ -853,6 +866,7 @@ HttpResponse HttpSession::Post(const HttpRequest& request) const {
 
 HttpResponse HttpSession::StreamPost(const HttpRequest& request, const HttpHeadersReadySink& on_headers,
                                      const HttpBodyChunkSink& on_chunk) const {
+    RefusePins(request);
     CURL* curl = AsCurl(handle_);
     ResetOnScopeExit reset{curl};
     return ConfigureAndPerform(curl, request, Mode::Streaming, &on_headers, &on_chunk);

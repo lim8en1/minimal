@@ -591,6 +591,31 @@ TEST_CASE("a refused connection's message comes from curl's error buffer", "[htt
     CHECK(session.Post(good).status == 200);
 }
 
+TEST_CASE("a reused session refuses a pinned request, unsent", "[http_client]") {
+    // Its reset keeps the DNS cache a pin lives in, so the pin would steer a
+    // later unpinned transfer to the same host:port.
+    HttpRequest request;
+    request.url = "http://pinned.invalid:" + std::to_string(UnusedLoopbackPort()) + "/";
+    request.pinned_resolves = {"pinned.invalid:80:127.0.0.1"};
+    HttpSession session;
+    for (const bool streaming : {false, true}) {
+        CAPTURE(streaming);
+        try {
+            if (streaming) {
+                (void)session.StreamPost(
+                    request, [](int, const std::vector<HttpHeader>&) {},
+                    [](std::string_view) { return true; });
+            } else {
+                (void)session.Post(request);
+            }
+            FAIL("expected the pin to be refused");
+        } catch (const HttpError& error) {
+            CHECK(error.kind() == HttpErrorKind::LocalFailure);
+            CHECK(std::string(error.what()).find("cannot pin") != std::string::npos);
+        }
+    }
+}
+
 #ifdef MINIMAL_TEST_HAVE_OPENSSL
 
 namespace {
@@ -970,6 +995,34 @@ TEST_CASE("a streaming POST does not ask for compression", "[http_client][compre
     const auto requests = server.requests();
     REQUIRE(requests.size() == 1);
     CHECK(requests.front().find("Accept-Encoding:") == std::string::npos);
+}
+
+TEST_CASE("a streaming POST is not refused for a stated length past the Post cap",
+          "[http_client]") {
+    // The buffered modes' early abort applied to streaming too, though its
+    // sink owns the bytes: the stream was refused before its first event.
+    std::string response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ";
+    response += std::to_string(kMaxPostBodyBytes + 1);
+    response += "\r\nConnection: close\r\n\r\ndata: {}\n\n";
+    LoopbackServer server({response});
+    HttpRequest request;
+    request.url = server.url();
+    request.body = "{}";
+    request.connect_timeout = std::chrono::milliseconds(2000);
+    request.request_timeout = std::chrono::milliseconds(10000);
+    std::string received;
+    try {
+        (void)HttpClient{}.StreamPost(
+            request, [](int, const std::vector<HttpHeader>&) {},
+            [&received](std::string_view chunk) {
+                received.append(chunk);
+                return true;
+            });
+    } catch (const HttpError& error) {
+        // The server closes short of its stated length: that, not a cap.
+        CHECK(std::string(error.what()).find("exceeded") == std::string::npos);
+    }
+    CHECK(received == "data: {}\n\n");
 }
 
 TEST_CASE("a sink that throws reaches the caller, not libcurl's C frames", "[http_client]") {

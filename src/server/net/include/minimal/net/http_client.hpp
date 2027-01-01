@@ -215,7 +215,9 @@ public:
 // NOT thread-safe: one thread at a time, by contract. State is reset after
 // EVERY transfer -- success, transport failure, or sink abort -- so a
 // poisoned transfer cannot leak into the next one. Response code and
-// semantics are identical to HttpClient's.
+// semantics are identical to HttpClient's. A request with pinned_resolves is
+// refused (HttpError{LocalFailure}): the reset keeps the handle's DNS cache,
+// where a pin would outlive its transfer.
 class HttpSession {
 public:
     HttpSession();
