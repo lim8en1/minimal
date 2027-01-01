@@ -919,9 +919,9 @@ warning) and the stop stands. The bundled codes:
 | Code | Meaning |
 |---|---|
 | `cost-tracker.run_budget` | the run's spend reached its `max_usd` (or `max_session_usd`) |
-| `cost-tracker.run_budget_unchecked` | the run's budget could not be checked (an unpriced model or turn, an unreadable history, no cost history kept, a malformed `max_usd`) |
+| `cost-tracker.run_budget_unchecked` | the run's budget could not be checked (an unpriced model or turn, an unreadable history, no cost history kept, a malformed run option -- unless `group_max_usd` is the only budget it names) |
 | `cost-tracker.group_budget` | the run group's spend reached `group_max_usd` |
-| `cost-tracker.group_budget_unchecked` | the group's budget could not be checked (the run is in no group, its members cannot be listed, the server cannot tell groups apart or keeps no cost history, a model or turn with no price, an unreadable history, a malformed `group_max_usd` named alone) |
+| `cost-tracker.group_budget_unchecked` | the group's budget could not be checked (the run is in no group, its members cannot be listed, the server cannot tell groups apart or keeps no cost history, a model or turn with no price, an unreadable history, a malformed run option that names `group_max_usd` and not `max_usd`) |
 | `repetition-guard.repeated_response` | a response was cut off repeating the same block of text or thinking |
 | `repetition-guard.repeated_round` | the turn was stopped after the same tool calls returned the same results round after round |
 
@@ -2105,8 +2105,7 @@ warnings under its own name: stdio `command` not on PATH, http `url` not
 well-formed, a `name` that cannot prefix tool names. A tool the server lists is
 skipped (logged) when `mcp__<server>__<tool>` is not a name providers accept --
 ASCII letters, digits, `_` and `-`, at most 64 characters -- or its name
-contains `__` or ends with `_`; it is never renamed, so two tools cannot
-collide. With the plugin disabled the file is ignored.
+contains `__`; it is never renamed, so two tools cannot collide. With the plugin disabled the file is ignored.
 
 ## channels.json
 
