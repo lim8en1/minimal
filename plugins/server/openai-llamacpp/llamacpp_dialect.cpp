@@ -202,7 +202,11 @@ namespace {
 std::string ServerRoot(std::string base_url) {
     while (!base_url.empty() && base_url.back() == '/') base_url.pop_back();
     constexpr std::string_view kOpenAiPath = "/v1";
-    if (base_url.size() >= kOpenAiPath.size() &&
+    // A path's, never the host's ("http://v1"): something past the scheme's
+    // "//" precedes it.
+    const std::size_t authority = base_url.find("://");
+    const std::size_t path_start = authority == std::string::npos ? 0 : authority + 3;
+    if (base_url.size() > path_start + kOpenAiPath.size() &&
         std::string_view(base_url).substr(base_url.size() - kOpenAiPath.size()) == kOpenAiPath) {
         base_url.resize(base_url.size() - kOpenAiPath.size());
     }
@@ -224,14 +228,15 @@ std::optional<std::int64_t> LlamaCppDialect::CountTokens(
     const ext::provider_openai::CountPost& post) const {
     const std::string root = ServerRoot(config.base_url);
     // The prompt the chat template renders from this very body -- tools,
-    // reasoning and all -- then its tokens. Special tokens are the template's
-    // own text, so they are parsed as such and none is added.
+    // reasoning and all -- then its tokens, tokenized as the server
+    // tokenizes a chat prompt: the template's special tokens parsed as such,
+    // and the model's own added (a BOS the vocabulary asks for).
     const json rendered = ParseReply(post(root + "/apply-template", chat_body), "apply-template");
     const auto prompt = rendered.find("prompt");
     if (prompt == rendered.end() || !prompt->is_string()) {
         throw std::runtime_error("apply-template: response carries no prompt");
     }
-    json tokenize = {{"content", *prompt}, {"add_special", false}, {"parse_special", true}};
+    json tokenize = {{"content", *prompt}, {"add_special", true}, {"parse_special", true}};
     // A router picks the model by the body's, as it does for a chat request.
     if (!config.model_name.empty()) tokenize["model"] = config.model_name;
     const json tokens = ParseReply(post(root + "/tokenize", tokenize.dump()), "tokenize");

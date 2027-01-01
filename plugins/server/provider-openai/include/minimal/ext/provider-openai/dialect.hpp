@@ -96,7 +96,8 @@ using CatalogFetch = std::function<std::string(std::string_view endpoint)>;
 // POSTs `body`, a JSON document, to `url` with the entry's auth and headers
 // and within the count's deadline; returns the 2xx response's body. A
 // refusal throws llm::LlmError (classified as the chat path's would be), a
-// failure below HTTP the transport's std::runtime_error.
+// failure below HTTP the transport's std::runtime_error. Valid only during
+// the CountTokens call it is handed to.
 using CountPost = std::function<std::string(const std::string& url, const std::string& body)>;
 
 class Dialect {
@@ -262,10 +263,16 @@ public:
 
     // --- token counting -------------------------------------------------------
 
+    // True when CountTokens counts. The host asks it before building the
+    // body, and at startup, where an entry counted by the "openai" counter
+    // on a dialect that does not count is a warning.
+    virtual bool CountsTokens() const { return false; }
+
     // The input tokens of `chat_body` -- the chat completion request as it
-    // would be sent, not streamed -- by the platform's own count, asked
-    // through `post`. nullopt: the platform has no count, and the "openai"
-    // token counter answers that it cannot count (core moves on to the next
+    // would be sent, not streamed, its parameters included -- by the
+    // platform's own count, asked through `post`. Called only when
+    // CountsTokens. nullopt: no count this time, and the "openai" token
+    // counter answers that it cannot count (core moves on to the next
     // counter). Throws for a count that failed.
     virtual std::optional<std::int64_t> CountTokens(const llm::ProviderConfig& config,
                                                     const std::string& chat_body,
