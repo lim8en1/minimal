@@ -57,6 +57,7 @@ class TurnGateRegistry;
 }  // namespace minimal::agent
 namespace minimal::commands {
 class CommandRegistry;
+class ReplaceableCommands;
 }  // namespace minimal::commands
 namespace minimal::config {
 struct ProjectContentCount;
@@ -161,6 +162,18 @@ void minimal_plugin_register_session_observer(minimal::agent::SessionObserverReg
 // either/or.
 void minimal_plugin_register_commands(minimal::commands::CommandRegistry&,
                                       const minimal::plugins::PluginRegistrationContext&);
+
+// OPTIONAL: /-commands the plugin replaces WHOLE while the server runs
+// (commands/replaceable_commands.hpp). Called once at startup with the
+// plugin's own set, which it keeps for the process's life: it fills it now,
+// and calls Replace again whenever what the commands come from changed --
+// commands-md rescans its global commands/ directory from its reloadable,
+// at session start and /reload, when the directory's fingerprint moved.
+// The set is consulted after the code-registered commands; a name one of
+// them (or an earlier plugin's set) holds is left out of this set and
+// reported as a conflict -- a startup warning, not a failed start.
+void minimal_plugin_register_replaceable_commands(
+    minimal::commands::ReplaceableCommands&, const minimal::plugins::PluginRegistrationContext&);
 
 // OPTIONAL, additive: contributes /-commands scoped to ONE project root.
 //

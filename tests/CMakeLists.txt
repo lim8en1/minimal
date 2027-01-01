@@ -53,6 +53,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     client_args_test.cpp
     client_plugins_test.cpp
     commands_test.cpp
+    replaceable_commands_test.cpp
     secret_import_test.cpp
     command_catalog_test.cpp
     command_router_test.cpp

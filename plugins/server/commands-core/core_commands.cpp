@@ -73,9 +73,11 @@ public:
     // registry alone.
     CommandResult Execute(CommandContext& context, const CommandArgs& args) override {
         const minimal::commands::CommandRegistry* project = context.project_commands();
+        const minimal::commands::ReplaceableSnapshot replaceable = registry_.Snapshot();
         if (!args.positional.empty()) {
             const std::string& wanted = args.positional.front();
-            const Command* command = minimal::commands::FindEffective(registry_, project, wanted);
+            const Command* command =
+                minimal::commands::FindEffective(registry_, replaceable, project, wanted);
             if (command == nullptr) {
                 return CommandResult::Error("unknown command: /" + wanted);
             }
@@ -86,7 +88,8 @@ public:
         }
 
         std::ostringstream out;
-        for (const auto& entry : minimal::commands::EffectiveCatalog(registry_, project)) {
+        for (const auto& entry :
+             minimal::commands::EffectiveCatalog(registry_, replaceable, project)) {
             out << "/" << entry.surface << "  -  " << entry.command->Summary() << "\n";
         }
         return CommandResult::Ok(out.str());

@@ -4,14 +4,18 @@
 // summaries). Globally "shared" is a prompt shorthand (a project command may
 // shadow it) and "shared-harness" a harness command (it may not -- see
 // commands::ProjectMayShadow), so a test can prove both halves of the rule.
+// Its replaceable set (minimal_plugin_register_replaceable_commands) holds
+// "replaceable-only" and a "global-only" the code already has.
 #include <fstream>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #include "minimal/commands/command.hpp"
 #include "minimal/commands/command_context.hpp"
 #include "minimal/commands/command_registry.hpp"
+#include "minimal/commands/replaceable_commands.hpp"
 #include "minimal/plugins/plugin_abi.h"
 
 namespace {
@@ -51,6 +55,17 @@ void minimal_plugin_register_commands(minimal::commands::CommandRegistry& regist
     registry.Register(std::make_unique<FixtureShorthand>("shared", "from the global registry"));
     registry.Register(
         std::make_unique<FixtureCommand>("shared-harness", "from the global registry"));
+}
+
+void minimal_plugin_register_replaceable_commands(
+    minimal::commands::ReplaceableCommands& set,
+    const minimal::plugins::PluginRegistrationContext&) {
+    std::vector<std::unique_ptr<minimal::commands::Command>> commands;
+    commands.push_back(
+        std::make_unique<FixtureShorthand>("replaceable-only", "from the replaceable set"));
+    commands.push_back(
+        std::make_unique<FixtureShorthand>("global-only", "from the replaceable set"));
+    (void)set.Replace(std::move(commands));
 }
 
 void minimal_plugin_register_project_commands(

@@ -14,6 +14,7 @@
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/compaction_strategy.hpp"
 #include "minimal/commands/command_registry.hpp"
+#include "minimal/commands/replaceable_commands.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/read_file.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
@@ -527,6 +528,21 @@ std::vector<CheckResult> StartupSanityCheck::check_name_collisions() {
                 break;
         }
         results.push_back(Fatal("name_collisions", message));
+    }
+
+    // A plugin's replaceable commands (commands-md's files) yield to the
+    // code's: a warning, since a user's file must not stop the server. The
+    // set reports the same conflict again at each rescan.
+    if (inputs_.registries.commands != nullptr) {
+        for (const auto& set : inputs_.registries.commands->replaceable()) {
+            for (const auto& conflict : set->conflicts()) {
+                results.push_back(Warning(
+                    "name_collisions",
+                    "command name '/" + conflict.surface + "' from plugin '" + set->plugin() +
+                        "' is taken by " + PluginLabel(conflict.holder) +
+                        ", whose command runs -- rename it, or give it an aliases entry"));
+            }
+        }
     }
 
     for (const auto& key : resolution.dangling_aliases) {
