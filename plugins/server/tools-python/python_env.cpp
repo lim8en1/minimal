@@ -15,8 +15,8 @@
 extern char** environ;
 
 #include "minimal/common/logger.hpp"
-#include "minimal/common/units.hpp"
 
+#include "policy.hpp"
 #include "python_process.hpp"
 
 namespace minimal::tools_python {
@@ -87,8 +87,17 @@ std::unique_lock<std::mutex> ProjectInstallMutex::Lock(const std::filesystem::pa
     std::error_code ec;
     std::filesystem::path key = std::filesystem::weakly_canonical(project_root, ec);
     if (ec) key = project_root.lexically_normal();
-    std::lock_guard<std::mutex> lock(mu_);
-    return std::unique_lock<std::mutex>(locks_[key.string()]);
+    // The project's mutex is looked up under mu_ and locked after it is
+    // released: a caller waiting out another session's install in this
+    // project must not hold the registry, or every other project's Lock()
+    // waits behind that install too. std::map nodes never move, and entries
+    // are never erased, so the reference outlives the guard.
+    std::mutex* project = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        project = &locks_[key.string()];
+    }
+    return std::unique_lock<std::mutex>(*project);
 }
 
 EnvPlan MakeEnvPlan(const std::filesystem::path& project_root, const PythonSlice& slice,
@@ -125,13 +134,21 @@ std::string EnsureEnvironment(const EnvPlan& plan, const PythonSettings& setting
     std::error_code ec;
     if (!std::filesystem::exists(plan.venv_python, ec)) {
         // CREATE. uv first (fast, no stdlib venv pitfalls), then the stdlib.
+        // Success is the creating command's exit status, not the venv's
+        // interpreter existing: `python -m venv` without ensurepip (Debian
+        // without python3-venv) and a uv run cut short both leave
+        // bin/python behind, and reading that as success dropped the reason.
+        // The stdlib runs over whatever a failed uv left, completing it.
         std::string create_error;
+        bool created = false;
         const auto helper_env = BuildChildEnv(plan, settings);
         if (const std::string uv = ResolveOnPath("uv"); !uv.empty()) {
             const auto run = RunCaptured({uv, "venv", plan.venv.string()}, plan.project_root,
-                                         helper_env, settings.install_timeout, 64 * common::kKiB);
+                                         helper_env, settings.install_timeout,
+                                         kVenvCreateOutputBytes);
             if (run.ok && run.exit_status == 0) {
                 note = "created .venv (uv)";
+                created = true;
             } else {
                 create_error = "uv venv: " +
                                (run.error.empty() ? run.output : run.error + " " + run.output);
@@ -139,18 +156,19 @@ std::string EnsureEnvironment(const EnvPlan& plan, const PythonSettings& setting
         } else {
             create_error = "uv not found";
         }
-        if (!std::filesystem::exists(plan.venv_python, ec)) {
+        if (!created) {
             const auto run = RunCaptured({settings.python, "-m", "venv", plan.venv.string()},
                                          plan.project_root, helper_env, settings.install_timeout,
-                                         64 * common::kKiB);
+                                         kVenvCreateOutputBytes);
             if (run.ok && run.exit_status == 0) {
                 note = "created .venv (python -m venv)";
+                created = true;
             } else {
                 create_error += "; python -m venv: " +
                                 (run.error.empty() ? run.output : run.error + " " + run.output);
             }
         }
-        if (!std::filesystem::exists(plan.venv_python, ec)) {
+        if (!created) {
             *error = "could not create a virtual environment at " + plan.venv.string() + ": " +
                      create_error;
             return note;
@@ -212,7 +230,7 @@ std::string EnsurePackages(const std::filesystem::path& project_root,
     env_plan.venv = project_root / ".venv";
     env_plan.wants_venv = true;
     const auto run = RunCaptured(argv, project_root, BuildChildEnv(env_plan, settings),
-                                 settings.install_timeout, 256 * common::kKiB);
+                                 settings.install_timeout, kInstallOutputBytes);
     if (!run.ok || run.exit_status != 0) {
         *error = "installing " + Join(specs, ", ") + " failed (" + via + "): " +
                  (run.error.empty() ? run.output : run.error + " " + run.output);

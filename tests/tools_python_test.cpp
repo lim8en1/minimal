@@ -29,6 +29,8 @@
 #include "minimal/tools/tool.hpp"
 #include "temp_dir.hpp"
 
+#include "minimal/commands/command.hpp"
+#include "python_command.hpp"
 #include "python_env.hpp"
 #include "python_interpreter.hpp"
 #include "python_process.hpp"
@@ -1404,11 +1406,11 @@ TEST_CASE("a sync request racing its move to the background is delivered exactly
         };
         return handles;
     };
+    // Answered by the driver: no longer pending (a sync result is not kept
+    // in the finished ring; its wait is its only reader).
     const auto finished = [&](const std::string& id) {
-        for (const auto& t : interp->TaskStatuses()) {
-            if (t.id == id && t.state == TaskStatus::State::kFinished) return true;
-        }
-        return false;
+        const auto ids = interp->PendingIds();
+        return std::find(ids.begin(), ids.end(), id) == ids.end();
     };
     // Always asks to move: the wait's end and a press look the same here.
     const auto move = [] { return true; };
@@ -3140,4 +3142,267 @@ TEST_CASE("a session's end kills its interpreter, never a resumed session's",
     CHECK(f.Exec(nlohmann::json{{"code", "print(x + 1)"}}).result.content_text.find("42") !=
           std::string::npos);
     f.Restart();
+}
+
+// --- pre-1.3 review fixes -------------------------------------------------------
+
+namespace {
+
+RequestOutcome RunSync(Interpreter& interp, const std::string& code,
+                       std::int64_t max_runtime_seconds = 0) {
+    RequestHandles handles;
+    handles.session_lifetime = kLifetimeToken;
+    std::string submit_error;
+    const auto id = interp.Submit(code, false, handles, &submit_error, max_runtime_seconds);
+    RequestOutcome outcome;
+    if (!id) {
+        outcome.error = submit_error;
+        return outcome;
+    }
+    interp.WaitSync(*id, nullptr, std::chrono::steady_clock::now() + std::chrono::seconds(60),
+                    &outcome);
+    return outcome;
+}
+
+}  // namespace
+
+TEST_CASE("a project's install lock does not hold up another project's",
+          "[tools_python][env]") {
+    // Regression: Lock() blocked on the project's mutex while still holding
+    // the registry's, so one waiter on project A's install stalled Lock()
+    // for every other project.
+    auto& mutexes = tools_python::ProjectInstallMutex::Instance();
+    TempDir a, b;
+    auto held = mutexes.Lock(a.path());
+    std::atomic<bool> got_a{false};
+    std::thread waiter([&] {
+        const auto lock = mutexes.Lock(a.path());
+        got_a = true;
+    });
+    // Time for the waiter to park inside Lock(a) -- only what makes a
+    // regression hang here likely; the fixed Lock(b) never waits on it.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    {
+        const auto other = mutexes.Lock(b.path());
+        CHECK(other.owns_lock());
+    }
+    CHECK_FALSE(got_a.load());
+    held.unlock();
+    waiter.join();
+    CHECK(got_a.load());
+}
+
+TEST_CASE("a venv creation that fails is reported even when it left an interpreter",
+          "[tools_python][env]") {
+    // Regression: success was read off .venv/bin/python existing, and the
+    // stdlib's venv leaves that behind when ensurepip fails (Debian without
+    // python3-venv): the failure and its reason were dropped.
+    TempDir dir;
+    TempDir empty_path;  // no uv: the stdlib path runs
+    ScopedEnv path("PATH", empty_path.path().c_str());
+    const auto fake = empty_path.path() / "fake-python";
+    {
+        std::ofstream script(fake);
+        script << "#!/bin/sh\n"
+                  "/bin/mkdir -p \"$3/bin\" && : > \"$3/bin/python\"\n"
+                  "echo 'ensurepip is not available' >&2\n"
+                  "exit 1\n";
+    }
+    std::filesystem::permissions(fake, std::filesystem::perms::owner_all);
+    PythonSettings settings;
+    settings.python = fake.string();
+    settings.install_timeout = 15;
+    PythonSlice slice;
+    slice.packages = {"example-pkg"};
+    const auto plan = MakeEnvPlan(dir.path(), slice, settings);
+    std::string error;
+    tools_python::EnsureEnvironment(plan, settings, common::DefaultLogger(), &error);
+    INFO(error);
+    CHECK(std::filesystem::exists(plan.venv_python));
+    CHECK_THAT(error, Catch::Matchers::ContainsSubstring("could not create a virtual environment"));
+    CHECK_THAT(error, Catch::Matchers::ContainsSubstring("ensurepip is not available"));
+}
+
+TEST_CASE("code that replaces the SIGINT handler cannot expose the reply to a SIGINT",
+          "[tools_python][interpreter][interrupt]") {
+    // Regression: the driver put its handler back only after the reply, so
+    // a SIGINT during the traceback (here: raised from the exception's own
+    // __str__) met the code's SIG_DFL and killed the interpreter.
+    if (!HavePython3()) SKIP("python3 not available");
+    TempDir dir;
+    PythonSettings settings;
+    settings.startup_timeout = 15;
+    auto interp = SpawnPlain(dir, settings);
+    REQUIRE(interp != nullptr);
+    const auto outcome = RunSync(*interp,
+                                 "import os, signal\n"
+                                 "signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
+                                 "class Boom(Exception):\n"
+                                 "    def __str__(self):\n"
+                                 "        os.kill(os.getpid(), signal.SIGINT)\n"
+                                 "        return 'boom'\n"
+                                 "raise Boom()\n");
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.exc_type == "Boom");
+    CHECK(outcome.exc_msg == "boom");
+    REQUIRE(interp->alive());
+    CHECK(RunSync(*interp, "6 * 7").result == "42");
+}
+
+TEST_CASE("an exception class whose name is not a string fails its request, not the driver",
+          "[tools_python][interpreter]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    TempDir dir;
+    PythonSettings settings;
+    settings.startup_timeout = 15;
+    auto interp = SpawnPlain(dir, settings);
+    REQUIRE(interp != nullptr);
+    const auto outcome = RunSync(*interp,
+                                 "class M(type):\n"
+                                 "    @property\n"
+                                 "    def __name__(cls):\n"
+                                 "        return object()\n"
+                                 "class E(Exception, metaclass=M):\n"
+                                 "    pass\n"
+                                 "raise E('x')\n");
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.exc_msg == "x");
+    // The driver sends no `error` on a failed run: no phantom section.
+    CHECK(outcome.error.empty());
+    const auto text = FormatOutcome("py-1", outcome, 0, 1 << 20);
+    CHECK(text.find("--- error ---") == std::string::npos);
+    REQUIRE(interp->alive());
+    CHECK(RunSync(*interp, "6 * 7").result == "42");
+}
+
+TEST_CASE("the live stream and user stdin fds are not inherited by children",
+          "[tools_python][interpreter]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    TempDir dir;
+    PythonSettings settings;
+    settings.startup_timeout = 15;
+    auto interp = SpawnPlain(dir, settings);
+    REQUIRE(interp != nullptr);
+    CHECK(RunSync(*interp, "import os\n(os.get_inheritable(4), os.get_inheritable(5))").result ==
+          "(False, False)");
+    // A sync result is its call's answer: it is not kept for python_output.
+    CHECK(interp->TaskStatuses().empty());
+}
+
+TEST_CASE("request sources in linecache are bounded, the newest kept",
+          "[tools_python][interpreter]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    TempDir dir;
+    PythonSettings settings;
+    settings.startup_timeout = 15;
+    auto interp = SpawnPlain(dir, settings);
+    REQUIRE(interp != nullptr);
+    // The driver's bound, shrunk for the test: each source below is ~40 chars.
+    REQUIRE(RunSync(*interp, "import __main__\n__main__._SOURCE_KEEP = 100").ok);
+    for (int i = 0; i < 5; ++i) REQUIRE(RunSync(*interp, "x = 1  # padding padding padding").ok);
+    const auto kept =
+        RunSync(*interp, "import linecache\nsum(1 for k in linecache.cache if k.startswith('<py-'))");
+    REQUIRE(kept.ok);
+    CHECK(std::stoi(kept.result) <= 3);
+    CHECK(std::stoi(kept.result) >= 1);
+}
+
+TEST_CASE("a queued request's line reaches the driver only after the running one replied",
+          "[tools_python][interpreter][interrupt]") {
+    // Regression: queued lines were written at once, so the driver started
+    // the next request while the reader still counted the previous one as
+    // running, and a deadline aimed at it interrupted its successor. The
+    // running code looks at its own request pipe for the queued line.
+    if (!HavePython3()) SKIP("python3 not available");
+    TempDir dir;
+    PythonSettings settings;
+    settings.startup_timeout = 15;
+    auto interp = SpawnPlain(dir, settings);
+    REQUIRE(interp != nullptr);
+    RequestHandles handles;
+    handles.session_lifetime = kLifetimeToken;
+    std::string submit_error;
+    const auto first = interp->Submit(
+        "import gc, select\n"
+        "r = next(o for o in gc.get_objects() if type(o).__name__ == '_LineReader')\n"
+        "input()\n"
+        "(bool(select.select([r._fd], [], [], 0)[0]), len(r._buf))",
+        false, handles, &submit_error);
+    REQUIRE(first.has_value());
+    const auto second = interp->Submit("'second'", false, handles, &submit_error);
+    REQUIRE(second.has_value());
+    // Time for a regression's early write to land; the fixed reader never
+    // makes it, so the checks below do not depend on this.
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    std::string stdin_error;
+    REQUIRE(interp->WriteStdin("go\n", &stdin_error) == 3);
+    RequestOutcome outcome;
+    REQUIRE(interp->WaitSync(*first, nullptr,
+                             std::chrono::steady_clock::now() + std::chrono::seconds(30),
+                             &outcome) == Interpreter::WaitOutcome::kCompleted);
+    INFO(outcome.stderr_text);
+    CHECK(outcome.result == "(False, 0)");
+    REQUIRE(interp->WaitSync(*second, nullptr,
+                             std::chrono::steady_clock::now() + std::chrono::seconds(30),
+                             &outcome) == Interpreter::WaitOutcome::kCompleted);
+    CHECK(outcome.result == "'second'");
+}
+
+TEST_CASE("python_output's grep listing stays within what one result may show",
+          "[tools_python][tool][output]") {
+    // Regression: the slice was capped, but each match's offset prefix was
+    // not counted, so a slice of short lines came back several times larger.
+    if (!HavePython3()) SKIP("python3 not available");
+    ToolFixture f;
+    f.settings.max_output_bytes = 64;
+    CtxBuilder builder(f.dir.path());
+    const auto run =
+        f.Exec(builder, nlohmann::json{{"code", "print('a\\n' * 100, end='')"}, {"detach", true}});
+    REQUIRE_FALSE(run.result.is_error);
+    const std::string ack = run.result.content_text;
+    const auto id = ack.substr(0, ack.find(' '));
+    WaitFor([&] { return builder.injected->Has("completed"); }, std::chrono::seconds(10));
+
+    const auto read = f.Output(
+        nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 64}, {"grep", "a"}});
+    REQUIRE_FALSE(read.result.is_error);
+    const std::string& text = read.result.content_text;
+    INFO(text);
+    const auto first = text.find("[0] a\n");
+    REQUIRE(first != std::string::npos);
+    const auto cut = text.find("[matches cut at 64 bytes]");
+    REQUIRE(cut != std::string::npos);
+    CHECK(cut - first <= 64);
+    // The next read starts at the first match not shown.
+    CHECK(text.find("[next: offset=") != std::string::npos);
+
+    // A grep that is not a string is refused, not ignored.
+    CHECK(f.Output(nlohmann::json{{"task_id", id}, {"offset", 0}, {"length", 8}, {"grep", 7}})
+              .result.is_error);
+    f.Restart();
+}
+
+TEST_CASE("/python's bare listing runs beside a turn; restart does not",
+          "[tools_python][command]") {
+    tools_python::PythonCommand command(nullptr);
+    commands::CommandArgs bare;
+    CHECK(command.RunsBesideTurnFor(bare));
+    commands::CommandArgs restart;
+    restart.positional = {"restart"};
+    CHECK_FALSE(command.RunsBesideTurnFor(restart));
+    CHECK_FALSE(command.RunsBesideTurn());
+}
+
+TEST_CASE("the store's shutdown kills every interpreter", "[tools_python][interpreter]") {
+    if (!HavePython3()) SKIP("python3 not available");
+    TempDir dir;
+    PythonSettings settings;
+    settings.startup_timeout = 15;
+    auto interp = SpawnPlain(dir, settings);
+    REQUIRE(interp != nullptr);
+    tools_python::InterpreterStore store;
+    store.Add("s1", interp);
+    store.KillAll("server shutting down");
+    CHECK_FALSE(interp->alive());
+    CHECK(store.List("").empty());
 }

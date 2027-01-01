@@ -209,8 +209,8 @@ public:
                  "time excluded), only when you know one is right. On expiry the code is "
                  "interrupted; if it ignores the interrupt, the whole interpreter is "
                  "hard-killed and its state is LOST. Omitted (the usual case): only the "
-                 "operator's safety limit applies; code still running after a while continues "
-                 "in the background, and the result says so."}}},
+                 "operator's safety limit applies (it kills the same way); code still running "
+                 "after a while continues in the background, and the result says so."}}},
               {"detach",
                {{"type", "boolean"},
                 {"description", "Start in the background now: returns 'py-N started' at once. " +
@@ -529,12 +529,16 @@ private:
                     // them by hand is a way forward, not a loop. Recorded as
                     // failed, not declared: they are not installed, and no
                     // conflict check may count them.
-                    interp->AdoptFailedInstalls(diff.additive);
+                    // Only what was attempted: a spec another session keeps
+                    // at its own version was not, and stays a conflict.
+                    interp->AdoptFailedInstalls(shared.install);
                     return "installing the packages newly set up for this session failed, and "
                            "this code did not run. The interpreter and its state are untouched, "
                            "and the next call runs without those packages: install what you "
-                           "need into the venv yourself as the description says, or tell the "
-                           "user (the server log has the reason).";
+                           "need into the project venv yourself from the project root (`uv pip "
+                           "install --python .venv/bin/python <pkg>`, or `.venv/bin/python -m "
+                           "pip install <pkg>` without uv), or tell the user (the server log "
+                           "has the reason).";
                 }
                 interp->AdoptDeclared(shared.record);
                 text += note.empty() ? "" : "[" + note + "]";
@@ -838,7 +842,8 @@ public:
             "interpreter: a running request's live buffer, or a finished one's final capture. "
             "Returns its state, the stream's total size, the slice and the next offset; "
             "output a running request's buffer no longer holds shows as a '[..., N bytes lost "
-            "...]' marker. Do not call it in a loop: the result arrives on its own.";
+            "...]' marker. The result arrives on its own: call this only for a mid-run value, "
+            "never in a loop.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
             {"properties",
@@ -874,6 +879,12 @@ public:
         if (length_it == args.end() || !length_it->is_number_integer() ||
             length_it->get<std::int64_t>() < 1) {
             return Error("length is required: an integer of at least 1");
+        }
+        // A wrong-typed grep is refused, not read as none: the model would
+        // take the whole slice for the filtered one.
+        if (const auto it = args.find("grep"); it != args.end() && !it->is_null() &&
+                                               !it->is_string()) {
+            return Error("grep must be a string: an RE2 regex");
         }
         const auto grep = StringField(args, "grep");
         auto interp = store_.Find(ctx.session_id);
@@ -924,6 +935,8 @@ public:
         }
 
         std::string body = read.slice.text;
+        // Where a cut grep listing stops: the next read starts there.
+        std::optional<std::uint64_t> grep_cut;
         if (!grep.empty()) {
             // RE2, not std::regex: `grep` is model-authored, and RE2 is the
             // linear-time guarantee that decision rests on (see
@@ -950,17 +963,30 @@ public:
                     // Stream offsets, not slice offsets: directly usable as
                     // an offset, also past a gap marker (whose bytes are not
                     // stream bytes).
-                    filtered += "[" + std::to_string(read.slice.StreamOffsetAt(offset, pos)) +
-                                "] " + std::string(line);
-                    if (filtered.back() != '\n') filtered += "\n";
+                    const auto at = read.slice.StreamOffsetAt(offset, pos);
+                    std::string row = "[" + std::to_string(at) + "] " + std::string(line);
+                    if (row.back() != '\n') row += "\n";
+                    // The prefixes count too: a slice of short lines grew
+                    // several times past what one result may show. The
+                    // first row always goes in: it is one slice line.
+                    if (!filtered.empty() && filtered.size() + row.size() > cap) {
+                        grep_cut = at;
+                        break;
+                    }
+                    filtered += row;
                 }
                 pos = line_end;
             }
             body = filtered.empty() ? "(no matches)" : filtered;
+            if (grep_cut) {
+                body += "[matches cut at " + std::to_string(cap) + " bytes]\n";
+            }
         }
         if (body.empty()) body = "(no output in this range)";
         text += "\n" + body;
-        if (read.slice.next < read.slice.total) {
+        if (grep_cut) {
+            text += "\n[next: offset=" + std::to_string(*grep_cut) + "]";
+        } else if (read.slice.next < read.slice.total) {
             text += "\n[next: offset=" + std::to_string(read.slice.next) + "]";
         }
         return Ok(text);

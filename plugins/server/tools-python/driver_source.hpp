@@ -53,8 +53,14 @@
 // parked on it until the next request. The C-level handler writes the wakeup
 // byte, so select() returns even for that one.
 // USER is entered and left only inside the per-request try, so a raise can
-// never escape the loop. The handler and the wakeup fd are re-installed after
-// every request in case executed code replaced them.
+// never escape the loop. Executed code may replace the handler and the wakeup
+// fd: the handler is re-installed as soon as the code ends (before the
+// traceback and the reply, which a SIGINT may hit), the wakeup fd after the
+// reply.
+//
+// The parent writes a request line only once the one before it is answered
+// (python_interpreter.cpp ReaderLoop), so the request an interrupt is aimed
+// at is the one running, or it has already replied.
 //
 // The serialized queue IS the driver: one read loop, strict FIFO. A blocking
 // request (an MSRPC call held in flight, a long download) queues every later
@@ -79,6 +85,23 @@ _MAX = int(os.environ.get("_MINIMAL_PY_CAPTURE", str(1 << 20)))
 
 _BOOK, _USER = 0, 1
 _st = {"mode": _BOOK, "pending": False, "emit": None}
+
+# The request sources kept in linecache (tracebacks, inspect.getsource), in
+# characters: the oldest go past it. Every snippet a long session writes fits;
+# only megabyte-sized code ever ages out.
+_SOURCE_KEEP = 16 << 20
+_sources = []
+_source_chars = [0]
+
+
+def _keep_source(fname, code):
+    linecache.cache[fname] = (len(code), None, code.splitlines(True), fname)
+    _sources.append((fname, len(code)))
+    _source_chars[0] += len(code)
+    while _source_chars[0] > _SOURCE_KEEP and len(_sources) > 1:
+        old, size = _sources.pop(0)
+        linecache.cache.pop(old, None)
+        _source_chars[0] -= size
 
 
 def _clean(text):
@@ -207,6 +230,11 @@ def _main():
     proto_out = os.fdopen(os.dup(3), "w", encoding="utf-8")
     os.close(3)
     stream_out = 4
+    # Kept from the processes executed code starts (os.system, a fork): a
+    # child holding fd 4 writes into the live stream and keeps it open past
+    # the driver, and one reading fd 5 takes input meant for this code.
+    os.set_inheritable(stream_out, False)
+    os.set_inheritable(5, False)
     user_stdin = os.fdopen(5, "r", encoding="utf-8", errors="replace")
 
     def emit(obj):
@@ -256,7 +284,7 @@ def _main():
         # offending source lines, and inspect.getsource() works on functions
         # defined by earlier requests.
         fname = "<%s>" % rid
-        linecache.cache[fname] = (len(code), None, code.splitlines(True), fname)
+        _keep_source(fname, code)
         try:
             try:
                 sys.stdout, sys.stderr = out, err
@@ -283,9 +311,20 @@ def _main():
             finally:
                 _st["mode"] = _BOOK
                 sys.stdout, sys.stderr, sys.stdin = old
+                # Back before anything else runs: code that replaced it
+                # (SIG_DFL, default_int_handler) left a SIGINT in the
+                # traceback formatting or the reply free to kill the driver.
+                if signal.getsignal(signal.SIGINT) is not _on_sigint:
+                    signal.signal(signal.SIGINT, _on_sigint)
         except BaseException as e:
             ok = False
-            exc_type = type(e).__name__
+            # Cleaned and forced to str as exc_msg is: a class name with a
+            # lone surrogate, or a metaclass answering a non-str, broke the
+            # reply line or raised in emit(), outside every try.
+            try:
+                exc_type = _clean(str(type(e).__name__))
+            except BaseException:
+                exc_type = "<unnamed exception>"
             try:
                 exc_msg = str(e)
             except BaseException:
@@ -311,8 +350,6 @@ def _main():
         # request started: the completion is what the parent waits for.
         _st["pending"] = False
         emit(response)
-        if signal.getsignal(signal.SIGINT) is not _on_sigint:
-            signal.signal(signal.SIGINT, _on_sigint)
         signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
 
 

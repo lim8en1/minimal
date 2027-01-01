@@ -348,6 +348,13 @@ private:
         std::optional<std::chrono::steady_clock::time_point> deadline;
         bool deadline_fired = false;
         std::optional<std::chrono::steady_clock::time_point> deadline_fired_at;
+        // The request line, held until this request is the queue head and
+        // the reader writes it (`sent`): one request at the driver at a time.
+        std::string payload;
+        bool sent = false;
+        // Requests running or queued ahead of it at submission: its result's
+        // "ran after" note, sync or background alike.
+        std::size_t queued_ahead = 0;
 
         Pending(std::size_t head_cap, std::size_t tail_cap) : ring(head_cap, tail_cap) {}
     };
@@ -402,9 +409,10 @@ private:
         double seconds = 0;       // total runtime
     };
     std::deque<FinishedEntry> finished_;
-    // Request lines not yet written to the driver's stdin; the reader writes
-    // them (non-blocking) as the pipe drains. Guarded by mu_.
+    // The head request's line while the reader writes it (non-blocking) as
+    // the pipe drains; `outbox_sent_` bytes of it are written. Guarded by mu_.
     std::string outbox_;
+    std::size_t outbox_sent_ = 0;
     std::uint64_t next_seq_ = 0;   // submission-order source, guarded by mu_
     std::uint64_t progress_{0};        // bumped per delivered response or idle-interrupt
     std::uint64_t idle_interrupts_{0};  // monotonically bumped when the driver spends a SIGINT

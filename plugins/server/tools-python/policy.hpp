@@ -72,6 +72,17 @@ inline constexpr std::size_t kFinishedRing = 8;
 // tools-bash's kDefaultMaxBackgroundTasks, sized for fan-out. Each holds its
 // code and a stream ring, so detached requests cannot pile up without bound.
 inline constexpr std::size_t kMaxPendingRequests = 32;
+// The output kept from a helper command (head+tail) for its failure report:
+// venv creation says little, an installer's resolver log says a lot, and
+// either is read by the operator in the server log, not by the model.
+inline constexpr std::size_t kVenvCreateOutputBytes = 64 * common::kKiB;
+inline constexpr std::size_t kInstallOutputBytes = 256 * common::kKiB;
+// The reads (common::kReadChunkBytes each, so 1 MiB) the reader thread makes
+// of one channel (live stream, diagnostics) before it goes back to poll(): a
+// writer that keeps a pipe full must not keep it from its deadline scan, the
+// other channels and the response pipe. Far past what one wakeup normally
+// finds.
+inline constexpr std::size_t kMaxReadsPerDrain = 64;
 // /python lists this many of an interpreter's pending ids, then counts the rest.
 inline constexpr std::size_t kMaxListedPending = 16;
 

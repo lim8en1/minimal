@@ -22,6 +22,10 @@ public:
     }
     std::string_view Usage() const override { return "/python [restart]"; }
     bool RunsBesideTurn() const override { return false; }  // restart kills a process
+    // The bare listing reads the store only: it need not wait out a turn.
+    bool RunsBesideTurnFor(const minimal::commands::CommandArgs& args) const override {
+        return args.positional.empty();
+    }
 
     minimal::commands::CommandResult Execute(minimal::commands::CommandContext& context,
                                              const minimal::commands::CommandArgs& args) override;
