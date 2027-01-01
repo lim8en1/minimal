@@ -80,10 +80,12 @@ StatusField ReadStatus(const std::string& tool, const nlohmann::json& object) {
 
 nlohmann::json StatusEnum() { return {"pending", "in_progress", "completed"}; }
 
-// What every successful call returns, said once in each description.
+// What every successful call returns: said in checklist_set's description,
+// which the other two point at.
 constexpr char kReturnsList[] =
     "Returns the whole list, one numbered line per item (the number is the item's id), and a "
-    "done count, or says the list is empty; a failure returns only the error.";
+    "done count.";
+constexpr char kReturnsListAsSet[] = "Returns the list as {tool:checklist_set} does.";
 
 // The three tools share the store, the push hub and the reply. Each is one
 // operation with a fixed schema: set replaces, update edits one item, view
@@ -238,11 +240,8 @@ public:
         spec_.definition.name = spec_.name;
         spec_.definition.description =
             std::string("Change one item of this session's task checklist: its status and "
-                        "text. To change only one of them, repeat the other unchanged. Never "
-                        "mark completed what was not done: for a dropped or blocked item, "
-                        "rewrite its text to say so (e.g. 'BLOCKED: needs API key') and set it "
-                        "to pending. ") +
-            kReturnsList;
+                        "text. To change only one of them, repeat the other unchanged. ") +
+            kReturnsListAsSet;
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -310,7 +309,7 @@ public:
         spec_.definition.description =
             std::string("Show this session's task checklist. The list is kept across context "
                         "compaction but not shown again: call this after a compaction. ") +
-            kReturnsList;
+            kReturnsListAsSet;
         spec_.definition.input_schema = {{"type", "object"},
                                          {"properties", nlohmann::json::object()}};
         spec_.definition.input_schema["additionalProperties"] = false;
