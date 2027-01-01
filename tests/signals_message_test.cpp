@@ -226,7 +226,10 @@ class ScriptedSessionSupport final : public agent::SessionSupportService {
 public:
     std::vector<agent::SessionListing> sessions;
     agent::SessionListQuery last_query;
-    bool fold_launched = false;  // apply roots_only as the store does
+    // Apply roots_only to every launched row. The store folds only where the
+    // launcher (or run group) is in the same project; every launched row here
+    // has its launcher in /proj, so that condition always holds.
+    bool fold_launched = false;
 
     std::optional<agent::SessionLlm> LlmForSession(const std::string&) override { return {}; }
     std::optional<agent::SessionLlm> ResolveModelRef(const std::string&) override { return {}; }
@@ -241,8 +244,7 @@ public:
         for (const auto& s : sessions) {
             if (query.live_only && !s.live) continue;
             if (query.project_root && s.project_root != *query.project_root) continue;
-            // As the store does, when asked: the fold applies to every row,
-            // live ones too.
+            // Live rows too, as the store does.
             if (fold_launched && query.roots_only && !s.launched_by_session_id.empty()) continue;
             if (query.limit > 0 && out.size() >= static_cast<std::size_t>(query.limit)) break;
             out.push_back(s);
@@ -448,11 +450,28 @@ TEST_CASE("search_sessions: a stored search still lists live launched sessions",
     DirectoryFixture f;
     f.support.fold_launched = true;
     f.support.sessions.push_back(Listing("done-run", "boss", "finished run", false));
+    // Distinct activity times, so the merged listing's order is checked.
+    const std::map<std::string, std::int64_t> updated = {
+        {"kid", 50}, {"boss", 40}, {"me", 30}, {"old", 10}};
+    for (auto& session : f.support.sessions) {
+        if (const auto it = updated.find(session.session_id); it != updated.end()) {
+            session.updated_at_unix_ms = it->second;
+        }
+    }
     const auto stored = f.Search({{"active", false}});
     REQUIRE_FALSE(stored.is_error);
-    CHECK(HasLine(stored.content_text, "me  self  live"));
-    CHECK(HasLine(stored.content_text, "kid  child  live"));
-    CHECK(HasLine(stored.content_text, "peer  sibling  live"));
-    CHECK(HasLine(stored.content_text, "old  other  stored"));
-    CHECK_FALSE(HasLine(stored.content_text, "done-run"));  // stored and launched: folded
+    const std::string& text = stored.content_text;
+    CHECK(HasLine(text, "me  self  live"));
+    CHECK(HasLine(text, "kid  child  live"));
+    CHECK(HasLine(text, "peer  sibling  live"));
+    CHECK(HasLine(text, "old  other  stored"));
+    CHECK_FALSE(HasLine(text, "done-run"));  // stored and launched: folded
+    // A live root is in both listings and is listed once.
+    const auto boss = text.find("boss  parent");
+    REQUIRE(boss != std::string::npos);
+    CHECK(text.find("boss  parent", boss + 1) == std::string::npos);
+    // Newest activity first across both listings.
+    CHECK(text.find("kid  child") < boss);
+    CHECK(boss < text.find("me  self"));
+    CHECK(text.find("me  self") < text.find("old  other"));
 }
