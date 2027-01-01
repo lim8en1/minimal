@@ -5663,6 +5663,29 @@ TEST_CASE("an over-limit tool input is refused with the limit, never the setting
     CHECK(text.find("max_input_bytes") == std::string::npos);
 }
 
+TEST_CASE("an over-limit tool input that is not UTF-8 is refused, not a failed turn",
+          "[agent_loop]") {
+    // The size check serializes the input; a strict dump would throw on the
+    // bytes below and take the whole turn down with it.
+    Harness h;
+    h.AddTool("read");
+    agent::LoopConfig config;
+    config.max_tool_input_bytes = 16;
+    const std::string not_utf8(32, '\xff');
+    h.provider.PushResponse(ToolUseResponse("tu1", "read", {{"path", not_utf8}}));
+    h.provider.PushResponse(TextResponse("done"));
+    h.Build({}, config);
+    const auto result = h.loop->RunTurn(UserText("go"));
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+
+    REQUIRE(h.store.messages.size() >= 3);
+    const auto* refused = std::get_if<llm::ToolResultBlock>(&h.store.messages[2].content.front());
+    REQUIRE(refused != nullptr);
+    CHECK(refused->is_error);
+    CHECK(std::get<llm::TextBlock>(refused->content.front()).text.find("-byte limit") !=
+          std::string::npos);
+}
+
 TEST_CASE("a provider that does not bind thinking keeps the tail's thinking",
           "[agent_loop][compaction]") {
     Harness h;   // binds_thinking = false: every chat-completions backend

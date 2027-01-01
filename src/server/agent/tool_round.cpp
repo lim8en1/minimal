@@ -238,7 +238,11 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             prepared.denial = llm::ToolResultBlock{use->id, {llm::TextBlock{reply->second}}, true};
             denied_for_input = true;
         } else if (config_.max_tool_input_bytes > 0) {
-            const std::size_t input_bytes = use->input.dump().size();
+            // Replace, not the strict default: a provider may hand over a
+            // string that is not UTF-8, and a throw here would fail the
+            // whole turn instead of answering this one call.
+            const std::size_t input_bytes =
+                use->input.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).size();
             if (input_bytes > static_cast<std::size_t>(config_.max_tool_input_bytes)) {
                 // The model gets the limit and what to do; the setting that
                 // sets it is the operator's, in the log.
