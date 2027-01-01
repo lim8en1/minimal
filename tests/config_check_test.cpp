@@ -177,6 +177,21 @@ TEST_CASE("a provider factory's non-standard throw is ResolveLlm's error, not an
     CHECK_THAT(error, ContainsSubstring("failed to construct"));
 }
 
+TEST_CASE("ResolveLlm names a backend no plugin registers, not a failed construction",
+          "[config_check][provider]") {
+    const testing::TempDir dir;
+    std::ofstream(dir.path() / "providers.json") << R"({"providers": {
+        "main": {"backend": "absent", "url": "http://localhost:2/v1", "models": {"a": {}}}}})";
+    const auto catalog = config::LoadProvidersConfig(dir.path() / "providers.json");
+    llm::ProviderFactoryRegistry factories;
+    agent::ProviderResolver resolver(catalog, factories, common::DefaultLogger());
+
+    std::string error;
+    CHECK_FALSE(resolver.ResolveLlm("main/a", error).has_value());
+    CHECK_THAT(error, ContainsSubstring("needs backend 'absent'"));
+    CHECK_THAT(error, !ContainsSubstring("failed to construct"));
+}
+
 TEST_CASE("model refs need the running host; programs are found or not", "[config_check]") {
     CHECK(plugins::ModelRefProblem(nullptr, "local/x") == "not checked: the plugin is not running");
     CHECK_FALSE(plugins::ExecutableProblem("sh").has_value());
