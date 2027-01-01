@@ -102,9 +102,11 @@ std::string RelativeAge(std::int64_t unix_ms, std::int64_t now_unix_ms) {
     }
     const std::time_t stamp = common::UnixMillisToTimeT(unix_ms);
     std::tm local{};
-    localtime_r(&stamp, &local);
+    // A stamp out of the calendar's range fails either call: the buffer was
+    // then read unwritten.
+    if (localtime_r(&stamp, &local) == nullptr) return {};
     char buffer[sizeof("YYYY-MM-DD")];
-    std::strftime(buffer, sizeof(buffer), "%Y-%m-%d", &local);
+    if (std::strftime(buffer, sizeof(buffer), "%Y-%m-%d", &local) == 0) return {};
     return buffer;
 }
 
@@ -119,7 +121,10 @@ std::string RetentionClassDetail(std::int64_t seconds) {
     if (span % std::chrono::hours(1) == std::chrono::seconds::zero()) {
         return std::to_string(duration_cast<std::chrono::hours>(span).count()) + "h";
     }
-    return std::to_string(duration_cast<std::chrono::minutes>(span).count()) + "m";
+    // A part minute rounds up, as the badge and the server's formatter do:
+    // a positive span under a minute read "0m".
+    const auto minutes = duration_cast<std::chrono::minutes>(span);
+    return std::to_string(minutes.count() + (span == minutes ? 0 : 1)) + "m";
 }
 
 std::string GroupDisplayName(const std::string& title, const std::string& name) {
@@ -304,8 +309,15 @@ namespace {
 std::string SubagentName(const v1::SessionSummary& session) {
     std::string name = StripControlChars(session.name());
     if (name.empty()) {
-        name = session.session_id();
-        if (name.size() > kUnnamedSessionIdPrefixChars) name.resize(kUnnamedSessionIdPrefixChars);
+        // The server's id, drawn as any server text is: controls out, and
+        // cut on a character boundary, never mid-byte.
+        name = StripControlChars(session.session_id());
+        std::size_t end = 0;
+        for (std::size_t chars = 0; end < name.size() && chars < kUnnamedSessionIdPrefixChars;
+             ++chars) {
+            Utf8Decode(name, end);
+        }
+        name.resize(end);
         return name;
     }
     if (Utf8ColumnWidth(name) > kNameColumnCap) name = TruncateUtf8Columns(name, kNameColumnCap);

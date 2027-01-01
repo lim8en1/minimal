@@ -230,9 +230,12 @@ MemberItem ItemOf(const v1::SessionSummary& session) {
     MemberItem item;
     item.session_id = session.session_id();
     item.title = client::StripControlChars(session.name());
-    // Unnamed: a root reads as its tab does, anything under one by its id.
+    // Unnamed: a root reads as its tab does, anything under one by its id
+    // -- a run group's member too: depth 0 with no launcher, but one of
+    // siblings the root label would make indistinguishable.
     if (item.title.empty()) {
-        item.title = session.depth() == 0 && session.launched_by_session_id().empty()
+        item.title = session.depth() == 0 && session.launched_by_session_id().empty() &&
+                             session.group_id().empty()
                          ? std::string(kUnnamedRootTitle)
                          : IdHead(session.session_id());
     }

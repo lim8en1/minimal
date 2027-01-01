@@ -544,7 +544,7 @@ ftxui::Component SessionsView::component() {
                      const std::function<void()>& rebuild) {
                      using ftxui::Event;
                      const std::string selected =
-                         ctx.rows.empty() ? std::string() : ctx.rows[ctx.selected].id;
+                         ctx.selected < 0 ? std::string() : ctx.rows[ctx.selected].id;
                      if (event == Event::ArrowRight || event == Event::ArrowLeft) {
                          if (IsGroupRow(selected)) {
                              ToggleGroup(state, *worker, api, GroupIdOf(selected),
@@ -577,8 +577,9 @@ ftxui::Component SessionsView::component() {
                              std::string label = selected;
                              if (IsGroupRow(selected)) {
                                  for (const auto& group : groups.groups) {
+                                     // As the list row names it.
                                      if (group.group_id() == GroupIdOf(selected)) {
-                                         label = client::StripControlChars(group.name());
+                                         label = GroupDisplayName(group.title(), group.name());
                                      }
                                  }
                              } else {
@@ -614,7 +615,7 @@ ftxui::Component SessionsView::component() {
                          return true;
                      }
                      if (event == Event::CtrlD) {  // the new-session row has nothing to delete
-                         if (ctx.rows.empty() || ctx.rows[ctx.selected].id.empty()) return true;
+                         if (ctx.selected < 0 || ctx.rows[ctx.selected].id.empty()) return true;
                          const std::string& id = ctx.rows[ctx.selected].id;
                          if (IsGroupRow(id)) {
                              // As for a live session below: refused up front,
@@ -680,9 +681,13 @@ ftxui::Component SessionsView::component() {
                  }},
             *theme);
     };
+    // Escape is the view's while a step is open or a filter is typed: the
+    // menu clears the filter first, as its hint says, instead of the host
+    // closing the picker.
     return ftxui::Make<client::RebuildingComponent>(state_->stale, std::move(build), [state = state_] {
         std::lock_guard<std::mutex> lock(state->mtx);
-        return !state->confirm_delete.empty() || !state->retention_for.empty();
+        return !state->confirm_delete.empty() || !state->retention_for.empty() ||
+               !state->memory->filter.empty();
     });
 }
 
@@ -887,7 +892,11 @@ ftxui::Component SubagentsView::component() {
                  }},
             *theme);
     };
-    return ftxui::Make<client::RebuildingComponent>(state_->stale, std::move(build));
+    // A typed filter: Escape clears it first (the menu's hint), not the host.
+    return ftxui::Make<client::RebuildingComponent>(state_->stale, std::move(build), [state = state_] {
+        std::lock_guard<std::mutex> lock(state->mtx);
+        return !state->memory->filter.empty();
+    });
 }
 
 }  // namespace minimal::session_view

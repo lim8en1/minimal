@@ -779,6 +779,15 @@ TEST_CASE("unit tree panel: navigation only -- its verbs on the cursor's run, th
     CHECK(host.Log().back() == "stop asker");
     REQUIRE(panel->OnEvent(Key("ctrl+alt+x")));
     CHECK(host.Log().back() == "end asker");
+    // A wheel tick between the presses keeps the question (only a click
+    // answers no).
+    REQUIRE(panel->OnEvent(Key("ctrl+alt+x")));
+    ftxui::Mouse wheel;
+    wheel.button = ftxui::Mouse::WheelDown;
+    wheel.motion = ftxui::Mouse::Pressed;
+    panel->OnEvent(ftxui::Event::Mouse("", wheel));
+    CHECK(Text(panel, 60).find("ctrl+alt+x again") != std::string::npos);
+    REQUIRE(panel->OnEvent(ftxui::Event::Escape));
     // The root: no pop-out of the tab's own session.
     REQUIRE(panel->OnEvent(ftxui::Event::ArrowUp));
     REQUIRE(panel->OnEvent(Key("alt+w")));
@@ -1215,6 +1224,12 @@ TEST_CASE("unit tree: an unnamed root reads as its tab does", "[unit_tree]") {
     auto under = Summary("01CHILDSESSION", "01ROOTSESSIONID", 10, v1::SESSION_LIVE_STATE_IDLE);
     under.set_name("");
     CHECK(sv::ItemOf(under).title == "01CHILDSESSI");
+    // A run group's member: depth 0, no launcher -- but one of its siblings,
+    // named by its id, not the unit's root label.
+    auto grouped = Summary("01GROUPMEMBER", "", 10, v1::SESSION_LIVE_STATE_IDLE, "", 0);
+    grouped.set_name("");
+    grouped.set_group_id("g");
+    CHECK(sv::ItemOf(grouped).title == "01GROUPMEMBE");
 }
 
 TEST_CASE("unit tree cost: a totals_many reply is read defensively, the cell is compact",
