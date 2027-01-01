@@ -146,6 +146,22 @@ TEST_CASE("Reader: a string map's CR/LF key never reaches the message", "[config
     CHECK(error.find('\n') == std::string::npos);
 }
 
+TEST_CASE("Reader: a key with an escape or a C1 control is folded, not quoted raw",
+          "[config_reader][regression]") {
+    // Not only CR/LF: an ESC or a two-byte C1 CSI in an unknown field or a
+    // string map's key would reach a terminal as a control sequence.
+    const auto doc = nlohmann::json::parse(
+        "{\"a\\u001b[2Jb\": 1, \"m\": {\"k\\u009bx\": 2}}");
+    Reader unknown(doc, "f.json");
+    const std::string field = ErrorOf([&] { unknown.Finish(); });
+    CHECK(field.find('\x1b') == std::string::npos);
+    CHECK_THAT(field, ContainsSubstring("a [2Jb: unknown field"));
+    Reader maps(doc, "f.json");
+    const std::string entry = ErrorOf([&] { maps.MaybeStringMap("m"); });
+    CHECK(entry.find("\xc2\x9b") == std::string::npos);
+    CHECK_THAT(entry, ContainsSubstring("m.k x: must be a string"));
+}
+
 TEST_CASE("Reader: a key with a CR/LF never splits the error line", "[config_reader][regression]") {
     // Finish, ObjectMap and Entries put the file's own keys into the path
     // unscreened.
