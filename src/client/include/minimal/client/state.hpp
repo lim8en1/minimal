@@ -441,7 +441,8 @@ public:
     // The stream died on the transport and the tab reconnects on its own
     // (AppState::ReconnectSlots): what OnError ends -- the turn, the running
     // rows, the prompts (a re-attach replays the open ones as new arrivals)
-    // -- with `message` as a persistent notice that is not an error yet.
+    // -- and the tab reads Error until it is back; `message` is a persistent
+    // notice, not in the error color: nothing has failed for good yet.
     void OnConnectionLost(const std::string& message);
     // A reconnect attempt failed and another follows: `message` replaces the
     // persistent notice.

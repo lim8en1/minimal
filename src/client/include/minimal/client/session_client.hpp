@@ -428,9 +428,10 @@ public:
     // channel try the target again at once -- past the backoff its failed
     // connects built up, which could hold a server that is back for seconds
     // -- waits up to `timeout` for it to connect, and holds the server again
-    // (HoldServer) when the last hold ended: one that rode a connection that
-    // went is waited out (up to `timeout`) rather than taken for live. OK
-    // once connected and held (or the hold is still the live one). The caller has made sure a server is
+    // (HoldServer) when the last hold ended: a hold not ended yet is given
+    // kReconnectHoldEndWait to end with the connection it rode before it is
+    // taken for live (only a stream went). OK once connected and held, or
+    // the hold is the live one. The caller has made sure a server is
     // there to reach (EnsureServerRunning).
     grpc::Status Reconnect(std::chrono::milliseconds timeout);
 

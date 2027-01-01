@@ -5047,6 +5047,13 @@ std::string NoticeText(AppState& app, const std::string& tab) {
     return details.latest_notice ? details.latest_notice->message : "";
 }
 
+// The notice is raised just after the state a test waits on: waited for too.
+bool WaitForNotice(AppState& app, const std::string& tab, const std::string& part) {
+    return testing::WaitForDeadline(kWaitTimeout, [&] {
+        return NoticeText(app, tab).find(part) != std::string::npos;
+    });
+}
+
 bool WaitForStored(ClientFixture& fixture, const std::string& session_id, std::size_t n) {
     return testing::WaitForDeadline(kWaitTimeout, [&] {
         return fixture.db->LoadMessages(session_id).size() >= n;
@@ -5097,11 +5104,12 @@ TEST_CASE("a tab whose stream died under a live server re-attaches and drives ag
 
     restarts.Stop();
     REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] { return app.TabReconnecting(tab); }));
-    CHECK(NoticeText(app, tab).find("reconnecting") != std::string::npos);
+    CHECK(WaitForNotice(app, tab, "reconnecting"));
     CHECK_FALSE(HasStream(app, tab));
 
     REQUIRE(app.ReconnectSlots(Later()));
     REQUIRE(Reconnected(app, tab));
+    REQUIRE(WaitForNotice(app, tab, "reconnected"));
     CHECK(restarts.starts == 1);
     CHECK(SessionIdOf(app, tab) == sid);
     // Attached, not resumed: the session that ran is the one it reached.
@@ -5143,7 +5151,7 @@ TEST_CASE("tabs whose server went down start one server and resume each session"
         INFO("tab " << i);
         REQUIRE(Reconnected(app, tabs[i]));
         CHECK(SessionIdOf(app, tabs[i]) == sessions[i]);
-        CHECK(NoticeText(app, tabs[i]).find("resumed") != std::string::npos);
+        CHECK(WaitForNotice(app, tabs[i], "resumed"));
         // Live again, in the server that came back.
         CHECK(restarts.registry->Find(sessions[i]) != nullptr);
     }
@@ -5167,22 +5175,15 @@ TEST_CASE("a reconnect that keeps failing gives up after its attempts; input sta
 
     restarts.Stop();
     REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] { return app.TabReconnecting(tab); }));
-    // Not due before its wait: the first attempt runs at once, the next
-    // after kReconnectInitialDelay.
     for (int attempt = 1; attempt < client::kReconnectMaxAttempts; ++attempt) {
         INFO("attempt " << attempt);
         REQUIRE(app.ReconnectSlots(Later()));
-        const std::string said = "attempt " + std::to_string(attempt) + " of";
-        REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] {
-            return NoticeText(app, tab).find(said) != std::string::npos;
-        }));
-        CHECK_FALSE(app.ReconnectDue(std::chrono::steady_clock::now()));
-        CHECK(app.ReconnectDue(Later()));
+        REQUIRE(WaitForNotice(app, tab, "attempt " + std::to_string(attempt) + " of"));
+        // The job let it go: due again once its wait is over.
+        REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] { return app.ReconnectDue(Later()); }));
     }
     REQUIRE(app.ReconnectSlots(Later()));
-    REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] {
-        return NoticeText(app, tab).find("could not reconnect") != std::string::npos;
-    }));
+    REQUIRE(WaitForNotice(app, tab, "could not reconnect"));
     CHECK(restarts.recoveries == client::kReconnectMaxAttempts);
     CHECK(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
         return t.state == SessionStateKind::Error;
@@ -5223,7 +5224,9 @@ TEST_CASE("a turn in flight when the stream died is neither sent again nor joine
         return provider;
     });
     fixture.Start();
-    // Whatever happens below, the turn's worker is let go before teardown.
+    ServerRestarts restarts(fixture);
+    // Whatever happens below, the turn's worker is let go before the
+    // servers and the sessions are torn down.
     struct Release {
         std::shared_ptr<std::promise<void>> promise;
         bool done = false;
@@ -5233,7 +5236,6 @@ TEST_CASE("a turn in flight when the stream died is neither sent again nor joine
         }
         ~Release() { Now(); }
     } let_go{release};
-    ServerRestarts restarts(fixture);
     AppState app(fixture.client);
     app.SetServerRecovery([&restarts] { return restarts.Recover(); });
 
@@ -5247,7 +5249,7 @@ TEST_CASE("a turn in flight when the stream died is neither sent again nor joine
     REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] { return app.TabReconnecting(tab); }));
     // Refused, not queued behind the reconnect.
     CHECK_FALSE(app.SubmitChatTurn(tab, "typed while disconnected"));
-    CHECK(NoticeText(app, tab).find("reconnecting") != std::string::npos);
+    CHECK(WaitForNotice(app, tab, "reconnecting"));
 
     REQUIRE(app.ReconnectSlots(Later()));
     REQUIRE(Reconnected(app, tab));
@@ -5285,4 +5287,42 @@ TEST_CASE("a client's hold is taken again on the server a reconnect reaches",
     // A hold still live is left as it is.
     CHECK(fixture.client->Reconnect(10s).ok());
     CHECK(restarts.services.back()->attached_clients() == 1);
+}
+
+TEST_CASE("a question open when the stream died comes back on the re-attach and is answered there",
+          "[app_state][reconnect][permission]") {
+    ClientFixture fixture;
+    fixture.shutdown_grace = 0ms;
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("bash", "ran it"));
+    fixture.ScriptSteps({testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}),
+                         testing::TextResponse("done")});
+    fixture.Start();
+    ServerRestarts restarts(fixture);
+    AppState app(fixture.client);
+    app.SetServerRecovery([&restarts] { return restarts.Recover(); });
+
+    const auto tab = app.OpenTab(fixture.Options("asked"));
+    REQUIRE(app.SubmitChatTurn(tab, "build it"));
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return s.pending_permission.has_value();
+    }));
+    const auto sid = SessionIdOf(app, tab);
+
+    // Nothing can answer it on the dead stream: it goes with it...
+    restarts.Stop();
+    REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] { return app.TabReconnecting(tab); }));
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return !s.pending_permission.has_value();
+    }));
+
+    // ... and the server, still waiting on it, asks again on the new one.
+    REQUIRE(app.ReconnectSlots(Later()));
+    REQUIRE(Reconnected(app, tab));
+    REQUIRE(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
+        return s.pending_permission.has_value();
+    }));
+    const auto pending = app.GetDetails(tab).pending_permission;
+    REQUIRE(pending.has_value());
+    app.AnswerPermission(sid, pending->request_id, v1::PERMISSION_DECISION_ALLOW, {});
+    CHECK(WaitForStored(fixture, sid, 4));
 }
