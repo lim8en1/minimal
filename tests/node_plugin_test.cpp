@@ -199,6 +199,11 @@ TEST_CASE("node: strict compatibility needs every object closed and fully requir
         open["properties"]["lines"]["items"]["properties"]["a"] = shapeless;
         CHECK_FALSE(node::IsStrictCompatible(open));
     }
+    // An array shaped by its items alone is a shape.
+    auto items_only = nested;
+    items_only["properties"]["lines"]["items"]["properties"]["a"] =
+        nlohmann::json{{"items", {{"type", "string"}}}};
+    CHECK(node::IsStrictCompatible(items_only));
 }
 
 TEST_CASE("node: the schema cache stays bounded and still answers", "[node]") {

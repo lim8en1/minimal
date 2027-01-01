@@ -96,9 +96,9 @@ namespace {
 bool StrictObject(const nlohmann::json& schema);
 
 // The keywords that give a node a shape: a type, a choice, a reference, a
-// fixed value (or an object's own keywords).
-constexpr const char* kShapeKeywords[] = {"type",       "anyOf", "$ref", "enum", "const",
-                                          "properties", "additionalProperties"};
+// fixed value (or an array's or an object's own keywords).
+constexpr const char* kShapeKeywords[] = {"type",  "anyOf", "$ref",       "enum",
+                                          "const", "items", "properties", "additionalProperties"};
 
 bool StrictNode(const nlohmann::json& schema) {
     // A boolean subschema (`true`: anything) is not closed, and not a shape
