@@ -49,7 +49,7 @@ public:
         spec_.definition.description =
             "List sessions on this server with their ids, newest activity first. By default "
             "only live sessions in your project. One line per session: id, relation to you "
-            "(self, parent, child, sibling (same launcher), other), live or stored, agent "
+            "(self, parent, child, sibling (same parent), other), live or stored, agent "
             "preset, name -- and, "
             "when project is false, the session's project root in parentheses. At most " +
             std::to_string(kMaxSessionsListed) +
