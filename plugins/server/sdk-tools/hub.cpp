@@ -461,19 +461,18 @@ std::string Hub::Serve(const json& request, std::shared_ptr<plugins::PluginSubsc
         Drop(token, why);
         throw PluginRefusal(why);
     }
-    for (const auto& name : first_served) {
-        Sync(name);
-        Remember(name);
-    }
+    for (const auto& name : first_served) Sync(name);
     bound_cv_.notify_all();
     // A Shutdown that began after the block above dropped this connection
-    // too: refused, as a Serve it caught earlier is.
+    // too: refused, as a Serve it caught earlier is, and nothing remembered
+    // for a toolset it never served.
     {
         std::lock_guard<std::mutex> lock(mu_);
         if (shutting_down_ && connections_.count(token) == 0) {
             throw PluginRefusal("the server is shutting down");
         }
     }
+    for (const auto& name : first_served) Remember(name);
     return token;
 }
 
