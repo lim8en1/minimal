@@ -532,7 +532,9 @@ TEST_CASE("budget: a model slice that reported nothing beside one that did is no
           "[cost_tracker][budget][regression]") {
     // The running turn folded per model: a mid-turn model switch whose
     // rounds went unreported made a slice of its own, unpriced, and the
-    // check refused though the turn's record would price at a floor.
+    // check refused mid-turn on rounds that reported nothing. (The turn's
+    // record, one row under its last model, is another matter: see
+    // InFlightUsage::Records.)
     Harness h;
     h.options = {{"max_usd", 1}};
     agent::RoundUsage other = Round(1000, /*estimated=*/true);

@@ -321,9 +321,11 @@ model request -- its round gate (`agent/round_gate.hpp`):
   price, a turn none of whose rounds the backend reported, an unreadable
   history, or a malformed option. The message says how to proceed: add the
   model under `rates`, or run without a budget. A turn priced as a lower
-  bound (`partial_turns`: a failed turn, or one with only some rounds
-  reported, running or recorded) is not one of these: it counts at its
-  floor.
+  bound (`partial_turns`: a failed turn that billed rounds, or one with
+  only some rounds reported, running or recorded) is not one of these: it
+  counts at its floor. A failed turn with nothing reported is unpriced. A
+  recorded turn is priced at its last model's rate, so one that switched
+  to a model with no price mid-turn is unpriced once it completes.
 
 ### A group's budget
 
