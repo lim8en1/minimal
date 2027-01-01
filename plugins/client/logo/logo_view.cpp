@@ -204,9 +204,12 @@ LogoStartView::Banner LogoStartView::BannerFor(const std::string& session_id) co
         cache_.erase(cache_order_.front());
         cache_order_.pop_front();
     }
-    cache_order_.push_back(cache_key);
     const auto seed = rng_();
-    return cache_.emplace(cache_key, Generate(seed)).first->second;
+    // Into the map first: a throw from Generate leaves the FIFO naming only
+    // keys the map holds, or an eviction would erase nothing and let it grow.
+    const Banner& banner = cache_.emplace(cache_key, Generate(seed)).first->second;
+    cache_order_.push_back(cache_key);
+    return banner;
 }
 
 LogoStartView::Banner LogoStartView::Generate(std::uint32_t seed) const {
@@ -249,7 +252,9 @@ ftxui::Element LogoStartView::Fallback(const Theme& theme, bool wordmark) const 
     ftxui::Element word =
         wordmark ? ftxui::hbox({ftxui::text("#") | ftxui::color(theme.ColorFor("error")),
                                 ftxui::text(" " + config_.text + "_") | art_color})
-                 : ftxui::text(config_.text) | art_color;
+                 // paragraph(): text() on a terminal narrower than it is
+                 // cropped from both edges (see Hint).
+                 : ftxui::paragraph(config_.text) | art_color;
     return ftxui::vbox({Title(theme), std::move(word) | ftxui::bold | ftxui::hcenter, Hint(theme)});
 }
 
