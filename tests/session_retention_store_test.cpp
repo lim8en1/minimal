@@ -213,12 +213,11 @@ TEST_CASE("the v13 list filters fold launched runs and group members under their
     // session launched counts, though launched_count (direct) does not see it.
     const auto nested = db.CreateSession("nested", "/a", "node", std::nullopt,
                                          Links("headless", "runs", sub.session_id));
-    const auto tree = db.GetSession(launcher.session_id);
-    CHECK(tree->launched_count == 2);
-    CHECK(tree->subtree_count == 4);           // sub, run, far_run, nested
-    CHECK(tree->subtree_launched_count == 3);  // all but sub: --keep-launched keeps them
-    CHECK(static_cast<int>(db.SubtreeIds(launcher.session_id, true).size()) ==
-          tree->subtree_count + 1);
+    CHECK(db.GetSession(launcher.session_id)->launched_count == 2);
+    const auto tree = db.CountDeleteTree(launcher.session_id);
+    CHECK(tree.sessions == 4);  // sub, run, far_run, nested
+    CHECK(tree.launched == 3);  // all but sub: --keep-launched keeps them
+    CHECK(static_cast<int>(db.SubtreeIds(launcher.session_id, true).size()) == tree.sessions + 1);
     db.DeleteSession(nested.session_id);
 
     // Run records are hidden unless asked for.

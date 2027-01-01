@@ -3503,7 +3503,7 @@ TEST_CASE("`minimal sessions delete` and `group delete` say what goes before the
 
     auto run = RunClient(fixture, {launcher}, 30s, {}, {}, {}, {"sessions", "delete"});
     CHECK(run.exit_code == 64);
-    CHECK(run.err.find("1 run(s) launched under it") != std::string::npos);
+    CHECK(run.err.find("1 launched session(s) under it") != std::string::npos);
     CHECK(fixture.db->SessionExists(launcher));
     run = RunClient(fixture, {launcher, "--yes"}, 30s, {}, {}, {}, {"sessions", "delete"});
     CHECK(run.exit_code == 0);

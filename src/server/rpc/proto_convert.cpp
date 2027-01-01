@@ -293,7 +293,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 *out.mutable_error() = ToProto(value);
             } else if constexpr (std::is_same_v<T, agent::SessionCommandResult>) {
                 auto* result = out.mutable_command_result();
-                result->set_request_id(value.request_id);
+                result->set_request_id(Clean(value.request_id));
                 FillProto(*result, value.result);
             } else if constexpr (std::is_same_v<T, agent::ToolOutputDelta>) {
                 auto* delta = out.mutable_tool_output_delta();
@@ -332,7 +332,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 metadata->set_paused(value.paused);
                 if (value.retention) {
                     metadata->set_retention_class(Clean(value.retention->retention_class));
-                    metadata->set_retention_source(value.retention->source);
+                    metadata->set_retention_source(Clean(value.retention->source));
                     metadata->set_retention_seconds(value.retention->seconds);
                     metadata->set_retention_unknown(value.retention->unknown);
                 }
@@ -500,8 +500,6 @@ v1::SessionSummary ToProto(const session::SessionSummary& summary) {
     out.set_pruned_at_unix_ms(summary.pruned_at_unix_ms.value_or(0));
     out.set_child_count(summary.child_count);
     out.set_launched_count(summary.launched_count);
-    out.set_subtree_count(summary.subtree_count);
-    out.set_subtree_launched_count(summary.subtree_launched_count);
     auto* outcome = out.mutable_outcome();
     outcome->set_stop_reason(summary.last_stop_reason);
     outcome->set_failure(Clean(summary.last_failure));
