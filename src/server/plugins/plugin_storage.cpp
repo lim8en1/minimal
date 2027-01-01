@@ -24,9 +24,14 @@ using common::NowMillis;
 using store::Stmt;
 using store::ThrowSqliteError;
 
+// Never a null pointer: sqlite binds that as SQL NULL whatever the length,
+// and a default string_view{} has one -- `key >= NULL` matches no row. The
+// 64-bit length, as an int cast of a huge key would go negative (read as
+// "up to the first NUL").
 void BindText(sqlite3_stmt* stmt, int index, std::string_view value, const std::string& context) {
-    if (sqlite3_bind_text(stmt, index, value.data(), static_cast<int>(value.size()),
-                          SQLITE_TRANSIENT) != SQLITE_OK) {
+    const char* const data = value.data() != nullptr ? value.data() : "";
+    if (sqlite3_bind_text64(stmt, index, data, static_cast<sqlite3_uint64>(value.size()),
+                            SQLITE_TRANSIENT, SQLITE_UTF8) != SQLITE_OK) {
         ThrowSqliteError(sqlite3_db_handle(stmt), context);
     }
 }

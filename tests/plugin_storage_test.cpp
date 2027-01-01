@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -109,6 +110,9 @@ TEST_CASE("keys lists the plugin's own keys, prefix-filtered and sorted", "[plug
     const auto prefixed = storage.Keys("p", "session-a");
     REQUIRE(prefixed == std::vector<std::string>{"session-a", "session-a/child"});
     REQUIRE(storage.Keys("p", "no-match").empty());
+    // A default string_view has a null data(): bound as SQL NULL it matched
+    // nothing instead of every key.
+    CHECK(storage.Keys("p", std::string_view{}) == all);
 }
 
 TEST_CASE("delete-prefix removes the range and nothing else", "[plugin_storage]") {

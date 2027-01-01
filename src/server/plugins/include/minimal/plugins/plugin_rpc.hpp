@@ -67,6 +67,9 @@ public:
 //   kNotFound -> NOT_FOUND (no such plugin, or it provides no .rpc service)
 //   kInvalid  -> INVALID_ARGUMENT (empty plugin_name/method, handler refused)
 //   kInternal -> INTERNAL (the handler threw)
+// The PluginCall RPC answers NOT_FOUND before dispatching when no plugin
+// provides the service, so an empty plugin_name reaches the caller as
+// NOT_FOUND, not kInvalid's INVALID_ARGUMENT (session_service.cpp says why).
 enum class RpcOutcome { kOk, kNotFound, kInvalid, kInternal };
 
 struct RpcCallResult {
