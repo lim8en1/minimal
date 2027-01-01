@@ -5,6 +5,7 @@
 // registries its host hands out.
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -90,6 +91,11 @@ struct ChatFrame {
     // unit's root: the root first, the shown session last. Empty while the
     // chat shows the root -- the tab already names it.
     MemberPath breadcrumb;
+    // Every named session open in a tab -- each tab's shown member, its
+    // unit's root and the members the client knows of -- by id: what a row
+    // another session sent is labelled with (a message's `from`). An
+    // unnamed or unknown sender is the chat's own call (a short id).
+    std::map<std::string, std::string> session_names;
 };
 
 // What core gives a chat pane. UI thread.

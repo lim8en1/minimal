@@ -13,6 +13,9 @@ launched, or any other live session.
   `&` in the body escaped as `&lt;` and `&amp;`), between the recipient's model rounds, or wakes it if
   idle and not paused; the recipient replies the same way, to the `from` id, if
   it chooses to. The result says whether it was delivered and, if not, why.
+  The recipient's chat shows it as a notice, not as the person's message:
+  `↯ sessions  from <sender>`, the sender named as its tab names it (else
+  the start of its id), the message under it.
   A subagent whose task has finished is an ordinary session: it wakes for a
   message like any other.
 - **Tool `search_sessions(pattern?, project = true, active = true)`**: lists

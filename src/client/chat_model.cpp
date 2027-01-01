@@ -21,6 +21,7 @@
 #include "minimal/client/sdk/policy.hpp"
 #include "minimal/common/count_format.hpp"
 #include "minimal/common/notice_tags.hpp"
+#include "minimal/common/signal_frame.hpp"
 #include "minimal/v1/session_service.pb.h"
 
 namespace minimal::client {
@@ -82,6 +83,24 @@ std::string ServerNoticeBody(std::string_view text) {
 }
 
 }  // namespace
+
+std::string SignalTitle(const common::SignalFrame& frame) {
+    return frame.signal.empty() ? frame.source : frame.source + " · " + frame.signal;
+}
+
+std::string SignalDetails(const common::SignalFrame& frame) {
+    std::string line;
+    for (const auto& [key, value] : frame.attributes) {
+        if (!line.empty()) line += " · ";
+        line += key + " " + value;
+    }
+    return line;
+}
+
+std::string SignalHeadline(const common::SignalFrame& frame) {
+    const std::string details = SignalDetails(frame);
+    return details.empty() ? SignalTitle(frame) : SignalTitle(frame) + " · " + details;
+}
 
 // A bounded one-line summary of what the tool was asked to do, for the row
 // header: the model's input IS the orientation ("which file", "which
@@ -213,6 +232,7 @@ std::string_view ToString(ChatRowKind kind) {
         case ChatRowKind::System: return "system";
         case ChatRowKind::Switch: return "switch";
         case ChatRowKind::Compaction: return "compaction";
+        case ChatRowKind::Signal: return "signal";
     }
     return "unknown";
 }
@@ -411,6 +431,19 @@ std::vector<ChatRow> ChatRowsFromMessages(const std::vector<v1::StoredMessage>& 
                 return;
             }
 
+            // A delivered signal: one text block, the router's frame. A frame
+            // that does not parse stays the text it was stored as.
+            if (message.content_size() == 1 && message.content(0).has_text()) {
+                if (auto frame = common::ParseSignalFrame(message.content(0).text().text())) {
+                    std::string body = std::move(frame->body);
+                    frame->body.clear();
+                    rows.push_back(ChatRow{.kind = ChatRowKind::Signal,
+                                           .text = std::move(body),
+                                           .signal = std::move(*frame)});
+                    return;
+                }
+            }
+
             // Text user message: block 0 is what the human typed (verbatim);
             // later text blocks are @-mention attachments (E3's expansion shape).
             for (int i = 0; i < message.content_size(); ++i) {
@@ -496,6 +529,7 @@ std::vector<bool> LabelContinuations(const std::vector<ChatRow>& rows) {
             case ChatRowKind::System:
             case ChatRowKind::Switch:
             case ChatRowKind::Compaction:
+            case ChatRowKind::Signal:
                 labeled_in_turn = false;
                 break;
             case ChatRowKind::AgentMarkdown:
@@ -529,6 +563,7 @@ bool CollapsedByDefault(const ChatRow& row) {
         case ChatRowKind::AgentMarkdown:
         case ChatRowKind::System:
         case ChatRowKind::Switch:
+        case ChatRowKind::Signal:   // its body is why it is there
             return false;
     }
     return false;

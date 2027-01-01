@@ -23,6 +23,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "minimal/common/signal_frame.hpp"
+
 #include "minimal/v1/fwd.hpp"
 #include "minimal/client/sdk/policy.hpp"
 
@@ -43,6 +45,11 @@ enum class ChatRowKind {
     Compaction,      // the server compacted the working context after this
                      // row's seq: collapsed to a one-line header, expands to
                      // the summary (markdown) the model now sees.
+    Signal,          // a delivered signal (the signal router's `<signal ...>`
+                     // frame: a schedule firing, another session's message,
+                     // an MCP channel event) -- it wakes the session like a
+                     // message, but nobody at this prompt typed it. `text`
+                     // is the unframed body; the frame rides `signal`.
 };
 
 // Stable diagnostic name -- registry collision reports and startup warnings
@@ -69,7 +76,7 @@ struct ChatRow {
     // UserText/AgentMarkdown/Thinking: the text itself. UserAttachment: the
     // framed block (the view extracts the path for the header). ToolActivity:
     // the expandable body, empty for a bare tool_use. System: the notice's
-    // body, without its tags.
+    // body, without its tags. Signal: the frame's body, unescaped.
     std::string text{};
     std::string tool_name{};      // ToolActivity only
     // ToolActivity only: the input JSON the model sent with the call, so a
@@ -120,7 +127,19 @@ struct ChatRow {
     // as a label: `sent_by` named. The chat view sets it; a renderer names
     // the row after it.
     std::string from{};
+    // Signal only: the frame's source, signal and attributes (its body is
+    // `text`, unescaped). The chat view may rewrite a session message's
+    // `from` to the sender's name.
+    common::SignalFrame signal{};
 };
+
+// A signal row's header, in two halves: what arrived, the source then the
+// signal ("scheduler · prompt", "sessions"), and the frame's attributes, each
+// "key value" ("schedule sch-2"; "" when it has none). The headline is both
+// on one line. Shared by the chat row, its copy text and the export.
+std::string SignalTitle(const common::SignalFrame& frame);
+std::string SignalDetails(const common::SignalFrame& frame);
+std::string SignalHeadline(const common::SignalFrame& frame);
 
 // The speaker label for an assistant row: "build (sonnet-4-5)" -- the agent
 // preset with the model's last path segment. Degrades to whichever half is
@@ -173,8 +192,8 @@ std::string CompactionTokenFigures(int64_t estimated_before, int64_t estimated_a
 
 // Parallel to `rows`: true for an AgentMarkdown row that should NOT repeat the
 // speaker label, because an earlier assistant text row of the same turn
-// already carried it. A turn boundary -- a user row, a harness (System) row or
-// a Switch divider -- resets it; thinking and tool rows belong to the turn and
+// already carried it. A turn boundary -- a user row, a harness (System) row, a
+// delivered Signal or a Switch divider -- resets it; thinking and tool rows belong to the turn and
 // neither label nor reset. Every other kind is false.
 std::vector<bool> LabelContinuations(const std::vector<ChatRow>& rows);
 

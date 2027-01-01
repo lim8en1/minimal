@@ -918,6 +918,7 @@ void TabMaintenance::Run() {
             focused_frame_.breadcrumb = std::move(path);
         }
     }
+    focused_frame_.session_names = SessionNamesOf(tabs);
     HandleNotice(focused_details_);
     MaintainModals(deps_.app.UnitPrompts(focused_));
 }

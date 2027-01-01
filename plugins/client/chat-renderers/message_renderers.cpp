@@ -450,6 +450,31 @@ private:
     const MarkdownEngine& engine_;
 };
 
+// A delivered signal: nobody at this prompt typed it, so it is not "you".
+// A labelled notice: the header says what arrived ("↯ scheduler · prompt")
+// with the frame's attributes muted beside it, and the body -- what the
+// producer sent -- goes through the markdown engine under it.
+class CoreSignalRenderer final : public MessageRenderer {
+public:
+    explicit CoreSignalRenderer(const MarkdownEngine& engine) : engine_(engine) {}
+    Element Render(const ChatRow& row, const Theme& theme,
+                   const RowRenderContext&) const override {
+        using namespace ftxui;
+        Elements header{text("↯ " + SignalTitle(row.signal)) |
+                        color(theme.ColorFor("system_message")) | bold};
+        if (const std::string details = SignalDetails(row.signal); !details.empty()) {
+            // Shrinks first: the chat view right-aligns the timestamp after it.
+            header.push_back(text("  " + details) | Muted(theme) | flex_shrink);
+        }
+        if (row.text.empty()) return hbox(std::move(header));
+        return vbox({hbox(std::move(header)),
+                     engine_.RenderWith(row.text, theme, MarkdownOptions{.math_spans = false})});
+    }
+
+private:
+    const MarkdownEngine& engine_;
+};
+
 // A message through the markdown engine: the assistant's, and the user's own
 // (rendered once it is sent -- the finished row is cached by the chat view,
 // and its raw text is what rewind, editing and history read). The engine
@@ -613,6 +638,7 @@ void RegisterMessageRenderers(MessageRendererRegistry& registry, const MarkdownE
     fill(ChatRowKind::System, std::make_unique<CoreSystemRenderer>());
     fill(ChatRowKind::Switch, std::make_unique<CoreSwitchRenderer>());
     fill(ChatRowKind::Compaction, std::make_unique<CoreCompactionRenderer>(engine));
+    fill(ChatRowKind::Signal, std::make_unique<CoreSignalRenderer>(engine));
     fill(ChatRowKind::AgentMarkdown,
          std::make_unique<CoreMarkdownMessageRenderer>(
              engine, "assistant_message",
