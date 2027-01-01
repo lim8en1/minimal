@@ -43,9 +43,6 @@ public:
         std::vector<Conflict> conflicts;
     };
 
-    // Opened by CommandRegistry::OpenReplaceable for `plugin`, never directly.
-    ReplaceableCommands(const CommandRegistry& owner, std::string plugin);
-
     ReplaceableCommands(const ReplaceableCommands&) = delete;
     ReplaceableCommands& operator=(const ReplaceableCommands&) = delete;
 
@@ -53,7 +50,8 @@ public:
     // lock, with plugins.json's aliases for this plugin applied, then swapped
     // in. A conflicting name is left out (Change::conflicts), as are the
     // registrations CommandRegistry::Register refuses; two commands of one
-    // name keep the first. Any thread; replaces are serialized. After the
+    // name keep the first. Any thread; replaces are serialized across every
+    // set of the registry, so two sets never both keep one name. After the
     // registry closed the set (its plugin's registration was rolled back),
     // a no-op.
     Change Replace(std::vector<std::unique_ptr<Command>> commands);
@@ -69,12 +67,13 @@ public:
 
 private:
     friend class CommandRegistry;
+    // Opened only by CommandRegistry::OpenReplaceable, which outlives it.
+    ReplaceableCommands(const CommandRegistry& owner, std::string plugin);
     // Empties the set for good (CommandRegistry::RemoveByAttribution).
     void Close();
 
     const CommandRegistry& owner_;
     const std::string plugin_;
-    std::mutex replace_mu_;  // one Replace at a time: its diff reads the set it swaps
     mutable std::mutex mu_;  // guards current_, conflicts_ and closed_
     std::shared_ptr<const CommandRegistry> current_;
     std::vector<Conflict> conflicts_;

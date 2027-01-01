@@ -1262,13 +1262,22 @@ TEST_CASE("a plugin's replaceable command set is opened for it, after its code c
     const auto& set = *h.commands.replaceable().front();
     CHECK(set.plugin() == "fixture-project-commands");
     const auto replaceable = h.commands.Snapshot();
-    CHECK(commands::FindEffective(h.commands, replaceable, nullptr, "replaceable-only")
-              ->Summary() == "from the replaceable set");
+    const auto* only = commands::FindEffective(h.commands, replaceable, nullptr, "replaceable-only");
+    REQUIRE(only != nullptr);
+    CHECK(only->Summary() == "from the replaceable set");
     // The code's command keeps its name; the set's is reported.
-    CHECK(commands::FindEffective(h.commands, replaceable, nullptr, "global-only")->Summary() ==
-          "from the global registry");
+    const auto* kept = commands::FindEffective(h.commands, replaceable, nullptr, "global-only");
+    REQUIRE(kept != nullptr);
+    CHECK(kept->Summary() == "from the global registry");
     REQUIRE(set.conflicts().size() == 1);
     CHECK(set.conflicts().front().holder == "fixture-project-commands");
+}
+
+TEST_CASE("a plugin without the replaceable-commands hook gets no set",
+          "[plugin_loader][replaceable]") {
+    Harness h;
+    REQUIRE(h.loader.LoadAll({Enabled("fixture-good")}).front().status == LoadStatus::Loaded);
+    CHECK(h.commands.replaceable().empty());
 }
 
 TEST_CASE("a project-commands hook that throws leaves none of its registrations behind",

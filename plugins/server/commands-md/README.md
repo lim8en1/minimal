@@ -55,8 +55,9 @@ the project walk.
 - Global config-dir commands are trusted; project-local commands are
   untrusted: sources and `agent:`/`model:` overrides are disclosed and
   confirmed on every invocation.
-- A trusted (global) name collision is a fatal startup error, same as any
-  other command-registry collision. Project commands load into their own
+- A global file named like a built-in or plugin command is left out of the
+  set, not fatal: that command keeps the name, and the startup check and
+  `/reload` warn (rename the file, or alias it). Project commands load into their own
   per-root registry, so they never collide at startup; shadowing is decided
   at lookup (above).
 - A command can start a session: run it on a fresh tab (after picking a
