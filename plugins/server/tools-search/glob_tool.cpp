@@ -40,13 +40,11 @@ public:
         spec_.definition.description =
             "Find files by glob pattern (supports *, ?, [...], {a,b} and **); matching "
             "directories are listed too, ending in `/`. Returns one path per line, newest first "
-            "by modification time (for a directory: when an entry in it was last added or "
-            "removed), capped at head_limit with a footer stating the total when more exist. "
+            "by modification time, capped at head_limit with a footer stating the total when more exist. "
             "Paths are relative to the project root, not to `path`; absolute (canonical) when "
             "`path` is outside the project. Gitignored paths, symlinks and .git/.hg are skipped "
             "and not counted, unless `path` names a gitignored or .git/.hg directory itself. "
-            "Other skips (unreadable entries, walk caps, permission rules) and an early stop "
-            "are reported in the result.";
+            "Other skips and an early stop are reported in the result.";
         spec_.definition.input_schema = {
             {"type", "object"},
             {"properties",
@@ -59,8 +57,7 @@ public:
               {"path",
                {{"type", "string"},
                 {"description", "File or directory to search (default: project root), relative to the "
-                                "project root, or absolute. A path outside the project needs "
-                                "permission and may be refused."}}},
+                                "project root, or absolute."}}},
               {"head_limit",
                {{"type", "integer"},
                 {"description", "Maximum paths to return. Omitted or <= 0: a default applies; "
