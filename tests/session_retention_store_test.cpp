@@ -657,6 +657,15 @@ TEST_CASE("retention candidates: the classes that expire, a group's keep members
     CHECK(c.updated_at_unix_ms >= c.created_at_unix_ms);
     CHECK(candidates.at(kept_member.session_id).group_id ==
           std::optional<std::string>(group.group_id));
+    // The group's status rides the member's row, so the sweeper reads no
+    // group per group; a row outside one has none.
+    CHECK(candidates.at(kept_member.session_id).group_status ==
+          std::optional<std::string>("running"));
+    CHECK_FALSE(c.group_status);
+    CHECK_FALSE(candidates.at(child.session_id).group_status);
+    REQUIRE(db.FinishGroup(group.group_id, "done", ""));
+    CHECK(by_id(db.ListRetentionCandidates()).at(kept_member.session_id).group_status ==
+          std::optional<std::string>("done"));
 
     const auto with_keep = by_id(db.ListRetentionCandidates(/*include_keep=*/true));
     CHECK(with_keep.size() == 4);

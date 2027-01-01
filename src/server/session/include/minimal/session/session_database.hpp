@@ -337,6 +337,9 @@ struct RetentionCandidate {
     std::string agent_preset;
     std::optional<std::string> retention_class;
     std::optional<std::string> group_id;
+    // The group's status ("running", "done", ...), read in the same query so
+    // the sweeper needs no GetGroup per group; nullopt with no group row.
+    std::optional<std::string> group_status;
     std::int64_t created_at_unix_ms = 0;
     std::int64_t updated_at_unix_ms = 0;
     int message_count = 0;
