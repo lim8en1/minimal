@@ -93,12 +93,4 @@ inline std::string TextOf(const std::vector<ContentBlock>& content) {
 
 inline std::string TextOf(const Message& message) { return TextOf(message.content); }
 
-// A real human prompt (a steering submission, a rewind target, a turn ending
-// with something still awaiting a reply) vs. a User-role message that only
-// carries the model's own tool answers arriving late (a non-blocking
-// subagent's completion, a background task's result). Role alone cannot
-// distinguish the two -- both are role User -- so every caller that cares
-// about "did a human actually say something here" shares this one check
-// rather than reimplementing the role+non-empty-TextBlock scan.
-
 }  // namespace minimal::llm

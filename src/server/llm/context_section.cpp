@@ -1,6 +1,5 @@
 #include "minimal/llm/context_section.hpp"
 
-#include <cctype>
 #include <string_view>
 
 namespace minimal::llm {
@@ -20,18 +19,25 @@ std::string EscapeAttribute(std::string_view value) {
             default:
                 // A newline inside the quoted value would break the opening
                 // tag across lines; dropped like signal frames drop them.
-                if (std::iscntrl(static_cast<unsigned char>(c)) != 0) break;
+                // ASCII controls only: a locale's iscntrl() may claim a byte
+                // of a UTF-8 character.
+                // NOLINTNEXTLINE(readability-magic-numbers) -- C0 and DEL
+                if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) break;
                 out += c;
         }
     }
     return out;
 }
 
-// Whether `text` at `at` starts `context-section`, in any letter case.
+// Whether `text` at `at` starts `context-section`, in any ASCII letter case.
+// Folded by hand, not std::tolower: under a Turkish ctype locale 'I' lowers
+// to a dotless i, and "</CONTEXT-SECTION>" would pass unescaped.
 bool TagNameAt(std::string_view text, std::size_t at) {
     if (text.size() - at < kTagName.size()) return false;
     for (std::size_t i = 0; i < kTagName.size(); ++i) {
-        if (std::tolower(static_cast<unsigned char>(text[at + i])) != kTagName[i]) return false;
+        char c = text[at + i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        if (c != kTagName[i]) return false;
     }
     return true;
 }
