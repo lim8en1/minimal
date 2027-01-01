@@ -108,12 +108,14 @@ public:
                                        bool preset_trusted) const = 0;
 
     // The mode of one claimed invocation. Pure; runs on the session worker
-    // per gated call. May throw -- core answers Deny.
+    // per gated call. May throw -- core answers Deny, as it does a mode
+    // outside the enum.
     virtual PermissionAnswer Resolve(const PermissionQuery& query) const = 0;
 
     // Resolves a NON-tool subject this model's plugin submitted (see
     // ToolExecutor::CheckSubject). nullopt: no rule here -- the caller's
-    // default stands. Pure; may throw -- core answers Deny.
+    // default stands. Pure; may throw -- core answers Deny (a mode outside
+    // the enum too).
     virtual std::optional<PermissionAnswer> ResolveSubject(const SubjectQuery& query) const {
         (void)query;
         return std::nullopt;

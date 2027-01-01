@@ -56,6 +56,19 @@ namespace {
 // model can act on.
 constexpr const char* kModelCheckFailed = "the permission check for this call failed";
 
+// A mode outside the enum (a config integer cast unchecked) matches none of
+// the Deny/Ask tests downstream and would run the call unprompted: answered
+// as a throw is -- Deny, naming the model.
+bool IsKnownMode(PermissionMode mode) {
+    return mode == PermissionMode::AlwaysDeny || mode == PermissionMode::Ask ||
+           mode == PermissionMode::AlwaysAllow;
+}
+
+std::string UnknownModeWhy(const BoundPermissionModel& bound, PermissionMode mode) {
+    return "permission model '" + bound.name + "' answered an unknown mode (" +
+           std::to_string(static_cast<int>(mode)) + ")";
+}
+
 // One plugin permission model's answer. Fail-closed: a model that throws
 // answers Deny, naming itself -- plugin code is not trusted to return
 // normally, like every other entry point. A model that leaves `model_why`
@@ -66,6 +79,10 @@ PermissionAnswer ResolveModel(const BoundPermissionModel& bound, const Tool& too
     try {
         PermissionAnswer answer =
             bound.model->Resolve(PermissionQuery{tool, permission_key, input, ctx, layer});
+        if (!IsKnownMode(answer.mode)) {
+            return {PermissionMode::AlwaysDeny, UnknownModeWhy(bound, answer.mode),
+                    kModelCheckFailed};
+        }
         if (answer.model_why.empty()) {
             answer.model_why = model_rule_text("this call", answer.mode);
         }
@@ -884,7 +901,12 @@ std::optional<PermissionAnswer> ResolveSubjectGuarded(const BoundPermissionModel
     // No model text: a subject's verdict (SubjectVerdict::why) is the
     // operator's alone -- its one caller logs it.
     try {
-        return bound.model->ResolveSubject(SubjectQuery{subject, bound.layer.get()});
+        auto answer = bound.model->ResolveSubject(SubjectQuery{subject, bound.layer.get()});
+        if (answer && !IsKnownMode(answer->mode)) {
+            return PermissionAnswer{PermissionMode::AlwaysDeny, UnknownModeWhy(bound, answer->mode),
+                                    {}};
+        }
+        return answer;
     } catch (const std::exception& e) {
         return PermissionAnswer{PermissionMode::AlwaysDeny,
                                 "permission model '" + bound.name + "' failed: " + e.what(), {}};
