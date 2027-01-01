@@ -260,6 +260,48 @@ if(NOT DEFINED MINIMAL_USER_PLUGIN_DEPLOY_DIR)
     unset(_mup_config)
 endif()
 
+function(_minimal_user_warning_flags out_var)
+    set(_flags ${MINIMAL_WARNING_FLAGS})
+    list(REMOVE_ITEM _flags -Werror)
+    set(${out_var} ${_flags} PARENT_SCOPE)
+endfunction()
+
+# At the end of the plugin's directory, what its CMakeLists added to <name>
+# after the call -- sources, compile settings, libraries -- moves onto
+# <name>_objects, so the module and its test build from the same objects
+# compiled alike. The test, when there is one, gets the same settings and
+# libraries: it includes the plugin's headers, and they may include those
+# libraries' headers.
+function(_minimal_user_plugin_settings name)
+    get_target_property(_sources ${name} SOURCES)
+    if(_sources)
+        set_property(TARGET ${name} PROPERTY SOURCES "")
+        target_sources(${name}_objects PRIVATE ${_sources})
+    endif()
+    foreach(property IN ITEMS INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS
+                              COMPILE_FEATURES CXX_STANDARD CXX_STANDARD_REQUIRED
+                              CXX_EXTENSIONS)
+        get_target_property(_value ${name} ${property})
+        if(_value STREQUAL "_value-NOTFOUND")
+            continue()
+        endif()
+        set_property(TARGET ${name}_objects PROPERTY ${property} "${_value}")
+        if(TARGET ${name}-tests)
+            if(property MATCHES "^CXX_")
+                set_property(TARGET ${name}-tests PROPERTY ${property} "${_value}")
+            else()
+                set_property(TARGET ${name}-tests APPEND PROPERTY ${property} "${_value}")
+            endif()
+        endif()
+    endforeach()
+    get_target_property(_libraries ${name} LINK_LIBRARIES)
+    list(REMOVE_ITEM _libraries ${name}_objects minimal_plugin_abi_tag)
+    target_link_libraries(${name}_objects PRIVATE ${_libraries})
+    if(TARGET ${name}-tests)
+        target_link_libraries(${name}-tests PRIVATE ${_libraries})
+    endif()
+endfunction()
+
 # The USER twin of the bundled pair. One function for both kinds: the kind is
 # decided by WHICH user-plugins/ subtree the registration came from
 # (MINIMAL_USER_PLUGIN_KIND, set by the top-level stanza before
@@ -299,14 +341,20 @@ function(minimal_add_user_plugin name)
             "(expected 'server' or 'client')")
     endif()
 
-    add_library(${name} MODULE ${mup_UNPARSED_ARGUMENTS})
-    target_link_libraries(${name} PRIVATE ${_core} minimal_plugin_abi_tag)
+    # Every source, the entry TU included, compiles once into <name>_objects,
+    # which the MODULE links: a test of the plugin (minimal_add_user_plugin_test
+    # below) links the same objects and calls the real registration hooks.
+    add_library(${name}_objects OBJECT ${mup_UNPARSED_ARGUMENTS})
+    set_target_properties(${name}_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    add_library(${name} MODULE)
+    target_link_libraries(${name} PRIVATE ${name}_objects ${_core} minimal_plugin_abi_tag)
     # The warnings, never the MINIMAL_WERROR gate: a user plugin is not
     # minimal's code, and minimal's CI setting must not fail its build.
-    set(_warning_flags ${MINIMAL_WARNING_FLAGS})
-    list(REMOVE_ITEM _warning_flags -Werror)
+    _minimal_user_warning_flags(_warning_flags)
     target_compile_options(${name} PRIVATE ${_warning_flags})
     set_target_properties(${name} PROPERTIES PREFIX "" OUTPUT_NAME "${name}")
+    cmake_language(EVAL CODE
+        "cmake_language(DEFER CALL _minimal_user_plugin_settings [[${name}]])")
 
     # Deployed files live in the CONFIG DIR, so neither the bundled plugins'
     # relative @loader_path hop nor the staged build-tree layout applies.
@@ -337,4 +385,50 @@ function(minimal_add_user_plugin name)
         VERBATIM
         COMMENT "Deploying ${name} -> ${_deploy_dir}")
     message(STATUS "minimal: user plugin '${name}' deploys to ${_deploy_dir}")
+endfunction()
+
+# minimal_add_user_plugin_test(<name> <test sources>...)
+#
+# A test binary for the user plugin <name> (registered by
+# minimal_add_user_plugin in the same CMakeLists): <name>-tests, the plugin's
+# objects plus <test sources>, linked with Catch2's own main and the test SDK
+# for the plugin's kind (minimal::plugin_test_support or
+# minimal::client_plugin_test_support, tests/CMakeLists.txt; the headers are
+# listed in scripts/test_sdk_headers.txt). EXCLUDE_FROM_ALL like the harness's
+# own test binaries: minimal_test_binaries builds it, so `make test` builds and
+# runs it, under the ctest label user-plugin. Not deployed. A build without
+# the test suite (MINIMAL_BUILD_TESTS=OFF, the server-only preset) has no
+# Catch2 and no test SDK, and skips it.
+function(minimal_add_user_plugin_test name)
+    if(NOT TARGET minimal::plugin_test_support)
+        message(STATUS "minimal: user plugin '${name}': tests not built (MINIMAL_BUILD_TESTS=OFF)")
+        return()
+    endif()
+    if(NOT TARGET ${name}_objects)
+        message(FATAL_ERROR
+            "minimal_add_user_plugin_test(${name}): no user plugin '${name}'; call "
+            "minimal_add_user_plugin(${name} ...) first, in the same CMakeLists.txt")
+    endif()
+    if(NOT ARGN)
+        message(FATAL_ERROR "minimal_add_user_plugin_test(${name}): no test sources")
+    endif()
+    if(MINIMAL_USER_PLUGIN_KIND STREQUAL "server")
+        set(_support minimal::plugin_test_support)
+    elseif(MINIMAL_USER_PLUGIN_KIND STREQUAL "client")
+        set(_support minimal::client_plugin_test_support)
+    else()
+        message(FATAL_ERROR
+            "minimal_add_user_plugin_test(${name}): unknown kind '${MINIMAL_USER_PLUGIN_KIND}' "
+            "(expected 'server' or 'client')")
+    endif()
+
+    add_executable(${name}-tests EXCLUDE_FROM_ALL ${ARGN})
+    target_link_libraries(${name}-tests PRIVATE
+        ${name}_objects minimal_plugin_abi_tag ${_support} Catch2::Catch2WithMain)
+    _minimal_user_warning_flags(_warning_flags)
+    target_compile_options(${name}-tests PRIVATE ${_warning_flags})
+    catch_discover_tests(${name}-tests
+        TEST_PREFIX "${name}: "
+        PROPERTIES LABELS user-plugin)
+    add_dependencies(minimal_test_binaries ${name}-tests)
 endfunction()

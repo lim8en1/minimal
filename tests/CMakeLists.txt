@@ -372,6 +372,12 @@ target_include_directories(minimal_tests PRIVATE
 # which carries common publicly. Listing those again here is redundant and makes
 # CMake emit libminimal_common.a twice on the link line (harmless, but the linker
 # warns about it). Depend on the bundle.
+# The one target that builds every test binary; defined before the fixtures,
+# whose scaffolded plugin tests join it (minimal_add_user_plugin_test).
+# minimal_tests already depends on its fixtures (fake servers, minimal-server,
+# bundled plugins).
+add_custom_target(minimal_test_binaries)
+add_dependencies(minimal_test_binaries minimal_tests)
 add_subdirectory(fixtures EXCLUDE_FROM_ALL)   # built via minimal_tests, not `all`
 add_dependencies(minimal_tests
     fixture-good fixture-collision fixture-bad-abi fixture-minimal fixture-not-a-plugin
@@ -555,10 +561,6 @@ if(MINIMAL_ENABLE_LIVE_MCP_TESTS)
     catch_discover_tests(minimal_mcp_live_test)
 endif()
 
-# The one target that builds every test binary. minimal_tests already depends
-# on its fixtures (fake servers, minimal-server, bundled plugins).
-add_custom_target(minimal_test_binaries)
-add_dependencies(minimal_test_binaries minimal_tests)
 if(MINIMAL_ENABLE_LIVE_MCP_TESTS)
     add_dependencies(minimal_test_binaries minimal_mcp_live_test)
 endif()
@@ -592,6 +594,14 @@ add_test(NAME deploy_user_plugin
                  -DDEPLOY_SCRIPT=${CMAKE_SOURCE_DIR}/cmake/DeployUserPlugin.cmake
                  -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/deploy_user_plugin_work
                  -P "${CMAKE_CURRENT_SOURCE_DIR}/deploy_user_plugin_test.cmake")
+
+# And for the scaffold script's create mode (scripts/new-plugin.sh): the
+# files it writes, with the name substituted. The templates it copies are
+# built and tested as fixtures (tests/fixtures, scaffold-server and
+# scaffold-client).
+add_test(NAME new_plugin_scaffold
+         COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/new_plugin_test.sh"
+                 "${CMAKE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/new_plugin_work")
 
 # And for the prune of bundled plugins a build no longer ships
 # (cmake/PruneBundledPlugins.cmake).
