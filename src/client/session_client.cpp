@@ -19,6 +19,7 @@
 
 #include "minimal/common/policy.hpp"
 #include "minimal/common/units.hpp"
+#include "minimal/client/connection_policy.hpp"
 #include "minimal/client/own_turn_scope.hpp"
 #include "minimal/client/rpc_policy.hpp"
 #include "minimal/client/sdk/policy.hpp"
@@ -425,8 +426,8 @@ grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
             return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
                                 "the server is already held");
         }
-        // Its server went: nothing holds the next one. The reader has
-        // returned (`ended` is its last act), so the join is brief.
+        // Its server went: nothing holds the next one. The reader is past
+        // its call (it set `ended` after Finish), so the join is brief.
         presence_->End();
         presence_.reset();
     }
@@ -489,27 +490,26 @@ grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
 }
 
 grpc::Status SessionClient::Reconnect(std::chrono::milliseconds timeout) {
-    // Not ready: the connection the hold rode is gone, so the hold is too --
-    // its reader may just not have seen it yet, and taken for live it would
-    // leave the next server unheld. Ready: only a stream went; the hold
-    // stands.
-    const bool connection_lost = channel_->GetState(false) != GRPC_CHANNEL_READY;
     grpc::experimental::ChannelResetConnectionBackoff(channel_.get());
     if (!WaitForConnected(timeout)) {
         return grpc::Status(grpc::StatusCode::UNAVAILABLE, "the server is not reachable");
     }
+    bool ended = false;
     {
+        // Held through the bounded wait: the hold is not replaced under it.
         const std::lock_guard hold_lock(presence_mutex_);
         if (presence_ == nullptr) return grpc::Status::OK;   // never held (a build without it)
-        if (connection_lost) {
-            std::unique_lock lock(presence_->mutex);
-            presence_->changed.wait_for(lock, timeout, [this] { return presence_->ended; });
-        }
+        // A hold that rode a connection that went ends with it -- its reader
+        // may just not have seen that yet, and taken for live it would leave
+        // the next server unheld. One still up past the wait is live: only
+        // a stream went.
+        std::unique_lock lock(presence_->mutex);
+        presence_->changed.wait_for(lock, kReconnectHoldEndWait,
+                                    [this] { return presence_->ended; });
+        ended = presence_->ended;
     }
-    const grpc::Status held = HoldServer(kPresenceConfirmDeadline);
-    // Still held: the hold survived whatever ended the tab's stream.
-    if (held.error_code() == grpc::StatusCode::FAILED_PRECONDITION) return grpc::Status::OK;
-    return held;
+    if (!ended) return grpc::Status::OK;
+    return HoldServer(kPresenceConfirmDeadline);
 }
 
 v1::CommandResult SessionClient::RunSessionlessCommand(const std::string& name,
@@ -1627,6 +1627,9 @@ void SessionClient::Stream::Promote() {
     {
         std::lock_guard lk(qmtx_);
         if (closing_.load() || !observing_.load(std::memory_order_acquire)) return;
+        // A stalled stream stays watching: its first write promotes it, or
+        // is refused, as any write there is.
+        if (send_queue_.size() + 1 > kStreamSendQueueCap) return;
         send_queue_.push_back(Promotion(session_id_));
         observing_.store(false, std::memory_order_release);
     }

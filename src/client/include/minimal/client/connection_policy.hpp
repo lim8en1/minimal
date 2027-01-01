@@ -51,5 +51,10 @@ inline constexpr int kReconnectMaxAttempts = 6;
 // up is not hammered.
 inline constexpr std::chrono::milliseconds kReconnectInitialDelay{500};
 inline constexpr std::chrono::milliseconds kReconnectMaxDelay = std::chrono::seconds(8);
+// How long a reconnect gives the server hold to end with the connection it
+// rode before taking it for live (SessionClient::Reconnect): a connection that
+// went fails its calls together, so this is ample; it is spent in full only
+// when just a stream failed and the hold stands.
+inline constexpr std::chrono::milliseconds kReconnectHoldEndWait = std::chrono::seconds(2);
 
 }  // namespace minimal::client

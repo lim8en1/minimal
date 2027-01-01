@@ -2654,15 +2654,21 @@ bool AppState::TabReconnecting(const std::string& tab_id) const {
 
 void AppState::RunReconnects(const std::vector<std::string>& slot_ids) {
     std::function<grpc::Status()> recover;
+    bool going = false;
     {
         std::lock_guard lk(mtx_);
         recover = server_recovery_;
+        going = quitting_.load(std::memory_order_acquire) ||
+                shutting_down_.load(std::memory_order_acquire);
     }
     // Once for every slot in the job: N tabs that lost one server start
     // one. A job queued behind this one finds it up (the recovery probes
-    // before it spawns).
+    // before it spawns). Not for a client on its way out: quit joins this
+    // worker, and a server started now would be nobody's.
     grpc::Status server = grpc::Status::OK;
-    if (recover) {
+    if (going) {
+        server = grpc::Status(grpc::StatusCode::CANCELLED, "quitting");
+    } else if (recover) {
         try {
             server = recover();
         } catch (const std::exception& error) {
@@ -2674,21 +2680,38 @@ void AppState::RunReconnects(const std::vector<std::string>& slot_ids) {
 }
 
 void AppState::ReconnectSlot(const std::string& slot_id, const grpc::Status& server) {
+    // The slot is this job's until the attempt settled -- its next wait set,
+    // or it is back: a pass meanwhile must not queue it again, at once.
+    // (RetryOrGiveUp lets it go itself, with the wait it sets.)
+    struct ReleaseOnExit {
+        AppState& app;
+        const std::string& slot_id;
+        bool armed = true;
+        ~ReleaseOnExit() {
+            if (!armed) return;
+            std::lock_guard lk(app.mtx_);
+            if (SessionSlot* slot = app.FindSlotLocked(slot_id)) slot->reconnect.queued = false;
+        }
+    } release{*this, slot_id};
+    const auto retry = [&](const std::string& reason, bool give_up = false) {
+        release.armed = false;
+        RetryOrGiveUp(slot_id, reason, std::chrono::steady_clock::now(), give_up);
+    };
     std::string session_id;
     {
         std::lock_guard lk(mtx_);
         SessionSlot* slot = FindSlotLocked(slot_id);
         if (slot == nullptr) return;   // its tab closed meanwhile
-        slot->reconnect.queued = false;
         if (!slot->reconnect.active || slot->stream != nullptr || slot->ensuring ||
-            shutting_down_.load(std::memory_order_acquire)) {
+            shutting_down_.load(std::memory_order_acquire) ||
+            quitting_.load(std::memory_order_acquire)) {
             return;
         }
         ++slot->reconnect.attempts;
         session_id = slot->session_id;
     }
     if (!server.ok()) {
-        RetryOrGiveUp(slot_id, server.error_message(), std::chrono::steady_clock::now());
+        retry(server.error_message());
         return;
     }
     // Attach or resume -- whether the session outlived the stream: a server
@@ -2696,12 +2719,11 @@ void AppState::ReconnectSlot(const std::string& slot_id, const grpc::Status& ser
     // down, and the store has it.
     const auto found = client_->GetSession(session_id);
     if (found.status.error_code() == grpc::StatusCode::NOT_FOUND) {
-        RetryOrGiveUp(slot_id, "the server no longer has this session",
-                      std::chrono::steady_clock::now(), /*give_up=*/true);
+        retry("the server no longer has this session", /*give_up=*/true);
         return;
     }
     if (!found.status.ok()) {
-        RetryOrGiveUp(slot_id, found.status.error_message(), std::chrono::steady_clock::now());
+        retry(found.status.error_message());
         return;
     }
     {
@@ -2734,7 +2756,7 @@ void AppState::ReconnectSlot(const std::string& slot_id, const grpc::Status& ser
         std::lock_guard lk(mtx_);
         if (const SessionSlot* slot = FindSlotLocked(slot_id)) reason = slot->reconnect.error;
     }
-    RetryOrGiveUp(slot_id, reason, std::chrono::steady_clock::now());
+    retry(reason);
 }
 
 void AppState::RetryOrGiveUp(const std::string& slot_id, const std::string& reason,
@@ -2745,9 +2767,11 @@ void AppState::RetryOrGiveUp(const std::string& slot_id, const std::string& reas
     {
         std::lock_guard lk(mtx_);
         SessionSlot* slot = FindSlotLocked(slot_id);
-        if (slot == nullptr || !slot->reconnect.active || slot->stream != nullptr) return;
+        if (slot == nullptr) return;
         auto& reconnect = slot->reconnect;
         reconnect.connecting = false;
+        reconnect.queued = false;   // settled: a pass may take it again once due
+        if (!reconnect.active || slot->stream != nullptr) return;
         failed = reconnect.attempts;
         gave_up = give_up || failed >= kReconnectMaxAttempts;
         if (gave_up) {

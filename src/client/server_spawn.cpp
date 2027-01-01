@@ -602,8 +602,17 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
 grpc::Status ReconnectServer(SessionClient& client, const std::string& target,
                              const SpawnOptions& options,
                              const std::function<void(const std::string&)>& progress) {
-    if (!EnsureServerRunning(target, options, progress)) {
-        return grpc::Status(grpc::StatusCode::UNAVAILABLE, "no server is running at " + target);
+    // Why none was reached is what the spawn said last (it exited, did not
+    // come up in time, ...).
+    std::string last;
+    const bool reachable =
+        EnsureServerRunning(target, options, [&progress, &last](const std::string& line) {
+            last = line;
+            if (progress) progress(line);
+        });
+    if (!reachable) {
+        return grpc::Status(grpc::StatusCode::UNAVAILABLE,
+                            last.empty() ? "no server is running at " + target : last);
     }
     return client.Reconnect(kChannelConnectTimeout);
 }
