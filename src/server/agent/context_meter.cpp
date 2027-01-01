@@ -210,9 +210,71 @@ std::optional<std::int64_t> ContextMeter::CountMessages(
     return std::nullopt;
 }
 
-std::optional<std::int64_t> ContextMeter::RequestTokens(const FixedPart& fixed) const {
-    const std::string model = ModelKey();
+ContextMeter::Sent ContextMeter::Snapshot(const FixedPart& fixed) const {
+    Sent sent;
+    sent.messages = working_.messages().size();
+    sent.generation = working_.generation();
+    sent.model = ModelKey();
+    sent.fixed_version = fixed.version;
     for (const Link& link : Chain()) {
+        if (const auto count = FixedBy(link, fixed)) {
+            sent.fixed_by = link.name;
+            sent.fixed_tokens = count;
+            break;
+        }
+    }
+    return sent;
+}
+
+void ContextMeter::Anchor(const Sent& sent, std::int64_t context) {
+    if (context <= 0) return;
+    anchor_ = AnchorState{sent, context};
+}
+
+bool ContextMeter::Anchored() const {
+    // A rewrite (fold, elision, rewind) or another model makes the report
+    // describe something else.
+    return anchor_ && anchor_->sent.generation == working_.generation() &&
+           anchor_->sent.model == ModelKey() &&
+           anchor_->sent.messages <= working_.messages().size();
+}
+
+std::optional<ContextMeter::Calibrated> ContextMeter::Calibrate(const std::vector<Link>& chain,
+                                                                const FixedPart& fixed) const {
+    if (!Anchored()) return std::nullopt;
+    const Sent& sent = anchor_->sent;
+    for (const Link& link : chain) {
+        if (link.counter->Basis() != llm::CountBasis::Additive) continue;
+        // The fixed part's change since the report, by the counter that
+        // counted it then: 0 when it is the same content.
+        std::int64_t fixed_change = 0;
+        if (fixed.version != sent.fixed_version) {
+            if (link.name != sent.fixed_by || !sent.fixed_tokens) continue;
+            const auto now = FixedBy(link, fixed);
+            if (!now) continue;
+            fixed_change = *now - *sent.fixed_tokens;
+        }
+        if (!HistoryBy(link)) continue;
+        const auto& counts = history_.at(link.name).counts;
+        std::int64_t delta = 0;
+        for (std::size_t i = sent.messages; i < counts.size(); ++i) {
+            delta = SaturatingAdd(delta, counts[i]);
+        }
+        const std::int64_t tokens =
+            std::max<std::int64_t>(SaturatingAdd(SaturatingAdd(anchor_->context, delta),
+                                                 fixed_change),
+                                   0);
+        return Calibrated{tokens, delta};
+    }
+    return std::nullopt;
+}
+
+std::optional<std::int64_t> ContextMeter::RequestTokens(const FixedPart& fixed,
+                                                        std::optional<std::int64_t> limit) const {
+    const std::string model = ModelKey();
+    const auto chain = Chain();
+    const auto calibrated = Calibrate(chain, fixed);
+    for (const Link& link : chain) {
         if (link.counter->Basis() == llm::CountBasis::WholeRequest) {
             const auto& messages = working_.messages();
             if (whole_.valid && whole_.counter == link.name && whole_.model == model &&
@@ -220,6 +282,11 @@ std::optional<std::int64_t> ContextMeter::RequestTokens(const FixedPart& fixed) 
                 whole_.version == fixed.version) {
                 return whole_.value;
             }
+            // Calibrated, and clear of the decision by twice what it guessed:
+            // the guess stands, and the call is saved.
+            const bool near = !calibrated || (limit && SaturatingAdd(calibrated->tokens,
+                                                                     calibrated->delta) >= *limit);
+            if (!near) continue;
             if (const auto count = Ask(link, fixed.system, fixed.tools, messages)) {
                 whole_ = WholeCache{true,     link.name,       model, working_.generation(),
                                     messages.size(), fixed.version, *count};
@@ -227,11 +294,13 @@ std::optional<std::int64_t> ContextMeter::RequestTokens(const FixedPart& fixed) 
             }
             continue;
         }
+        if (calibrated) return calibrated->tokens;
         // Both halves by the same counter: two tokenizers do not add up.
         const auto fixed_tokens = FixedBy(link, fixed);
         const auto history_tokens = fixed_tokens ? HistoryBy(link) : std::nullopt;
         if (fixed_tokens && history_tokens) return SaturatingAdd(*fixed_tokens, *history_tokens);
     }
+    if (calibrated) return calibrated->tokens;
     return std::nullopt;
 }
 

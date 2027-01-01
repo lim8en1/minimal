@@ -87,7 +87,7 @@ void CompactionController::MaybeCompact() {
     // lags a round: it describes the PREVIOUS request, so a tool result (or
     // mention) appended since is invisible to it, and one huge result would
     // sail past the trigger straight into a window overflow.
-    const std::optional<std::int64_t> counted = request_.NextRequestInputTokens();
+    const std::optional<std::int64_t> counted = request_.NextRequestInputTokens(trigger);
     if (!counted) {
         // No counter and no report yet (a resume, a rewind, a fold, a backend
         // that reports nothing): nothing to trigger on until a report comes.
@@ -384,9 +384,9 @@ const ContextMeter& CompactionController::SummarizerMeter() const {
     return alternate && summarizer_meter_ ? *summarizer_meter_ : meter_;
 }
 
-std::optional<std::int64_t> CompactionController::SummarizerContext(const ContextMeter& meter,
-                                                                    bool overflowed) const {
-    std::optional<std::int64_t> counted = meter.RequestTokens(request_.Fixed());
+std::optional<std::int64_t> CompactionController::SummarizerContext(
+    const ContextMeter& meter, bool overflowed, std::optional<std::int64_t> limit) const {
+    std::optional<std::int64_t> counted = meter.RequestTokens(request_.Fixed(), limit);
     if (counted && overflowed) counted = common::PercentOf(*counted, kOverflowCountPercent);
     const std::int64_t reported = working_.tokens().last_occupancy();
     if (counted) return std::max(*counted, reported);
@@ -412,8 +412,12 @@ std::size_t CompactionController::ElideToFit(const ContextMeter& meter,
         }
         return elided;
     }
-    for (auto tokens = SummarizerContext(meter, overflowed); tokens && *tokens > limit;
-         tokens = SummarizerContext(meter, overflowed)) {
+    // One count, at the decision's limit (a whole-request counter is asked
+    // here); each elision then takes off what the additive counter says it
+    // freed, instead of counting the rewritten request again.
+    auto tokens = SummarizerContext(meter, overflowed, limit);
+    while (tokens && *tokens > limit) {
+        const auto before = meter.HistoryTokens();
         if (!working_.MutateInPlace([](std::vector<llm::Message>& messages) {
                 return ElideLargestToolResult(messages);
             })) {
@@ -422,6 +426,13 @@ std::size_t CompactionController::ElideToFit(const ContextMeter& meter,
         ++elided;
         // The report described the context before this elision.
         working_.tokens().ForgetLast();
+        const auto after = meter.HistoryTokens();
+        if (before && after) {
+            const std::int64_t freed = *before - *after;
+            *tokens -= overflowed ? common::PercentOf(freed, kOverflowCountPercent) : freed;
+        } else {
+            tokens = SummarizerContext(meter, overflowed, limit);
+        }
     }
     return elided;
 }

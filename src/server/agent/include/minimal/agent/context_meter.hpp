@@ -18,6 +18,15 @@
 // whole-request count is cached for the working set, model and fixed part it
 // was taken over, so the figures one round reads share one count.
 //
+// Calibrated against the backend: each reported usage anchors the figure
+// (Anchor), and until the working set is rewritten or the model changes the
+// next request is the report plus a count of what was added since -- the
+// messages after those the request carried, and any change to the fixed
+// part -- so a counter's error stays in the delta, never in the whole. A
+// whole-request counter is asked only without an anchor, or when the
+// anchored figure plus its delta again reaches the caller's limit: near a
+// decision, the exact count.
+//
 // Worker-thread only, like the loop that owns it.
 
 #include <chrono>
@@ -66,8 +75,34 @@ public:
                  const WorkingHistory& working, std::function<bool()> is_cancelled,
                  Clock clock = {});
 
+    // What a request carried, taken as it is sent: the report for it anchors
+    // the figure. nullopt when the request is not the builder's (a round
+    // offering fewer tools) -- its report would not describe the next one.
+    struct Sent {
+        std::size_t messages = 0;
+        std::uint64_t generation = 0;
+        std::string model;
+        std::uint64_t fixed_version = 0;
+        // The fixed part by the first additive counter, when one counted it.
+        std::string fixed_by;
+        std::optional<std::int64_t> fixed_tokens;
+    };
+    Sent Snapshot(const FixedPart& fixed) const;
+    // The backend reported `context` tokens (request_context_tokens: input
+    // and cache, no output) for the request `sent` describes.
+    void Anchor(const Sent& sent, std::int64_t context);
+    // True while the last anchor still describes this working set and model.
+    bool Anchored() const;
+    // The provider refused a request the anchored figure had sized: the
+    // anchor goes, and the request is counted whole again.
+    void DropAnchor() { anchor_.reset(); }
+
     // The whole request: the fixed part and every message of the working set.
-    std::optional<std::int64_t> RequestTokens(const FixedPart& fixed) const;
+    // `limit`: the figure a decision compares against (the compaction
+    // trigger, the window); a whole-request counter is asked when the
+    // anchored figure comes near it.
+    std::optional<std::int64_t> RequestTokens(const FixedPart& fixed,
+                                              std::optional<std::int64_t> limit = std::nullopt) const;
     // The fixed part alone, by an additive counter.
     std::optional<std::int64_t> FixedTokens(const FixedPart& fixed) const;
     // Every message of the working set, by an additive counter.
@@ -134,6 +169,14 @@ private:
     // Through one additive counter, so a sum never mixes two tokenizers.
     std::optional<std::int64_t> HistoryBy(const Link& link) const;
     std::optional<std::int64_t> FixedBy(const Link& link, const FixedPart& fixed) const;
+    // The anchored figure and the delta it added, by an additive counter;
+    // nullopt without a valid anchor or a counter to count the delta.
+    struct Calibrated {
+        std::int64_t tokens = 0;
+        std::int64_t delta = 0;
+    };
+    std::optional<Calibrated> Calibrate(const std::vector<Link>& chain,
+                                        const FixedPart& fixed) const;
 
     const std::string* backend_;
     const llm::ProviderConfig* connection_;
@@ -151,6 +194,12 @@ private:
     // The counter whose cache the last complete HistoryTokens() read.
     mutable std::string history_by_;
     mutable WholeCache whole_;
+
+    struct AnchorState {
+        Sent sent;
+        std::int64_t context = 0;
+    };
+    std::optional<AnchorState> anchor_;
 };
 
 }  // namespace minimal::agent
