@@ -15,14 +15,32 @@
 // paused() on the reader). Every WRITE must hold the owner's mutex -- the
 // transitions are read-modify-writes and this class does not make them atomic
 // against each other.
+//
+// The state is also the stored one (session::PauseState, sessions.pause_state):
+// Session writes it down so a reopened session starts from it.
 
 #include <atomic>
 #include <cstdint>
+
+#include "minimal/session/pause_state.hpp"
 
 namespace minimal::agent {
 
 class PauseGate {
 public:
+    using State = session::PauseState;
+
+    // A reopened session's gate, from what its row stored. Owed-but-not-paused
+    // comes back PAUSED with the continuation still owed: a reopen never
+    // starts work by itself -- nobody may be attached (a scheduler's reopen),
+    // and a turn the person never sees would break the pause's promise.
+    void Restore(State stored) {
+        state_.store(stored == State::kContinuationPending ? State::kPausedWithContinuation
+                                                           : stored,
+                     std::memory_order_release);
+    }
+
+    State state() const { return state_.load(std::memory_order_acquire); }
     bool paused() const { return IsPaused(state_.load(std::memory_order_acquire)); }
     bool continuation_pending() const {
         return HasContinuation(state_.load(std::memory_order_acquire));
@@ -49,12 +67,6 @@ public:
     }
 
 private:
-    enum class State : std::uint8_t {
-        kNotPaused,
-        kPaused,
-        kPausedWithContinuation,
-        kContinuationPending,
-    };
     static constexpr bool IsPaused(State s) {
         return s == State::kPaused || s == State::kPausedWithContinuation;
     }

@@ -2832,3 +2832,230 @@ TEST_CASE("a resumed child resolves its preset as a child, as it was started",
     REQUIRE(resumed != nullptr);
     CHECK(resumed->preset().provider.model_name == "child-model");
 }
+
+// --- A pause across a close (sessions.pause_state) ----------------------------
+//
+// Every way a live session closes is a normal one (idle exit, SIGTERM, the
+// reaper, a client's close), so the pause lives on the row: a reopened
+// session comes back paused, and still owes what the pause stopped on.
+
+namespace {
+
+// A registry over a real store whose preset offers one tool that parks until
+// released (GatedTool), run in bypass so it never asks; the providers each
+// session builds are captured. RestartServer is a server restart: the old
+// registry shut down (TerminateAll), a new one over the same store.
+struct PauseRestartFixture {
+    RegistryFixture fixture;
+    CapturingProviders providers;
+    std::atomic<bool> started{false};
+    testing::GatedTool* gate = nullptr;
+    std::string id;
+
+    PauseRestartFixture() {
+        fixture.config.WriteDefaults();
+        fixture.config.Write("agents/build.md",
+                             "---\nname: build\nmodel: main/test-model\nplugins:\n"
+                             "  pausetest: {}\n---\nYou are a build agent.\n");
+        fixture.tools_registry.SetAttribution("pausetest");
+        auto tool = std::make_unique<testing::GatedTool>("gate", started);
+        gate = tool.get();
+        fixture.tools_registry.Register(std::move(tool));
+        fixture.tools_registry.ClearAttribution();
+        providers.RegisterInto(fixture.providers);
+        fixture.Build(/*register_provider_kind=*/false);
+        id = fixture.db->CreateSession("", std::filesystem::temp_directory_path().string(),
+                                       "build")
+                 .session_id;
+    }
+
+    std::shared_ptr<agent::Session> Open(bool resume) {
+        auto params = Params(id);
+        params.resume = resume;
+        params.run_mode_override = tools::PermissionRunMode::Bypass;
+        auto session = fixture.registry->Create(std::move(params));
+        REQUIRE(session != nullptr);
+        REQUIRE(providers.last != nullptr);
+        return session;
+    }
+
+    void RestartServer() {
+        fixture.registry->TerminateAll();
+        fixture.BuildRegistry();
+    }
+
+    session::PauseState Stored() const {
+        const auto row = fixture.db->GetSession(id);
+        REQUIRE(row.has_value());
+        return row->pause_state;
+    }
+    std::string StoredStop() const {
+        const auto row = fixture.db->GetSession(id);
+        REQUIRE(row.has_value());
+        return row->last_stop_reason;
+    }
+
+    // A turn that runs the gate, with a pause landing while it is parked.
+    void PauseMidRound(agent::Session& session) {
+        providers.last->PushResponse(testing::ToolUseResponse("call-1", "gate"));
+        REQUIRE(session.SubmitTurn("go"));
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (!started.load() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(1ms);
+        }
+        REQUIRE(started.load());
+        session.SetPaused(true);
+    }
+};
+
+bool WaitForCalls(const testing::FakeLlmProvider& provider, std::size_t calls) {
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (provider.call_count() < calls && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    return provider.call_count() >= calls;
+}
+
+bool EndsInToolResult(const llm::ChatRequest& request) {
+    return !request.messages.empty() && !request.messages.back().content.empty() &&
+           std::holds_alternative<llm::ToolResultBlock>(request.messages.back().content.front());
+}
+
+}  // namespace
+
+TEST_CASE("a session paused mid-round is paused after a restart, and /resume continues it",
+          "[session_registry][pause][resume]") {
+    PauseRestartFixture f;
+    auto session = f.Open(false);
+    f.PauseMidRound(*session);
+    f.gate->Release();
+    REQUIRE(session->WaitForIdleForTesting(5s));
+    // The turn's outcome and its pause, stored together.
+    CHECK(f.StoredStop() == "paused");
+    CHECK(f.Stored() == session::PauseState::kPausedWithContinuation);
+    session.reset();
+
+    f.RestartServer();
+    auto reopened = f.Open(true);
+    CHECK(reopened->paused());
+    REQUIRE(reopened->WaitForIdleForTesting(5s));
+    auto& provider = *f.providers.last;
+    CHECK(provider.call_count() == 0);   // a reopen starts nothing
+
+    provider.PushResponse(testing::TextResponse("continued"));
+    reopened->SetPaused(false);
+    REQUIRE(WaitForCalls(provider, 1));
+    REQUIRE(reopened->WaitForIdleForTesting(5s));
+    CHECK(provider.call_count() == 1);
+    // The continuation answers the stored result of the round the pause
+    // stopped after.
+    CHECK(EndsInToolResult(provider.requests().front()));
+    CHECK_FALSE(reopened->paused());
+    CHECK(f.Stored() == session::PauseState::kNotPaused);
+}
+
+TEST_CASE("an idle pause survives a restart, with nothing to continue",
+          "[session_registry][pause][resume]") {
+    PauseRestartFixture f;
+    auto session = f.Open(false);
+    session->SetPaused(true);
+    // Stored by the worker, with no provider call.
+    REQUIRE(session->WaitForIdleForTesting(5s));
+    CHECK(f.Stored() == session::PauseState::kPaused);
+    CHECK(f.providers.last->call_count() == 0);
+    session.reset();
+
+    f.RestartServer();
+    auto reopened = f.Open(true);
+    CHECK(reopened->paused());
+    reopened->SetPaused(false);
+    REQUIRE(reopened->WaitForIdleForTesting(5s));
+    CHECK_FALSE(reopened->paused());
+    CHECK(f.providers.last->call_count() == 0);   // nothing was owed
+    CHECK(f.Stored() == session::PauseState::kNotPaused);
+}
+
+TEST_CASE("a stored continuation owed while not paused reopens paused, and runs only on resume",
+          "[session_registry][pause][resume]") {
+    PauseRestartFixture f;
+    f.fixture.db->AppendMessage(f.id, llm::Message{llm::Role::User, {llm::TextBlock{"go"}}});
+    f.fixture.db->AppendMessage(
+        f.id, llm::Message{llm::Role::Assistant,
+                           {llm::ToolUseBlock{"call-1", "gate", nlohmann::json::object()}}});
+    f.fixture.db->AppendMessage(
+        f.id, llm::Message{llm::Role::User,
+                           {llm::ToolResultBlock{"call-1", {llm::TextBlock{"done"}}, false}}});
+    REQUIRE(f.fixture.db->UpdatePauseState(f.id, session::PauseState::kContinuationPending));
+
+    auto reopened = f.Open(true);
+    CHECK(reopened->paused());
+    REQUIRE(reopened->WaitForIdleForTesting(5s));
+    auto& provider = *f.providers.last;
+    CHECK(provider.call_count() == 0);
+    // Written back as what the session holds now.
+    CHECK(f.Stored() == session::PauseState::kPausedWithContinuation);
+
+    provider.PushResponse(testing::TextResponse("continued"));
+    reopened->SetPaused(false);
+    REQUIRE(WaitForCalls(provider, 1));
+    REQUIRE(reopened->WaitForIdleForTesting(5s));
+    CHECK(EndsInToolResult(provider.requests().front()));
+}
+
+TEST_CASE("a cancel clears the stored pause; a close keeps it",
+          "[session_registry][pause]") {
+    PauseRestartFixture f;
+    SECTION("cancel beats pause, on the row too") {
+        auto session = f.Open(false);
+        session->SetPaused(true);
+        REQUIRE(session->WaitForIdleForTesting(5s));
+        REQUIRE(f.Stored() == session::PauseState::kPaused);
+        session->Cancel();
+        REQUIRE(session->WaitForIdleForTesting(5s));
+        f.fixture.registry->Terminate(f.id);
+        CHECK(f.Stored() == session::PauseState::kNotPaused);
+        CHECK_FALSE(f.Open(true)->paused());
+    }
+    SECTION("a client's close, straight after the pause") {
+        auto session = f.Open(false);
+        session->SetPaused(true);
+        // No wait for the worker's write: the teardown stores what is left.
+        f.fixture.registry->Terminate(f.id);
+        CHECK(f.Stored() == session::PauseState::kPaused);
+        CHECK(f.Open(true)->paused());
+    }
+}
+
+TEST_CASE("a pause that lands during a tool, closed before the round ends, is kept",
+          "[session_registry][pause]") {
+    // The SIGTERM shape: shutdown cancels the running round rather than
+    // draining it, and owes nothing -- but the person's pause stays.
+    PauseRestartFixture f;
+    auto session = f.Open(false);
+    f.PauseMidRound(*session);
+    f.fixture.registry->Terminate(f.id);   // fires the tool's cancel token
+    CHECK(f.StoredStop() == "cancelled");
+    CHECK(f.Stored() == session::PauseState::kPaused);
+    session.reset();
+
+    f.RestartServer();
+    auto reopened = f.Open(true);
+    CHECK(reopened->paused());
+    reopened->SetPaused(false);
+    REQUIRE(reopened->WaitForIdleForTesting(5s));
+    CHECK(f.providers.last->call_count() == 0);
+}
+
+TEST_CASE("a message to a session reopened paused resumes it, and the row follows",
+          "[session_registry][pause][resume]") {
+    PauseRestartFixture f;
+    REQUIRE(f.fixture.db->UpdatePauseState(f.id, session::PauseState::kPaused));
+    auto reopened = f.Open(true);
+    REQUIRE(reopened->paused());
+    f.providers.last->PushResponse(testing::TextResponse("hello"));
+    REQUIRE(reopened->SubmitTurn("anyone there?"));
+    REQUIRE(reopened->WaitForIdleForTesting(5s));
+    CHECK_FALSE(reopened->paused());
+    CHECK(f.providers.last->call_count() == 1);
+    CHECK(f.Stored() == session::PauseState::kNotPaused);
+}

@@ -3288,6 +3288,105 @@ TEST_CASE("a paused session holds the injection wake until resume", "[session][p
     REQUIRE(WaitForCallCount(*fixture.provider, 1));  // the seedless wake ran on resume
 }
 
+TEST_CASE("a turn that ends paused stores its outcome and its pause in one write",
+          "[session][pause]") {
+    SessionFixture fixture;
+    std::atomic<bool> started{false};
+    auto tool = std::make_unique<testing::GatedTool>("gate", started);
+    auto* tool_ptr = tool.get();
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Start();
+
+    fixture.session->SubmitTurn("go");
+    REQUIRE(WaitForToolStarted(started));
+    fixture.session->SetPaused(true);   // the reader: flips the gate, writes nothing
+    tool_ptr->Release();
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+
+    const auto outcomes = fixture.store->Outcomes();
+    REQUIRE(outcomes.size() == 1);
+    CHECK(outcomes[0].stop_reason == "paused");
+    CHECK(outcomes[0].pause_state == session::PauseState::kPausedWithContinuation);
+    // Nothing else: the outcome's write already holds what the gate holds.
+    CHECK(fixture.store->PauseWrites().empty());
+}
+
+TEST_CASE("an idle pause and resume are stored by the worker, with no provider call",
+          "[session][pause]") {
+    SessionFixture fixture;
+    fixture.Start();
+
+    fixture.session->SetPaused(true);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));   // waits for the write
+    CHECK(fixture.store->PauseWrites() ==
+          std::vector<session::PauseState>{session::PauseState::kPaused});
+    fixture.session->SetPaused(false);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(fixture.store->PauseWrites() ==
+          std::vector<session::PauseState>{session::PauseState::kPaused,
+                                           session::PauseState::kNotPaused});
+    CHECK(fixture.provider->call_count() == 0);
+    CHECK(fixture.store->Outcomes().empty());
+}
+
+TEST_CASE("storing the pause runs no turn the pause holds", "[session][pause]") {
+    SessionFixture fixture;
+    fixture.pause_auto_resume_on_submit = false;   // the turn is held
+    fixture.wake_on_injection = true;              // and so is the wake
+    fixture.Script(testing::TextResponse("held until resume"));
+    fixture.Start();
+
+    fixture.session->SetPaused(true);
+    REQUIRE(fixture.session->SubmitTurn("held"));
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (fixture.store->PauseWrites().empty() && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(fixture.store->PauseWrites() ==
+            std::vector<session::PauseState>{session::PauseState::kPaused});
+    // A command behind the write still runs, and the turn is still held.
+    agent::QueuedCommand command;
+    command.request_id = "after-write";
+    command.name = "anything";
+    REQUIRE(fixture.session->SubmitCommand(command));
+    bool answered = false;
+    while (!answered && std::chrono::steady_clock::now() < deadline) {
+        for (const auto& event : fixture.DrainQueue()) {
+            if (event.has_command_result() &&
+                event.command_result().request_id() == "after-write") {
+                answered = true;
+            }
+        }
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(answered);
+    CHECK(fixture.provider->call_count() == 0);
+    CHECK(fixture.session->QueuedWorkForTesting() == 1);
+}
+
+TEST_CASE("a session started from a stored pause is paused, and owes what was stored",
+          "[session][pause]") {
+    SessionFixture fixture;
+    fixture.after_wiring = [](agent::SessionParams& params) {
+        params.stored_pause_state = session::PauseState::kContinuationPending;
+    };
+    fixture.Script(testing::TextResponse("continued"));
+    fixture.Start();
+
+    CHECK(fixture.session->paused());
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(fixture.provider->call_count() == 0);
+    // Owed, not paused, comes back paused and owed -- and is stored so.
+    CHECK(fixture.store->PauseWrites() ==
+          std::vector<session::PauseState>{session::PauseState::kPausedWithContinuation});
+
+    fixture.session->SetPaused(false);
+    REQUIRE(WaitForCallCount(*fixture.provider, 1));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(fixture.store->StoredPause() == session::PauseState::kNotPaused);
+}
+
 TEST_CASE("a queued turn announces when it starts running, by its queued id",
           "[session][turn_started]") {
     SessionFixture fixture;

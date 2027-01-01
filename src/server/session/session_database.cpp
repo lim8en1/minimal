@@ -465,6 +465,14 @@ const std::vector<Migration>& DefaultMigrationsImpl() {
          {
              "ALTER TABLE sessions ADD COLUMN system_prefix_prompt TEXT NOT NULL DEFAULT '';",
          }},
+        // The live session's pause state, as its worker last wrote it
+        // (PauseState), so a session reopened after any close -- idle exit,
+        // SIGTERM, the reaper -- comes back paused. 0 = not paused: every
+        // pre-v20 row, which is what such a row means.
+        {20,
+         {
+             "ALTER TABLE sessions ADD COLUMN pause_state INTEGER NOT NULL DEFAULT 0;",
+         }},
     }};
     // The invariant the version arithmetic depends on, checked where the list
     // is built: kSchemaVersion is the TARGET of ApplyMigrations, so it must
@@ -722,9 +730,9 @@ SessionSummary ReadSummaryRow(sqlite3_stmt* stmt) {
     return summary;
 }
 
-// The kSessionsPageSql column list for one row by id, plus last_result_json
-// and system_prefix_prompt (columns 26, 27), which only the detail read
-// carries.
+// The kSessionsPageSql column list for one row by id, plus last_result_json,
+// system_prefix_prompt and pause_state (columns 26-28), which only the
+// detail read carries.
 constexpr const char* kGetSessionSql =
     "SELECT s.id, s.root_session_id, s.name, s.name_source, s.project_root,"
     " s.agent_preset, s.created_at, s.updated_at, s.message_count,"
@@ -735,7 +743,7 @@ constexpr const char* kGetSessionSql =
     " (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id),"
     " (SELECT COUNT(*) FROM sessions c WHERE c.launched_by_session_id = s.id"
     "  AND c.root_session_id IS NULL),"
-    " g.title, s.depth, s.last_result_json, s.system_prefix_prompt"
+    " g.title, s.depth, s.last_result_json, s.system_prefix_prompt, s.pause_state"
     " FROM sessions s LEFT JOIN groups g ON g.id = s.group_id WHERE s.id = ?;";
 
 // One groups row plus its member aggregates. Column order is shared by every
@@ -1860,7 +1868,8 @@ bool SessionDatabase::SetRetention(const std::string& session_id,
 }
 
 void SessionDatabase::RecordOutcome(const std::string& session_id, std::string_view stop_reason,
-                                    std::string_view failure, std::string_view result_json) {
+                                    std::string_view failure, std::string_view result_json,
+                                    std::optional<PauseState> pause_state) {
     // A result past the cap is not truncated into invalid JSON: the record
     // keeps none, and the stop reason still says the turn ended with one.
     const std::string_view kept =
@@ -1870,7 +1879,8 @@ void SessionDatabase::RecordOutcome(const std::string& session_id, std::string_v
     std::lock_guard lock(mu_);
     CachedStmt update(db_, prepared_,
                       "UPDATE sessions SET last_stop_reason = ?, last_failure = ?,"
-                      " last_result_json = ?, turn_count = turn_count + 1 WHERE id = ?;",
+                      " last_result_json = ?, turn_count = turn_count + 1,"
+                      " pause_state = COALESCE(?, pause_state) WHERE id = ?;",
                       "failed to record the turn outcome");
     sqlite3_bind_text(update.stmt, 1, stop_reason.empty() ? "" : stop_reason.data(),
                       static_cast<int>(stop_reason.size()), SQLITE_TRANSIENT);
@@ -1878,10 +1888,29 @@ void SessionDatabase::RecordOutcome(const std::string& session_id, std::string_v
                       static_cast<int>(failure.size()), SQLITE_TRANSIENT);
     sqlite3_bind_text(update.stmt, 3, kept.empty() ? "" : kept.data(),
                       static_cast<int>(kept.size()), SQLITE_TRANSIENT);
-    sqlite3_bind_text(update.stmt, 4, session_id.c_str(), -1, SQLITE_TRANSIENT);
+    if (pause_state) {
+        sqlite3_bind_int(update.stmt, 4, static_cast<int>(*pause_state));
+    } else {
+        sqlite3_bind_null(update.stmt, 4);
+    }
+    sqlite3_bind_text(update.stmt, 5, session_id.c_str(), -1, SQLITE_TRANSIENT);
     if (sqlite3_step(update.stmt) != SQLITE_DONE) {
         ThrowSqliteError(db_, "failed to record the turn outcome");
     }
+}
+
+bool SessionDatabase::UpdatePauseState(const std::string& session_id, PauseState pause_state) {
+    std::lock_guard lock(mu_);
+    // No updated_at touch: a pause is not transcript activity, and the
+    // picker must not reorder on it (UpdateSessionModel's reasoning).
+    CachedStmt update(db_, prepared_, "UPDATE sessions SET pause_state = ? WHERE id = ?;",
+                      "failed to store the pause state");
+    sqlite3_bind_int(update.stmt, 1, static_cast<int>(pause_state));
+    sqlite3_bind_text(update.stmt, 2, session_id.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(update.stmt) != SQLITE_DONE) {
+        ThrowSqliteError(db_, "failed to store the pause state");
+    }
+    return sqlite3_changes(db_) == 1;
 }
 
 std::vector<RetentionCandidate> SessionDatabase::ListRetentionCandidates(
@@ -2546,6 +2575,7 @@ std::optional<SessionSummary> SessionDatabase::GetSession(const std::string& ses
     SessionSummary summary = ReadSummaryRow(query.stmt);
     summary.last_result_json = ColumnTextOrEmpty(query.stmt, 26);
     summary.system_prefix_prompt = ColumnTextOrEmpty(query.stmt, 27);
+    summary.pause_state = PauseStateFromColumn(sqlite3_column_int(query.stmt, 28));
     return summary;
 }
 
