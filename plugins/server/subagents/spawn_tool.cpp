@@ -257,12 +257,12 @@ std::optional<nlohmann::json> LenientJson(const std::string& text) {
     return value;
 }
 
-// The JSON object a task's text holds: what reads as a JSON task, not a
-// brief, for its label.
-std::optional<nlohmann::json> LenientObject(const std::string& text) {
-    auto value = LenientJson(text);
-    if (!value || !value->is_object()) return std::nullopt;
-    return value;
+// Whether a task's text holds a JSON object or array: what reads as a JSON
+// task, not a brief, for its title and label. (A bare number or word is a
+// brief's text as much as JSON's.)
+bool HoldsJsonDocument(const std::string& text) {
+    const auto value = LenientJson(text);
+    return value && (value->is_object() || value->is_array());
 }
 
 // One spawn's state, shared by the tool call and the child's callbacks (the
@@ -356,11 +356,13 @@ public:
         if (!request.session_id.empty()) {
             const auto there = children->PlaceOf(request.session_id);
             if (!there) return Answer(true, UnknownChild(request.session_id));
-            // What this session or its subagents started shares its root:
-            // another unit's subagent is refused as core would refuse it,
-            // before it is counted against that unit's limits. (A session
-            // that is no subagent at all is core's to name.)
-            if (there->depth > 0 && there->root_session_id != here->root_session_id) {
+            // Refused as core would refuse them, before anything is counted
+            // against a unit's limits: a session that is no subagent, and
+            // another unit's subagent (what this session or its subagents
+            // started shares its root). A sibling in this unit still meets
+            // core's lineage check after admission.
+            if (there->depth == 0) return Answer(true, NotASubagent(request.session_id));
+            if (there->root_session_id != here->root_session_id) {
                 return Answer(true, NotLaunchedHere(request.session_id));
             }
             root_id = there->root_session_id;
@@ -419,7 +421,7 @@ public:
         if (child_depth >= config->max_depth) child.withheld_tools = {kSpawnToolName};
         // A JSON task, in either form, is no title: the preset is.
         // The model wrote it: one line, as the label is.
-        child.title = request.task.is_string() && !LenientObject(request.task.get<std::string>())
+        child.title = request.task.is_string() && !HoldsJsonDocument(request.task.get<std::string>())
                           ? TitleOf(request.task.get<std::string>())
                           : request.agent_preset;
         child.focus = request.blocking;
@@ -549,7 +551,7 @@ public:
         const std::string name = common::FoldControls(preset->get<std::string>());
         const auto task = input.find("task");
         if (task == input.end() || !task->is_string() ||
-            LenientObject(task->get<std::string>())) {
+            HoldsJsonDocument(task->get<std::string>())) {
             return name;
         }
         // A blank task (controls fold to spaces) reads as its target alone,
@@ -690,6 +692,14 @@ private:
                 input = request.task;
             } else {
                 input = LenientJson(request.task.get<std::string>());
+                // A schema that takes a string takes the text itself where
+                // its JSON reading does not fit ("hello", or "42" for a
+                // string).
+                const nlohmann::json text = request.task;
+                if ((!input || !contracts->CheckInput(*contract->input_schema, *input).empty()) &&
+                    contracts->CheckInput(*contract->input_schema, text).empty()) {
+                    input = text;
+                }
             }
             if (!input) {
                 return "agent preset '" + plan.preset_key +
@@ -845,6 +855,12 @@ private:
                "id the call that started it returned; omit it to start a new one";
     }
 
+    static std::string NotASubagent(const std::string& id) {
+        return "session " + id +
+               " is not a subagent -- only a subagent can be continued; omit `session_id` to "
+               "start one";
+    }
+
     static std::string NotLaunchedHere(const std::string& id) {
         return "subagent " + id +
                " was not started by you or by a subagent of yours -- you can continue only those";
@@ -868,10 +884,7 @@ private:
                        "again later, or tell the user";
             case agent::ChildStartError::kUnknownSession:
                 return UnknownChild(id);
-            case agent::ChildStartError::kNotAChild:
-                return "session " + id +
-                       " is not a subagent -- only a subagent can be continued; omit "
-                       "`session_id` to start one";
+            case agent::ChildStartError::kNotAChild: return NotASubagent(id);
             case agent::ChildStartError::kNotLaunchedHere: return NotLaunchedHere(id);
             case agent::ChildStartError::kBusy:
                 return "subagent " + id +
