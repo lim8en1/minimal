@@ -414,6 +414,14 @@ TEST_CASE("a confirming command runs only on yes", "[commands][invariant]") {
         CHECK(fixture.loop().history().size() == 2);
     }
 
+    SECTION("a throwing broker is no answer, still answered with a result") {
+        fixture.confirmations.throws = true;
+        const auto result = fixture.Run("clear");
+        CHECK(result.status == Status::kError);
+        CHECK(result.message == "/clear was not confirmed");
+        CHECK(fixture.loop().history().size() == 2);
+    }
+
     SECTION("confirmed runs it") {
         fixture.confirmations.answer = "Yes";
         CHECK(fixture.Run("clear").status == Status::kOk);

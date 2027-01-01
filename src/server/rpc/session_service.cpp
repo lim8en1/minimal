@@ -638,8 +638,10 @@ void SessionServiceImpl::RouteCommand(
     // (Session::AnswerUnrunWork).
     //
     // RunsBesideTurnFor, not RunsBesideTurn: the invocation decides where it runs (a
-    // bare /model opens a picker now, not after the turn).
-    if (command != nullptr && command->RunsBesideTurnFor(queued.args)) {
+    // bare /model opens a picker now, not after the turn). Never for a confirming
+    // command, whatever it answers: it would park a bounded pool slot on a human.
+    if (command != nullptr && command->RunsBesideTurnFor(queued.args) &&
+        !command->RequiresConfirmation()) {
         // On the bounded command pool, not a detached thread: a detached task
         // per command made a flood of beside-turn commands an unbounded pile of
         // never-joined threads and left a shutdown window where a still-running

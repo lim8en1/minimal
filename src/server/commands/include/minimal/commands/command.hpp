@@ -122,8 +122,9 @@ public:
     // static, command-as-a-whole RunsBesideTurn().
     //
     // May only answer true for an invocation that touches nothing of the
-    // turn, and never for a command that RequiresConfirmation() (the
-    // registry's pool-deadlock refusal checks the static pair only).
+    // turn. A command that RequiresConfirmation() is queued for the worker
+    // whatever this answers (the registry's pool-deadlock refusal can check
+    // the static pair only), and an LLMCommand seals it false.
     virtual bool RunsBesideTurnFor(const CommandArgs& args) const {
         (void)args;
         return RunsBesideTurn();
@@ -199,6 +200,9 @@ class HarnessCommand : public Command {};
 class LLMCommand : public Command {
 public:
     bool RunsBesideTurn() const final { return false; }
+    // Sealed with the static answer: the provider and the history are the
+    // turn's, whatever the arguments say.
+    bool RunsBesideTurnFor(const CommandArgs&) const final { return false; }
     bool FencesTurn() const final { return true; }
 };
 

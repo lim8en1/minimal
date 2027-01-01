@@ -63,8 +63,6 @@ std::vector<CommandRegistry::Entry> CommandRegistry::All() const {
 }
 
 void CommandRegistry::RemoveByAttribution(std::string plugin_name) {
-    // See the header: pre-collision-check, pre-alias rollback only.
-    //
     // First-wins (Register: "first registration owns the slot"), so the
     // WINNER of a surface name is whichever attribution for it appears FIRST
     // in registration order -- computed here, from the full list, before any

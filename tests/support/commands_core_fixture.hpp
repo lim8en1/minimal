@@ -44,6 +44,7 @@ namespace minimal::testing {
 class FakeConfirmationBroker : public commands::ConfirmationBroker {
 public:
     std::string answer = "Yes";
+    bool throws = false;
     int calls = 0;
     commands::ConfirmationRequest last;
 
@@ -51,6 +52,7 @@ public:
         const commands::ConfirmationRequest& request) override {
         ++calls;
         last = request;
+        if (throws) throw std::runtime_error("broker failed");
         return commands::ConfirmationResponse{answer};
     }
 };
