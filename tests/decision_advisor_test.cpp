@@ -1580,6 +1580,26 @@ TEST_CASE("decision-advisor a server's error text is one clean line, with the ke
     CHECK(reason.find("bad key ***") != std::string::npos);
     CHECK(reason.find_first_of("\r\n\x1b") == std::string::npos);
     CHECK(minimal::common::ScrubUtf8(reason) == reason);
+    // "HTTP 401 (<detail>)": the detail, ellipsis included, within the cap.
+    constexpr std::size_t kFrame = 11;  // "HTTP 401 (" and ")"
+    CHECK(reason.size() <= kFrame + kCut);
+}
+
+TEST_CASE("decision-advisor a key across the error text's cut leaves no prefix",
+          "[decision_advisor][retry][regression]") {
+    // The key was masked after the cut: one straddling it matched nothing,
+    // and its head was quoted.
+    constexpr std::size_t kCut = 200;  // the plugin's kMaxErrorDetailBytes
+    std::string message(kCut - 5, 'x');
+    message.append("sk-secret").append(20, 'y');
+    const nlohmann::json body{{"error", {{"message", message}}}};
+    LoopbackServer server({HttpResponseOf(401, "Unauthorized", body.dump())});
+    auto settings = FastSettings();
+    settings.endpoint = server.url();
+    const auto outcome = AskSystemOne(net::HttpClient{}, settings, "sk-secret",
+                                      nlohmann::json::object(), Questions(), [] { return false; });
+    CHECK_FALSE(outcome.ok);
+    CHECK(outcome.abstain_reason.find("sk-") == std::string::npos);
 }
 
 namespace {

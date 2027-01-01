@@ -7,6 +7,7 @@
 #include <functional>
 #include <random>
 #include <thread>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -119,12 +120,23 @@ bool SleepFor(std::chrono::milliseconds delay, std::chrono::milliseconds budget_
     }
 }
 
+// A server echoing the rejected key in its 401 body must not put it in the
+// log or /config.
+std::string MaskKey(std::string text, const std::string& api_key) {
+    if (api_key.empty()) return text;
+    for (std::size_t at = text.find(api_key); at != std::string::npos;
+         at = text.find(api_key, at + kMaskedKey.size())) {
+        text.replace(at, api_key.size(), kMaskedKey);
+    }
+    return text;
+}
+
 // The server's own words for a refusal, when it gave any: {"error":
 // {"message": ...}} (llama-server, OpenAI-shape) or {"error": "..."}, else the
 // clipped body. llama-server answers a GGUF converted without Clef's decision
 // head with 501 "This model is not a decision model" -- the status alone
 // would not say which of the operator's knobs is wrong.
-std::string ErrorDetailOf(const std::string& body) {
+std::string ErrorDetailOf(const std::string& body, const std::string& api_key) {
     auto parsed = nlohmann::json::parse(body, nullptr, /*allow_exceptions=*/false);
     std::string detail;
     if (parsed.is_object()) {
@@ -140,24 +152,16 @@ std::string ErrorDetailOf(const std::string& body) {
         }
     }
     if (detail.empty()) detail = body;
-    // Folded before the cut: a server's text reaches log lines, the abstain
-    // reason and /config rows, so no CR/LF/ESC and no byte cut mid-character.
-    detail = common::FoldControls(detail);
+    // Masked, then folded, then cut: a key across the cut would leave its
+    // prefix unmatched. The text reaches log lines, the abstain reason and
+    // /config rows, so no CR/LF/ESC and no byte cut mid-character -- and the
+    // ellipsis is inside the bound.
+    detail = common::FoldControls(MaskKey(std::move(detail), api_key));
     if (detail.size() > kMaxErrorDetailBytes) {
-        detail = common::TruncateUtf8Bytes(detail, kMaxErrorDetailBytes) + "...";
+        detail = common::TruncateUtf8Bytes(detail, kMaxErrorDetailBytes - kEllipsis.size()) +
+                 std::string(kEllipsis);
     }
     return detail;
-}
-
-// A server echoing the rejected key in its 401 body must not put it in the
-// log or /config.
-std::string MaskKey(std::string text, const std::string& api_key) {
-    if (api_key.empty()) return text;
-    for (std::size_t at = text.find(api_key); at != std::string::npos;
-         at = text.find(api_key, at + kMaskedKey.size())) {
-        text.replace(at, api_key.size(), kMaskedKey);
-    }
-    return text;
 }
 
 // scheme://host[:port] of the endpoint, for log lines: a path, query or
@@ -165,10 +169,14 @@ std::string MaskKey(std::string text, const std::string& api_key) {
 std::string OriginOf(const std::string& url) {
     const auto scheme = url.find("://");
     const std::size_t host = scheme == std::string::npos ? 0 : scheme + 3;
+    // find_first_of from `host` is at or past it: the authority is never
+    // negative, and an '@' is looked for inside it only.
     const std::size_t end = std::min(url.find_first_of("/?#", host), url.size());
-    const auto at = url.rfind('@', end - 1);
-    const std::size_t start = at != std::string::npos && at >= host ? at + 1 : host;
-    return url.substr(0, host) + url.substr(start, end - start);
+    std::string_view authority = std::string_view(url).substr(host, end - host);
+    if (const auto at = authority.rfind('@'); at != std::string_view::npos) {
+        authority.remove_prefix(at + 1);
+    }
+    return url.substr(0, host) + std::string(authority);
 }
 
 }  // namespace
@@ -310,7 +318,7 @@ SystemOneOutcome AskSystemOne(const net::HttpClient& http, const Settings& setti
         // Non-retryable status, or retries spent: fail open with one warn line
         // (401s and 422s recur on every call -- the log line is how the
         // operator finds out the key is wrong or the rubric malformed).
-        const std::string detail = MaskKey(ErrorDetailOf(response->body), api_key);
+        const std::string detail = ErrorDetailOf(response->body, api_key);
         common::DefaultLogger().warn(
             "decision-advisor: giving up after {} attempt(s), HTTP {} from {}{}",
             outcome.attempts, *status, OriginOf(request.url), detail.empty() ? "" : ": " + detail);
