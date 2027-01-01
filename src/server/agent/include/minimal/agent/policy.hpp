@@ -48,6 +48,11 @@ inline constexpr std::int64_t kEstimatedJsonNumberBytes = 8;
 // transcript where it is not.
 inline constexpr int kStepBackScanPageSize = 32;
 
+// Rows per page while a rewind under a compaction boundary loads the kept
+// prefix, oldest first. The prefix becomes the working set whole; paging only
+// stops the read at the cut, so the rows it discards are never decoded.
+inline constexpr int kRewindPrefixPageSize = 256;
+
 // --- bounded queues: ceilings against a runaway producer, not tuning knobs ----
 
 // The session worker's queue (turns, commands, rewinds). One turn can run for

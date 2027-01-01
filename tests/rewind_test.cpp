@@ -22,6 +22,7 @@
 #include "fakes.hpp"
 #include "session_events.hpp"
 #include "minimal/agent/agent_loop.hpp"
+#include "minimal/agent/policy.hpp"
 #include "minimal/agent/session.hpp"
 #include "minimal/agent/transcript_rewinder.hpp"
 #include "minimal/common/logger.hpp"
@@ -934,4 +935,50 @@ TEST_CASE("a rewind under a compaction after /clear rebuilds the cleared view on
     const auto cut = h.Rewinder().Rewind(4);
     REQUIRE_FALSE(cut.refusal.has_value());
     CHECK(h.HistoryTexts() == std::vector<std::string>{"b", "re: b"});
+}
+
+TEST_CASE("a rewind under a compaction never decodes the rows past its cut",
+          "[rewind][compaction][regression]") {
+    // The rebuild reads the kept prefix only: a row the cut discards, pages
+    // past the target, is never decoded -- here one that cannot be, so a
+    // read of the whole transcript would refuse the rewind.
+    SqliteLoopHarness h;
+    auto compactor = [](std::span<const llm::Message>, llm::LlmProvider&,
+                        const agent::CompactionRequest&) {
+        return agent::CompactionResult{
+            llm::Message{llm::Role::User, {llm::TextBlock{"[summary]"}}}, 0};
+    };
+    h.Build(compactor);
+    h.Turn("a");   // 0, 1
+    h.Turn("b");   // 2, 3
+    h.Turn("c");   // 4, 5
+    h.Turn("d");   // 6, 7
+    REQUIRE(h.loop->CompactNow().has_value());
+    const auto boundary = h.loop->CheckpointBoundary();
+    REQUIRE(boundary.has_value());
+    REQUIRE(*boundary >= 2);  // the cut at "b" rebuilds from the store
+
+    // A tail longer than a page past the target, its last row undecodable.
+    for (int i = 0; i < agent::kRewindPrefixPageSize + 8; ++i) {
+        h.db.AppendMessage(h.row.session_id,
+                           llm::Message{llm::Role::Assistant, {llm::TextBlock{"tail"}}});
+    }
+    const std::int64_t last = h.db.LastMessageSeq(h.row.session_id);
+    {
+        sqlite3* raw = nullptr;
+        REQUIRE(sqlite3_open(h.db.path().c_str(), &raw) == SQLITE_OK);
+        sqlite3_busy_timeout(raw, 5000);
+        std::string sql = "UPDATE messages SET content_json = 'not json' WHERE session_id = '";
+        sql += h.row.session_id;
+        sql += "' AND seq = ";
+        sql += std::to_string(last);
+        sql += ";";
+        REQUIRE(sqlite3_exec(raw, sql.c_str(), nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+
+    const auto cut = h.Rewinder().Rewind(2);
+    REQUIRE_FALSE(cut.refusal.has_value());
+    CHECK(h.HistoryTexts() == std::vector<std::string>{"a", "re: a"});
+    CHECK(h.db.LastMessageSeq(h.row.session_id) == 1);
 }
