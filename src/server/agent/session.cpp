@@ -1118,41 +1118,57 @@ void Session::RunOneCommand(const QueuedCommand& command) {
             session->compaction_pending_ = false;
         }
     } latch{this, command.compactions_at_submit.has_value()};
-    if (command.compactions_at_submit &&
-        loop_->CompactionCount() != *command.compactions_at_submit) {
-        // Another compaction folded the history while this one waited for
-        // its boundary (an auto-compaction already in progress when it was
-        // typed, an overflow recovery): a second summarization of the fresh
-        // summary would only spend tokens.
-        EmitCommandResult(commands::CommandResult::Ok(
-                              "/" + command.name +
-                                  " skipped: the context was already compacted while it waited"),
-                          command);
-    } else {
-        ExecuteCommand(command, /*busy=*/false);
-    }
-    if (!command.resume_if_pause_epoch) return;
     // Lift the pause SubmitFenced raised, whatever the command's
-    // outcome -- but only while it is still the compaction's pause: once
-    // anyone paused (even redundantly), resumed or cancelled, the epoch moved
-    // and the pause is theirs to keep or already gone. No explicit kick: the
-    // turn that ended paused left continuation_pending set, and the worker's
-    // wake predicate turns that into the continuation once the queue drains
-    // (WorkerShouldProceed's last line).
-    // The last fenced command holding the pause lifts it.
-    bool lifted = false;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        // Only a holder of the current fence counts down: one from an older
-        // pause (the epoch moved since) holds nothing any more.
-        if (fence_holders_ > 0 && *command.resume_if_pause_epoch == fence_epoch_) --fence_holders_;
-        if (terminated_.load(std::memory_order_acquire)) return;
-        if (pause_epoch_ != *command.resume_if_pause_epoch || fence_holders_ > 0) return;
-        lifted = pause_.SetPaused(false);
+    // outcome -- a throw included, or the turns behind it stay paused with
+    // no fenced command left to lift it -- but only while it is still the
+    // compaction's pause: once anyone paused (even redundantly), resumed or
+    // cancelled, the epoch moved and the pause is theirs to keep or already
+    // gone. No explicit kick: the turn that ended paused left
+    // continuation_pending set, and the worker's wake predicate turns that
+    // into the continuation once the queue drains (WorkerShouldProceed's
+    // last line). The last fenced command holding the pause lifts it.
+    const auto release_fence = [this, &command] {
+        if (!command.resume_if_pause_epoch) return;
+        bool lifted = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            // Only a holder of the current fence counts down: one from an
+            // older pause (the epoch moved since) holds nothing any more.
+            if (fence_holders_ > 0 && *command.resume_if_pause_epoch == fence_epoch_) {
+                --fence_holders_;
+            }
+            if (terminated_.load(std::memory_order_acquire)) return;
+            if (pause_epoch_ != *command.resume_if_pause_epoch || fence_holders_ > 0) return;
+            lifted = pause_.SetPaused(false);
+        }
+        if (!lifted) return;
+        EmitMetadataChanged();
+        turn_cv_.notify_all();
+    };
+    try {
+        if (command.compactions_at_submit &&
+            loop_->CompactionCount() != *command.compactions_at_submit) {
+            // Another compaction folded the history while this one waited for
+            // its boundary (an auto-compaction already in progress when it was
+            // typed, an overflow recovery): a second summarization of the fresh
+            // summary would only spend tokens.
+            EmitCommandResult(
+                commands::CommandResult::Ok(
+                    "/" + command.name +
+                    " skipped: the context was already compacted while it waited"),
+                command);
+        } else {
+            ExecuteCommand(command, /*busy=*/false);
+        }
+    } catch (...) {
+        try {
+            release_fence();
+        } catch (...) {
+            // The command's own throw is the one to report.
+        }
+        throw;
     }
-    if (!lifted) return;
-    EmitMetadataChanged();
-    turn_cv_.notify_all();
+    release_fence();
 }
 
 bool Session::SubmitRewind(QueuedRewind request) {

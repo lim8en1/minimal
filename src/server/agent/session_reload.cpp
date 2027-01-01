@@ -81,6 +81,9 @@ commands::PromptReload Session::ReloadPrompt() {
     } catch (const std::exception& error) {
         result.error = error.what();
         return result;
+    } catch (...) {
+        result.error = "agent preset '" + preset_.key + "' threw a non-standard exception";
+        return result;
     }
 
     const RequestBuilder::SystemAndTools before = loop_->SystemAndTools();
