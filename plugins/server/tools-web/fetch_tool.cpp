@@ -107,8 +107,7 @@ public:
             "Fetch a URL over HTTP(S) and return its content as text. HTML pages are converted "
             "to readable text; images, audio, video, fonts, PDF, zip, gzip, octet-stream and "
             "application/x-* types are refused; anything else is returned as-is. "
-            "Redirects to the same host "
-            "are followed; a redirect to another host is an error naming the target URL, which "
+            "Absolute redirects to the same host are followed; a redirect to another host is an error naming the target URL, which "
             "you may fetch with its own call. Non-public hosts may be refused. Text longer "
             "than max_bytes is cut, and the last line names a file holding the full text (or "
             "says saving it failed). A body too large to download is an error.";
