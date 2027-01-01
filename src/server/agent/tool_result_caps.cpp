@@ -24,10 +24,7 @@ void CapToolResult(llm::ToolResultBlock& block, std::int64_t max_bytes,
     if (max_bytes <= 0) return;
     const auto cap = static_cast<std::size_t>(max_bytes);
 
-    std::size_t total = 0;
-    for (const auto& item : block.content) {
-        if (const auto* text = std::get_if<llm::TextBlock>(&item)) total += text->text.size();
-    }
+    const std::size_t total = ResultTextBytes(block);
     if (total <= cap) return;
 
     // Taken, not copied: the block is rebuilt below, and an oversized
@@ -58,15 +55,15 @@ void CapToolResult(llm::ToolResultBlock& block, std::int64_t max_bytes,
     block.content.push_back(llm::TextBlock{std::move(kept)});
 }
 
-namespace {
-
-std::size_t TextBytes(const llm::ToolResultBlock& block) {
+std::size_t ResultTextBytes(const llm::ToolResultBlock& block) {
     std::size_t size = 0;
     for (const auto& item : block.content) {
         if (const auto* text = std::get_if<llm::TextBlock>(&item)) size += text->text.size();
     }
     return size;
 }
+
+namespace {
 
 bool MentionsPath(const llm::ToolResultBlock& block, const std::string& path) {
     for (const auto& item : block.content) {
@@ -100,7 +97,7 @@ std::size_t FitRoundResults(
     for (auto& block : results) {
         if (auto* result = std::get_if<llm::ToolResultBlock>(&block)) {
             blocks.push_back(result);
-            sizes.push_back(TextBytes(*result));
+            sizes.push_back(ResultTextBytes(*result));
             total += sizes.back();
         }
     }

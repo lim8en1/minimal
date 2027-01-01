@@ -34,6 +34,9 @@ std::vector<const llm::ToolUseBlock*> ToolUsesOf(const llm::Message& message);
 void CapToolResult(llm::ToolResultBlock& block, std::int64_t max_bytes,
                    tools::ToolOutputSpill* spill = nullptr);
 
+// The bytes of `block`'s text content: what CapToolResult measures.
+std::size_t ResultTextBytes(const llm::ToolResultBlock& block);
+
 // The file a cut of `block` names as its full text. A tool that saved its
 // whole stream itself (bash and python, under <tool_use_id>.txt) and says so
 // in its text has the fuller copy there: that file is adopted, since the

@@ -6803,6 +6803,35 @@ TEST_CASE("a call that fails outside its tool still leaves an error result in it
     }
 }
 
+namespace {
+
+// parallel_safe() throwing: read in the gate phase, before any call runs.
+class ThrowingParallelSafeTool : public FakeTool {
+public:
+    ThrowingParallelSafeTool() : FakeTool("fragile") {}
+    bool parallel_safe() const override { throw std::runtime_error("broken plugin"); }
+};
+
+}  // namespace
+
+TEST_CASE("a tool whose parallel_safe() throws runs serially instead of failing the turn",
+          "[agent_loop][invariant][regression]") {
+    // The gate phase read it unguarded: the throw unwound out of the round,
+    // the assistant's tool_use left unanswered.
+    Harness h;
+    auto owned = std::make_unique<ThrowingParallelSafeTool>();
+    auto* fragile = owned.get();
+    h.registry.Register(std::move(owned));
+    h.provider.PushResponse(ToolUseResponse("tu1", "fragile"));
+    h.provider.PushResponse(TextResponse("done"));
+    h.Build();
+
+    agent::TurnResult result;
+    REQUIRE_NOTHROW(result = h.loop->RunTurn(UserText("go")));
+    CHECK(result.final_text == "done");
+    CHECK(fragile->calls.size() == 1);
+}
+
 TEST_CASE("an elision in place of a fold does not stop the overflow rescue",
           "[agent_loop][compaction]") {
     // No safe boundary (call_1 is never answered), so each compaction elides
