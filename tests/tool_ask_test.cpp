@@ -150,7 +150,7 @@ TEST_CASE("each outcome reads differently to the model", "[tool_ask]") {
         CHECK_FALSE(result->is_error);   // an error would invite a retry
     }
     CHECK(dismissed.content_text.find("dismissed") != std::string::npos);
-    CHECK(timed_out.content_text.find("timeout") != std::string::npos);
+    CHECK(timed_out.content_text.find("in time") != std::string::npos);
     CHECK(timed_out.content_text.find("dismissed") == std::string::npos);
     CHECK(cancelled.content_text.find("cancelled") != std::string::npos);
     CHECK(unavailable.content_text.find("not available") != std::string::npos);
