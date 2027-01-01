@@ -62,8 +62,11 @@ public:
     // "inline api_key" -- safe to log.
     const std::string& description() const { return description_; }
 
+    // Two unconfigured handles are equal whatever identity they were built
+    // with: both mean "no credential".
     friend bool operator==(const SecretHandle& a, const SecretHandle& b) {
-        return a.configured() == b.configured() && a.identity_ == b.identity_;
+        return a.configured() == b.configured() &&
+               (!a.configured() || a.identity_ == b.identity_);
     }
 
 private:

@@ -52,6 +52,8 @@ public:
 
     // Whether some registration's stable identity is `qualified_key`.
     bool Claims(std::string_view qualified_key) const;
+    // Whether a core registration (empty plugin name) has that identity.
+    bool ClaimedByCore(std::string_view qualified_key) const;
 
     // The plugins whose registrations compose `qualified_key`, each once:
     // what RouteAliases compares across tables.
@@ -76,7 +78,7 @@ public:
         std::vector<Entry> entries;                     // registration order
         std::vector<Collision> collisions;              // sorted by surface
         std::vector<std::string> dangling_aliases;      // sorted; SetAlias keys matching nothing
-        std::vector<std::string> ambiguous_identities;  // sorted; composed by 2+ registrations
+        std::vector<std::string> ambiguous_identities;  // sorted; composed by 2+ distinct names
     };
     Result Resolve() const;
 
@@ -90,6 +92,7 @@ private:
     Policy policy_;
     std::vector<Registration> registrations_;
     std::unordered_set<std::string> identities_;
+    std::unordered_set<std::string> core_identities_;
     std::unordered_map<std::string, std::string> aliases_;  // qualified key -> alias
 };
 

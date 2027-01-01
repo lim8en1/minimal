@@ -45,7 +45,9 @@ constexpr bool IsValidSignalName(std::string_view name) {
 // wrapping an UNTRUSTED map strips it first (the router does so for external
 // meta). The body is escaped too ('&' -> "&amp;", '<' -> "&lt;"), so content
 // cannot close the tag early and forge a nested <signal> frame, nor pass for
-// an escaped one.
+// an escaped one. `source` must not be empty (nor only control characters):
+// a frame without one is not a frame to ParseSignalFrame; the callers take it
+// from IsValidSignalName-checked names.
 std::string WrapSignal(const std::string& source, const std::string& signal,
                        const std::map<std::string, std::string>& attributes,
                        const std::string& content);

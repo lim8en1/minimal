@@ -166,3 +166,29 @@ TEST_CASE("RouteAliases refuses a key two plugins compose across tables",
     const std::array<NameTable*, 2> same{&more_tools, &more_commands};
     CHECK(RouteAliases({{"p.x", "y"}}, same).ambiguous.empty());
 }
+
+TEST_CASE("one plugin registering a name twice is a collision, not an ambiguous identity",
+          "[name_table][regression]") {
+    // Registrations were counted, not distinct names: the duplicate read as
+    // a dotted plugin name composing "p.x" twice.
+    NameTable table(Policy::kName);
+    table.Register("p", "x");
+    table.Register("p", "x");
+    const auto result = table.Resolve();
+    CHECK(result.ambiguous_identities.empty());
+    REQUIRE(result.collisions.size() == 1);
+    CHECK(result.collisions[0].claimants == std::vector<std::string>{"p"});
+}
+
+TEST_CASE("RouteAliases reads core from the empty plugin name, not a leading dot",
+          "[name_table][regression]") {
+    // A plugin named ".foo" composes ".foo.bar": it was reported as core's
+    // and left unaliased, while the hosts renamed it anyway.
+    NameTable tools(Policy::kName);
+    tools.Register(".foo", "bar");
+    const std::array<NameTable*, 1> tables{&tools};
+    const auto routing = RouteAliases({{".foo.bar", "baz"}}, tables);
+    CHECK(routing.targets_core.empty());
+    CHECK(routing.dangling.empty());
+    CHECK(tools.Resolve().entries[0].surface_name == "baz");
+}

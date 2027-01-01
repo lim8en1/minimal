@@ -1,6 +1,7 @@
 #include "minimal/plugins/name_table.hpp"
 
 #include <algorithm>
+#include <set>
 
 #include "minimal/common/logger.hpp"
 
@@ -21,6 +22,7 @@ void NameTable::Register(std::string plugin_name, std::string original_name) {
     }
     std::string identity = StableIdentity(plugin_name, original_name);
     identities_.insert(identity);
+    if (plugin_name.empty()) core_identities_.insert(identity);
     registrations_.push_back({std::move(plugin_name), std::move(original_name), std::move(identity)});
 }
 
@@ -40,6 +42,10 @@ std::vector<std::string> NameTable::PluginsClaiming(std::string_view qualified_k
     return plugins;
 }
 
+bool NameTable::ClaimedByCore(std::string_view qualified_key) const {
+    return core_identities_.count(std::string(qualified_key)) != 0;
+}
+
 void NameTable::SetAlias(std::string qualified_key, std::string alias) {
     if (policy_ == Policy::kSlot) {
         common::DefaultLogger().warn("alias '{}' targets a non-aliasable key; ignored",
@@ -56,7 +62,11 @@ NameTable::Result NameTable::Resolve() const {
     // surface -> claimants, in first-registration order. std::map keeps the
     // collision report sorted by surface.
     std::map<std::string, std::vector<std::string>> claimants;
-    std::unordered_map<std::string, int> identity_counts;
+    // identity -> the first (plugin, name) composing it. Only a DIFFERENT
+    // pair makes it ambiguous: one plugin registering a name twice is a
+    // collision (below), not a dotted-name problem.
+    std::unordered_map<std::string, const Registration*> composed_by;
+    std::set<std::string> ambiguous;
     for (const auto& r : registrations_) {
         Entry entry{r.plugin_name, r.original_name, r.stable_identity, r.original_name, false};
         if (const auto it = aliases_.find(r.stable_identity); it != aliases_.end()) {
@@ -65,7 +75,11 @@ NameTable::Result NameTable::Resolve() const {
         }
         auto& owners = claimants[entry.surface_name];
         owners.push_back(r.plugin_name);
-        ++identity_counts[r.stable_identity];
+        if (const auto [it, fresh] = composed_by.emplace(r.stable_identity, &r);
+            !fresh && (it->second->plugin_name != r.plugin_name ||
+                       it->second->original_name != r.original_name)) {
+            ambiguous.insert(r.stable_identity);
+        }
         result.entries.push_back(std::move(entry));
     }
 
@@ -79,13 +93,10 @@ NameTable::Result NameTable::Resolve() const {
         }
         result.collisions.push_back({surface, std::move(unique)});
     }
-    for (const auto& [identity, count] : identity_counts) {
-        if (count > 1) result.ambiguous_identities.push_back(identity);
-    }
+    result.ambiguous_identities.assign(ambiguous.begin(), ambiguous.end());
     for (const auto& [key, alias] : aliases_) {
         if (identities_.count(key) == 0) result.dangling_aliases.push_back(key);
     }
-    std::sort(result.ambiguous_identities.begin(), result.ambiguous_identities.end());
     std::sort(result.dangling_aliases.begin(), result.dangling_aliases.end());
     return result;
 }
@@ -99,12 +110,12 @@ AliasRouting RouteAliases(const std::map<std::string, std::string>& aliases,
             routing.dangling.push_back(key);
             continue;
         }
-        // Core's only when core registered it: an unclaimed ".name" is as
-        // dangling as any other key.
-        if (key.front() == '.') {
-            const bool claimed = std::any_of(tables.begin(), tables.end(),
-                                             [&](NameTable* table) { return table->Claims(key); });
-            (claimed ? routing.targets_core : routing.dangling).push_back(key);
+        // Core's only when core registered it -- by its empty plugin name,
+        // not the key's leading dot, which a plugin named ".foo" shares. An
+        // unclaimed ".name" is as dangling as any other key.
+        if (std::any_of(tables.begin(), tables.end(),
+                        [&](NameTable* table) { return table->ClaimedByCore(key); })) {
+            routing.targets_core.push_back(key);
             continue;
         }
         std::vector<std::string> plugins;

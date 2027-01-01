@@ -15,9 +15,22 @@ std::filesystem::path SpawnLockPath(const std::filesystem::path& socket_path) {
     return socket_path.string() + ".spawn.lock";
 }
 
+namespace {
+
+// Retried on EINTR: a failed open counts as "lock held" for the object's
+// whole life, so an interrupted one must not turn the lock off.
+int OpenLockFile(const std::filesystem::path& path) {
+    int fd = -1;
+    do {
+        fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, S_IRUSR | S_IWUSR);
+    } while (fd < 0 && errno == EINTR);
+    return fd;
+}
+
+}  // namespace
+
 SpawnLock::SpawnLock(const std::filesystem::path& socket_path)
-    : fd_(::open(SpawnLockPath(socket_path).c_str(), O_RDWR | O_CREAT | O_CLOEXEC,
-                 S_IRUSR | S_IWUSR)) {}
+    : fd_(OpenLockFile(SpawnLockPath(socket_path))) {}
 
 SpawnLock::~SpawnLock() {
     if (fd_ >= 0) ::close(fd_);  // releases a held lock with it
