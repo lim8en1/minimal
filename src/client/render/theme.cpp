@@ -274,7 +274,12 @@ Theme Theme::Load(const std::filesystem::path& themes_dir, const std::string& na
     const common::ReadFileResult read = common::ReadFile(file, common::kMaxConfigFileBytes);
     if (!read.ok()) throw std::runtime_error("theme: " + read.error);
     try {
-        return Parse(read.contents, depth, known_plugins);
+        // Named by its file, as ThemeNames lists it and SetTheme takes it:
+        // the document's own "name" may say anything ("My Theme"), and the
+        // picker's current mark compared the two.
+        Theme theme = Parse(read.contents, depth, known_plugins);
+        theme.name_ = name;
+        return theme;
     } catch (const std::runtime_error& e) {
         throw std::runtime_error(file.string() + ": " + e.what());
     }

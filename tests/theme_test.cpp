@@ -86,6 +86,12 @@ TEST_CASE("Theme::Load reads <dir>/<name>.json and reports the path on failure")
     }
     const auto theme = Theme::Load(dir, "unit", ColorDepth::Truecolor);
     CHECK(theme.ColorFor("error") == ftxui::Color(255, 0, 0));
+    // Named by its file, whatever the document calls itself.
+    {
+        std::ofstream out(dir / "mine.json");
+        out << R"({"name": "My Theme", "colors": {}})";
+    }
+    CHECK(Theme::Load(dir, "mine", ColorDepth::Truecolor).name() == "mine");
 
     CHECK_THROWS_WITH(Theme::Load(dir, "missing", ColorDepth::Truecolor),
                       Catch::Matchers::ContainsSubstring("missing.json"));
