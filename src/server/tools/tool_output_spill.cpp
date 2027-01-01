@@ -141,6 +141,7 @@ ToolOutputSpill::ToolOutputSpill(ToolOutputSpill&& other) noexcept
       name_(std::move(other.name_)),
       file_(std::exchange(other.file_, nullptr)),
       started_(other.started_),
+      dir_trusted_(other.dir_trusted_),
       finished_(std::exchange(other.finished_, true)),
       truncated_(other.truncated_),
       written_(other.written_),
@@ -216,9 +217,11 @@ bool ToolOutputSpill::Append(std::string_view chunk) {
     // past the ceiling, rather than left torn before the note.
     truncated_ = true;
     std::size_t cut = common::Utf8FloorToBoundary(chunk, room);
-    if (cut == 0) {
-        while (cut < chunk.size() && cut < 3 && common::IsUtf8Continuation(chunk[cut])) ++cut;
+    std::size_t carried = 0;  // the leading continuation bytes: the last character's end
+    while (carried < chunk.size() && carried < 3 && common::IsUtf8Continuation(chunk[carried])) {
+        ++carried;
     }
+    cut = std::max(cut, carried);
     return write(chunk.substr(0, cut)) &&
            write("\n[... the rest of the output was not saved: the file stops at " +
                  std::to_string(kSpillMaxBytes) + " bytes ...]\n");
@@ -245,6 +248,14 @@ bool ToolOutputSpill::AdoptExisting() {
     if (started_) return false;
     std::error_code ec;
     const fs::path path = ToolOutputDir(project_root_, session_id_) / name_;
+    // Open's rule: a file reached through a planted link is not this
+    // session's to name.
+    if (project_root_.empty()) return false;
+    const fs::path root = common::ProjectLocalDir(project_root_) / kSpillDirName;
+    for (const fs::path& own : {common::ProjectLocalDir(project_root_), root,
+                                ToolOutputDir(project_root_, session_id_), path}) {
+        if (IsSymlink(own)) return false;
+    }
     if (!fs::is_regular_file(path, ec)) return false;
     started_ = true;
     finished_ = true;

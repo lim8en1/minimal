@@ -98,6 +98,8 @@ TEST_CASE("a plugin prompt's kind is scrubbed for the wire", "[wire_prompt][regr
     const auto event = harness->Pop();
     REQUIRE(event.has_value());
     CHECK(event->plugin_prompt().kind() == "a\xEF\xBF\xBDsk");
+    v1::ServerEvent reparsed;
+    CHECK(reparsed.ParseFromString(event->SerializeAsString()));
     harness->pending.Resolve(event->plugin_prompt().request_id(),
                              Reply(tools::PromptOutcome::Dismissed));
     REQUIRE(answered.Ready());

@@ -841,7 +841,8 @@ public:
             if (rest.state_overflow) rest.state_payload.clear();
             // A pipe an earlier drain lost stays lost (drain.hpp: io_error
             // survives a handoff).
-            if (outcome.io_error && !rest.io_error) {
+            // The first error names the first loss.
+            if (outcome.io_error) {
                 rest.io_error = true;
                 rest.io_error_message = std::move(outcome.io_error_message);
             }
@@ -1120,7 +1121,13 @@ private:
             " To stop it: kill -- -" + std::to_string(task->pid) + "]";
         auto display = ProcessDisplay(command, state.cwd, elapsed_ms, outcome.output);
         display["background_task"] = task->id;
-        return ToolResult{false, ComposeResult(outcome.output, footer, ""), std::move(display)};
+        // A pipe lost before the handoff is not the task's to report: said
+        // here, or the output above would pass for all it printed so far.
+        const std::string lost = outcome.io_error ? "[failed reading command output: " +
+                                                        outcome.io_error_message + "]"
+                                                  : std::string();
+        return ToolResult{false, ComposeResult(outcome.output, footer, lost),
+                          std::move(display)};
     }
 
     // Returns the newly adopted cwd on success, so the caller can tell the

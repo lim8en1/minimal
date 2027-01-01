@@ -105,8 +105,9 @@ private:
 // across the tables (a dotted plugin name: tool ("a.b","c") and command
 // ("a","b.c")) lands in `ambiguous`, never applied either: each table alone
 // sees one registration, so Resolve() cannot report it, and the alias would
-// rename both unrelated names. The host treats it as a fatal ambiguous
-// identity. All sorted.
+// rename both unrelated names. So does a key core AND a dotted plugin both
+// compose (".core.x": core's "core.x", plugin ".core"'s "x"). The host
+// treats it as a fatal ambiguous identity. All sorted.
 struct AliasRouting {
     std::vector<std::string> dangling;
     std::vector<std::string> targets_slot;

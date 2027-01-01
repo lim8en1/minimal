@@ -427,7 +427,15 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
         }
         const int rc = poll(poll_fds.empty() ? nullptr : poll_fds.data(),
                             static_cast<nfds_t>(poll_fds.size()), wait_ms);
-        if (rc < 0) return errno == EINTR;
+        if (rc < 0) {
+            if (errno == EINTR) return true;
+            // As the main loop: what the pipes still held is lost, and said so.
+            if (!outcome.io_error) {
+                outcome.io_error = true;
+                outcome.io_error_message = std::string("poll: ") + std::strerror(errno);
+            }
+            return false;
+        }
         if (rc == 0) return false;
         char chunk[kPipeReadChunkBytes];
         for (std::size_t slot = 0; slot < poll_fds.size(); ++slot) {

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <stdexcept>
 #include <thread>
 
@@ -48,20 +49,21 @@ TEST_CASE("concurrent Stops from other threads all return with the task stopped"
     // on the std::thread (the id now lives in an atomic the worker owns).
     // Here two callers race to stop and both must return; the race itself
     // is a thread-sanitizer build's to see.
-    PeriodicTask task([] { return 1ms; }, [] {});
-    std::atomic<bool> go{false};
-    auto stopper = [&] {
-        while (!go.load()) std::this_thread::yield();
-        task.Stop();
+    // Shared, not on this stack: a Stop that regressed into a deadlock fails
+    // the bounded wait below while the stoppers still hold the task.
+    auto task = std::make_shared<PeriodicTask>([] { return 1ms; }, [] {});
+    auto go = std::make_shared<std::atomic<bool>>(false);
+    const auto stopper = [task, go] {
+        while (!go->load()) std::this_thread::yield();
+        task->Stop();
+        return true;
     };
-    // Bounded: a Stop that regressed into a join deadlock fails the wait
-    // rather than hanging the suite.
-    auto first = minimal::testing::RunInBackground([&] { stopper(); return true; });
-    auto second = minimal::testing::RunInBackground([&] { stopper(); return true; });
-    go = true;
+    auto first = minimal::testing::RunInBackground(stopper);
+    auto second = minimal::testing::RunInBackground(stopper);
+    *go = true;
     REQUIRE(first.Ready());
     REQUIRE(second.Ready());
-    task.Stop();  // idempotent: the worker is joined, nothing left to wait on
+    task->Stop();  // idempotent: the worker is joined, nothing left to wait on
     SUCCEED();
 }
 
