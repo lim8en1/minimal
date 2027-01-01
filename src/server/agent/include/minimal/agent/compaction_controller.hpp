@@ -120,8 +120,9 @@ private:
     // free; how many it elided. After a provider overflow the count is taken
     // at kOverflowCountPercent. With nothing to count by, one after an
     // overflow, else none. One count of the request, then each elision
-    // subtracts what the additive counter says it freed. In memory only, and
-    // never moves a message.
+    // subtracts what the additive counter says it freed (counted again only
+    // when no additive counter answers). In memory only, and never moves a
+    // message.
     std::size_t ElideToFit(const ContextMeter& meter, std::optional<std::int64_t> window,
                            bool overflowed);
     // The context the summarizer request carries, as `meter` counts it: the

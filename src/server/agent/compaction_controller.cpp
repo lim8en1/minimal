@@ -158,7 +158,9 @@ void CompactionController::EmitCompactionNotice(std::string_view trigger, std::s
     // The count, like a compaction that ran (Compact's tokens_before): one
     // column, one basis -- a skipped row used to store the reported
     // occupancy beside successful rows' counts. 0: unknown.
-    event.tokens_before = request_.ContextTokens().value_or(0);
+    // Counted whole on both sides of the fold, the anchor left out: the
+    // fold drops the anchor, and the two figures must compare.
+    event.tokens_before = meter_.CountWhole(request_.Fixed()).value_or(0);
     event.tokens_after = event.tokens_before;
     event.reported_tokens_before = working_.tokens().last_reported_context();
     event.created_at_unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -386,7 +388,12 @@ const ContextMeter& CompactionController::SummarizerMeter() const {
 
 std::optional<std::int64_t> CompactionController::SummarizerContext(
     const ContextMeter& meter, bool overflowed, std::optional<std::int64_t> limit) const {
-    std::optional<std::int64_t> counted = meter.RequestTokens(request_.Fixed(), limit);
+    const auto measured = meter.Measure(request_.Fixed(), limit);
+    // Anchored, the figure starts from the last report already: the
+    // occupancy would add that request's output back (NextRequestInputTokens).
+    if (measured && measured->calibrated && !overflowed) return measured->tokens;
+    std::optional<std::int64_t> counted;
+    if (measured) counted = measured->tokens;
     if (counted && overflowed) counted = common::PercentOf(*counted, kOverflowCountPercent);
     const std::int64_t reported = working_.tokens().last_occupancy();
     if (counted) return std::max(*counted, reported);
@@ -428,7 +435,11 @@ std::size_t CompactionController::ElideToFit(const ContextMeter& meter,
         working_.tokens().ForgetLast();
         const auto after = meter.HistoryTokens();
         if (before && after) {
-            const std::int64_t freed = *before - *after;
+            // The additive counter's measure of what went, taken off a figure
+            // that may be another counter's: a guess of the difference, as
+            // the design accepts, never one that adds (a counter that changed
+            // between the two readings).
+            const std::int64_t freed = std::max<std::int64_t>(*before - *after, 0);
             *tokens -= overflowed ? common::PercentOf(freed, kOverflowCountPercent) : freed;
         } else {
             tokens = SummarizerContext(meter, overflowed, limit);
@@ -734,7 +745,7 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     // exists -- a manual /compact was once guaranteed a spurious second
     // summarization this way, and an auto one could chain. The counter's
     // figure stands in until the next report; the cumulative totals stay.
-    event.tokens_after = request_.ContextTokens().value_or(0);
+    event.tokens_after = meter_.CountWhole(request_.Fixed()).value_or(0);
     working_.tokens().ForgetLast();
 
     // GUARD 3: a fold that barely shrank the history (the summary is about as

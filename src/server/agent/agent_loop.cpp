@@ -662,6 +662,22 @@ void AgentLoop::EndFallback() {
     fallback_tried_.clear();
 }
 
+namespace {
+
+// The request as the builder makes it -- its system prompt, every tool, the
+// whole working set -- so a report for it describes the next one. A round
+// that offers fewer tools, or a request built before the registry changed,
+// is not.
+bool IsBuildersRequest(const llm::ChatRequest& request, const FixedPart& fixed) {
+    if (request.system != fixed.system || request.tools.size() != fixed.tools.size()) return false;
+    for (std::size_t i = 0; i < request.tools.size(); ++i) {
+        if (request.tools[i].name != fixed.tools[i].name) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
 // One provider request with the loop's retry policy: a context-overflow refusal
 // compacts and resends once (without spending a retry); other retryable errors back
 // off and retry up to max_retries; anything else rethrows. nullopt means the turn
@@ -705,7 +721,7 @@ std::optional<llm::ChatResponse> AgentLoop::StreamOnModel(llm::ChatRequest& chat
             // the next one.
             sent_.reset();
             if (const FixedPart fixed = request_.Fixed();
-                chat_request.tools.size() == fixed.tools.size() &&
+                IsBuildersRequest(chat_request, fixed) &&
                 chat_request.messages.size() == working_.messages().size()) {
                 sent_ = meter_.Snapshot(fixed);
             }
@@ -727,10 +743,10 @@ std::optional<llm::ChatResponse> AgentLoop::StreamOnModel(llm::ChatRequest& chat
             // The request did not fit the window (the estimate undercounted,
             // or the window is smaller than declared): compact once and
             // resend, instead of failing this turn and every later one.
+            // The figure that sized it was wrong: count it whole from here.
+            if (RetryPolicy::IsContextOverflow(error)) meter_.DropAnchor();
             if (!overflow_recovered && config_.auto_compact && RetryPolicy::IsContextOverflow(error)) {
                 overflow_recovered = true;
-                // The figure that sized it was wrong: count it whole.
-                meter_.DropAnchor();
                 session_.logger.warn(
                     "session {}: provider rejected the request as too large ({}); "
                     "compacting and retrying once",
