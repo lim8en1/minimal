@@ -15,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "minimal/common/units.hpp"
@@ -514,14 +515,110 @@ TEST_CASE("web_fetch: a redirect to another host is handed back, not followed",
           std::string::npos);
 }
 
-TEST_CASE("web_fetch: a relative redirect is refused, not guessed at", "[tools_web][fetch]") {
-    LoopbackServer server(
-        {HttpResponseOf(302, "Found", "text/plain", "", {"Location: /login"})});
+TEST_CASE("ResolveReference: RFC 3986's reference resolution examples", "[tools_web][url_policy]") {
+    // Section 5.4, against its base "http://a/b/c/d;p?q".
+    const std::string base = "http://a/b/c/d;p?q";
+    const std::vector<std::pair<std::string, std::string>> cases = {
+        {"g", "http://a/b/c/g"},          {"./g", "http://a/b/c/g"},
+        {"g/", "http://a/b/c/g/"},        {"/g", "http://a/g"},
+        {"//g", "http://g"},              {"?y", "http://a/b/c/d;p?y"},
+        {"g?y", "http://a/b/c/g?y"},      {"#s", "http://a/b/c/d;p?q#s"},
+        {"", "http://a/b/c/d;p?q"},       {".", "http://a/b/c/"},
+        {"..", "http://a/b/"},            {"../g", "http://a/b/g"},
+        {"../../g", "http://a/g"},        {"../../../../g", "http://a/g"},
+        {"/./g", "http://a/g"},           {"g/../h", "http://a/b/c/h"},
+        {"g;x=1/../y", "http://a/b/c/y"}, {"g?y/./x", "http://a/b/c/g?y/./x"},
+        {"https://other/x/../y", "https://other/y"},
+    };
+    for (const auto& [reference, expected] : cases) {
+        INFO(reference);
+        CHECK(ResolveReference(base, reference) == expected);
+    }
+    // A base with an authority and no path merges under "/".
+    CHECK(ResolveReference("http://a", "g") == "http://a/g");
+    // Dot segments do not make a host out of a path.
+    CHECK_FALSE(ResolveReference(base, "http:/..//evil/x").has_value());
+    CHECK(ResolveReference(base, "/..//evil/x") == "http://a//evil/x");
+    CHECK_FALSE(ResolveReference("not a url", "/g").has_value());
+}
+
+TEST_CASE("web_fetch: a relative redirect is resolved against the URL that answered it",
+          "[tools_web][fetch]") {
+    // One server answers both hops, so each relative form stays on its host.
+    const auto follow = [](const std::string& location, const std::string& from_path) {
+        LoopbackServer server({HttpResponseOf(302, "Found", "text/plain", "", {"Location: " + location}),
+                               HttpResponseOf(200, "OK", "text/plain", "final")});
+        const std::string start = server.url(from_path);
+        auto tool = MakeWebFetchTool(LocalSettings(), net::HttpClient{});
+        auto ctx = Context();
+        const auto result = tool->execute({{"url", start}}, ctx);
+        INFO(result.content_text);
+        CHECK_FALSE(result.is_error);
+        CHECK(result.content_text == "final");
+        const auto heads = server.requests();
+        REQUIRE(heads.size() == 2);
+        const auto line_end = heads[1].find("\r\n");
+        return heads[1].substr(0, line_end);
+    };
+    CHECK(follow("/login", "/dir/page") == "GET /login HTTP/1.1");
+    CHECK(follow("next", "/dir/page") == "GET /dir/next HTTP/1.1");
+    CHECK(follow("../up", "/dir/sub/page") == "GET /dir/up HTTP/1.1");
+    CHECK(follow("?page=2", "/dir/page?page=1") == "GET /dir/page?page=2 HTTP/1.1");
+}
+
+TEST_CASE("web_fetch: a scheme-relative redirect to the same host is followed",
+          "[tools_web][fetch]") {
+    LoopbackServer server({HttpResponseOf(200, "OK", "text/plain", "final")});
+    const std::string same_host = server.url("/x").substr(std::string("http:").size());
+    LoopbackServer redirector(
+        {HttpResponseOf(302, "Found", "text/plain", "", {"Location: " + same_host})});
     auto tool = MakeWebFetchTool(LocalSettings(), net::HttpClient{});
+    auto ctx = Context();
+    const auto result = tool->execute({{"url", redirector.url()}}, ctx);
+    INFO(result.content_text);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text == "final");
+}
+
+TEST_CASE("web_fetch: a relative redirect that names another host is handed back",
+          "[tools_web][fetch]") {
+    LoopbackServer redirector({HttpResponseOf(302, "Found", "text/plain", "",
+                                              {"Location: //localhost:9/elsewhere"})});
+    auto tool = MakeWebFetchTool(LocalSettings(), net::HttpClient{});
+    auto ctx = Context();
+    const auto result = tool->execute({{"url", redirector.url()}}, ctx);
+    CHECK(result.is_error);
+    CHECK(result.content_text.find("to another host: http://localhost:9/elsewhere") !=
+          std::string::npos);
+    CHECK(redirector.requests().size() == 1);
+}
+
+TEST_CASE("web_fetch: relative redirects count against the hop limit", "[tools_web][fetch]") {
+    const auto again = HttpResponseOf(302, "Found", "text/plain", "", {"Location: /again"});
+    LoopbackServer server({again, again, again});
+    auto settings = LocalSettings();
+    settings.fetch_max_redirects = 2;
+    auto tool = MakeWebFetchTool(settings, net::HttpClient{});
     auto ctx = Context();
     const auto result = tool->execute({{"url", server.url()}}, ctx);
     CHECK(result.is_error);
-    CHECK(result.content_text.find("absolute") != std::string::npos);
+    CHECK(result.content_text.find("too many redirects (2)") != std::string::npos);
+    CHECK(server.requests().size() == 3);
+}
+
+TEST_CASE("web_fetch: a redirect to a non-http(s), hostless or empty target is not followed",
+          "[tools_web][fetch]") {
+    for (const std::string location : {"ftp://example.com/x", "http:/x", ""}) {
+        INFO(location);
+        LoopbackServer server(
+            {HttpResponseOf(302, "Found", "text/plain", "", {"Location: " + location})});
+        auto tool = MakeWebFetchTool(LocalSettings(), net::HttpClient{});
+        auto ctx = Context();
+        const auto result = tool->execute({{"url", server.url()}}, ctx);
+        CHECK(result.is_error);
+        CHECK(result.content_text.find("no http(s) Location") != std::string::npos);
+        CHECK(server.requests().size() == 1);
+    }
 }
 
 TEST_CASE("web_fetch: a loopback URL is refused before any request is made",

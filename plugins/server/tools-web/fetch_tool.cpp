@@ -74,23 +74,25 @@ bool ContentTypeLooksBinary(const std::vector<net::HttpHeader>& headers) {
     return false;
 }
 
-// An ABSOLUTE Location header only. A relative one ("/login") would need
-// full RFC 3986 resolution against the current URL to follow correctly;
-// getting that wrong silently (e.g. dropping the scheme/host) is worse than
-// declining to follow it, so this tool reports "cannot follow" instead of
-// guessing.
-std::optional<std::string> AbsoluteRedirectTarget(const std::vector<net::HttpHeader>& headers) {
+// The Location header resolved against the URL that answered it (RFC 3986:
+// "/login", "page?x", "//host/x" and absolute URLs alike), when the result is
+// an http(s) URL. Whether it may be followed is the caller's host check.
+std::optional<std::string> RedirectTarget(const std::string& url,
+                                          const std::vector<net::HttpHeader>& headers) {
     const auto location = net::FindHeaderCI(headers, "Location");
-    if (!location) return std::nullopt;
-    // A scheme is case-insensitive (RFC 3986): `HTTPS://` is absolute too.
-    const auto starts_with = [&location](std::string_view prefix) {
-        return location->size() >= prefix.size() &&
-               std::equal(prefix.begin(), prefix.end(), location->begin(), [](char p, char c) {
-                   return p == std::tolower(static_cast<unsigned char>(c));
+    // Empty would resolve to this same URL: no target, not a loop.
+    if (!location || location->empty()) return std::nullopt;
+    auto target = ResolveReference(url, *location);
+    if (!target || !HostOf(*target)) return std::nullopt;
+    // A scheme is case-insensitive (RFC 3986): `HTTPS://` is http(s) too.
+    const auto scheme_is = [&target](std::string_view scheme) {
+        return target->size() > scheme.size() + 1 && (*target)[scheme.size()] == ':' &&
+               std::equal(scheme.begin(), scheme.end(), target->begin(), [](char s, char c) {
+                   return s == std::tolower(static_cast<unsigned char>(c));
                });
     };
-    if (starts_with("http://") || starts_with("https://")) return *location;
-    return std::nullopt;
+    if (!scheme_is("http") && !scheme_is("https")) return std::nullopt;
+    return target;
 }
 
 class WebFetchTool : public tools::Tool {
@@ -107,7 +109,7 @@ public:
             "Fetch a URL over HTTP(S) and return its content as text. HTML pages are converted "
             "to readable text; images, audio, video, fonts, PDF, zip, gzip, octet-stream and "
             "application/x-* types are refused; anything else is returned as-is. "
-            "Absolute redirects to the same host are followed; a redirect to another host is an error naming the target URL, which "
+            "Redirects to the same host are followed; a redirect to another host is an error naming the target URL, which "
             "you may fetch with its own call. Non-public hosts may be refused. Text longer "
             "than max_bytes is cut, and the last line names a file holding the full text (or "
             "says saving it failed). A body too large to download is an error.";
@@ -208,10 +210,10 @@ public:
             }
 
             if (common::IsRedirectStatus(response.status)) {
-                const auto next = AbsoluteRedirectTarget(response.headers);
+                const auto next = RedirectTarget(url, response.headers);
                 if (!next) {
                     return Error("web_fetch: redirect (HTTP " + std::to_string(response.status) +
-                                ") with no absolute http(s) Location header to follow");
+                                ") with no http(s) Location header to follow");
                 }
                 // Permission was decided for THIS host (host rules, tools-web's
                 // permission model): a hop to another host must be its own,

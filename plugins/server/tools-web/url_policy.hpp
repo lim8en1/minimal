@@ -59,6 +59,14 @@ UrlCheck CheckUrl(const std::string& url, bool allow_private_hosts);
 // so it is safe on the permission path. nullopt when there is none.
 std::optional<std::string> HostOf(const std::string& url);
 
+// A redirect's Location (`reference`) resolved against the URL that answered
+// it (`base`), per RFC 3986 section 5.2: an absolute URL, a scheme-relative
+// "//host/x", an absolute path "/x", a relative path "x" or "../x", a
+// "?query" or an empty reference. Only resolves: the caller checks the
+// result's scheme and host. nullopt when `base` has no "scheme://", or when
+// the result would read back with an authority the reference never named.
+std::optional<std::string> ResolveReference(const std::string& base, const std::string& reference);
+
 // "scheme://host:port" of a URL, lowercased, the port made explicit (443 for
 // https, 80 for http): two URLs with one origin reach the same endpoint the
 // same way. Parsed like HostOf, without resolving. nullopt when there is no
