@@ -1,12 +1,16 @@
 #include "tree_walker.hpp"
 
 #include <algorithm>
-#include <fstream>
+#include <cerrno>
 #include <optional>
 #include <system_error>
 #include <vector>
 
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
+
+#include "minimal/common/policy.hpp"
 #include "minimal/common/units.hpp"
 #include "policy.hpp"
 
@@ -123,26 +127,34 @@ struct State {
             gi_ec) {
             return std::nullopt;
         }
-        std::ifstream in(gitignore, std::ios::binary);
-        if (!in) return std::nullopt;
-        // Size first, then a bounded read: seek-and-tell is what keeps the
-        // cap honest -- reading through the iterator first and trimming after
-        // would still allocate for the whole file.
-        in.seekg(0, std::ios::end);
-        const auto end_pos = in.tellg();
+        // Opened as grep opens a file, not by an ifstream: a symlink or FIFO
+        // swapped in after the check above is refused at open (O_NOFOLLOW,
+        // and O_NONBLOCK so a FIFO cannot block the walk past its deadline),
+        // and the fstat judges what was actually opened.
+        const int fd = ::open(gitignore.c_str(),
+                              O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
+        if (fd < 0) return std::nullopt;
+        struct Closer {
+            int fd;
+            ~Closer() { ::close(fd); }
+        } closer{fd};
+        struct stat opened {};
+        if (::fstat(fd, &opened) != 0 || !S_ISREG(opened.st_mode)) return std::nullopt;
+        // A bounded read: one byte past the cap says the file was cut.
         std::string content;
-        if (end_pos > 0) {
-            const auto capped = std::min<std::streamoff>(end_pos, kMaxGitignoreBytes);
-            content.resize(static_cast<std::size_t>(capped));
-            in.seekg(0, std::ios::beg);
-            in.read(content.data(), capped);
-            content.resize(static_cast<std::size_t>(in.gcount()));
+        char chunk[common::kReadChunkBytes];
+        while (content.size() <= kMaxGitignoreBytes) {
+            const ssize_t got = ::read(fd, chunk, sizeof(chunk));
+            if (got < 0 && errno == EINTR) continue;
+            if (got <= 0) break;
+            content.append(chunk, static_cast<std::size_t>(got));
+        }
+        if (content.size() > kMaxGitignoreBytes) {
             // Cut at the cap: the last line is a fragment of a rule, and
             // `dist/generated/` cut to `dist` would ignore all of dist.
-            if (end_pos > capped) {
-                const auto last_newline = content.rfind('\n');
-                content.resize(last_newline == std::string::npos ? 0 : last_newline + 1);
-            }
+            content.resize(kMaxGitignoreBytes);
+            const auto last_newline = content.rfind('\n');
+            content.resize(last_newline == std::string::npos ? 0 : last_newline + 1);
         }
         return GitignoreSet::Parse(content);
     }

@@ -44,6 +44,12 @@ point of the harness.
   default dotenv deny reaches walked `.env` files the same way. Files too large
   for `grep.max_file_bytes` are skipped whole, never searched as a truncated
   prefix.
+- `grep` prints `--` between separate blocks only when it shows context, as
+  ripgrep does.
+- A walk never follows a symlink it meets, and a file (or `.gitignore`) is
+  opened without following one in its last component. A directory above it
+  that another process swaps for a symlink while the walk runs is followed:
+  the same window `read` has between resolving a path and opening it.
 - `glob` walks the whole tree (within its timeout) and returns the newest
   matches (files and directories alike, by their own mtime) with the total
   match count; `glob.max_results` caps the rows returned, not

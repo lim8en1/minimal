@@ -55,10 +55,10 @@ public:
                 {"description",
                  "Without `/`, matches names at any depth (`*.md` = every .md file); with `/`, "
                  "anchored at `path`: `src/**/*.{hpp,cpp}` for one subtree, `./*.md` for the "
-                 "top level only"}}},
+                 "top level only; a trailing `/` (`src/`) matches directories at any depth"}}},
               {"path",
                {{"type", "string"},
-                {"description", "Directory to search (default: project root), relative to the "
+                {"description", "File or directory to search (default: project root), relative to the "
                                 "project root, or absolute. A path outside the project needs "
                                 "permission and may be refused."}}},
               {"head_limit",
@@ -139,12 +139,14 @@ public:
         // glob_max_results -- the ceiling on paths one call returns. A cap
         // the model asked past is disclosed; the configured default sitting
         // over the ceiling is configuration, applied silently.
-        int head_limit = std::min(S().glob_default_limit, S().glob_max_results);
+        // One snapshot for the whole call (LiveValue's rule).
+        const SearchSettings settings = S();
+        int head_limit = std::min(settings.glob_default_limit, settings.glob_max_results);
         bool clamped = false;
         if (input.contains("head_limit")) {
             const std::int64_t requested = tools::IntegerArgument(input.at("head_limit"));
-            if (requested > S().glob_max_results) {
-                head_limit = S().glob_max_results;
+            if (requested > settings.glob_max_results) {
+                head_limit = settings.glob_max_results;
                 clamped = true;
             } else if (requested > 0) {
                 head_limit = static_cast<int>(requested);
@@ -166,14 +168,8 @@ public:
         // Wildcard forms too -- `/etc/*` or `../*.cpp` can never match a
         // walk-relative path, so they would come back as a confident
         // negative. The rejected pattern is deliberately not echoed.
-        const std::filesystem::path pattern_path(pattern);
-        if (pattern_path.is_absolute()) {
-            return Error("pattern must be relative to the search root");
-        }
-        for (const auto& component : pattern_path) {
-            if (component == "..") {
-                return Error("pattern must not traverse out of the search root");
-            }
+        if (const auto problem = WalkRelativeGlobProblem(pattern)) {
+            return Error("pattern " + *problem);
         }
         // Gitignore's anchoring, as grep's glob: a pattern without `/` names a
         // basename at any depth; one with `/` is anchored at the search root,
@@ -211,7 +207,7 @@ public:
 
         WalkOptions options;
         options.timeout = std::chrono::steady_clock::duration{
-            std::chrono::milliseconds(S().glob_timeout_ms)};
+            std::chrono::milliseconds(settings.glob_timeout_ms)};
         options.is_cancelled = ctx.is_cancelled;
         // No max_file_bytes: the walker only stats files; content is never
         // read, so size cannot bound memory here.
@@ -281,7 +277,7 @@ public:
         if (stats.cancelled) notes.push_back("stopped early: cancelled");
         if (stats.skipped_entries > 0) {
             notes.push_back(std::to_string(stats.skipped_entries) +
-                            " director(y entries) skipped: over the per-directory cap");
+                            " directory entries skipped: over the per-directory cap");
         }
         if (stats.skipped_deep > 0) {
             notes.push_back(std::to_string(stats.skipped_deep) +
@@ -321,11 +317,14 @@ public:
         // footer says so -- a partial result presented as complete is the
         // one failure mode worse than a truncation.
         const bool partial = stats.timed_out || stats.cancelled;
-        if (total > static_cast<int>(kept.size())) {
+        // A partial walk states its total even when every match seen is
+        // shown: without it the "at least" the README promises was absent.
+        if (partial || total > static_cast<int>(kept.size())) {
             // glob has no offset: the footer names the levers that do exist,
             // or the model reruns the same call hoping for the next page.
             // Raising head_limit is one only while it is under the cap.
-            const bool can_raise = head_limit < S().glob_max_results;
+            const bool can_raise =
+                total > static_cast<int>(kept.size()) && head_limit < settings.glob_max_results;
             out += "(" + std::string(partial ? "at least " : "") + std::to_string(total) +
                    " total; showing newest " + std::to_string(kept.size()) +
                    ". No paging: narrow pattern or path" +
@@ -335,7 +334,7 @@ public:
             // The cap's value, never its setting name: the model can lower
             // head_limit, not edit plugins.d.
             out += "(head_limit clipped to the maximum of " +
-                   std::to_string(S().glob_max_results) + " results)\n";
+                   std::to_string(settings.glob_max_results) + " results)\n";
         }
         for (const auto& note : notes) out += "(" + note + ")\n";
         return ToolResult{false, out};

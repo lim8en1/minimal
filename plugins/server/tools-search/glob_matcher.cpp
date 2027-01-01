@@ -2,6 +2,7 @@
 
 
 #include <cctype>
+#include <filesystem>
 
 #include "minimal/common/units.hpp"
 #include "policy.hpp"
@@ -35,6 +36,16 @@ void EmitEscaped(std::string& out, char c) {
 // escapes; npos when unterminated. Shared by TranslateBody and the outer
 // segment scanner -- the scanner must not split a segment at a backslash
 // that lives INSIDE a class.
+// The `]` ending a POSIX class (`[:alpha:]`) opening at glob[j] == '[', or
+// npos when none opens there. git's wildmatch has them, and so does RE2.
+std::size_t PosixClassEnd(std::string_view glob, std::size_t j) {
+    if (glob[j] != '[' || j + 1 >= glob.size() || glob[j + 1] != ':') {
+        return std::string_view::npos;
+    }
+    const std::size_t end = glob.find(":]", j + 2);
+    return end == std::string_view::npos ? end : end + 1;
+}
+
 std::size_t FindClassClose(std::string_view glob, std::size_t i) {
     const std::size_t n = glob.size();
     std::size_t j = i + 1;
@@ -48,12 +59,21 @@ std::size_t FindClassClose(std::string_view glob, std::size_t i) {
             ++j;
             continue;
         }
+        // `[[:alpha:]]`: the class's `]` is the second, not the first.
+        if (const std::size_t posix = PosixClassEnd(glob, j); posix != std::string_view::npos) {
+            j = posix;
+            continue;
+        }
         if (glob[j] == ']') return j;
     }
     return std::string_view::npos;
 }
 
-bool TranslateBody(std::string_view glob, std::string& out) {
+// `at_start` / `at_end`: whether `glob` begins / ends the pattern (or a
+// brace alternative). A stretch cut off by an escape or a brace is not: the
+// `**` placements below are judged against the whole pattern, and `a\}**`
+// made its `**` a whole pattern that crossed `/`.
+bool TranslateBody(std::string_view glob, std::string& out, bool at_start, bool at_end) {
     const std::size_t n = glob.size();
     std::size_t i = 0;
     while (i < n) {
@@ -67,19 +87,19 @@ bool TranslateBody(std::string_view glob, std::string& out) {
                 // instead of the whole tree the way ripgrep and VS Code
                 // treat it. Every real `**` placement pairs with a `/`; the
                 // whole-pattern case is the one with none at all to pair.
-                if (i == 0 && i + 2 == n) {
+                if (at_start && at_end && i == 0 && i + 2 == n) {
                     out += ".*";
                     i += 2;
                     continue;
                 }
                 // `**/` at the very start: zero or more leading directories.
-                if (i == 0 && i + 2 < n && glob[i + 2] == '/') {
+                if (at_start && i == 0 && i + 2 < n && glob[i + 2] == '/') {
                     out += "(?:.*/)?";
                     i += 3;
                     continue;
                 }
                 // `/**` at the very end: everything beneath.
-                if (i + 2 == n && i > 0 && glob[i - 1] == '/') {
+                if (at_end && i + 2 == n && i > 0 && glob[i - 1] == '/') {
                     out += ".*";
                     i += 2;
                     continue;
@@ -125,7 +145,11 @@ bool TranslateBody(std::string_view glob, std::string& out) {
             // not RE2's negation.
             for (std::size_t k = body; k < close; ++k) {
                 const char member = glob[k];
-                if (member == '\\' && k + 1 < close) {
+                if (const std::size_t posix = PosixClassEnd(glob, k);
+                    posix != std::string_view::npos && posix < close) {
+                    out.append(glob.substr(k, posix + 1 - k));  // RE2 reads it as is
+                    k = posix;
+                } else if (member == '\\' && k + 1 < close) {
                     const char literal = glob[++k];
                     if (std::isalnum(static_cast<unsigned char>(literal)) == 0) out += '\\';
                     out += literal;
@@ -268,7 +292,9 @@ bool GlobToRegexImpl(std::string_view glob, GlobFlags flags, int depth, std::str
             i += 1;
             continue;
         }
-        if (!TranslateBody(glob.substr(seg_start, i - seg_start), out)) return false;
+        if (!TranslateBody(glob.substr(seg_start, i - seg_start), out, seg_start == 0, i == n)) {
+            return false;
+        }
         if (out.size() > kMaxTranslatedBytes) return false;
     }
     return out.size() <= kMaxTranslatedBytes;
@@ -286,6 +312,15 @@ std::optional<std::string> GlobToRegex(std::string_view glob, GlobFlags flags) {
     out.reserve(glob.size() * 2);
     if (!GlobToRegexImpl(glob, flags, 0, out)) return std::nullopt;
     return out;
+}
+
+std::optional<std::string> WalkRelativeGlobProblem(std::string_view glob) {
+    const std::filesystem::path path(glob);
+    if (path.is_absolute()) return "must be relative to the search root";
+    for (const auto& component : path) {
+        if (component == "..") return "must not traverse out of the search root";
+    }
+    return std::nullopt;
 }
 
 bool IsLiteralGlob(std::string_view glob) {

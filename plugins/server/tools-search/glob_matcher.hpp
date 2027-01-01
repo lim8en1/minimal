@@ -40,6 +40,12 @@ constexpr bool HasFlag(GlobFlags value, GlobFlags flag) {
 // over one bad line).
 std::optional<std::string> GlobToRegex(std::string_view glob, GlobFlags flags);
 
+// Why `glob` can never match a walk-relative path -- "must be relative to
+// the search root" (absolute) or "must not traverse out of the search root"
+// (a `..` component) -- or nullopt when it can. Both tools refuse such a
+// glob: walked, it would come back as a confident "nothing found".
+std::optional<std::string> WalkRelativeGlobProblem(std::string_view glob);
+
 // True when the pattern contains no glob metacharacters, so it names at most
 // one concrete path -- the glob tool's fast path.
 bool IsLiteralGlob(std::string_view glob);
