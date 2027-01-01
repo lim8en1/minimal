@@ -155,7 +155,9 @@ agent::ContextSection ProjectContextSection(const ProjectContext& context) {
     section.source = context.relative_path.empty() ? context.file_name : context.relative_path;
     section.body = context.body;
     if (context.truncated) {
-        section.body += "\n\n[... " + context.file_name + " truncated: showing the first " +
+        // The marker alone when nothing was kept: no blank lines ahead of it.
+        if (!section.body.empty()) section.body += "\n\n";
+        section.body += "[... " + context.file_name + " truncated: showing the first " +
                         std::to_string(context.body.size()) +
                         (context.total_bytes > context.body.size()
                              ? " of " + std::to_string(context.total_bytes)

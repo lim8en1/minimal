@@ -127,7 +127,7 @@ TEST_CASE("project context: an empty file carries no instructions", "[project_co
         REQUIRE(cut.has_value());
         CHECK(cut->body.empty());
         CHECK(cut->truncated);
-        CHECK(ProjectContextSection(*cut).body.find("AGENTS.md truncated") != std::string::npos);
+        CHECK(ProjectContextSection(*cut).body.starts_with("[... AGENTS.md truncated"));
     }
 }
 

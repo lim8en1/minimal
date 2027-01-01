@@ -88,8 +88,9 @@ std::optional<ProjectContext> LoadProjectContext(const std::filesystem::path& pr
 // The context section for a loaded file: titled as the project's
 // instructions, its source the file's path relative to the project root
 // (relative_path), its body the file's text with a marker when it was cut.
-// Core frames it. An empty body (which the loader already refuses) gives an
-// all-empty section, which contributes nothing.
+// Core frames it. An empty body gives an all-empty section, which contributes
+// nothing -- unless the file was cut inside its first character: then the
+// section is the truncation marker alone.
 agent::ContextSection ProjectContextSection(const ProjectContext& context);
 
 }  // namespace minimal::project_context
