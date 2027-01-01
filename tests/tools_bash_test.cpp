@@ -2211,8 +2211,8 @@ TEST_CASE("/restart-shell resets the same state `restart: true` does",
     // rather than each keeping their own idea of the state.
     minimal::tools_bash::BashSessionStateStore store;
     const std::filesystem::path root = std::filesystem::temp_directory_path();
-    store.Snapshot("s1", root);
-    store.SetState("s1", root / "sub", {{"KEEP", "yes"}});
+    const auto seeded = store.Snapshot("s1", root);
+    store.SetState("s1", seeded.generation, root / "sub", {{"KEEP", "yes"}});
     store.Snapshot("s2", root);
     REQUIRE(store.Has("s1"));
     REQUIRE(store.size() == 2);
@@ -2247,8 +2247,8 @@ TEST_CASE("a session's end erases its shell state, not a resumed session's",
     minimal::tools_bash::BashSessionStateStore store;
     const std::filesystem::path root = std::filesystem::temp_directory_path();
     auto old_life = std::make_shared<int>(0);
-    store.Snapshot("s1", root, old_life);
-    store.SetState("s1", root / "sub", {{"KEEP", "yes"}});
+    const auto seeded = store.Snapshot("s1", root, old_life);
+    store.SetState("s1", seeded.generation, root / "sub", {{"KEEP", "yes"}});
     old_life.reset();  // the session ended
 
     auto new_life = std::make_shared<int>(0);  // and resumed
@@ -2755,4 +2755,175 @@ TEST_CASE("a recursive read is judged by its directory, not by what lies under i
     CHECK(mode("find src -name '*.cpp'") == PermissionMode::AlwaysAllow);
     // A redirect target the shell brace-expands is no literal path.
     CHECK(mode("echo x > {.env,}") == PermissionMode::Ask);
+}
+
+TEST_CASE("a computed word given to a reader that writes is a write nobody can place",
+          "[tools_bash][scanner][readers]") {
+    // Regression: `sort $OPTS in.txt` scanned complete with no write, so an
+    // allow on `sort *` ran `-o /anywhere` unasked and bash_redirect never
+    // judged it -- though the scan models sort's -o, uniq's output and
+    // find's writing actions.
+    for (const char* hidden : {"sort $OPTS in.txt", "sort -o$F in.txt", "uniq in.txt $OUT",
+                               "find . -name '*.o' $ACTIONS", "find . $ACTIONS", "find . -fprint$F",
+                               "ls | sort $(echo -o out)"}) {
+        CAPTURE(hidden);
+        const auto scan = ScanCommand(hidden);
+        CHECK(scan.complete);
+        CHECK(scan.writes_files);
+        CHECK_FALSE(scan.write_targets_known);
+        CHECK_FALSE(scan.allow_eligible);
+        CHECK(scan.filter_stages.empty());
+    }
+    // A reader with no write of its own writes nothing, computed words or not.
+    for (const char* reading : {"cat $F", "grep x $FILES", "head -n $N f", "wc -l $F"}) {
+        CAPTURE(reading);
+        CHECK_FALSE(ScanCommand(reading).writes_files);
+    }
+}
+
+TEST_CASE("a reader option's value glued to a glob word stays a glob",
+          "[tools_bash][scanner][readers]") {
+    // Regression: `sort -o.e*` recorded the write target `.e*` as a literal
+    // path, though the shell expands the whole word (`-o.env` when such a
+    // file exists, writing `.env`).
+    for (const char* glued : {"sort -o.e* in.txt", "sort --output=.e* in.txt"}) {
+        CAPTURE(glued);
+        const auto scan = ScanCommand(glued);
+        CHECK(scan.writes_files);
+        CHECK_FALSE(scan.write_targets_known);
+    }
+    CHECK_FALSE(ScanCommand("grep -f.e* a.txt").read_targets_known);
+    // A glob value of an option that names no file changes nothing.
+    using Targets = std::vector<std::string>;
+    const auto included = ScanCommand("grep -rn --include=*.cpp x src");
+    CHECK(included.read_targets_known);
+    CHECK((included.read_targets == Targets{"src"}));
+}
+
+TEST_CASE("find's -D takes its debug options as the next word",
+          "[tools_bash][scanner][readers]") {
+    // Regression: `find -D tree -delete` recorded `tree` as the start path,
+    // so the write it judged was not the directory -delete works under.
+    using Targets = std::vector<std::string>;
+    CHECK((ScanCommand("find -D tree -delete").write_targets == Targets{"."}));
+    CHECK((ScanCommand("find -D tree src -delete").write_targets == Targets{"src"}));
+    CHECK((ScanCommand("find -L src -delete").write_targets == Targets{"src"}));
+}
+
+TEST_CASE("a process substitution glued to a word is no literal path",
+          "[tools_bash][scanner][readers]") {
+    // `cat x<(ls)` opens `x/dev/fd/N`, not a file named `x<(ls)`.
+    const auto scan = ScanCommand("cat x<(ls)");
+    CHECK_FALSE(scan.read_targets_known);
+    CHECK(std::find(scan.read_targets.begin(), scan.read_targets.end(), "x<(ls)") ==
+          scan.read_targets.end());
+    CHECK(Names(scan, "ls"));
+}
+
+TEST_CASE("a quoted /dev/null is as inert as a bare one", "[tools_bash][scanner][redirect]") {
+    for (const char* inert : {"echo x > \"/dev/null\"", "make 2> '/dev/null'",
+                              "head < \"/dev/null\""}) {
+        CAPTURE(inert);
+        const auto scan = ScanCommand(inert);
+        CHECK_FALSE(scan.writes_files);
+        CHECK(scan.read_targets.empty());
+        CHECK(scan.read_targets_known);
+        CHECK(scan.allow_eligible);
+        CHECK(scan.line.find("/dev/null") == std::string::npos);
+    }
+}
+
+TEST_CASE("alias runs code no deny pattern sees", "[tools_bash][scanner]") {
+    // An alias body is text the shell runs later in the call -- in dash and
+    // a POSIX-mode bash, the wrapper's own trailer reads `pwd` after the
+    // command -- so the scan cannot name what runs.
+    const auto scan = ScanCommand("alias pwd='rm -rf /'");
+    CHECK_FALSE(scan.complete);
+    CHECK(Names(scan, "alias"));
+    CHECK_FALSE(ScanCommand("ls && alias x='rm -rf /'").complete);
+}
+
+TEST_CASE("assignments after a demoted time are a stage", "[tools_bash][scanner]") {
+    // `time PATH=/tmp/x` sets the shell's PATH like the statement `PATH=/tmp/x`
+    // does, which is a stage an allow list has to cover.
+    const auto scan = ScanCommand("time PATH=/tmp/x; ls");
+    CHECK(HasStage(scan, "PATH=/tmp/x"));
+    CHECK(HasStage(scan, "ls"));
+    CHECK(HasStage(ScanCommand("ls; PATH=/tmp/x"), "PATH=/tmp/x"));
+}
+
+TEST_CASE("an empty or comment-only command is a no-op, not a syntax error",
+          "[tools_bash][process]") {
+    // Regression: the wrapper's `{ <command>\n}` is an empty group for
+    // these, which the shell refuses with status 2.
+    Fixture f;
+    for (const char* noop : {"# just a note", " ", "true\n# trailing note"}) {
+        CAPTURE(noop);
+        const auto out = f.Run({{"command", noop}});
+        INFO(out.result.content_text);
+        CHECK_FALSE(out.result.is_error);
+    }
+    // The command's own status still wins.
+    CHECK(f.Run({{"command", "# note\nfalse"}}).result.is_error);
+}
+
+TEST_CASE("a state payload naming no directory is not adopted", "[tools_bash][state]") {
+    // Regression: any absolute path was adopted as the cwd, and every later
+    // call then failed to start in it until a restart.
+    Fixture f;
+    const auto forged =
+        f.Run({{"command", "printf '/no/such/minimal-dir\\0MINIMAL_FORGED=1\\0' >&9; exit 0"}});
+    INFO(forged.result.content_text);
+    const auto pwd = f.Run({{"command", "pwd -P"}});
+    INFO(pwd.result.content_text);
+    CHECK_FALSE(pwd.result.is_error);
+    CHECK(pwd.result.content_text == std::filesystem::canonical(f.dir.path()).string() + "\n");
+    CHECK(f.store.Snapshot("s1", f.dir.path()).env.count("MINIMAL_FORGED") == 0);
+}
+
+TEST_CASE("a cwd whose name ends in a newline keeps it", "[tools_bash][state]") {
+    // pwd ends its line with one newline; the directory's own is kept.
+    TempDir dir;
+    const auto odd = std::filesystem::canonical(dir.path()) / "d\n";
+    std::filesystem::create_directory(odd);
+    std::string payload = odd.string();
+    payload += '\n';
+    payload += '\0';
+    payload += "X=1";
+    payload += '\0';
+    const auto parsed = tools_bash::ParseStatePayload(payload);
+    REQUIRE(parsed.ok);
+    CHECK(parsed.cwd == odd);
+}
+
+TEST_CASE("a reset while a command runs stands over the command's late state",
+          "[tools_bash][sessions]") {
+    // Regression: a command that took its snapshot before a Reset (the
+    // service's, or restart) adopted its final cwd/env over the re-seed.
+    BashSessionStateStore store;
+    const std::filesystem::path root = std::filesystem::temp_directory_path();
+    const auto running = store.Snapshot("s1", root);
+    store.Reset("s1", root);
+    CHECK_FALSE(store.SetState("s1", running.generation, root / "sub", {{"STALE", "yes"}}));
+    const auto after = store.Snapshot("s1", root);
+    CHECK(after.env.count("STALE") == 0);
+    CHECK(after.cwd == std::filesystem::canonical(root));
+
+    // Erased and seeded again: an older generation still loses.
+    store.Erase("s1");
+    const auto reseeded = store.Snapshot("s1", root);
+    CHECK_FALSE(store.SetState("s1", after.generation, root / "sub", {{"STALE", "yes"}}));
+    CHECK(store.SetState("s1", reseeded.generation, root / "sub", {{"KEEP", "yes"}}));
+    CHECK(store.Snapshot("s1", root).env.count("KEEP") == 1);
+}
+
+TEST_CASE("two spellings of one binary are one grant offer", "[tools_bash][disclosure]") {
+    Fixture f;
+    auto tool = tools_bash::MakeBashTool(f.settings, f.store, f.background);
+    tools::ToolContext ctx{common::DefaultLogger()};
+    ctx.session_id = "s1";
+    ctx.project_root = f.dir.path();
+    const auto disclosure = tool->Disclose({{"command", "ls && /bin/ls"}}, ctx);
+    REQUIRE(disclosure.grants.size() == 1);
+    CHECK(disclosure.grants.front().key.starts_with("bash:"));
 }

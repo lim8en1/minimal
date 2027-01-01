@@ -28,8 +28,11 @@ namespace {
 // path and is therefore grantable, whereas these have no program at all.
 bool RunsUnnamedCode(std::string_view word) {
     // `trap 'cmd' EXIT` runs its string at the signal, in this same call.
+    // `alias pwd='cmd'` runs its string wherever the word is read later: in
+    // dash and a POSIX-mode bash (/bin/sh on macOS) aliases expand, and the
+    // wrapper's own trailer (bash_process.cpp) reads `pwd` after the command.
     return word == "eval" || word == "." || word == "source" || word == "exec" ||
-           word == "trap";
+           word == "trap" || word == "alias";
 }
 
 // Shell reserved words that THIS GRAMMAR leaves unstructured: `time` and
@@ -191,8 +194,9 @@ std::optional<RedirectWrite> RedirectWrites(TSNode redirect, std::string_view sr
             text.find_first_not_of("0123456789") == std::string_view::npos) {
             return std::nullopt;  // >&N: fd duplication, not a write
         }
-        if (type == "word" && text == "/dev/null") return std::nullopt;
-        return RedirectWrite{LiteralTarget(child, src)};  // a real file, or unreadable
+        auto target = LiteralTarget(child, src);
+        if (target == "/dev/null") return std::nullopt;  // `> /dev/null`, `> "/dev/null"`
+        return RedirectWrite{std::move(target)};          // a real file, or unreadable
     }
     return RedirectWrite{};  // operator with no recognizable destination: assume a write
 }
@@ -231,8 +235,9 @@ std::optional<RedirectRead> RedirectReads(TSNode redirect, std::string_view src)
             text.find_first_not_of("0123456789") == std::string_view::npos) {
             return std::nullopt;  // <&N: fd duplication
         }
-        if (type == "word" && text == "/dev/null") return std::nullopt;
-        return RedirectRead{*input_op == "<" ? LiteralTarget(child, src) : std::nullopt};
+        auto target = LiteralTarget(child, src);
+        if (target == "/dev/null") return std::nullopt;
+        return RedirectRead{*input_op == "<" ? std::move(target) : std::nullopt};
     }
     return RedirectRead{};
 }
@@ -399,8 +404,11 @@ ReaderArg ArgOf(TSNode node, std::string_view src) {
     // as an argument, `\;` is `;`, `{}` is `{}` (no comma, no range), and
     // a wildcard makes it a glob.
     // (The grammar reads `{}` as a concatenation of brace tokens.)
+    // A process substitution glued to a word (`x<(ls)`) is a path the shell
+    // makes up (`x/dev/fd/63`), not the text.
     if ((type == "word" || type == "concatenation") && !raw.empty() && raw.front() != '~' &&
-        raw.find_first_of("$`'\"") == std::string_view::npos && !BraceExpands(raw)) {
+        raw.find_first_of("$`'\"") == std::string_view::npos && !BraceExpands(raw) &&
+        raw.find("<(") == std::string_view::npos && raw.find(">(") == std::string_view::npos) {
         std::string decoded;
         bool glob = false;
         for (std::size_t i = 0; i < raw.size(); ++i) {
@@ -467,15 +475,27 @@ public:
     }
 
 private:
+    // A node on the walk's stack with what the walk knows of its place:
+    // its parent, and whether it sits in the `((...))` header of a C-style
+    // for. Carried down rather than asked for: ts_node_parent searches down
+    // from the root each time, which made a long `A=1 && B=2 && ...` chain
+    // (a left-deep tree) quadratic.
+    struct Frame {
+        TSNode node;
+        TSNode parent;
+        bool for_header;
+    };
+
     void Walk(TSNode root) {
-        std::vector<TSNode> stack{root};
+        std::vector<Frame> stack{{root, TSNode{}, false}};
         while (!stack.empty()) {
-            const TSNode node = stack.back();
+            const Frame frame = stack.back();
             stack.pop_back();
+            const TSNode node = frame.node;
             const std::string type = ts_node_type(node);
             const std::uint32_t n = ts_node_named_child_count(node);
             if (type == "redirected_statement") AttributeStrayWords(node);
-            if (type == "command") RecordStage(node);
+            if (type == "command") RecordStage(node, frame.parent);
             if (type == "declaration_command" || type == "unset_command") {
                 RecordStateStage(node);
             } else if (type == "variable_assignment" || type == "variable_assignments") {
@@ -483,9 +503,10 @@ private:
                 // a declaration's assignments are part of the declaration.
                 // The counter of `for ((i=0; ...))` is arithmetic, not a
                 // statement.
-                const std::string_view parent = ts_node_type(ts_node_parent(node));
+                const std::string_view parent =
+                    ts_node_is_null(frame.parent) ? "" : ts_node_type(frame.parent);
                 if (parent != "command" && parent != "declaration_command" &&
-                    parent != "variable_assignments" && !InArithmeticForHeader(node)) {
+                    parent != "variable_assignments" && !frame.for_header) {
                     RecordStateStage(node);
                 }
             }
@@ -515,7 +536,7 @@ private:
                 out_.expands_braces = true;
             }
             if (type == "command_name") {
-                if (HandleCommandName(node)) continue;
+                if (HandleCommandName(node, frame.parent)) continue;
                 // The program is computed, not named ($X args, foo$(nproc)
                 // bar) -- nothing meaningful to grant. The subtree may still
                 // contain command_substitutions whose commands ARE literal,
@@ -528,7 +549,15 @@ private:
             }
             // Pushed in reverse so children are VISITED in order: disclosure
             // order is the command's order, and tests assert on it.
-            for (std::uint32_t i = n; i-- > 0;) stack.push_back(ts_node_named_child(node, i));
+            // Inside the `((...))` header of a C-style for, not its body: a
+            // statement boundary ends it.
+            const bool for_header =
+                type == "c_style_for_statement" ||
+                (frame.for_header && type != "do_group" && type != "compound_statement" &&
+                 type != "list" && type != "program");
+            for (std::uint32_t i = n; i-- > 0;) {
+                stack.push_back({ts_node_named_child(node, i), node, for_header});
+            }
         }
     }
 
@@ -540,7 +569,7 @@ private:
     // without the prefix goes to unprefixed_stages, for ask/deny only).
     // Substitution stages included: the allow conjunction must cover EVERY
     // program the parse names, which is exactly the grant model.
-    void RecordStage(TSNode node) {
+    void RecordStage(TSNode node, TSNode parent) {
         const std::uint32_t n = ts_node_named_child_count(node);
         std::vector<Piece> pieces;
         bool cut = true;  // nothing before the first piece to join to
@@ -595,11 +624,17 @@ private:
         // arguments -- not just the program word: "git status" must come out
         // of `git status -C x`, or argument-bearing rules could never match.
         const std::string bare = JoinPieces(pieces, /*with_prefix=*/false);
-        if (bare.empty()) return;  // bare assignments: no stage to speak of
+        if (bare.empty()) {
+            // Only assignments are left: after a demoted `time` (`time X=1`)
+            // they set the shell's own variables, a statement like `X=1`.
+            const std::string assignments = JoinPieces(pieces, /*with_prefix=*/true);
+            if (!assignments.empty()) AddUnique(out_.stages, assignments);
+            return;
+        }
         const bool prefixed = pieces.front().prefix;
         std::string stage = prefixed ? JoinPieces(pieces, true) : bare;
         if (prefixed) AddUnique(out_.unprefixed_stages, bare);
-        if (!AnalyzeProgram(node, pieces, prefixed, bare)) not_filter_.insert(stage);
+        if (!AnalyzeProgram(node, parent, pieces, prefixed, bare)) not_filter_.insert(stage);
         AddUnique(out_.stages, std::move(stage));
     }
 
@@ -630,7 +665,8 @@ private:
     // -exec is not, nor is the directory a `cd` moves to -- the bash rules
     // judge what the command names (README, "Known limits").
     // True when the stage is a filter on a pipe (filter_stages).
-    bool AnalyzeProgram(TSNode command, const std::vector<Piece>& pieces, bool prefixed,
+    bool AnalyzeProgram(TSNode command, TSNode parent, const std::vector<Piece>& pieces,
+                        bool prefixed,
                         const std::string& bare) {
         const auto program = std::find_if(pieces.begin(), pieces.end(),
                                           [](const Piece& piece) { return !piece.prefix; });
@@ -662,6 +698,11 @@ private:
         }
         if (call.reads_unknown) out_.read_targets_known = false;
         // A reader's write flags are writes, judged like an output redirect.
+        if (call.writes_unknown) {
+            out_.writes_files = true;
+            out_.allow_eligible = false;
+            out_.write_targets_known = false;
+        }
         for (const auto& write : call.writes) {
             out_.writes_files = true;
             out_.allow_eligible = false;
@@ -674,8 +715,8 @@ private:
         // A filter on a pipe -- reading only what the stage before it writes
         // -- needs no allow of its own.
         if (!prefixed && IsPipeFilterProgram(base) && IsPureFilter(call)) {
-            const TSNode parent = ts_node_parent(command);
-            if (std::string_view(ts_node_type(parent)) == "pipeline" &&
+            if (!ts_node_is_null(parent) &&
+                std::string_view(ts_node_type(parent)) == "pipeline" &&
                 ts_node_named_child(parent, 0).id != command.id) {
                 AddUnique(out_.filter_stages, bare);
                 return true;
@@ -708,22 +749,6 @@ private:
             return;
         }
         out_.read_targets.push_back(*path);
-    }
-
-    // Inside the `((...))` header of a C-style for, not its body.
-    static bool InArithmeticForHeader(TSNode node) {
-        for (TSNode up = ts_node_parent(node); !ts_node_is_null(up); up = ts_node_parent(up)) {
-            const std::string_view type = ts_node_type(up);
-            if (type == "c_style_for_statement") return true;
-            // A statement boundary: no for header above it that matters.
-            // Walking on to the root made a long chain of assignments
-            // quadratic.
-            if (type == "do_group" || type == "compound_statement" || type == "list" ||
-                type == "program") {
-                return false;
-            }
-        }
-        return false;
     }
 
     static bool IsRedirect(std::string_view type) {
@@ -840,7 +865,7 @@ private:
     // Returns true when the name was handled as a literal (recorded, or
     // reserved-word arguments recorded); false means "computed, not named" and
     // the CALLER descends into the children on the shared stack.
-    bool HandleCommandName(TSNode node) {
+    bool HandleCommandName(TSNode node, TSNode command) {
         std::string text;
         bool literal = true;
         const std::uint32_t n = ts_node_named_child_count(node);
@@ -851,7 +876,7 @@ private:
             }
         }
         if (!literal) return false;
-        HandleLiteralName(node, std::move(text));
+        HandleLiteralName(node, command, std::move(text));
         return true;
     }
 
@@ -860,11 +885,10 @@ private:
     // is env's own word; every later word of its command is looked at, the
     // wrapped program's own included -- an extra prompt for `env grep -S x`
     // is the safe side of not parsing env's options.
-    void FailOnSplitString(TSNode env_word) {
-        const TSNode parent = ts_node_parent(env_word);
-        const std::uint32_t n = ts_node_named_child_count(parent);
+    void FailOnSplitString(TSNode env_word, TSNode command) {
+        const std::uint32_t n = ts_node_named_child_count(command);
         for (std::uint32_t i = 0; i < n; ++i) {
-            const TSNode child = ts_node_named_child(parent, i);
+            const TSNode child = ts_node_named_child(command, i);
             if (ts_node_start_byte(child) <= ts_node_start_byte(env_word)) continue;
             std::string word;
             if (!CollectLiteral(child, src_, word)) word = std::string(Trim(NodeText(child, src_)));
@@ -874,7 +898,7 @@ private:
         }
     }
 
-    void HandleLiteralName(TSNode node, std::string text) {
+    void HandleLiteralName(TSNode node, TSNode command, std::string text) {
         if (RunsUnnamedCode(text)) {
             Record(std::move(text));
             out_.complete = false;
@@ -903,12 +927,11 @@ private:
             // would report complete=true on a disclosure that silently
             // dropped the one program that matters, the exact invariant
             // violation the header comment calls out.
-            const TSNode parent = ts_node_parent(node);
-            const std::uint32_t n = ts_node_named_child_count(parent);
+            const std::uint32_t n = ts_node_named_child_count(command);
             bool seen_reserved = false;
             bool is_program_slot = true;  // first child strictly after `node`
             for (std::uint32_t i = 0; i < n; ++i) {
-                const TSNode child = ts_node_named_child(parent, i);
+                const TSNode child = ts_node_named_child(command, i);
                 if (child.id == node.id) {
                     seen_reserved = true;
                     continue;  // the reserved word itself
@@ -942,7 +965,7 @@ private:
                 } else if (ok) {
                     // `time env -S '…'`: the wrapped env splits a command
                     // line just as a bare one does.
-                    if (is_program_slot && BasenameOf(arg) == "env") FailOnSplitString(child);
+                    if (is_program_slot && BasenameOf(arg) == "env") FailOnSplitString(child, command);
                     Record(std::move(arg));
                 } else if (is_program_slot) {
                     out_.complete = false;
@@ -951,7 +974,7 @@ private:
             }
             return;
         }
-        if (BasenameOf(text) == "env") FailOnSplitString(node);
+        if (BasenameOf(text) == "env") FailOnSplitString(node, command);
         // An empty spelling ('' foo) records nothing and runs nothing: Record
         // skips empty, and the empty-words rule at the bottom of ScanCommand
         // fails the whole disclosure closed.

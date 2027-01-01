@@ -70,7 +70,9 @@ SessionShellState BashSessionStateStore::Snapshot(const std::string& session_id,
     std::lock_guard lock(mutex_);
     auto it = states_.find(session_id);
     if (it == states_.end()) {
-        it = states_.emplace(session_id, Entry{Seed(project_root), {}}).first;
+        SessionShellState seed = Seed(project_root);
+        seed.generation = next_generation_++;
+        it = states_.emplace(session_id, Entry{std::move(seed), {}}).first;
     }
     if (!lifetime.expired()) it->second.owner = lifetime;
     return it->second.state;
@@ -88,19 +90,23 @@ std::optional<std::filesystem::path> BashSessionStateStore::Cwd(
     return it->second.state.cwd;
 }
 
-void BashSessionStateStore::SetState(const std::string& session_id, std::filesystem::path cwd,
+bool BashSessionStateStore::SetState(const std::string& session_id, std::uint64_t generation,
+                                     std::filesystem::path cwd,
                                      std::map<std::string, std::string> env) {
     std::lock_guard lock(mutex_);
     auto it = states_.find(session_id);
-    if (it == states_.end()) return;
+    if (it == states_.end() || it->second.state.generation != generation) return false;
     it->second.state.cwd = std::move(cwd);
     it->second.state.env = std::move(env);
+    return true;
 }
 
 void BashSessionStateStore::Reset(const std::string& session_id,
                                   const std::filesystem::path& project_root) {
     std::lock_guard lock(mutex_);
-    states_[session_id].state = Seed(project_root);
+    SessionShellState seed = Seed(project_root);
+    seed.generation = next_generation_++;
+    states_[session_id].state = std::move(seed);
 }
 
 void BashSessionStateStore::Erase(const std::string& session_id) {

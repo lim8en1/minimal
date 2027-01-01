@@ -629,8 +629,11 @@ ToolResult RunForegroundAndPress(Harness& h, const std::string& command,
 // (ToolContext::auto_detach): no press, only the clock.
 ToolResult RunForegroundWithAutoDetach(Harness& h, const std::string& command,
                                        std::chrono::milliseconds auto_detach,
-                                       std::chrono::milliseconds max_runtime = {}) {
+                                       std::chrono::milliseconds max_runtime = {},
+                                       const nlohmann::json& extra = {}) {
     auto tool = tools_bash::MakeBashTool(h.settings, h.store, h.background);
+    nlohmann::json input = {{"command", command}};
+    for (auto it = extra.begin(); it != extra.end(); ++it) input[it.key()] = it.value();
     ToolContext ctx{common::DefaultLogger()};
     ctx.session_id = "s1";
     ctx.project_root = h.dir.path();
@@ -640,7 +643,7 @@ ToolResult RunForegroundWithAutoDetach(Harness& h, const std::string& command,
     h.Wire(ctx);
     ctx.auto_detach = auto_detach;
     ctx.max_runtime = max_runtime;
-    return tool->execute({{"command", command}}, ctx);
+    return tool->execute(input, ctx);
 }
 
 }  // namespace
@@ -735,6 +738,20 @@ TEST_CASE("a moved command still dies at the operator's cap, counted from its st
     const auto completion = SingleCompletion(h);
     CHECK(completion.is_error);
     CHECK(completion.text.find("timed out after") != std::string::npos);
+}
+
+TEST_CASE("a moved command whose timeout the cap cut says so in its ack",
+          "[tools_bash][background][auto_detach]") {
+    // Regression: the ack gave the time left only for a timeout under the
+    // cap, so a capped one said nothing of its deadline.
+    Harness h;
+    const auto ack =
+        RunForegroundWithAutoDetach(h, "sleep 30", std::chrono::milliseconds(200),
+                                    std::chrono::seconds(60), {{"timeout", 600}});
+    INFO(ack.content_text);
+    CHECK(ack.content_text.find("continues in the background") != std::string::npos);
+    CHECK(ack.content_text.find("left: its timeout was capped at the longest a command may run") !=
+          std::string::npos);
 }
 
 TEST_CASE("a command moved to the background dies with its session",
@@ -848,7 +865,7 @@ TEST_CASE("ctrl+alt+b's acknowledgment says where the shell is", "[tools_bash][b
     std::filesystem::create_directories(h.dir.path() / "sub");
     const auto seeded = h.store.Snapshot("s1", h.dir.path());
     const auto sub = std::filesystem::canonical(h.dir.path() / "sub");
-    h.store.SetState("s1", sub, seeded.env);
+    h.store.SetState("s1", seeded.generation, sub, seeded.env);
 
     const auto ack = RunForegroundAndPress(h, "echo before-press; sleep 1", "before-press");
     INFO(ack.content_text);
