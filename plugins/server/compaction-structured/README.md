@@ -3,7 +3,8 @@
 The `structured` compaction strategy: when the context is compacted, the
 summarizer answers through a strict `record_summary` tool call whose fields
 become typed sections of the summary — `current_task`, `user_instructions`, `done`, `next_steps`,
-`topics`, `important` (`{name, why, how?}`), `lessons`, `future_tasks`.
+`topics`, `important` (`{name, why, how}`; the strict schema requires all
+three, and a blank `how` renders without its suffix), `lessons`, `future_tasks`.
 
 ## What it adds
 
@@ -17,9 +18,11 @@ A model that answers in text instead gets a framed free-text summary
 (logged), and a missing or unparseable instruction file (logged) degrades to
 core's free-text summarizer. A custom compression prompt (preset
 `compression_prompt:` or `/compact <name>`) is sent in place of this plugin's
-instruction, with the session's tools unchanged: its text reply is the
-summary, and if the model calls `record_summary` anyway, that call is. Text beside a call to another tool is the model carrying on with its
-task, not a summary: the compaction is skipped and retried next turn.
+instruction, with the session's tools unchanged: its text reply, under the
+same framing line, is the summary, and if the model calls `record_summary`
+anyway, that call is. A blank custom prompt is refused, as core refuses it.
+Text beside a call to another tool is the model carrying on with its task,
+not a summary: the compaction is skipped and retried next turn.
 
 ## Configuration
 
