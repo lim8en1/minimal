@@ -222,3 +222,20 @@ TEST_CASE("OpenAiProvider::StreamComplete: a sink refusing the owed MessageStop 
         });
     CHECK(response.stop_reason == llm::StopReason::Cancelled);
 }
+
+TEST_CASE("OpenAiProvider::StreamComplete: a sink refusing a stop on a cut stream cancels, "
+          "never a retryable failure",
+          "[openai_provider]") {
+    // Regression: the refusal while closing a stream that ended without a
+    // finish_reason was dropped, and the user's cancel became a Transport
+    // error the retry policy would repeat.
+    const std::string body =
+        "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"par\"},\"finish_reason\":null}]}\n\n";
+    LoopbackHttpServer server({HttpResponseOf(200, "OK", "text/event-stream", body)});
+    Request fixture;
+    const auto response = ProviderFor(server).StreamComplete(
+        fixture.request, [](const llm::StreamEvent& event) {
+            return !std::holds_alternative<llm::ContentBlockStopEvent>(event);
+        });
+    CHECK(response.stop_reason == llm::StopReason::Cancelled);
+}
