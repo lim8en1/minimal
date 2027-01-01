@@ -118,32 +118,45 @@ std::optional<SignalRouter::Framed> SignalRouter::FrameExternal(
     Framed framed;
     // Restricted allowlist check: the declared signals are what the operator
     // reviewed. A name outside the list is exactly the config-drift case this
-    // mode exists to catch, so it is loud.
+    // mode exists to catch, so it is loud. Decided under the lock, logged
+    // after it: a sink's synchronous write must not stall every delivery and
+    // subscription on mu_ behind a misbehaving producer.
+    enum class Drop { kNone, kUnregistered, kUndeclared };
+    Drop drop = Drop::kNone;
     {
         std::lock_guard<std::mutex> lock(mu_);
         const auto it = channels_.find(channel);
         if (it == channels_.end()) {
+            drop = Drop::kUnregistered;
+        } else {
+            const auto& declared = it->second.declaration;
+            // The owner's per-session gate, applied by each receiving worker.
+            if (!declared.owner.empty()) {
+                framed.gate = InjectionGate{
+                    declared.owner,
+                    tools::PermissionSubject{"signal", channel + "/" + signal,
+                                             {{"channel", channel}, {"signal", signal}}},
+                    "signal " + channel + "/" + signal};
+            }
+            if (!declared.extended &&
+                std::find(declared.signals.begin(), declared.signals.end(), signal) ==
+                    declared.signals.end()) {
+                drop = Drop::kUndeclared;
+            }
+        }
+    }
+    switch (drop) {
+        case Drop::kUnregistered:
             minimal::common::DefaultLogger().warn("signal channel '{}': not registered; dropping",
                                  channel);
             return std::nullopt;
-        }
-        const auto& declared = it->second.declaration;
-        // The owner's per-session gate, applied by each receiving worker.
-        if (!declared.owner.empty()) {
-            framed.gate = InjectionGate{
-                declared.owner,
-                tools::PermissionSubject{"signal", channel + "/" + signal,
-                                         {{"channel", channel}, {"signal", signal}}},
-                "signal " + channel + "/" + signal};
-        }
-        if (!declared.extended &&
-            std::find(declared.signals.begin(), declared.signals.end(), signal) ==
-                declared.signals.end()) {
+        case Drop::kUndeclared:
             minimal::common::DefaultLogger().warn(
                 "signal channel '{}': signal '{}' is not in the declared signals list; dropping",
                 channel, signal);
             return std::nullopt;
-        }
+        case Drop::kNone:
+            break;
     }
     framed.wrapped = common::WrapSignal(channel, signal, SanitizeMeta(meta), content);
     return framed;
