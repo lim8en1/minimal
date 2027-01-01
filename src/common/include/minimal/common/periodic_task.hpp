@@ -12,6 +12,7 @@
 // not positive waits kPeriodicTaskFallbackInterval instead. The task must not be
 // destroyed from inside its own tick: the thread cannot join itself.
 
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <condition_variable>
@@ -31,7 +32,7 @@ public:
     PeriodicTask(std::function<std::chrono::milliseconds()> interval, std::function<void()> tick)
         : interval_(std::move(interval)), tick_(std::move(tick)), thread_([this] { Run(); }) {}
     ~PeriodicTask() {
-        assert(thread_.get_id() != std::this_thread::get_id() &&
+        assert(worker_id_.load() != std::this_thread::get_id() &&
                "PeriodicTask destroyed from its own tick");
         Stop();
     }
@@ -46,7 +47,9 @@ public:
             stopping_ = true;
         }
         cv_.notify_all();
-        if (thread_.get_id() == std::this_thread::get_id()) return;
+        // Not thread_.get_id(): another caller's join() below writes thread_
+        // while this one reads it.
+        if (worker_id_.load() == std::this_thread::get_id()) return;
         // Two callers must not both see joinable() and join the same thread.
         std::lock_guard<std::mutex> join_lock(join_mutex_);
         if (thread_.joinable()) thread_.join();
@@ -54,6 +57,14 @@ public:
 
 private:
     void Run() {
+        // Set and cleared by the worker itself, as SerialExecutor's is: the
+        // id is only ever a running worker's.
+        worker_id_.store(std::this_thread::get_id());
+        RunLoop();
+        worker_id_.store(std::thread::id{});
+    }
+
+    void RunLoop() {
         std::chrono::milliseconds interval = kPeriodicTaskFallbackInterval;
         while (true) {
             Guarded("interval", [&] {
@@ -88,6 +99,7 @@ private:
     std::condition_variable cv_;
     bool stopping_ = false;
     std::mutex join_mutex_;  // serializes concurrent Stop() joins
+    std::atomic<std::thread::id> worker_id_;
     std::thread thread_;  // last: starts running once everything above exists
 };
 
