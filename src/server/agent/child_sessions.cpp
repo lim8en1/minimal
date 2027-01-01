@@ -498,6 +498,11 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
         } catch (const std::exception& e) {
             logger_.warn("session {}: telling the observers it was deleted failed: {}",
                          row.session_id, e.what());
+        } catch (...) {
+            // Inside the construction failure's handler: nothing may replace
+            // the error it is returning.
+            logger_.warn("session {}: telling the observers it was deleted failed",
+                         row.session_id);
         }
     };
     std::shared_ptr<Session> child;

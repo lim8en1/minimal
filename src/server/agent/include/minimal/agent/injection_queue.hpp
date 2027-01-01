@@ -49,7 +49,10 @@ namespace minimal::agent {
 // subagent's completion, a background task's result). Role alone cannot
 // distinguish the two -- both are role User -- so every caller that cares
 // about "did a human actually say something here" shares this one check
-// rather than reimplementing the role+non-empty-TextBlock scan.
+// rather than reimplementing the role+non-empty-TextBlock scan. By text
+// alone: a steered prompt that opens like a server notice reads as one
+// here, so a caller that knows the origin (the queue's turn id) checks
+// that first.
 inline bool IsUserTextMessage(const llm::Message& message) {
     if (message.role != llm::Role::User) return false;
     for (const auto& block : message.content) {

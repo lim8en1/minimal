@@ -21,8 +21,10 @@
 //
 // CONTRACT for implementers:
 //   - Contribute() runs SYNCHRONOUSLY on the session-creation path (a gRPC
-//     handler or a subagent spawn). Keep it cheap: read local state, no
-//     network, no provider calls. It blocks the session from starting.
+//     handler or a subagent spawn) and on a live session's worker at a
+//     preset change (/agent, /reload, a child's task switch). Keep it cheap:
+//     read local state, no network, no provider calls. It blocks the session
+//     from starting, and the live session's next turn.
 //   - Contribute, priority and max_bytes are called concurrently for
 //     different sessions (from any creation thread), so all three must be
 //     thread-safe.

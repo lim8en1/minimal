@@ -64,22 +64,33 @@ RewindOutcome TranscriptRewinder::CutBefore(std::int64_t target_seq) {
     if (rebuild) {
         // The kept prefix within the view: rows before the last /clear stay
         // out of it, as they were before the cut.
-        // Paged up to the cut, not LoadAll: what lies past it is being
+        // Paged down from the cut, not LoadAll: what lies past it is being
         // discarded, and a long tail would be decoded only to be dropped.
-        std::int64_t after = loop_.ClearedBefore().value_or(0) - 1;
-        bool past_cut = false;
-        while (!past_cut) {
-            auto page = reader_.GetMessagesAfter(session_id_, after, kRewindPrefixPageSize);
+        // Descending pages bound every read by the cut exactly (before_seq is
+        // exclusive), so no row at or past it is ever decoded.
+        const std::int64_t first_kept = loop_.ClearedBefore().value_or(0);
+        std::vector<std::vector<session::StoredMessage>> pages;
+        std::int64_t before = target_seq;
+        bool done = false;
+        while (!done) {
+            auto page = reader_.GetMessages(session_id_, before, kRewindPrefixPageSize);
             if (page.messages.empty()) break;
-            after = page.messages.back().seq;
-            for (auto& row : page.messages) {
-                if (row.seq >= target_seq) {
-                    past_cut = true;
+            std::vector<session::StoredMessage> rows;
+            for (auto& row : page.messages) {   // descending
+                if (row.seq < first_kept) {
+                    done = true;
                     break;
                 }
-                kept_rows.push_back(std::move(row));
+                rows.push_back(std::move(row));
             }
+            if (!rows.empty()) before = rows.back().seq;
+            pages.push_back(std::move(rows));
             if (!page.has_more) break;
+        }
+        for (auto page = pages.rbegin(); page != pages.rend(); ++page) {
+            for (auto row = page->rbegin(); row != page->rend(); ++row) {
+                kept_rows.push_back(std::move(*row));
+            }
         }
     }
     store_.SetDiscardedAfter(target_seq);
