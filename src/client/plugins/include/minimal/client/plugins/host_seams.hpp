@@ -69,7 +69,25 @@ std::unique_ptr<WidgetKit> MakeHostWidgetKit(const WidgetKitRegistry& registry);
 
 // The MarkdownEngine handed to plugins, the same way: forwards to whichever
 // engine holds `registry` at the call (core fills it after the plugins load).
-std::unique_ptr<MarkdownEngine> MakeHostMarkdownEngine(const MarkdownEngineRegistry& registry);
+// The proxy outlives the registry it forwards into (TuiEnvironment declares
+// it first, so the plugins' objects never see it freed): Detach() ends the
+// forwarding before the registry goes, and from then on markdown reads as
+// plain text, like the highlighter proxy's detached answer. UI thread.
+class HostMarkdownEngine final : public MarkdownEngine {
+public:
+    explicit HostMarkdownEngine(const MarkdownEngineRegistry& registry);
+    void Detach() { registry_.store(nullptr); }
+    ftxui::Element Render(std::string_view markdown_text, const Theme& theme) const override;
+    ftxui::Element RenderWith(std::string_view markdown_text, const Theme& theme,
+                              const MarkdownOptions& options) const override;
+    std::unique_ptr<Stream> MakeStream() const override;
+
+private:
+    const MarkdownEngine& Engine() const;
+
+    std::atomic<const MarkdownEngineRegistry*> registry_;
+    std::unique_ptr<MarkdownEngine> plain_;   // the detached answer
+};
 
 // The FocusProvider handed to plugins: which tab/session the user is looking
 // at, read from AppState's own thread-safe accessors. CREATED BEFORE AppState
@@ -198,7 +216,8 @@ private:
 // The ActionKeys handed to plugins (views.hpp): forwards to the keymap once
 // it is built, after the plugins have registered and their views' declared
 // actions are in it; until then nothing matches and no key is named. Both
-// halves are set together, once, before the first frame (UI thread).
+// halves are set together, once, before the first frame (UI thread), and
+// cleared by an Attach of empty ones before the keymap goes (TuiApp::Shutdown).
 class HostActionKeys final : public ActionKeys {
 public:
     using MatchFn = std::function<bool(std::string_view action, const ftxui::Event& event)>;

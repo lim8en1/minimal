@@ -46,6 +46,7 @@
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/client/sdk/chat_model.hpp"
 #include "minimal/client/sdk/rebuilding.hpp"
+#include "ftxui_harness.hpp"
 #include "log_capture.hpp"
 #include "temp_dir.hpp"
 
@@ -1866,6 +1867,30 @@ TEST_CASE("a client plugin whose config file could not be read is refused before
     CHECK(records.front().error.find("never-opened.json") != std::string::npos);
 }
 
+TEST_CASE("a loader asked for a hook no registry has refuses, not loads nothing",
+          "[client_plugins]") {
+    ClientRegistries registries;
+    CHECK_THROWS_AS(ClientPluginLoader(registries, {}, "method"), std::invalid_argument);
+    CHECK_NOTHROW(ClientPluginLoader(registries, {}, "methods"));
+}
+
+TEST_CASE("RebuildingComponent: a build that makes nothing draws nothing, takes no keys",
+          "[client_plugins][rebuilding]") {
+    // A null build was dereferenced on the next render or event.
+    auto stale = std::make_shared<std::atomic<bool>>(true);
+    bool null = true;
+    const ftxui::Component component =
+        ftxui::Make<RebuildingComponent>(stale, [&]() -> ftxui::Component {
+            if (null) return nullptr;
+            return ftxui::Renderer([] { return ftxui::text("built"); });
+        });
+    CHECK_NOTHROW(component->Render());
+    CHECK_FALSE(component->OnEvent(ftxui::Event::Character('x')));
+    null = false;
+    stale->store(true);
+    CHECK_NOTHROW(component->Render());
+}
+
 TEST_CASE("RebuildingComponent: a build that throws keeps the mark, so the next frame retries",
           "[client_plugins][rebuilding]") {
     auto stale = std::make_shared<std::atomic<bool>>(true);
@@ -1892,5 +1917,19 @@ TEST_CASE("RebuildingComponent: a build that throws keeps the mark, so the next 
     fail = false;
     component->OnEvent(ftxui::Event::Custom);
     CHECK(builds == 3);
+    CHECK_FALSE(stale->load());
+
+    // Through a render too: the throw stays inside (out of Render it left
+    // FTXUI's latch set, and no frame rebuilt again), the old child draws,
+    // and the next frame retries.
+    stale->store(true);
+    fail = true;
+    std::string drawn;
+    CHECK_NOTHROW(drawn = minimal_test::RenderFrame(component, 20, 1));
+    CHECK(drawn.find("built") != std::string::npos);
+    CHECK(stale->load());
+    fail = false;
+    CHECK(minimal_test::RenderFrame(component, 20, 1).find("built") != std::string::npos);
+    CHECK(builds == 5);
     CHECK_FALSE(stale->load());
 }

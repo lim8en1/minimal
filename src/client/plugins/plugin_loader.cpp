@@ -6,6 +6,7 @@
 #include <cstring>
 #include <exception>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -180,6 +181,12 @@ ClientPluginLoader::ClientPluginLoader(ClientRegistries& registries, PluginHostS
     : hooks_(RegistryHooks(registries)), seams_(seams) {
     if (!only_hook.empty()) {
         std::erase_if(hooks_, [&](const RegistryHook& hook) { return hook.label != only_hook; });
+        // A label no hook has is the caller's mistake: every plugin would
+        // load with nothing registered, reported as Loaded.
+        if (hooks_.empty()) {
+            throw std::invalid_argument("no client plugin hook is labelled '" +
+                                        std::string(only_hook) + "'");
+        }
     }
 }
 

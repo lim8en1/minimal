@@ -106,12 +106,14 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
     out.host_client_api = plugins::MakeHostClientApi(client);   // null: answers nothing
     out.host_widget_kit = plugins::MakeHostWidgetKit(out.registries.widget_kit);
     out.host_highlighter = std::make_unique<plugins::HostCodeHighlighter>();
-    out.host_markdown = plugins::MakeHostMarkdownEngine(out.registries.markdown_engine);
+    out.host_markdown = std::make_unique<plugins::HostMarkdownEngine>(out.registries.markdown_engine);
     out.host_action_keys = std::make_unique<plugins::HostActionKeys>();
     // Plugins' kept state (HostUi::SaveState), beside the client's own data.
     try {
         out.host_focus_provider->SetStateDir(common::DataDir() / "client-plugin-state");
-    } catch (const std::exception&) {   // no $HOME: nothing kept across runs
+    } catch (const std::exception& error) {   // no $HOME: nothing kept across runs
+        common::DefaultLogger().warn("client plugin state is not kept across runs: {}",
+                                     error.what());
     }
     out.host_actions = std::make_unique<plugins::HostActionQueue>(out.host_focus_provider.get());
 
@@ -307,9 +309,22 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
         }
     }
 
+    // The markdown engine is a plugin's (the bundled markdown-md4c); with
+    // none, markdown reads as plain text -- core's own registration, the
+    // last one.
+    plugins::RegisterPlainMarkdownEngine(out.registries.markdown_engine);
+
+    // Registration window closes here, before any plugin code beyond the
+    // register_* hooks runs (a status segment's placement(), a slot's
+    // Actions(), a view's component(), OnTheme): a stashed registry reference that registers from there warns
+    // and is ignored, instead of being recorded as core's and bypassing the
+    // collision and attribution rules.
+    for (const auto& hook : plugins::RegistryHooks(out.registries)) hook.registry->Seal();
+
     // The status bar: every segment where its plugin placed it, ui.json's
-    // exceptions applied. An override naming no segment is the user's typo
-    // or a disabled plugin -- said once, then ignored.
+    // exceptions applied -- after the seal: placement() is plugin code. An
+    // override naming no segment is the user's typo or a disabled plugin --
+    // said once, then ignored.
     out.status_bar = ComposeStatusBar(out.registries.status_segments, out.ui.status_segments);
     for (const auto& id : out.status_bar.unknown) {
         std::fprintf(stderr,
@@ -321,18 +336,6 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
     for (const auto& piece : out.status_bar.format) {
         if (piece.is_segment && piece.text != kStatusSplitId) out.status_segment_ids.insert(piece.text);
     }
-
-    // The markdown engine is a plugin's (the bundled markdown-md4c); with
-    // none, markdown reads as plain text -- core's own registration, the
-    // last one.
-    plugins::RegisterPlainMarkdownEngine(out.registries.markdown_engine);
-
-    // Registration window closes here, before any plugin code beyond the
-    // register_* hooks runs (a slot's Actions(), a view's component(),
-    // OnTheme): a stashed registry reference that registers from there warns
-    // and is ignored, instead of being recorded as core's and bypassing the
-    // collision and attribution rules.
-    for (const auto& hook : plugins::RegistryHooks(out.registries)) hook.registry->Seal();
     return true;
 }
 
@@ -486,7 +489,9 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
             for (const auto& action : view->spec().actions) {
                 if (action.id.empty()) continue;
                 if (Keybindings::IsCoreAction(action.id) || slot_actions.count(action.id) != 0 ||
-                    out.registries.views.Find(action.id) != nullptr) {
+                    out.registries.views.Find(action.id) != nullptr ||
+                    view_actions.count(action.id) != 0) {
+                    // Another view's too: one key would act for both.
                     std::fprintf(stderr,
                                  "minimal: warning: plugin view '%s' declares the action '%s', "
                                  "which is already core's, a slot's or a view's -- ignored\n",
@@ -646,6 +651,8 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
     // the keyboard), and the prompt editor's are its own business.
     for (const auto& [action, key] : keys.all()) {
         if (key.empty() || view_actions.count(action) != 0) continue;
+        // A removed action fires nothing, so takes no character (loading named it).
+        if (Keybindings::IsRemovedAction(action)) continue;
         if (action.rfind("prompt.", 0) == 0 && slot_actions.count(action) != 0) continue;
         const auto events = ParseKeySpec(key);
         const bool typed = !events.empty() && std::all_of(events.begin(), events.end(), [](const ftxui::Event& event) {
@@ -662,8 +669,9 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
                      action.c_str(), key.c_str());
     }
 
-    out.view_actions = view_actions;
-    out.keybindings = keys;
+    // Moved: neither is read here again.
+    out.view_actions = std::move(view_actions);
+    out.keybindings = std::move(keys);
     out.keymap = ResolvedKeymap::Build(out.keybindings);
     // The views' declared actions resolve through it from now on.
     out.host_action_keys->Attach(
@@ -721,10 +729,10 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
 
     // The views' theme push lives in PushThemeToPlugins so
     // RunTui's /theme swap can re-run the identical sequence after replacing
-    // out.theme's contents in place.
-    for (const auto& failure : PushThemeToPlugins(out)) {
-        std::fprintf(stderr, "minimal: warning: %s\n", failure.c_str());
-    }
+    // out.theme's contents in place. Each failure is logged there, and the
+    // startup hold puts the log's warnings on the terminal: printed here as
+    // well, each showed twice.
+    (void)PushThemeToPlugins(out);
 
     return true;
 }

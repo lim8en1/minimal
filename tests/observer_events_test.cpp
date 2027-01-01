@@ -185,6 +185,24 @@ TEST_CASE("observer events: a view id shown again for another session starts ove
     CHECK(std::count(started.begin(), started.end(), Kind::TurnStarted) == 1);
 }
 
+TEST_CASE("observer events: a view shown again after no tab showed it replays nothing",
+          "[observer_events]") {
+    // The slot outlives its tab for a grace; a tab opening on it again was
+    // a view forgotten, its past turns replayed as new ones.
+    plugins::ObserverEventDeriver deriver;
+    auto tab = Tab("t1", "s1", true);
+    deriver.Derive({tab});
+    tab.turns_started = tab.turns_ended = 2;
+    deriver.Derive({tab});
+    deriver.Derive({});   // closed; the slot stays
+    auto reopened = Tab("t2", "s1", true);
+    reopened.turns_started = reopened.turns_ended = 2;
+    const auto events = Kinds(deriver.Derive({reopened}));
+    CHECK(std::count(events.begin(), events.end(), Kind::TurnStarted) == 0);
+    CHECK(std::count(events.begin(), events.end(), Kind::TurnCompleted) == 0);
+    CHECK(std::count(events.begin(), events.end(), Kind::TabOpened) == 1);
+}
+
 TEST_CASE("observer events: metadata reports merged changes only", "[observer_events]") {
     plugins::ObserverEventDeriver deriver;
     auto tab = Tab("t1", "s1", true);

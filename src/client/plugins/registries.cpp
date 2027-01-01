@@ -58,9 +58,9 @@ void RegistryBase::WarnEmptyKey() const {
 
 void WarnTaken(const std::string& holder, const std::string& claimant) {
     common::DefaultLogger().warn(
-        "client plugin '{}': exclusive slot already claimed by '{}' -- recorded and ignored; "
-        "two claimants are fatal at startup (disable one)",
-        claimant, holder.empty() ? "the core default" : holder);
+        "client plugin '{}': exclusive slot already claimed by '{}' -- recorded, and used only "
+        "if that claim is rolled back; two claimants are fatal at startup (disable one)",
+        claimant.empty() ? "<core>" : claimant, holder.empty() ? "the core default" : holder);
 }
 
 // --- MessageRendererRegistry --------------------------------------------------
@@ -76,7 +76,7 @@ void MessageRendererRegistry::Register(ChatRowKind kind, std::unique_ptr<Message
         common::DefaultLogger().warn(
             "client plugin '{}': message-kind '{}' already claimed -- registration recorded "
             "and ignored (first claimant wins; the duplicate is fatal at startup)",
-            attribution_, ToString(kind));
+            attribution_.empty() ? "<core>" : attribution_, ToString(kind));
     }
     attributions_.push_back({attribution_, std::string(ToString(kind))});
     registrations_.push_back({kind, false, std::move(renderer)});
