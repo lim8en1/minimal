@@ -45,9 +45,10 @@ as your message: `↯ scheduler · prompt  schedule sch-3`, the prompt under it
 (late: `↯ scheduler · prompt  due 2027-01-15 09:30 · schedule sch-3`).
 
 It takes the path every signal takes: an idle session wakes for a turn of
-its own; a busy one reads it between its model rounds; a paused one holds it
-until it is resumed. (A paused session does not hold the server up, so a
-prompt waiting in one is lost if the server exits first.) The turn runs under the session's own permission mode,
+its own; a busy one reads it between its model rounds; a paused one writes
+it into the transcript at once (you see the notice) and answers it when it
+is resumed -- kept through a server exit or a reopen, which is paused too.
+The turn runs under the session's own permission mode,
 and a permission prompt nobody answers waits as it would for any unattended
 turn (`sessions.unattended_prompt_timeout_seconds`).
 

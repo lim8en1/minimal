@@ -928,6 +928,10 @@ private:
     void RunOneRewind(const QueuedRewind& request);
     void RunOneSelection(const QueuedSelection& selection);
     void RunSelection(const QueuedSelection& selection);   // RunOneSelection's body
+    // A paused session's flush-only item: appends and persists what arrived
+    // (AgentLoop::FlushArrivals) and marks a continuation owed when it is
+    // something the session would have woken for. No provider call.
+    void RunArrivalsFlush();
     // RefreshModel's worker half: re-resolves and applies, at a boundary.
     void RunModelRefresh();
     // `current` with the catalog's present answer for its model applied

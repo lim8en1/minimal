@@ -519,7 +519,7 @@ The seeded file (`bundled/settings.json`); every other key is at its default:
 | `default_model` | string | `""` | `"<provider>/<model>"` (see providers.json) — the model a session runs on when none is chosen. Unset or unresolvable (a warning): the only configured model (static or discovered; its effort variants count once), else the TUI asks on the first message (picker; remembered per project) and headless needs `--model`. A model under a `discover: true` entry warns as unverifiable. **Live** from `/config` (below) |
 | `fallback_models` | string list | `[]` | `"<provider>/<model>"` entries, at most 8: the models a turn moves to, in order, when its model is unavailable -- see [Model fallback](#model-fallback). An agent preset's own `fallback_models:` replaces the list for that agent. An entry that does not resolve, or names `default_model`, warns at startup. **Live** from `/config` (below) |
 | `background_wake` | bool | `true` | when a background result (detached bash, async python, a non-blocking subagent) lands on an idle session, run a turn for it at once; `false` holds it for the next user turn. If that turn fails on a transient provider error (retries exhausted), the session wakes again for the results it left unanswered, at most twice in a row. A result the model took with `wait_tasks` or `wait_task` is not delivered again and wakes nothing |
-| `pause_auto_resume_on_submit` | bool | `true` | a user turn submitted while the session is paused clears the pause instead of waiting for an explicit resume. A pause outlives its session: one closed while paused (the server exits or stops, the reaper or a client closes it) reopens paused. When its last turn had stopped at the pause, `/resume` continues it -- after the reopen under the session's own preset and model, not a per-turn `--agent` or `--model` the paused turn ran under; a tool call the close cut short is not run again, and the next message picks up from there |
+| `pause_auto_resume_on_submit` | bool | `true` | a user turn submitted while the session is paused clears the pause instead of waiting for an explicit resume. A pause outlives its session: one closed while paused (the server exits or stops, the reaper or a client closes it) reopens paused. When its last turn had stopped at the pause, `/resume` continues it -- after the reopen under the session's own preset and model, not a per-turn `--agent` or `--model` the paused turn ran under; a tool call the close cut short is not run again, and the next message picks up from there. What arrives while paused (a scheduled prompt, a signal, a background result) is written into the transcript, not answered yet, and the resume answers it (a background result only with `background_wake` on, as it would wake an idle session); so a paused session does not keep the server up -- except, with this set to `false`, for a message it holds until the resume |
 | `session_db_path` | string | `""` | empty → resolved under the data dir |
 
 **Changing the defaults while the server runs.** Open `/config`, pick
@@ -823,7 +823,7 @@ All values must be ≥ 0 (negative → **fatal**); `0` means "never" where noted
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `sessions.detached_idle_ttl_seconds` | int | `1800` | idle reaper collects a fully quiescent detached session after this; `0` = never. A subagent's session whose task has finished goes sooner: `initial_attach_guard_seconds` after the last client lets it go (not while it is paused) |
+| `sessions.detached_idle_ttl_seconds` | int | `1800` | idle reaper collects a fully quiescent detached session after this; `0` = never. A subagent's session whose task has finished goes sooner: `initial_attach_guard_seconds` after the last client lets it go (a paused one too: its pause is kept, and its reopen is paused) |
 | `sessions.unattended_prompt_timeout_seconds` | int | `0` | bound on permission/confirmation/plugin-prompt waits, counted only while no client that can answer is attached to the session (an observer cannot; an attached client that can is waited for indefinitely); `0` = wait forever |
 | `sessions.initial_attach_guard_seconds` | int | `10` | ≥ 1 (it has no "never"); guard for sessions that never attach a client, and the grace a finished subagent's session gets once no client shows it |
 | `sessions.scrollback_page_size` | int | `0` | messages per page when a client pages back through a stored transcript, and sessions (and run groups) per page of the session list; `0` = the built-in `100` (the seeded file sets `100`). Was `memory.scrollback_page_size` |
@@ -3142,8 +3142,9 @@ sends nothing.
 **Firing.** A due prompt arrives in its session as `<signal
 source="scheduler" signal="prompt" schedule="sch-3">` (a late one adds
 `due="..."`, below): an idle
-session wakes for it, a busy one reads it between model rounds, a paused one
-when it is resumed. A session the reaper closed is reopened from the store
+session wakes for it, a busy one reads it between model rounds; a paused one
+writes it into the transcript at once and answers it when it is resumed, so
+it is kept even if the server exits first. A session the reaper closed is reopened from the store
 the way a `--resume` reopens it (its preset's run mode; nobody attached, so
 `sessions.initial_attach_guard_seconds` after its work is done it is
 collected again). A deleted session's schedules are dropped.

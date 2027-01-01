@@ -174,10 +174,12 @@ bool AgentLoop::PushInjectedMessage(llm::Message message) {
     return injections_->Push(std::move(message));
 }
 
-void AgentLoop::FlushInjectedMessages() {
+AgentLoop::FlushedArrivals AgentLoop::FlushInjectedMessages() {
+    FlushedArrivals flushed;
     // DrainAll runs the sink outside the queue's mutex; AppendAndPersist
     // touches the store and must not hold it.
-    injections_->DrainAll([this](llm::Message message, const InjectionGate* gate, bool steered) {
+    injections_->DrainAll([this, &flushed](llm::Message message, const InjectionGate* gate,
+                                           bool steered) {
         // A gated message (an external signal) passes its owner's permission
         // model for THIS session first; the subscription already consented, so
         // a model with no rule lets it through.
@@ -205,12 +207,15 @@ void AgentLoop::FlushInjectedMessages() {
         // surfaces the reason on the wire itself.
         // A steered turn is one whatever its text opens with: a typed
         // prompt that starts like a notice tag still meets the gate.
-        if ((steered || IsUserTextMessage(message)) && session_.steer_gate &&
-            !session_.steer_gate(message)) {
+        const bool user_text = steered || IsUserTextMessage(message);
+        if (user_text && session_.steer_gate && !session_.steer_gate(message)) {
             return;
         }
         AppendAndPersist(std::move(message));
+        flushed.any = true;
+        flushed.user_text = flushed.user_text || user_text;
     });
+    return flushed;
 }
 
 // Request building lives in RequestBuilder; these keep the loop's own call sites

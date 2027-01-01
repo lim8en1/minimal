@@ -9,8 +9,8 @@
 // idle exit waits for the schedule as it waits for a client. The hold goes
 // when the last schedule does: after its prompt is delivered (by then the
 // session holds the server itself -- a staged prompt keeps it from settling
-// -- until its turn is done; a paused session does not, and loses the prompt
-// if the server exits first), or when it is cancelled, given up or dropped
+// -- until its turn is done, or, paused, until the prompt is written into its
+// transcript for the resume to answer), or when it is cancelled, given up or dropped
 // with its session; and at Stop(). Never before Start(): a scheduler whose
 // timer never runs must not keep the server up for prompts it cannot fire.
 //

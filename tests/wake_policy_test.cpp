@@ -37,17 +37,26 @@ TEST_CASE("queued work runs unless the pause holds every item", "[session][wake_
     CHECK_FALSE(WorkerShouldProceed(in));
 }
 
-TEST_CASE("a paused idle session wakes for nothing", "[session][wake_policy]") {
+TEST_CASE("a paused idle session wakes only to write down what arrived",
+          "[session][wake_policy][pause]") {
     WakeInputs in;
     in.paused = true;
     in.wake_on_injection = true;
-    in.injections_pending = true;
     in.injections_have_user_text = true;
     in.unanswered_after_natural_turn = true;
     in.notice_unanswered_after_natural_turn = true;
     in.notice_unanswered_after_failed_turn = true;
     in.continuation_pending = true;
-    CHECK_FALSE(WorkerShouldProceed(in));
+    CHECK_FALSE(WorkerShouldProceed(in));   // no wake turn, whatever is owed
+    // Something staged: the flush-only item, whatever background_wake says
+    // (Session decides what it owes).
+    in.injections_pending = true;
+    CHECK(WorkerShouldProceed(in));
+    in.wake_on_injection = false;
+    CHECK(WorkerShouldProceed(in));
+    // Beside held turns too: they stay held, what arrived is written down.
+    in.queue_empty = false;
+    CHECK(WorkerShouldProceed(in));
 }
 
 TEST_CASE("an unsaved pause wakes the worker, paused or not, held work or none",

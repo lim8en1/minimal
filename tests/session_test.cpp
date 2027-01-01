@@ -3463,6 +3463,117 @@ TEST_CASE("a session started from a stored pause is paused, and owes what was st
     CHECK(fixture.store->StoredPause() == session::PauseState::kNotPaused);
 }
 
+namespace {
+
+// Whether any text block, or any tool result's text, in `messages` holds
+// `needle`.
+template <typename Messages>
+bool MessagesMention(const Messages& messages, const std::string& needle) {
+    for (const auto& message : messages) {
+        for (const auto& block : message.content) {
+            if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
+                if (text->text.find(needle) != std::string::npos) return true;
+            } else if (const auto* result = std::get_if<llm::ToolResultBlock>(&block)) {
+                for (const auto& part : result->content) {
+                    const auto* inner = std::get_if<llm::TextBlock>(&part);
+                    if (inner != nullptr && inner->text.find(needle) != std::string::npos) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool RequestMentions(const llm::ChatRequest& request, const std::string& needle) {
+    return MessagesMention(request.messages, needle);
+}
+
+bool StoreMentions(const testing::InMemoryHistoryStore& store, const std::string& needle) {
+    const auto stored = store.Snapshot();
+    return MessagesMention(stored, needle);
+}
+
+llm::Message TaskResult(const std::string& text) {
+    return llm::Message{llm::Role::User,
+                        {llm::ToolResultBlock{"bg-1", {llm::TextBlock{text}}, false}}};
+}
+
+}  // namespace
+
+TEST_CASE("what arrives while paused is written down, and answered at the resume",
+          "[session][pause]") {
+    SessionFixture fixture;
+    fixture.wake_on_injection = true;
+    fixture.Script(testing::TextResponse("answered it"));
+    fixture.Start();
+    fixture.session->SetPaused(true);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+
+    REQUIRE(fixture.session->QueueInjectedMessage(TaskResult("task finished")));
+    // The flush-only item: in the store, owed, no provider call -- and
+    // nothing left in memory, so the session may let the server exit.
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!StoreMentions(*fixture.store, "task finished") &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(StoreMentions(*fixture.store, "task finished"));
+    CHECK(fixture.store->StoredPause() == session::PauseState::kPausedWithContinuation);
+    CHECK(fixture.provider->call_count() == 0);
+    CHECK(fixture.session->paused());
+    CHECK(fixture.session->settled());
+
+    fixture.session->SetPaused(false);
+    REQUIRE(WaitForCallCount(*fixture.provider, 1));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(RequestMentions(fixture.provider->requests().front(), "task finished"));
+}
+
+TEST_CASE("a result background_wake leaves for the next turn is written down, and owes nothing",
+          "[session][pause]") {
+    SessionFixture fixture;   // wake_on_injection off
+    fixture.Script(testing::TextResponse("a person's signal, answered"));
+    fixture.Start();
+    fixture.session->SetPaused(true);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+
+    REQUIRE(fixture.session->QueueInjectedMessage(TaskResult("quiet result")));
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (!StoreMentions(*fixture.store, "quiet result") &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(StoreMentions(*fixture.store, "quiet result"));
+    CHECK(fixture.store->StoredPause() == session::PauseState::kPaused);   // nothing owed
+    CHECK(fixture.session->settled());
+
+    SECTION("the resume runs nothing for it") {
+        fixture.session->SetPaused(false);
+        REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+        CHECK(fixture.provider->call_count() == 0);
+    }
+    SECTION("user text -- a delivered signal -- is owed whatever the setting") {
+        REQUIRE(fixture.session->QueueInjectedMessage(
+            llm::Message{llm::Role::User,
+                         {llm::TextBlock{"<signal source=\"test\">look</signal>"}}}));
+        const auto later = std::chrono::steady_clock::now() + 5s;
+        while (fixture.store->StoredPause() != session::PauseState::kPausedWithContinuation &&
+               std::chrono::steady_clock::now() < later) {
+            std::this_thread::sleep_for(1ms);
+        }
+        CHECK(fixture.store->StoredPause() == session::PauseState::kPausedWithContinuation);
+        CHECK(fixture.provider->call_count() == 0);
+        fixture.session->SetPaused(false);
+        REQUIRE(WaitForCallCount(*fixture.provider, 1));
+        REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+        CHECK(RequestMentions(fixture.provider->requests().front(), "look"));
+    }
+}
+
 TEST_CASE("a queued turn announces when it starts running, by its queued id",
           "[session][turn_started]") {
     SessionFixture fixture;

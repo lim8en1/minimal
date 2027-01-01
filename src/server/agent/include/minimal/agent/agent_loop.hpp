@@ -111,6 +111,19 @@ public:
     // construct a bare AgentLoop.
     bool PushInjectedMessage(llm::Message message);
 
+    // What a flush appended: anything, and whether any of it was a person's
+    // text (a steered turn, or user text such as a delivered signal).
+    struct FlushedArrivals {
+        bool any = false;
+        bool user_text = false;
+    };
+    // A paused session's flush-only item (Session's worker, between turns):
+    // appends and persists what arrived -- a signal, a task's result, a
+    // steered message -- through the gates a turn-start flush runs, with no
+    // provider call. The model sees it at the continuation the resume runs.
+    // Worker thread only.
+    FlushedArrivals FlushArrivals() { return FlushInjectedMessages(); }
+
     const std::vector<llm::Message>& history() const { return working_.messages(); }
 
     // What the working history holds after the model's last word: a
@@ -292,7 +305,7 @@ private:
     // and, if a tail was discarded, drop queued completions that answered turns
     // that no longer happened.
     void AfterWorkingSetReplaced(bool discarded_tail);
-    void FlushInjectedMessages();
+    FlushedArrivals FlushInjectedMessages();
     // The while(true) body both RunTurn overloads share. Takes `result` by
     // reference so the two entry points can differ only in seeding. The wake
     // path (no seed) does its initial injection flush here; the seeded path

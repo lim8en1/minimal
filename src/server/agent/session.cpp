@@ -1947,6 +1947,8 @@ void Session::WorkerMain() {
     while (true) {
         WorkItem item;
         bool wake_turn = false;
+        // Paused, with something staged: write it down, run nothing.
+        bool arrivals_flush = false;
         // The seedless turn below continues a paused one (the resume kick, or
         // the wake a pending continuation owes): it runs under that turn's
         // borrow.
@@ -1999,10 +2001,9 @@ void Session::WorkerMain() {
             // the previous turn stays fired for its own stragglers, and this
             // turn starts clean.
             loop_->SetCancelToken(cancel_source_.Mint());
-            if (!work_.empty()) {
-                // The predicate guaranteed a runnable item exists. While
-                // paused that is the first non-turn item; held turns stay in
-                // place.
+            if (work_.HasRunnable(pause_.paused())) {
+                // While paused the runnable item is the first non-turn one;
+                // held turns stay in place.
                 auto popped = work_.PopRunnable(pause_.paused());
                 if (!popped) continue;
                 item = std::move(*popped);
@@ -2015,6 +2016,10 @@ void Session::WorkerMain() {
                     continuing = std::holds_alternative<QueuedResume>(item);
                     pause_.ClearContinuation();
                 }
+            } else if (pause_.paused()) {
+                // Paused with nothing runnable: the predicate woke for what
+                // arrived (injections), which is written down, not answered.
+                arrivals_flush = true;
             } else {
                 // Only reachable when a wake condition fired: an out-of-band
                 // message (WorkerShouldProceed, with the wake setting on)
@@ -2065,7 +2070,9 @@ void Session::WorkerMain() {
             // and the rest of it must too.
             const QueuedTurn* continued =
                 continuing && paused_borrow_ ? &*paused_borrow_ : nullptr;
-            if (wake_turn) {
+            if (arrivals_flush) {
+                RunArrivalsFlush();
+            } else if (wake_turn) {
                 RunOneTurn(std::nullopt, continued);
             } else if (auto* turn = std::get_if<QueuedTurn>(&item)) {
                 RunOneTurn(std::move(turn->text), turn);
@@ -2117,6 +2124,24 @@ void Session::SavePauseState(PauseGate::State state) {
         pause_save_failed_ = failed;
     }
     turn_cv_.notify_all();   // WaitForIdleForTesting waits for the write
+}
+
+void Session::RunArrivalsFlush() {
+    // Written down while paused, so nothing the session holds is in memory
+    // only: the server may exit, the reaper collect it, and the reopen still
+    // finds it -- and answers it at the resume. The flush runs the gates a
+    // turn-start flush runs; the model sees nothing until the continuation.
+    const AgentLoop::FlushedArrivals flushed = loop_->FlushArrivals();
+    // Owed what the session would have woken for unpaused: a person's text
+    // (a delivered signal, a steered message), or any arrival with the wake
+    // setting on. A result the setting leaves for the next turn waits for it
+    // here too. Marked even when a resume landed meanwhile: owed-not-paused
+    // is what runs the continuation then. Not after a cancel, which halts
+    // what was owed (InterruptRunningLocked).
+    if (flushed.user_text || (params_.wake_on_injection && flushed.any)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!IsCancelled()) pause_.MarkContinuationPending();
+    }
 }
 
 WakeInputs Session::WakeSnapshot() const {
@@ -2641,8 +2666,12 @@ bool Session::settled() const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!work_.empty() || worker_activity_ != WorkerActivity::kIdle) return false;
     // A paused session runs nothing more on its own (WorkerShouldProceed
-    // holds every wake while paused).
-    if (pause_.paused()) return true;
+    // holds every wake while paused), and everything it holds is stored --
+    // its pause, what it owes, and what arrived, which the worker writes
+    // down as it comes (RunArrivalsFlush). So it may let the server exit
+    // once nothing is staged. A turn queued behind the pause (auto-resume
+    // off) is in memory only, and holds it (the work_ check above).
+    if (pause_.paused()) return channels_->injections.empty();
     // The wake paths of WorkerShouldProceed that come from outside the worker.
     // The history-based ones are worker-only reads and only ever hold for the
     // instant between a turn's end and the worker's next wait.
