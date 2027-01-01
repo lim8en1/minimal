@@ -10,6 +10,7 @@
 #include <cctype>
 #include <chrono>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1881,4 +1882,127 @@ TEST_CASE("every optional search tool field says what omitting it does", "[tools
     CHECK_THAT(grep->spec().definition.input_schema["properties"]["offset"]["description"]
                    .get<std::string>(),
                Catch::Matchers::ContainsSubstring("of the result"));
+}
+
+// --- pre-1.3 review ----------------------------------------------------------
+
+TEST_CASE("grep: without context, separate matches get no `--` between them",
+          "[tools_search][grep_tool]") {
+    Fixture f;
+    f.Write("code.py", "match\n\n\nmatch\n");
+    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto ctx = f.Context();
+    const auto lines = f.Lines(tool->execute({{"pattern", "match"}}, ctx));
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0] == "code.py:1:match");
+    CHECK(lines[1] == "code.py:4:match");
+}
+
+TEST_CASE("grep: a context near INT_MAX reaches the file's ends, never wraps",
+          "[tools_search][grep_tool]") {
+    Fixture f;
+    f.settings.grep_max_context_lines = std::numeric_limits<int>::max();
+    f.Write("code.py", "a\nmatch\nb\n");
+    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto ctx = f.Context();
+    const auto lines = f.Lines(tool->execute({{"pattern", "match"},
+                                              {"context_before", std::numeric_limits<int>::max()},
+                                              {"context_after", std::numeric_limits<int>::max()}},
+                                             ctx));
+    REQUIRE(lines.size() == 3);
+    CHECK(lines[0] == "code.py-1:a");
+    CHECK(lines[1] == "code.py:2:match");
+    CHECK(lines[2] == "code.py-3:b");
+}
+
+TEST_CASE("grep: one call reads one snapshot of the settings", "[tools_search][grep_tool]") {
+    // A reconfigure landing mid-walk must not change the caps the rest of
+    // the call applies: here the line cut of the file scanned after it.
+    Fixture f;
+    f.settings.grep_max_line_length = 5;
+    f.Write("code.py", "match and a long tail\n");
+    auto live = std::make_shared<common::LiveValue<tools_search::SearchSettings>>(f.settings);
+    auto tool = tools_search::MakeGrepTool(live);
+    auto ctx = f.Context();
+    ctx.path_permitted = [&live](const std::filesystem::path&) {
+        auto next = *live->Get();
+        next.grep_max_line_length = 1000;
+        live->Set(next);
+        return true;
+    };
+    const auto lines = f.Lines(tool->execute({{"pattern", "match"}}, ctx));
+    REQUIRE_FALSE(lines.empty());
+    CHECK(lines[0] == "code.py:1:match [...truncated]");
+}
+
+TEST_CASE("grep: a glob that can never match a walked path is refused, as in glob",
+          "[tools_search][grep_tool]") {
+    Fixture f;
+    f.Write("a.txt", "x\n");
+    auto tool = tools_search::MakeGrepTool(f.settings);
+    auto ctx = f.Context();
+    const auto absolute = tool->execute({{"pattern", "x"}, {"glob", "/etc/*"}}, ctx);
+    CHECK(absolute.is_error);
+    CHECK(absolute.content_text == "glob must be relative to the search root");
+    const auto up = tool->execute({{"pattern", "x"}, {"glob", "../*.txt"}}, ctx);
+    CHECK(up.is_error);
+    CHECK(up.content_text == "glob must not traverse out of the search root");
+}
+
+TEST_CASE("glob translation: a `**` after an escape or brace stays in its segment; POSIX "
+          "classes",
+          "[tools_search][glob]") {
+    const auto escaped = tools_search::GlobToRegex("a\\}**", GlobFlags::kBraceAlternation);
+    REQUIRE(escaped);
+    CHECK(Matches(*escaped, "a}x"));
+    CHECK_FALSE(Matches(*escaped, "a}x/y"));
+    const auto braced = tools_search::GlobToRegex("{a,b}**", GlobFlags::kBraceAlternation);
+    REQUIRE(braced);
+    CHECK(Matches(*braced, "ax"));
+    CHECK_FALSE(Matches(*braced, "ax/y"));
+    // The three real placements keep their meaning.
+    const auto tail = tools_search::GlobToRegex("{a,b}/**", GlobFlags::kBraceAlternation);
+    REQUIRE(tail);
+    CHECK(Matches(*tail, "a/x/y"));
+
+    const auto posix = tools_search::GlobToRegex("[[:digit:]]x", GlobFlags::kNone);
+    REQUIRE(posix);
+    CHECK(Matches(*posix, "7x"));
+    CHECK_FALSE(Matches(*posix, "ax"));
+    CHECK_FALSE(Matches(*posix, "dx"));
+    const auto negated = tools_search::GlobToRegex("[![:digit:]]x", GlobFlags::kNone);
+    REQUIRE(negated);
+    CHECK(Matches(*negated, "ax"));
+    CHECK_FALSE(Matches(*negated, "7x"));
+    CHECK_FALSE(Matches(*negated, "/x"));
+}
+
+TEST_CASE("glob: a partial walk states its total as `at least`, even with every match shown",
+          "[tools_search][glob_tool]") {
+    Fixture f;
+    f.Write("a.txt", "");
+    f.Write("b.txt", "");
+    auto tool = tools_search::MakeGlobTool(f.settings);
+    auto ctx = f.Context();
+    // Cancelled right after the first match: one kept, one total, partial.
+    bool cancel = false;
+    ctx.path_permitted = [&cancel](const std::filesystem::path&) {
+        cancel = true;
+        return true;
+    };
+    ctx.is_cancelled = [&cancel] { return cancel; };
+    const auto result = tool->execute({{"pattern", "*.txt"}}, ctx);
+    CHECK_FALSE(result.is_error);
+    CHECK(result.content_text.find("(at least 1 total; showing newest 1.") != std::string::npos);
+    CHECK(result.content_text.find("raise head_limit") == std::string::npos);
+    CHECK(result.content_text.find("(stopped early: cancelled)") != std::string::npos);
+}
+
+TEST_CASE("case_insensitive says what it does", "[tools_search][grep_tool]") {
+    Fixture f;
+    const auto files = tools_search::MakeGrepFilesTool(f.settings);
+    const auto& spec = files->spec().definition;
+    CHECK(spec.input_schema["properties"]["case_insensitive"]["description"]
+              .get<std::string>()
+              .find("Ignore case") != std::string::npos);
 }

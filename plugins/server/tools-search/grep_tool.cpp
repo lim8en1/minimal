@@ -94,6 +94,10 @@ struct MatchBlock {
 
 std::vector<MatchBlock> BuildBlocks(const std::vector<int>& match_lines, int line_count,
                                      int context_before, int context_after) {
+    // No window reaches past the file: a context near INT_MAX (the setting
+    // has no ceiling) overflowed `match + context_after`.
+    context_before = std::min(context_before, line_count);
+    context_after = std::min(context_after, line_count);
     std::vector<MatchBlock> blocks;
     for (const int match : match_lines) {
         if (!blocks.empty()) {
@@ -125,8 +129,9 @@ std::vector<MatchBlock> BuildBlocks(const std::vector<int>& match_lines, int lin
 // on from the next line.
 struct GrepRun {
     GrepRun(Shape shape, int context_before, int context_after, int head_limit, int offset,
-            ToolContext& ctx, std::string path_prefix)
-        : shape(shape),
+            ToolContext& ctx, std::string path_prefix, const SearchSettings& settings)
+        : settings(settings),
+          shape(shape),
           context_before(context_before),
           context_after(context_after),
           head_limit(head_limit),
@@ -134,6 +139,9 @@ struct GrepRun {
           ctx(ctx),
           path_prefix(std::move(path_prefix)) {}
 
+    // The call's one snapshot of the settings: a reconfigure mid-walk must
+    // not mix two configs' caps in one answer.
+    const SearchSettings& settings;
     Shape shape;
     int context_before;
     int context_after;
@@ -176,8 +184,13 @@ struct GrepRun {
             budget_exhausted = true;
             return false;
         }
-        // ripgrep's group separator, between blocks of one file.
-        if (block_shown != nullptr && !*block_shown && file_shown) Append("--\n");
+        // ripgrep's group separator, between blocks of one file -- and, as
+        // there, only with context: without it every non-adjacent match is a
+        // block, and a `--` between each doubled the page.
+        if (block_shown != nullptr && !*block_shown && file_shown &&
+            context_before + context_after > 0) {
+            Append("--\n");
+        }
         if (block_shown != nullptr) *block_shown = true;
         file_shown = true;
         Append(rendered);
@@ -251,7 +264,7 @@ nlohmann::json GlobField() {
                             "`src/**/*.{h,cpp}`"}};
 }
 nlohmann::json CaseField() {
-    return {{"type", "boolean"}, {"description", "Default false"}};
+    return {{"type", "boolean"}, {"description", "Ignore case (default false)"}};
 }
 nlohmann::json HeadLimitField(const char* unit) {
     return {{"type", "integer"},
@@ -276,11 +289,12 @@ public:
         spec_.name = shape == Shape::kLines ? "grep" : "grep_files";
         spec_.definition.name = spec_.name;
         if (shape == Shape::kLines) {
-            // The whole contract lives here; grep_files points at it.
+            // grep_files states the same contract on its own: a preset may
+            // enable it without grep, and "as in grep" then named nothing.
             spec_.definition.description =
                 "Search file contents with a regex (RE2 syntax: no backreferences or "
                 "lookarounds) and return the matching lines: `path:N:text` per matching line, "
-                "`path-N:text` per context line, `--` between separate blocks. Each line is "
+                "`path-N:text` per context line, `--` between context blocks. Each line is "
                 "matched on its own: a pattern cannot span lines, and `^`/`$` anchor at each "
                 "line's start and end. Paths are relative to the project root, not to `path`; "
                 "absolute (canonical) when `path` is outside the project. Gitignored paths, "
@@ -395,7 +409,10 @@ public:
         // head_limit's: a model that asked for 50 lines and silently got 10
         // reads the missing context as absent from the file. grep_files has
         // no context fields, so it reads none.
-        const int max_context = S().grep_max_context_lines;
+        // One snapshot for the whole call (LiveValue's rule): S() per field
+        // could mix two configurations' limits in one result.
+        const SearchSettings settings = S();
+        const int max_context = settings.grep_max_context_lines;
         int context_before = 0;
         int context_after = 0;
         bool context_clamped = false;
@@ -420,13 +437,13 @@ public:
         // A cap the model asked past is disclosed; the configured default
         // sitting over the ceiling is configuration, applied silently (glob's
         // rule) -- the model asked for nothing, so "clipped" would mislead it.
-        int head_limit = std::min(S().grep_default_head_limit, S().grep_max_results);
+        int head_limit = std::min(settings.grep_default_head_limit, settings.grep_max_results);
         bool clamped = false;
         if (input.contains("head_limit")) {
             const int requested =
                 ClampedInt(input.at("head_limit"), 0, std::numeric_limits<int>::max());
-            if (requested > S().grep_max_results) {
-                head_limit = S().grep_max_results;
+            if (requested > settings.grep_max_results) {
+                head_limit = settings.grep_max_results;
                 clamped = true;
             } else if (requested > 0) {
                 head_limit = requested;
@@ -463,6 +480,12 @@ public:
         if (input.contains("glob")) {
             auto glob = input.at("glob").get<std::string>();
             if (glob.empty()) return Error("glob must not be empty");
+            // As glob's pattern: an absolute or `..` glob can never match a
+            // walk-relative path, and "No matches found" would be a false
+            // negative stated as fact.
+            if (const auto problem = WalkRelativeGlobProblem(glob)) {
+                return Error("glob " + *problem);
+            }
             bool dir_only = false;
             while (glob.size() > 1 && glob.back() == '/') {
                 glob.pop_back();
@@ -491,12 +514,12 @@ public:
         // case -- OutputPathPrefix's file branch.
         const bool root_is_dir = std::filesystem::is_directory(resolved.absolute_path);
         GrepRun run(shape_, context_before, context_after, head_limit, offset, ctx,
-                    OutputPathPrefix(resolved, root_is_dir));
+                    OutputPathPrefix(resolved, root_is_dir), settings);
 
         WalkOptions options;
         options.timeout = std::chrono::steady_clock::duration{
-            std::chrono::milliseconds(S().grep_timeout_ms)};
-        options.max_file_bytes = S().grep_max_file_bytes;
+            std::chrono::milliseconds(settings.grep_timeout_ms)};
+        options.max_file_bytes = settings.grep_max_file_bytes;
         options.is_cancelled = ctx.is_cancelled;
         // A `path` scoped to a subdirectory must still honor the project
         // root's .gitignore, or `grep(path="src")` returns hits inside
@@ -574,7 +597,7 @@ public:
         if (skipped_oversize > 0) {
             run.Append("(" + std::to_string(skipped_oversize) +
                        " file(s) skipped: larger than " +
-                       std::to_string(S().grep_max_file_bytes) + " bytes)\n");
+                       std::to_string(settings.grep_max_file_bytes) + " bytes)\n");
         }
         if (run.skipped_by_rules > 0) {
             run.Append("(" + std::to_string(run.skipped_by_rules) +
@@ -585,7 +608,7 @@ public:
             // The caps' values, never their setting names: the model can
             // ask for less, not edit plugins.d.
             run.Append("(head_limit clipped to the maximum of " +
-                       std::to_string(S().grep_max_results) + " results)\n");
+                       std::to_string(settings.grep_max_results) + " results)\n");
         }
         if (context_clamped) {
             run.Append("(context_before/context_after clipped to the maximum of " +
@@ -593,7 +616,7 @@ public:
         }
         if (stats.skipped_entries > 0) {
             run.Append("(" + std::to_string(stats.skipped_entries) +
-                       " director(y entries) skipped: over the per-directory cap)\n");
+                       " directory entries skipped: over the per-directory cap)\n");
         }
         if (stats.skipped_deep > 0) {
             run.Append("(" + std::to_string(stats.skipped_deep) +
@@ -635,12 +658,14 @@ private:
     // per line, and reports into `run`. Returns false to stop the walk.
     bool ScanFile(const WalkEntry& entry, const re2::RE2& matcher, const re2::RE2* prefilter,
                   GrepRun& run) const {
-        // O_NOFOLLOW closes the walk-vs-open race: the walker vetoes symlinks
-        // with symlink_status, but a symlink swapped in between that check and
-        // this open would make a plain ifstream follow it outside the search
-        // root. The veto is re-checked AT open time; ELOOP reads as "it is a
-        // symlink now" and the file is skipped like any other unreadable
-        // candidate.
+        // O_NOFOLLOW narrows the walk-vs-open race: the walker vetoes
+        // symlinks with symlink_status, but a symlink swapped in between that
+        // check and this open would make a plain ifstream follow it outside
+        // the search root. The veto is re-checked AT open time for the file
+        // itself; ELOOP reads as "it is a symlink now" and the file is
+        // skipped like any other unreadable candidate. A directory above it
+        // swapped for a symlink mid-walk is still followed: the open is by
+        // path, the window read has between confine and open (README).
         // O_NONBLOCK for the same race: a FIFO swapped in after the walker's
         // lstat would block this open (and every read) past the deadline
         // and any cancel. It changes nothing for the regular file read.
@@ -668,7 +693,7 @@ private:
         // were the file would hide its tail without saying so. The binary
         // sniff runs as soon as its window is in, so a large binary is not
         // read in full just to be discarded.
-        const std::int64_t cap = S().grep_max_file_bytes;
+        const std::int64_t cap = run.settings.grep_max_file_bytes;
         std::string text;
         char chunk[common::kReadChunkBytes];
         bool sniffed = false;
@@ -741,7 +766,7 @@ private:
                 BuildBlocks(match_lines, static_cast<int>(lines.size()),
                             run.context_before, run.context_after);
             return run.ReportBlocks(entry.rel_path, lines, blocks,
-                                    S().grep_max_line_length);
+                                    run.settings.grep_max_line_length);
         }
         return run.ReportFile(entry.rel_path, static_cast<int>(match_lines.size()));
     }

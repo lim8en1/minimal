@@ -17,7 +17,8 @@ namespace minimal::tools_search {
 //
 //   - DFS with per-directory name-sorted determinism (directory_iterator's
 //     order is unspecified; a model diffing two calls would see noise)
-//   - .git / .hg always skipped, gitignore rules applied via GitignoreStack
+//   - .git / .hg skipped below the walk root (a root naming one is walked as
+//     asked), gitignore rules applied via GitignoreStack
 //     (pushed on the way in, popped on the way out -- the stack IS the depth)
 //   - symlinks never followed, files or directories: a symlinked directory is
 //     the classic traversal loop, and a symlinked file can point outside the
