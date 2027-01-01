@@ -127,13 +127,25 @@ inline std::size_t Utf8FloorToBoundary(std::string_view text, std::size_t pos) {
 }
 
 // The smallest index >= pos that does not split a character, for cutting the
-// START of a kept tail. Same 3-byte bound as the floor.
+// START of a kept tail. Same 3-byte bound as the floor. A lead behind `pos`
+// whose sequence reaches it bounds the walk at that sequence's end: stray
+// continuation bytes after it are no part of it, and walking on through them
+// stopped inside the character ("\xF0\x9F\x98\x80\x80" cut at 1 gave 1).
 inline std::size_t Utf8CeilToBoundary(std::string_view text, std::size_t pos) {
-    for (std::size_t ahead = 0; ahead <= 3; ++ahead) {
-        if (pos + ahead >= text.size()) return text.size();
-        if (!IsUtf8Continuation(text[pos + ahead])) return pos + ahead;
+    std::size_t end = pos + 4;  // no lead covers pos: the plain 3-byte walk
+    if (pos < text.size() && IsUtf8Continuation(text[pos])) {
+        for (std::size_t back = 1; back <= 3 && back <= pos; ++back) {
+            if (IsUtf8Continuation(text[pos - back])) continue;
+            const std::size_t length = Utf8LeadLength(text[pos - back]);
+            if (length > back) end = pos - back + length;
+            break;
+        }
     }
-    return pos;
+    for (std::size_t at = pos; at < end; ++at) {
+        if (at >= text.size()) return text.size();
+        if (!IsUtf8Continuation(text[at])) return at;
+    }
+    return end == pos + 4 ? pos : end;
 }
 
 // At most `max_bytes`, never ending mid-character: a sequence straddling the

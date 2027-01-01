@@ -77,6 +77,21 @@ TEST_CASE("the boundary walks are bounded on malformed runs of continuation byte
     CHECK(Utf8CeilToBoundary(junk, 5) == 5);
 }
 
+TEST_CASE("a tail cut inside a character ends at that character, whatever strays follow",
+          "[utf8][regression]") {
+    using minimal::common::Utf8CeilToBoundary;
+    // The walk looked only at the next four bytes for a lead: a stray
+    // continuation after the character made them all continuations, and
+    // the cut stood inside it, so the kept tail began mid-character.
+    CHECK(Utf8CeilToBoundary("\xF0\x9F\x98\x80\x80", 1) == 4);
+    CHECK(Utf8CeilToBoundary("\xE2\x82\xAC\x80\x80", 1) == 3);
+    CHECK(Utf8CeilToBoundary("\xE2\x82\xAC\x80\x80", 2) == 3);
+    // A sequence cut short by the next character ends where that one starts.
+    CHECK(Utf8CeilToBoundary("\xF0\x9F" "b", 1) == 2);
+    // A stray byte after a whole character is walked past as before.
+    CHECK(Utf8CeilToBoundary("a\x80\x80" "b", 1) == 3);
+}
+
 TEST_CASE("a cut on a stray continuation byte keeps the character before it",
           "[utf8][regression]") {
     using minimal::common::TruncateUtf8Bytes;
