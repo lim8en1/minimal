@@ -1025,8 +1025,11 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // call follows. Cancelled is what the operator did -- halted the turn
         // -- and every consumer already reads it that way (the headless exit
         // code, the stop hook, a subagent's parent).
+        // On the last round the ceiling flag is already set; the stop is the
+        // reason the turn ended, as for a cancel or a guard on the response.
         if (stop_requested) {
             result.stop_reason = llm::StopReason::Cancelled;
+            result.hit_max_turns = false;
             break;
         }
 
@@ -1045,6 +1048,7 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // same way a stream guard's cut is not retried.
         if (round_stop) {
             result.stop_reason = llm::StopReason::Guarded;
+            result.hit_max_turns = false;   // as a deny-and-stop, above
             result.guard_stop = "'" + round_stop->plugin + "': " + round_stop->stop.reason;
             result.guard_plugin = round_stop->plugin;
             result.guard_code =
