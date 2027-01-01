@@ -145,10 +145,16 @@ std::string JoinContextSections(std::vector<RenderedContextSection> sections) {
                      [](const RenderedContextSection& a, const RenderedContextSection& b) {
                          return a.priority < b.priority;
                      });
+    // Reserved up front: sections run to hundreds of KB (AGENTS.md, memory),
+    // and growing `out` by appends re-copied everything joined so far.
+    constexpr std::string_view kBetween = "\n\n";
+    std::size_t total = 0;
+    for (const auto& section : sections) total += section.text.size() + kBetween.size();
     std::string out;
+    out.reserve(total);
     for (const auto& section : sections) {
         if (section.text.empty()) continue;
-        if (!out.empty()) out += "\n\n";
+        if (!out.empty()) out += kBetween;
         out += section.text;
     }
     return out;

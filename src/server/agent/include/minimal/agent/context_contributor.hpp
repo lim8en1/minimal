@@ -4,15 +4,15 @@
 //
 // A contributor is asked when a session is built, in the SessionRegistry
 // funnel every session passes through (top-level creation, resume, subagent
-// spawn). Its section joins the system-prompt tail with every other one --
-// AGENTS.md is itself a contributor (project-context, priority 0), and core
-// adds the signal-channel section at kSignalContextPriority -- ordered by
-// priority, and the tail then holds between turns: the request prefix the
-// provider's prompt cache keys on does not shift on its own. It is asked
-// again only at the points that already change the prefix: a preset switch
-// (the sections describe the preset's tools and rules), /reload, and a
-// resume -- so a contributor whose content changed is picked up at the next
-// of those natural cache breaks.
+// spawn), and again when the session's preset changes (an /agent switch, a
+// child's task switch, /reload): its sections describe the preset. Its
+// section joins the system-prompt tail with every other one -- AGENTS.md is
+// itself a contributor (project-context, priority 0), and core adds the
+// signal-channel section at kSignalContextPriority -- ordered by priority, and
+// is FROZEN between those points: the request prefix the provider's prompt
+// cache keys on never shifts within a preset's run, only where the preset
+// switch already breaks it. A contributor whose content changed meanwhile is
+// picked up at the next of them.
 //
 // Reachable from the plugin ABI:
 // minimal_plugin_register_context_contributors(ContextContributorRegistry&) --
@@ -65,9 +65,12 @@ struct ContextRequest {
 
     // The permissions the session starts with, the ones its tool calls will
     // meet: the run mode, the preset's resolved rules and model bindings, and
-    // the permission keys of the tools the preset offers -- exactly those the
-    // request's tools array carries (OfferedToolDefinitions), so a section
-    // may name a tool only if it is here -- with the sibling keys of each one's
+    // the permission keys of the tools the preset offers -- the request's
+    // tools array as OfferedToolDefinitions builds it, so a section may name
+    // a tool only if it is here (the array also carries the live tool-source
+    // groups' tools, which come and go with their source, and the compaction
+    // strategies' tools, which only a summarizer request may call; neither
+    // is listed) -- with the sibling keys of each one's
     // write and read rules (bash's `bash_redirect`, `bash_read`) after it, plus, for each tool-source group
     // the preset names whose tools a bound model governs (`mcp__github__`),
     // the group's prefix: its tools come and go with the source, its model's
