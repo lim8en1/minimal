@@ -149,6 +149,12 @@ std::vector<std::pair<std::string, std::string>> ParseHeaders(Reader& provider) 
 // reference fails here, at load, rather than as a 401 hours later.
 common::SecretHandle BindApiKey(Reader& provider, const std::string& url,
                                 const SecretResolver& secrets) {
+    // The type, never the value: the generic string reader quotes what it
+    // got, and a mis-shaped api_key is usually the credential itself.
+    const auto& node = provider.node();
+    if (const auto it = node.find("api_key"); it != node.end() && !it->is_string()) {
+        provider.Fail("api_key", std::string("must be a string, got a ") + it->type_name());
+    }
     const auto ref = provider.MaybeString("api_key", /*allow_empty=*/false);
     if (!ref) return {};
     try {

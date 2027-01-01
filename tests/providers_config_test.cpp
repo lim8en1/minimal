@@ -473,6 +473,29 @@ TEST_CASE("a malformed secret: api_key fails at startup", "[providers]") {
     }
 }
 
+TEST_CASE("a non-string api_key names its type, never its value", "[providers][invariant]") {
+    // A pasted object or list is usually the credential itself, and this
+    // error reaches the startup log.
+    const char* key = "sk-live-must-not-leak";
+    const nlohmann::json shapes[] = {nlohmann::json{{"value", key}},
+                                     nlohmann::json::array({key}), nlohmann::json(42)};
+    for (const auto& shape : shapes) {
+        CAPTURE(shape.type_name());
+        nlohmann::json doc = nlohmann::json::parse(R"({
+          "providers": {"p": {"backend":"openai","url":"http://x","models":{"m":{}}}}})");
+        doc["providers"]["p"]["api_key"] = shape;
+        std::string error;
+        try {
+            ParseProvidersConfig(doc);
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        CHECK_THAT(error, Catch::Matchers::ContainsSubstring("api_key"));
+        CHECK_THAT(error, Catch::Matchers::ContainsSubstring(shape.type_name()));
+        CHECK(error.find(key) == std::string::npos);
+    }
+}
+
 TEST_CASE("a literal api_key is sent as-is and described without its value", "[providers]") {
     const auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
       "providers": {"p": {"backend":"openai","url":"http://x","api_key":"sk-literal",
