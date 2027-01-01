@@ -60,6 +60,35 @@ private:
     std::string old_;
     bool had_old_ = false;
 };
+
+// fd 2 into `path` while alive -- restored on a throw too: what startup
+// prints to the terminal.
+class StderrToFile {
+public:
+    explicit StderrToFile(const std::filesystem::path& path) {
+        std::fflush(stderr);
+        saved_ = ::dup(STDERR_FILENO);
+        const int file = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (saved_ >= 0 && file >= 0) ::dup2(file, STDERR_FILENO);
+        if (file >= 0) ::close(file);
+    }
+    ~StderrToFile() {
+        std::fflush(stderr);
+        if (saved_ < 0) return;
+        ::dup2(saved_, STDERR_FILENO);
+        ::close(saved_);
+    }
+    StderrToFile(const StderrToFile&) = delete;
+    StderrToFile& operator=(const StderrToFile&) = delete;
+
+private:
+    int saved_ = -1;
+};
+
+std::string ReadText(const std::filesystem::path& path) {
+    std::ifstream in(path);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
 }  // namespace
 
 // Regression for a dangling-pointer crash (SIGSEGV on the first fenced code
@@ -209,21 +238,11 @@ TEST_CASE("every bundled list view shares the list.* keys without a warning",
     TuiEnvironment env;
     bool built = false;
     {
-        std::fflush(stderr);
-        const int saved = ::dup(STDERR_FILENO);
-        REQUIRE(saved >= 0);
-        const int file = ::open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        REQUIRE(file >= 0);
-        ::dup2(file, STDERR_FILENO);
-        ::close(file);
+        StderrToFile capture(err_path);
         built = BuildTuiEnvironment(client, env);
-        std::fflush(stderr);
-        ::dup2(saved, STDERR_FILENO);
-        ::close(saved);
     }
     REQUIRE(built);
-    std::ifstream err_in(err_path);
-    const std::string err((std::istreambuf_iterator<char>(err_in)), std::istreambuf_iterator<char>());
+    const std::string err = ReadText(err_path);
     {
         INFO(err);
         CHECK(err.find("declares the action") == std::string::npos);
@@ -247,6 +266,39 @@ TEST_CASE("every bundled list view shares the list.* keys without a warning",
     CHECK(keys.Matches("list.down", ftxui::Event::Character("j")));
     CHECK_FALSE(keys.Matches("list.down", ftxui::Event::ArrowDown));
     CHECK(keys.KeyFor("list.page_down") == "pagedown");
+}
+
+TEST_CASE("another plugin's view declaring a taken action id is warned about and refused",
+          "[tui_bootstrap][view_actions]") {
+    // fixture.panel declares tasks-view's tasks.panel.running, and its own
+    // fixture.panel.go on the same key: the first is refused with a warning,
+    // so it is not the view's -- no "both bound" line for the pair either.
+    SessionClient client("unix:///nonexistent/minimal-tui-bootstrap-test.sock");
+    minimal::testing::TempDir config_dir;
+    // Discovery loads by file name: this one after tasks-view's.
+    const auto fixture = config_dir.path() / "zz-fixture-client.so";
+    std::filesystem::copy_file(std::filesystem::path(MINIMAL_FIXTURE_DIR) / "fixture-client.so",
+                               fixture);
+    SeedPlugins(config_dir.path(),
+                {MINIMAL_UI_KIT_PLUGIN, MINIMAL_CONSENT_PROMPTS_PLUGIN, MINIMAL_PROMPT_EDITOR_PLUGIN,
+                 MINIMAL_CHAT_VIEW_PLUGIN, MINIMAL_TASKS_VIEW_PLUGIN, fixture});
+    ScopedEnv config_override("MINIMAL_CONFIG_DIR", config_dir.path().c_str());
+    const auto err_path = config_dir.path() / "stderr.txt";
+    TuiEnvironment env;
+    bool built = false;
+    {
+        StderrToFile capture(err_path);
+        built = BuildTuiEnvironment(client, env);
+    }
+    REQUIRE(built);
+    const std::string err = ReadText(err_path);
+    INFO(err);
+    CHECK(err.find("plugin view 'fixture.panel' declares the action 'tasks.panel.running', "
+                   "which plugin view 'tasks.panel' of another plugin already declares -- "
+                   "ignored") != std::string::npos);
+    CHECK(err.find("are both bound") == std::string::npos);
+    CHECK(env.view_actions.count("fixture.panel.go") == 1);
+    CHECK(env.keybindings.KeyFor("tasks.panel.running") == "ctrl+r");
 }
 
 TEST_CASE("a declared action id is shared only where sharing is meant",
@@ -289,22 +341,12 @@ TEST_CASE("a TUI start says which client plugins loaded in the log, not the term
     bool loaded = false;
     {
         // fd 2 into a file for the load alone.
-        std::fflush(stderr);
-        const int saved = ::dup(STDERR_FILENO);
-        REQUIRE(saved >= 0);
-        const int file = ::open(err_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        REQUIRE(file >= 0);
-        ::dup2(file, STDERR_FILENO);
-        ::close(file);
+        StderrToFile capture(err_path);
         TuiEnvironment env;
         loaded = LoadClientPluginEnvironment(&client, env, /*announce_loads=*/true);
-        std::fflush(stderr);
-        ::dup2(saved, STDERR_FILENO);
-        ::close(saved);
     }
     REQUIRE(loaded);
-    std::ifstream err_in(err_path);
-    const std::string err((std::istreambuf_iterator<char>(err_in)), std::istreambuf_iterator<char>());
+    const std::string err = ReadText(err_path);
     CHECK(err.find("loaded") == std::string::npos);
     CHECK(log.Count("client plugin 'consent-prompts' loaded") == 1);
 }

@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "minimal/client/config_file_io.hpp"
@@ -439,6 +440,7 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
     std::vector<std::pair<std::string, std::string>> view_roles;   // (role, surface)
     std::set<std::string> view_actions;   // every running view's declared action ids
     DeclaredActionClaims declared;         // who declared each of them first
+    std::set<std::pair<std::string, std::string>> refused_view_actions;   // (surface, id)
     for (std::size_t i = 0; i < views.size(); ++i) {
         const auto& view = views[i];
         // Users address the SURFACE id (the alias, if one renamed the view).
@@ -504,6 +506,7 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
                     action, out.registries.views.owners()[i], "plugin view '" + surface + "'");
                 if (!refusal.empty()) {
                     std::fprintf(stderr, "minimal: warning: %s\n", refusal.c_str());
+                    refused_view_actions.emplace(surface, action.id);
                     continue;
                 }
                 keys.EnsureDefault(action.id, action.default_key);
@@ -583,12 +586,19 @@ bool BuildTuiEnvironment(SessionClient& client, TuiEnvironment& out) {
 
     // Two of one view's actions on one key: only the first it checks fires
     // while it has the keyboard. Said per view, once the user's file and
-    // every default are in -- for the ids startup took, not the refused.
+    // every default are in -- for the ids startup took for this view (not
+    // the ones refused, whoever else holds the id), each once.
     for (const auto& entry : out.plugin_views) {
         std::vector<plugins::DeclaredAction> actions;
+        std::set<std::string> seen;
         try {
-            for (auto& action : entry.view->spec().actions) {
-                if (view_actions.count(action.id) != 0) actions.push_back(std::move(action));
+            for (const auto& action : entry.view->spec().actions) {
+                if (view_actions.count(action.id) == 0 ||
+                    refused_view_actions.count({entry.surface_id, action.id}) != 0 ||
+                    !seen.insert(action.id).second) {
+                    continue;
+                }
+                actions.push_back(action);
             }
         } catch (...) {
             continue;   // its setup already said what threw
