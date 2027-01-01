@@ -1229,10 +1229,12 @@ TEST_CASE("a tab whose server was killed reconnects to the one its client starts
     const auto socket_path = minimal::common::DataDir() / "reconnect.sock";
     const std::string target = "unix://" + socket_path.string();
 
-    REQUIRE(EnsureServerRunning(target, ColdStartOptions()));
+    Liveness liveness;  // until the hold is in, as ConnectAndHold keeps it
+    REQUIRE(EnsureServerRunning(target, ColdStartOptions(), {}, nullptr, &liveness.fd));
     auto session_client = std::make_shared<client::SessionClient>(target);
     REQUIRE(session_client->WaitForConnected(30s));
     REQUIRE(session_client->HoldServer(30s).ok());
+    ::close(std::exchange(liveness.fd, -1));
     const auto first = session_client->GetServerInfo();
     REQUIRE(first.status.ok());
     client::SessionClient::CreateOptions opts;

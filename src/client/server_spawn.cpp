@@ -358,6 +358,14 @@ std::string StopBySocketCommand(const std::filesystem::path& socket) {
     return "kill $(lsof -t " + ShellQuote(socket.string()) + ")";
 }
 
+// A descriptor closed with its scope; -1 is none.
+struct CloseFd {
+    int fd = -1;
+    ~CloseFd() {
+        if (fd >= 0) ::close(fd);
+    }
+};
+
 }  // namespace
 
 bool IsSpawnableTarget(const std::string& target) {
@@ -552,12 +560,7 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
         return false;
     }
     if (spawned != nullptr) *spawned = true;
-    struct CloseFd {
-        int fd;
-        ~CloseFd() {
-            if (fd >= 0) ::close(fd);
-        }
-    } close_status{status_fd};
+    CloseFd close_status{status_fd};
 
     // The socket appears only once the server has finished config load, plugin
     // load and the sanity check. Polled with a raw connect, not a gRPC
@@ -609,11 +612,16 @@ grpc::Status ReconnectServer(SessionClient& client, const std::string& target,
     // Why none was reached is what the spawn said last (it exited, did not
     // come up in time, ...).
     std::string last;
-    const bool reachable =
-        EnsureServerRunning(target, options, [&progress, &last](const std::string& line) {
+    // A server started here: its liveness pipe kept until the hold is in,
+    // as ConnectAndHold keeps it.
+    CloseFd liveness;
+    const bool reachable = EnsureServerRunning(
+        target, options,
+        [&progress, &last](const std::string& line) {
             last = line;
             if (progress) progress(line);
-        });
+        },
+        nullptr, &liveness.fd);
     if (!reachable) {
         return grpc::Status(grpc::StatusCode::UNAVAILABLE,
                             last.empty() ? "no server is running at " + target : last);
@@ -668,12 +676,7 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
         attempt.startup_timeout = left();
         // Kept until the hold below is in (or failed), then closed: the
         // server then knows this client is done with its first-client wait.
-        struct CloseFd {
-            int fd = -1;
-            ~CloseFd() {
-                if (fd >= 0) ::close(fd);
-            }
-        } liveness;
+        CloseFd liveness;
         out.reachable =
             EnsureServerRunning(target, attempt, progress, &out.spawned, &liveness.fd);
         // Which server the channel below can reach: the socket file as it is
