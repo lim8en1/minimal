@@ -341,8 +341,11 @@ TEST_CASE("the first append after a rewind reclaims the tail and continues its s
     CHECK(db.LastMessageSeq(row.session_id) == 2);
     CHECK(db.GetSession(row.session_id)->message_count == 3);
 
-    // And once the fork has landed, redo has nothing to restore.
+    // And once the fork has landed, redo has nothing to restore -- and the
+    // refusal leaves the row as it was (updated_at is the picker's key).
+    const auto before = db.GetSession(row.session_id)->updated_at_unix_ms;
     CHECK(db.UnmarkDiscarded(row.session_id) == 0);
+    CHECK(db.GetSession(row.session_id)->updated_at_unix_ms == before);
 }
 
 TEST_CASE("a store opened across a rewind resumes the active transcript",

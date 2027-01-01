@@ -3108,16 +3108,21 @@ std::int64_t SessionDatabase::UnmarkDiscarded(const std::string& session_id,
         restored = sqlite3_changes(db_);
 
         // Same recount as the mark path: the picker's count is the ACTIVE
-        // count, whichever way the cursor last moved.
-        CachedStmt count(db_, prepared_,
-                         "UPDATE sessions SET message_count ="
-                         " (SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND discarded = 0),"
-                         " updated_at = ?2 WHERE id = ?1;",
-                         "failed to recount session messages");
-        sqlite3_bind_text(count.stmt, 1, session_id.c_str(), -1, SQLITE_TRANSIENT);
-        sqlite3_bind_int64(count.stmt, 2, NextTimestamp());
-        if (sqlite3_step(count.stmt) != SQLITE_DONE) {
-            ThrowSqliteError(db_, "failed to recount session messages");
+        // count, whichever way the cursor last moved. Nothing restored is a
+        // refused redo, which must not move the row's updated_at (the
+        // picker's sort key).
+        if (restored > 0) {
+            CachedStmt count(
+                db_, prepared_,
+                "UPDATE sessions SET message_count ="
+                " (SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND discarded = 0),"
+                " updated_at = ?2 WHERE id = ?1;",
+                "failed to recount session messages");
+            sqlite3_bind_text(count.stmt, 1, session_id.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(count.stmt, 2, NextTimestamp());
+            if (sqlite3_step(count.stmt) != SQLITE_DONE) {
+                ThrowSqliteError(db_, "failed to recount session messages");
+            }
         }
         if (active_last_seq != nullptr) *active_last_seq = ActiveLastSeq(db_, prepared_, session_id);
 
