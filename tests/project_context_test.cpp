@@ -105,7 +105,9 @@ TEST_CASE("project context: an empty file carries no instructions", "[project_co
         // It used to fall through to the next candidate, and no marker said
         // the file was cut.
         TempProject project3;
-        project3.Write("AGENTS.md", std::string(8, ' ') + "instructions");
+        std::string head(8, ' ');
+        head += "instructions";
+        project3.Write("AGENTS.md", head);
         project3.Write("CLAUDE.md", "other\n");
         ProjectContextSettings small = Settings();
         small.max_bytes = 4;
@@ -114,9 +116,32 @@ TEST_CASE("project context: an empty file carries no instructions", "[project_co
         CHECK(cut->file_name == "AGENTS.md");
         CHECK(cut->truncated);
     }
+
+    SECTION("a cap inside the first character still reports the cut") {
+        // The kept head is empty, and the section used to be dropped.
+        TempProject project4;
+        project4.Write("AGENTS.md", "\xE6\xBC\xA2 instructions");  // U+6F22, 3 bytes
+        ProjectContextSettings tiny = Settings();
+        tiny.max_bytes = 2;
+        const auto cut = LoadProjectContext(project4.dir, tiny);
+        REQUIRE(cut.has_value());
+        CHECK(cut->body.empty());
+        CHECK(cut->truncated);
+        CHECK(ProjectContextSection(*cut).body.find("AGENTS.md truncated") != std::string::npos);
+    }
 }
 
 TEST_CASE("project context: no project root loads nothing", "[project_context]") {
+    // From a directory that has an AGENTS.md: an empty root used to be able
+    // to resolve to the working directory.
+    TempProject cwd;
+    cwd.Write("AGENTS.md", "not this project's\n");
+    struct Restore {
+        std::filesystem::path previous = std::filesystem::current_path();
+        ~Restore() { std::filesystem::current_path(previous); }
+    } restore;
+    std::filesystem::current_path(cwd.dir);
+    REQUIRE(LoadProjectContext(std::filesystem::path("."), Settings()).has_value());
     CHECK_FALSE(LoadProjectContext(std::filesystem::path(), Settings(true)).has_value());
 }
 

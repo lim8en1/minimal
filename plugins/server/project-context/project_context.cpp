@@ -146,7 +146,9 @@ std::optional<ProjectContext> LoadProjectContext(const std::filesystem::path& pr
 }
 
 agent::ContextSection ProjectContextSection(const ProjectContext& context) {
-    if (context.body.empty()) return {};
+    // A cut file whose kept head is empty (a cap inside its first
+    // character) still says it was cut.
+    if (context.body.empty() && !context.truncated) return {};
     agent::ContextSection section{"Project instructions", {}, {}};
     // The path relative to the project root, so a file found higher up
     // (search_ancestors) reads `../AGENTS.md`, never as if it sat in the root.
