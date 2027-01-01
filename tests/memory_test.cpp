@@ -559,8 +559,15 @@ TEST_CASE("memory_save refuses a new entry in a folder a scan reads only in part
     auto save = MakeMemorySaveTool(f.rt);
     const auto refused = f.Run(*save, Fact("zzz-late", "a late fact", "x", "global"));
     CHECK(refused.is_error);
-    CHECK_THAT(refused.content_text, ContainsSubstring("forget one first"));
+    CHECK_THAT(refused.content_text, ContainsSubstring("would never load"));
     CHECK_FALSE(fs::exists(facts / "zzz-late.md"));
+    // A file past the cap is no loaded entry to replace: overwritten, it
+    // would be reported saved and still never load.
+    f.WriteFile(facts / "zzz-past.md", "---\ndescription: past\n---\nold\n");
+    CHECK(f.Run(*save, Fact("zzz-past", "a late fact", "x", "global")).is_error);
+    std::ifstream past(facts / "zzz-past.md");
+    const std::string kept((std::istreambuf_iterator<char>(past)), std::istreambuf_iterator<char>());
+    CHECK(kept.find("old") != std::string::npos);
     // Replacing one that loads is no new entry; the project's folder has room.
     CHECK_FALSE(f.Run(*save, Fact("f0003", "replaced", "x", "global")).is_error);
     CHECK_FALSE(f.Run(*save, Fact("zzz-late", "a late fact", "x", "project")).is_error);
@@ -1009,6 +1016,11 @@ TEST_CASE("memory bounds what it echoes from entries it did not write", "[memory
     REQUIRE(missing.is_error);
     CHECK_THAT(missing.content_text, ContainsSubstring("more)"));
     CHECK(missing.content_text.find('\x1b') == std::string::npos);
+    // ...nor the name the model asked for.
+    const auto escaped =
+        f.Run(*read, json{{"name", "no\x1b[2Jpe"}, {"scope", "project"}, {"type", "fact"}});
+    REQUIRE(escaped.is_error);
+    CHECK(escaped.content_text.find('\x1b') == std::string::npos);
 
     // The approval summary bounds the description as execute does.
     auto save = MakeMemorySaveTool(f.rt);
