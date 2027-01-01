@@ -8,9 +8,11 @@
 // OnProviderRound feeds the rounds here as they land, so the totals RPC can
 // show usage while the turn is still running.
 //
-// LIFETIME IS EXACTLY ONE TURN. Rounds are kept per turn (RoundUsage::turn),
-// and OnTurnCompleted clears that turn's alone: the authoritative record has
-// just taken over, and keeping both would double-count. Per turn, because the
+// LIFETIME IS ONE TURN. Rounds are kept per turn (RoundUsage::turn), and
+// OnTurnCompleted clears that turn's alone once its record is stored: the
+// authoritative record has just taken over, and keeping both would
+// double-count. (A record that could not be stored leaves them, counted until
+// the session ends: no other trace of that spend exists.) Per turn, because the
 // observer queue can run behind: a turn's completion may still be queued while
 // the next turn's rounds arrive, and clearing the whole session then would
 // drop them. That also makes this state inherently transient -- it dies with
@@ -18,9 +20,12 @@
 // path only ever reshapes the store).
 //
 // THREADING. The observer thread writes; the totals RPC reads from gRPC
-// threads. One mutex -- the data is a few small structs, contention is
-// negligible, and the observer contract ("never wedge a turn") is honored by
-// the lock being held for microseconds.
+// threads. Two mutexes: mtx_ guards the table -- a few small structs, held
+// for microseconds, so the observer contract ("never wedge a turn") holds --
+// and commit_mtx_ (LockCommits) makes a turn's commit one step to a reader.
+// The order is commit_mtx_, then mtx_: a commit holds commit_mtx_ across the
+// store append and ClearTurn, which takes mtx_; no one takes commit_mtx_
+// while holding mtx_.
 
 #include <cstdint>
 #include <map>
@@ -46,7 +51,8 @@ public:
     void RecordRound(const std::string& session_id, const agent::RoundUsage& round);
 
     // Drops one turn's provisional rounds: on its completion, when the
-    // authoritative record replaces them. Turn 0 (a turn that never ran)
+    // authoritative record replaces them (kept when that record could not
+    // be stored). Turn 0 (a turn that never ran)
     // drops nothing. Core numbers every round's turn from 1; rounds filed
     // under 0 would be kept until the session ends.
     void ClearTurn(const std::string& session_id, std::uint64_t turn);

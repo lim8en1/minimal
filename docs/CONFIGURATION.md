@@ -918,9 +918,9 @@ warning) and the stop stands. The bundled codes:
 | Code | Meaning |
 |---|---|
 | `cost-tracker.run_budget` | the run's spend reached its `max_usd` (or `max_session_usd`) |
-| `cost-tracker.run_budget_unchecked` | the run's budget could not be checked (an unpriced model or turn, an unreadable history, no cost history kept) |
+| `cost-tracker.run_budget_unchecked` | the run's budget could not be checked (an unpriced model or turn, an unreadable history, no cost history kept, a malformed `max_usd`) |
 | `cost-tracker.group_budget` | the run group's spend reached `group_max_usd` |
-| `cost-tracker.group_budget_unchecked` | the group's budget could not be checked (the run is in no group, its members cannot be listed, the server cannot tell groups apart or keeps no cost history, a model or turn with no price, an unreadable history) |
+| `cost-tracker.group_budget_unchecked` | the group's budget could not be checked (the run is in no group, its members cannot be listed, the server cannot tell groups apart or keeps no cost history, a model or turn with no price, an unreadable history, a malformed `group_max_usd` named alone) |
 | `repetition-guard.repeated_response` | a response was cut off repeating the same block of text or thinking |
 | `repetition-guard.repeated_round` | the turn was stopped after the same tool calls returned the same results round after round |
 
