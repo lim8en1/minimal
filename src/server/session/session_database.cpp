@@ -1892,7 +1892,9 @@ std::vector<RetentionCandidate> SessionDatabase::ListRetentionCandidates(
                // A group's members are its depth-0 rows: a child carrying the
                // group's id expires on its own clock, not the group's.
                "SELECT id, project_root, agent_preset, retention_class,"
-               " CASE WHEN depth = 0 THEN group_id END, updated_at, created_at, message_count"
+               " CASE WHEN depth = 0 THEN group_id END, updated_at, created_at, message_count,"
+               " (SELECT g.status FROM groups g"
+               "  WHERE g.id = sessions.group_id AND sessions.depth = 0)"
                " FROM sessions WHERE pruned_at IS NULL"
                " AND (?1 OR (retention_class IS NOT NULL AND retention_class != 'keep')"
                "      OR (group_id IS NOT NULL AND depth = 0))"
@@ -1923,6 +1925,9 @@ std::vector<RetentionCandidate> SessionDatabase::ListRetentionCandidates(
         candidate.updated_at_unix_ms = sqlite3_column_int64(query.stmt, 5);
         candidate.created_at_unix_ms = sqlite3_column_int64(query.stmt, 6);
         candidate.message_count = sqlite3_column_int(query.stmt, 7);
+        if (sqlite3_column_type(query.stmt, 8) == SQLITE_TEXT) {
+            candidate.group_status = ColumnTextOrEmpty(query.stmt, 8);
+        }
         out.push_back(std::move(candidate));
     }
     CheckRowLoopEnd(db_, rc, "failed to list retention candidates");

@@ -379,10 +379,12 @@ PruneReport RetentionSweeper::Run(const PruneRequest& request) {
             due.push_back(candidate.session_id);
         }
     }
-    // A group goes as a unit: finished, and every member expired.
+    // A group goes as a unit: finished, and every member expired. Its status
+    // came with its members' rows (one query, not a GetGroup per group);
+    // none means no group row.
     for (const auto& [group_id, members] : groups) {
-        const auto group = db_.GetGroup(group_id);
-        if (!group || group->status == "running") continue;
+        const auto& status = members.front()->group_status;
+        if (!status || *status == "running") continue;
         if (!std::all_of(members.begin(), members.end(),
                          [&](const auto* member) { return expired(*member); })) {
             continue;
