@@ -39,7 +39,8 @@ All payloads are JSON over `PluginSubscribe` / `PluginCall` with plugin name
 ```
 
 `"protocol"` is required and must be `1`, the version this server speaks;
-any other value is refused with a message naming it. Names use
+any other value is refused with a message naming it (a number as sent,
+anything else by its JSON type, or that it is missing). Names use
 `[A-Za-z0-9_-]`, no `__`, no trailing `_`; the full tool name is at most 64
 characters. Several clients may serve one toolset only with identical
 declarations (the order tools are listed in does not matter); a different
