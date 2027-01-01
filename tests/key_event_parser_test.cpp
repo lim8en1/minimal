@@ -355,6 +355,13 @@ TEST_CASE("ParseKeySpec: Cmd/Super and malformed specs map to nothing, with a re
           std::string::npos);
     CHECK(minimal::client::UnmappedKeyHint("hyper+j").find("hyper") != std::string::npos);
     CHECK(minimal::client::UnmappedKeyHint("alt+j").empty());
+    // A key that maps alone, under modifiers no terminal encodes for it.
+    for (const char* spec : {"alt+tab", "ctrl+alt+left"}) {
+        CAPTURE(spec);
+        REQUIRE(ParseKeySpec(spec).empty());
+        CHECK(minimal::client::UnmappedKeyHint(spec).find("no code of its own") !=
+              std::string::npos);
+    }
 }
 
 TEST_CASE("NormalizeKeySpec: alias spellings share one collision identity",

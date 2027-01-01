@@ -35,7 +35,7 @@ void TuiApp::RegisterClientCommands() {
             // continuation server-side (Session::SetPaused).
             const auto toggled = app_->RequestPaused(pause);
             if (toggled == AppState::PauseToggle::NoSession) {
-                FocusedNotice(std::string(pause ? "pause" : "resume") +
+                FocusedNotice(std::string(pause ? "/pause" : "/resume") +
                               " needs a session; send a message to start one first");
             } else if (toggled == AppState::PauseToggle::AlreadyPaused ||
                        toggled == AppState::PauseToggle::AlreadyRunning) {
@@ -100,7 +100,7 @@ void TuiApp::RegisterClientCommands() {
         }
         // nullopt covers both "fewer than n user turns in the loaded window"
         // and FindRewindTargetSeq's refusal on a trimmed window (its front is
-        // no longer the true newest message).
+        // no longer the true newest message) or one with a stitching gap.
         if (const auto seq = app_->FindRewindTargetSeq(sid, n)) {
             app_->SendRewind(sid, *seq, /*redo=*/false);
         } else {
@@ -133,7 +133,10 @@ void TuiApp::RegisterClientCommands() {
     router.Add({"detach-session", "detach this tab and its runs; work keeps running, /sessions reattaches",
                 /*runs_beside_turn=*/true, false, [this](const CommandInvocationText&) {
         const std::string focused_tab = app_->FocusedTabId();
-        if (focused_tab.empty()) return true;
+        if (focused_tab.empty()) {
+            FocusedNotice("/detach-session: no tab to detach");
+            return true;
+        }
         if (app_->FocusedSessionId().empty()) {
             CloseTab(focused_tab);   // nothing to detach; closing is the whole job
             return true;
@@ -169,6 +172,15 @@ void TuiApp::RegisterClientCommands() {
                 return true;
             }
             const std::string& value = parsed.positional.front();
+            // Shape-checked here (the parser the headless --model flag
+            // uses), before a tab is made, so a typo stages nothing and opens
+            // none; whether it RESOLVES is still the server's call.
+            if (!is_agent && value != "default" && !common::SplitModelRef(value)) {
+                FocusedNotice("'" + value +
+                              "' must be <provider>/<model> (e.g. local/qwen4) or 'default' (or "
+                              "run /model with no arguments)");
+                return true;
+            }
             const std::string tab = FocusedOrNewTab();
             if (tab.empty()) return true;
             if (is_agent && value == "default") {
@@ -195,15 +207,6 @@ void TuiApp::RegisterClientCommands() {
                 app_->TabNotice(tab, "the default model will be used on your next message");
                 return true;
             } else {
-                // Shape-checked here (the parser the headless --model flag
-                // uses) so a typo stages nothing; whether it RESOLVES is
-                // still the server's call.
-                if (!common::SplitModelRef(value)) {
-                    app_->TabNotice(tab, "'" + value +
-                                             "' must be <provider>/<model> (e.g. local/qwen4) or "
-                                             "'default' (or run /model with no arguments)");
-                    return true;
-                }
                 app_->StageModel(tab, value);
             }
             app_->TabNotice(tab, std::string(is_agent ? "agent '" : "model '") + value +

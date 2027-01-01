@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <ctime>
 #include <limits>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <string>
@@ -44,14 +45,19 @@ std::string FormatClockTime(int64_t unix_ms) {
 
 namespace {
 
+// Appended to a truncated summary, inside its cap.
+constexpr std::string_view kEllipsis = "…";
+
 // The result's display payload, or null: absent, malformed and non-object
 // payloads all degrade to the text row -- never to a lost row.
 nlohmann::json DisplayOf(const v1::ToolResultBlock& block) {
     if (!block.has_display_json()) return nullptr;
     auto display = nlohmann::json::parse(block.display_json(), nullptr, /*allow_exceptions=*/false);
     if (display.is_object()) return display;
-    common::DefaultLogger().warn("tool result {}: ignoring malformed display_json",
-                                 block.tool_use_id());
+    // debug, not warn: the rows are rebuilt on every transcript change, so a
+    // persisted bad payload would warn again each time.
+    common::DefaultLogger().debug("tool result {}: ignoring malformed display_json",
+                                  block.tool_use_id());
     return nullptr;
 }
 
@@ -111,7 +117,8 @@ std::string InputSummary(const nlohmann::json& input) {
     try {
         std::string summary = input.dump();
         if (summary.size() > kToolInputSummaryBytes) {
-            summary = common::TruncateUtf8Bytes(summary, kToolInputSummaryBytes) + "…";
+            summary = common::TruncateUtf8Bytes(summary, kToolInputSummaryBytes - kEllipsis.size());
+            summary += kEllipsis;
         }
         return summary;
     } catch (const std::exception&) {
@@ -120,24 +127,33 @@ std::string InputSummary(const nlohmann::json& input) {
 }
 
 std::string FirstLineSummary(std::string_view text) {
-    std::vector<std::string_view> lines;
+    // One pass, no per-line storage: a long script or log is summarized by
+    // its first non-blank line and a count of the lines through its last.
+    const auto blank = [](std::string_view line) {
+        return line.find_first_not_of(" \t") == std::string_view::npos;
+    };
+    std::optional<std::string_view> first;
+    std::size_t more = 0;      // lines after `first`, through the last non-blank one
+    std::size_t pending = 0;   // lines after `first` since the last non-blank one
     for (std::size_t start = 0; start <= text.size();) {
         auto end = text.find('\n', start);
         if (end == std::string_view::npos) end = text.size();
         auto line = text.substr(start, end - start);
         if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-        lines.push_back(line);
+        if (!first) {
+            if (!blank(line)) first = line;
+        } else {
+            ++pending;
+            if (!blank(line)) {
+                more += pending;
+                pending = 0;
+            }
+        }
         start = end + 1;
     }
-    const auto blank = [](std::string_view line) {
-        return line.find_first_not_of(" \t") == std::string_view::npos;
-    };
-    while (!lines.empty() && blank(lines.back())) lines.pop_back();
-    std::size_t first = 0;
-    while (first < lines.size() && blank(lines[first])) ++first;
-    if (first >= lines.size()) return {};
-    std::string summary(lines[first]);
-    if (const std::size_t more = lines.size() - first - 1; more > 0) {
+    if (!first) return {};
+    std::string summary(*first);
+    if (more > 0) {
         summary += " … +" + std::to_string(more) + (more == 1 ? " line" : " lines");
     }
     return summary;
@@ -149,7 +165,8 @@ std::string FirstLineSummary(std::string_view text) {
 std::string OneLineSummary(std::string summary) {
     if (summary.find('\n') != std::string::npos) summary = FirstLineSummary(summary);
     if (summary.size() > kLiveToolSummaryBytes) {
-        summary = common::TruncateUtf8Bytes(summary, kLiveToolSummaryBytes) + "…";
+        summary = common::TruncateUtf8Bytes(summary, kLiveToolSummaryBytes - kEllipsis.size());
+        summary += kEllipsis;
     }
     return summary;
 }
@@ -266,7 +283,8 @@ std::string CompactionHeadline(const ChatRow& row) {
     if (!row.compaction_trigger.empty()) out += " (" + row.compaction_trigger + ")";
     if (row.compaction_skipped) return out;
     if (row.compaction_folded_messages > 0) {
-        out += ": " + std::to_string(row.compaction_folded_messages) + " messages summarized";
+        out += ": " + std::to_string(row.compaction_folded_messages) +
+               (row.compaction_folded_messages == 1 ? " message" : " messages") + " summarized";
     }
     if (const std::string figures =
             CompactionTokenFigures(row.compaction_tokens_before, row.compaction_tokens_after,
@@ -558,7 +576,7 @@ bool CollapsedByDefault(const ChatRow& row) {
             }
             return true;
         case ChatRowKind::UserAttachment:
-            return row.text.size() > kAttachmentCollapseThresholdChars;
+            return row.text.size() > kAttachmentCollapseThresholdBytes;
         case ChatRowKind::UserText:
         case ChatRowKind::AgentMarkdown:
         case ChatRowKind::System:

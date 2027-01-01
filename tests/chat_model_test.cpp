@@ -8,6 +8,8 @@
 
 #include "minimal/client/sdk/chat_model.hpp"
 #include "minimal/client/scrollback_refresh.hpp"
+#include "minimal/client/sdk/policy.hpp"
+#include "minimal/client/ui_policy.hpp"
 
 using namespace minimal;
 using minimal::client::ChatRowKind;
@@ -182,6 +184,15 @@ TEST_CASE("FirstLineSummary keeps one-liners and counts the lines a script hides
     // Blank lines around the script are not lines the reader is missing.
     CHECK(client::FirstLineSummary("\ncd src\r\nls\n\n") == "cd src … +1 line");
     CHECK(client::FirstLineSummary("\n \n").empty());
+    // A blank line inside the script is still one the reader is missing.
+    CHECK(client::FirstLineSummary("a\n\nb\n\n") == "a … +2 lines");
+}
+
+TEST_CASE("a truncated summary keeps its ellipsis inside the cap", "[chat_model][tool_summary]") {
+    const std::string line(client::kLiveToolSummaryBytes + 1, 'x');
+    CHECK(client::OneLineSummary(line).size() == client::kLiveToolSummaryBytes);
+    const nlohmann::json input = {{"command", std::string(500, 'y')}};
+    CHECK(client::InputSummary(input).size() <= client::kToolInputSummaryBytes);
 }
 
 TEST_CASE("OneLineSummary truncates an overlong command mid-content",
@@ -697,7 +708,7 @@ TEST_CASE("compactions interleave right after the message they ran at", "[chat_m
     CHECK(rows[3].kind == ChatRowKind::UserText);
     CHECK(client::CollapsedByDefault(rows[2]));
     CHECK(client::CompactionHeadline(rows[2]) ==
-          "context compacted (auto): 1 messages summarized, ~712k -> ~168k tokens (estimated)");
+          "context compacted (auto): 1 message summarized, ~712k -> ~168k tokens (estimated)");
 
     // Without compactions, the same page is untouched.
     CHECK(client::ChatRowsFromMessages(page).size() == 4);

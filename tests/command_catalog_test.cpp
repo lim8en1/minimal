@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "minimal/client/command_catalog.hpp"
+#include "minimal/client/ui_policy.hpp"
 
 using minimal::client::CommandCatalogCache;
 using minimal::client::CommandCatalogEntry;
@@ -152,6 +153,58 @@ TEST_CASE("CommandCatalogCache: a synchronous fetch completes inside Get without
                std::function<void(std::optional<Entries>)> done) { done(Named({"now"})); });
     cache.Get({}, "/repo");   // starts and completes the fetch
     CHECK(NamesOf(cache.Get({}, "/repo")) == std::vector<std::string>{"now"});
+}
+
+TEST_CASE("CommandCatalogCache: a client entry replaces a server entry of the same name",
+          "[command_catalog][regression]") {
+    ManualFetch fetch;
+    Entries client = Named({"new"});
+    client[0].summary = "open a new tab";
+    CommandCatalogCache cache(client, fetch.fn());
+    Entries server = Named({"new", "help"});
+    server[0].summary = "a project command the client's /new shadows";
+    cache.Seed({}, "/repo", server);
+    const auto snapshot = cache.Get({}, "/repo");
+    CHECK(NamesOf(snapshot) == std::vector<std::string>{"help", "new"});
+    CHECK(snapshot->back().summary == "open a new tab");
+}
+
+TEST_CASE("CommandCatalogCache: keeps a bounded number of scopes, dropping the least recently read",
+          "[command_catalog][regression]") {
+    ManualFetch fetch;
+    FakeClock clock;
+    CommandCatalogCache cache({}, fetch.fn(), std::chrono::seconds(2), clock.fn());
+    cache.Get("first", {});
+    fetch.requests.back().done(Named({"mine"}));
+    REQUIRE(cache.Listed("first", {}));
+    for (std::size_t i = 0; i < minimal::client::kCommandCatalogScopesKept; ++i) {
+        std::string session = "s";
+        session += std::to_string(i);
+        cache.Get(session, {});
+        fetch.requests.back().done(Named({"x"}));
+    }
+    // "first" was read least recently: dropped, so it is no longer listed
+    // and its next read refetches.
+    CHECK_FALSE(cache.Listed("first", {}));
+    CHECK(cache.Listed("s0", {}));
+    const std::size_t before = fetch.requests.size();
+    cache.Get("first", {});
+    CHECK(fetch.requests.size() == before + 1);
+}
+
+TEST_CASE("CommandCatalogCache: a fetch landing for a dropped scope publishes nothing",
+          "[command_catalog][regression]") {
+    ManualFetch fetch;
+    CommandCatalogCache cache({}, fetch.fn());
+    cache.Get("first", {});
+    const auto pending = fetch.requests.back().done;
+    for (std::size_t i = 0; i < minimal::client::kCommandCatalogScopesKept; ++i) {
+        std::string session = "s";
+        session += std::to_string(i);
+        cache.Get(session, {});
+    }
+    pending(Named({"late"}));
+    CHECK_FALSE(cache.Listed("first", {}));
 }
 
 TEST_CASE("UsableWithoutSession: prompt-submitting commands start the session, other session-bound ones do not") {

@@ -109,8 +109,11 @@ KeyActionInfo DescribeKeyAction(std::string_view action, std::optional<std::size
     // its global table index ("load earlier messages" is 17) it sank below
     // every declared one, away from the scroll keys it belongs with.
     const bool slot_group = id.rfind("chat.", 0) == 0 || id.rfind("prompt.", 0) == 0;
+    // Unranked there and not core's: after the ranked ones, not tied with
+    // core's leading action.
+    const bool core_action = OrderOf(action) < kUnknownOrder;
     const std::size_t within = rank.has_value()         ? std::min(*rank, kUnknownOrder)
-                               : slot_group             ? 0
+                               : slot_group             ? (core_action ? 0 : kUnknownOrder)
                                                         : OrderOf(action);
     return {ActionDescription(action),
             group < kGroups.size() ? kGroups[group].name : "views",

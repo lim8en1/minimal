@@ -150,7 +150,8 @@ int RunStatusBarCommand(const std::vector<std::string>& args) {
             for (const auto& part : parts) kept = kept || part.segment_id == id;
             if (!kept) dropped += (dropped.empty() ? "" : ", ") + id;
         }
-        std::printf("\n%-8d %s\n", width, Line(parts, width).c_str());
+        // As the TUI draws it: a column of margin each side of the content.
+        std::printf("\n%-8d  %s\n", width, Line(parts, StatusBarContentWidth(width)).c_str());
         if (!dropped.empty()) std::printf("         dropped: %s\n", dropped.c_str());
     }
 

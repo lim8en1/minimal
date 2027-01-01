@@ -210,6 +210,24 @@ TEST_CASE("Incremental parse keeps a deeper node's colour inside a node the appe
     CHECK(painted(grown, streamed) == painted(grown, fresh.HighlightCode(grown, "bash")));
 }
 
+TEST_CASE("HighlightCode's incremental spans do not reuse Highlight's for the same block") {
+    // The two share the block's cache key; Highlight's cached spans lack the
+    // Plain ones, so a reused prefix lost them from HighlightCode's answer.
+    const SyntaxHighlighter mixed(TestTheme(), Bundled());
+    mixed.Highlight("def f():\n", "python", 7);
+    const std::string grown = "def f():\n    return 1\n";
+    const auto spans = mixed.HighlightCode(grown, "python", 7);
+    const SyntaxHighlighter fresh(TestTheme(), Bundled());
+    const auto expected = fresh.HighlightCode(grown, "python", 7);
+    REQUIRE(spans.size() == expected.size());
+    for (std::size_t i = 0; i < spans.size(); ++i) {
+        CAPTURE(i);
+        CHECK(spans[i].category == expected[i].category);
+        CHECK(spans[i].start_byte == expected[i].start_byte);
+        CHECK(spans[i].end_byte == expected[i].end_byte);
+    }
+}
+
 TEST_CASE("Highlight caches by (language, code) without cross-contaminating entries") {
     // A NAMED local, not TestTheme() inline: SyntaxHighlighter stores
     // `const Theme&`, and a reference member initialized from a temporary

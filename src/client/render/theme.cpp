@@ -214,8 +214,12 @@ Theme Theme::Parse(std::string_view json, ColorDepth depth,
     // a dotted key colliding with an earlier section's is likewise first-wins.
     // Duplicate section NAMES cannot be detected here: a JSON object keeps one
     // entry per key, so a repeated name in one file collapses before we see it.
-    if (auto sections = doc.find("sections");
-        sections != doc.end() && sections->is_object()) {
+    const auto sections = doc.find("sections");
+    if (sections != doc.end() && !sections->is_object()) {
+        common::DefaultLogger().warn(
+            "theme '{}': 'sections' is not an object of plugin sections; ignored", theme.name_);
+    }
+    if (sections != doc.end() && sections->is_object()) {
         for (const auto& [section, roles] : sections->items()) {
             if (known_plugins != nullptr &&
                 std::find(known_plugins->begin(), known_plugins->end(), section) ==
@@ -248,7 +252,15 @@ Theme Theme::Parse(std::string_view json, ColorDepth depth,
                 // role -- even though it is stored under section.role and
                 // could never shadow the core entry it "collided" with.
                 if (theme.colors_.contains(full)) continue;
-                const auto [r, g, b] = ParseHexColor(value.get_ref<const std::string&>(), full);
+                // Skipped, not fatal, like a non-string: one bad decorative
+                // color must not cost the whole theme.
+                const auto rgb = TryParseHexColor(value.get_ref<const std::string&>());
+                if (!rgb) {
+                    common::DefaultLogger().warn(
+                        "theme '{}': '{}' is not a \"#rrggbb\" color; skipped", theme.name_, full);
+                    continue;
+                }
+                const auto [r, g, b] = *rgb;
                 theme.colors_.emplace(full, Downsample(r, g, b, depth));
             }
         }

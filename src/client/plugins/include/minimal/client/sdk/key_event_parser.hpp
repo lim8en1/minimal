@@ -71,7 +71,7 @@ bool KeysCollide(const std::string& a, const std::string& b);
 
 // Why `spec` parses to nothing, for the startup warning: a Cmd/Super
 // chord, an unknown modifier, a character that opens an escape sequence
-// after ESC, a malformed spec. Empty when there is nothing more specific to
+// after ESC, a malformed spec, modifiers on a key no terminal encodes them for. Empty when there is nothing more specific to
 // say than "no mapping".
 std::string UnmappedKeyHint(const std::string& spec);
 

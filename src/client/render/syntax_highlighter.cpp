@@ -320,8 +320,11 @@ std::vector<HighlightSpan> SyntaxHighlighter::Collect(std::string_view code,
     // reparse every tick). block_id==0 (no identity offered) keeps the
     // original language-only key so existing callers (tests, HighlightCode
     // direct callers) are unaffected.
-    const std::string tree_key =
+    std::string tree_key =
         block_id == 0 ? canonical : canonical + '#' + std::to_string(block_id);
+    // The reused prefix spans are this call's kind: HighlightCode's carry the
+    // Plain spans Highlight's leave out, so the two never share a slot.
+    if (include_plain) tree_key += "+plain";
 
     // Incremental parse: feed the previous tree for this language as the base
     // so a still-growing block's reparse only re-examines what changed (the

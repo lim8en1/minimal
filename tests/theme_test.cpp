@@ -67,6 +67,16 @@ TEST_CASE("Theme rejects malformed colors, naming the role") {
                       Catch::Matchers::ContainsSubstring("name"));
 }
 
+TEST_CASE("A malformed plugin-section color is skipped, not fatal to the theme") {
+    const auto theme = Theme::Parse(
+        R"({"colors": {"error": "#ff0000"},
+            "sections": {"p": {"bad": "#zz0000", "good": "#010203"}}})",
+        ColorDepth::Truecolor);
+    CHECK(theme.ColorFor("error") == ftxui::Color(0xff, 0x00, 0x00));
+    CHECK(theme.ColorFor("p.good") == ftxui::Color(0x01, 0x02, 0x03));
+    CHECK(theme.ColorFor("p.bad") == ftxui::Color::Default);
+}
+
 TEST_CASE("Theme::Load reads <dir>/<name>.json and reports the path on failure") {
     const minimal::testing::TempDir tmp;
     const auto& dir = tmp.path();

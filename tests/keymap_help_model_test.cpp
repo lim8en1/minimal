@@ -26,6 +26,10 @@ TEST_CASE("core describes its key actions for plugins: words, group, and the lis
     // Core's own, though not "chat."-prefixed: listed with the chat, not
     // among the plugin views.
     CHECK(DescribeKeyAction("notice.dismiss").group == "chat");
+    // An unranked action in a slot's group that is not core's follows the
+    // ranked ones, behind core's leading one.
+    CHECK(DescribeKeyAction("chat.load_older").order < DescribeKeyAction("chat.aaa").order);
+    CHECK(DescribeKeyAction("chat.scroll_up", 1).order < DescribeKeyAction("chat.aaa").order);
     // Unknown to core (a plugin view's toggle): grouped last, named by its id.
     const auto view = DescribeKeyAction("config");
     CHECK(view.group == "views");
