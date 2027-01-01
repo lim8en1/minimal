@@ -298,6 +298,9 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
             return read();
         } catch (const std::exception& e) {
             throw LaunchError(Code::kInternal, e.what());
+        } catch (...) {
+            throw LaunchError(Code::kInternal, "reading the agent presets threw a non-standard "
+                                               "exception");
         }
     };
     params.agent_preset =
@@ -436,7 +439,8 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
         rollback("construction failure");
         context.logger.warn("CreateSession failed: {}", e.what());
         throw LaunchError(
-            ResolutionFailure(e, !request.agent_preset.empty(), !request.model.empty()), e.what());
+            ResolutionFailure(e, !request.agent_preset.empty(), !request.model.empty()), e.what(),
+            /*from_construction=*/true);
     } catch (...) {
         rollback("construction failure");
         context.logger.warn("CreateSession failed: a non-standard exception");
@@ -604,9 +608,12 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
         // Not a refusal -- the transcript must stay openable -- but never a
         // silent switch to the preset's model either.
         if (!params.model_override) {
+            // A child falls back to its preset's model, a top-level session
+            // to the default (Resolve's for_child).
             context.logger.warn("resume of session {}: stored model '{}' is not a model "
-                                "reference; running on the preset's model",
-                                stored->session_id, *stored->model);
+                                "reference; running on {}",
+                                stored->session_id, *stored->model,
+                                stored->depth > 0 ? "the preset's model" : "the default model");
         }
     }
     // Signals on resume follow the creation rules; never persisted from the
