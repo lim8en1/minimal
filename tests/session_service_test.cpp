@@ -819,6 +819,12 @@ TEST_CASE("CreateSession: a remembered selection falls back instead of refusing"
         CHECK(response.session().agent_preset() == "main");
         CHECK(response.session().model().empty());
     }
+    // A remembered model that is not even a reference falls back the same way.
+    {
+        v1::CreateSessionResponse response;
+        REQUIRE(create("main", "not-a-reference", /*remembered=*/true, &response).ok());
+        CHECK(response.session().model().empty());
+    }
     // A stale remembered agent falls back to default_agent_preset.
     {
         v1::CreateSessionResponse response;

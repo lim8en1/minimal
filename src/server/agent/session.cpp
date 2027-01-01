@@ -1800,7 +1800,9 @@ bool Session::RenameSession(const std::string& name) {
 bool Session::RenameWith(const std::function<bool()>& persist, std::string name) {
     std::lock_guard<std::mutex> lock(rename_mu_);
     if (!persist()) return false;
-    SetName(std::move(name));
+    // Terminated since the caller found it: the row is the record, and an
+    // ended session publishes nothing more.
+    if (!terminated()) SetName(std::move(name));
     return true;
 }
 

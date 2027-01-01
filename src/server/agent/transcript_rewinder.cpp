@@ -73,7 +73,13 @@ RewindOutcome TranscriptRewinder::CutBefore(std::int64_t target_seq) {
         std::int64_t before = target_seq;
         bool done = false;
         while (!done) {
-            auto page = reader_.GetMessages(session_id_, before, kRewindPrefixPageSize);
+            // No wider than the seqs left above the /clear boundary, so a page
+            // reaches below it only across discarded seqs.
+            if (before <= first_kept) break;
+            const std::int64_t left = before - first_kept;
+            auto page = reader_.GetMessages(
+                session_id_, before,
+                static_cast<int>(std::min<std::int64_t>(kRewindPrefixPageSize, left)));
             if (page.messages.empty()) break;
             std::vector<session::StoredMessage> rows;
             for (auto& row : page.messages) {   // descending
