@@ -396,7 +396,14 @@ registry it fills, and `plugin_context.hpp` comes with it):
   title or source is omitted), so the model always sees where one ends.
   Preset prompt appendices (`AddPromptAppendix`) return the same sections
   and get the same frame
-- `minimal_plugin_register_permission_advisor` — auto-answers `Ask` decisions
+- `minimal_plugin_register_permission_advisor` — auto-answers `Ask` decisions.
+  The `PermissionRequest` it reads says why the call asks as structure:
+  `ask_causes` (every gate step that resolved to ask -- the tool's rule with
+  the command stages no allow pattern won, the call's path outside the
+  project, a file it reads or writes beyond that path, a plugin permission
+  model, the tool's own narrowing -- each with the absolute path when the
+  host placed one) and the session's `project_root`. Read those, not the
+  operator's `reason` text, which may name config and has no fixed shape
 - `minimal_plugin_register_permission_models` — the permissions of the
   plugin's OWN tools: a declarative spec or a permission model (one per
   plugin; see [Permissions](#permissions) below). Required for a plugin that

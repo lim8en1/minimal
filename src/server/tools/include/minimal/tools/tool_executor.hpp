@@ -128,7 +128,8 @@ public:
     // that decided it, in the words a denial and a prompt show the operator
     // ("preset: file_write=deny", "pattern `git push *`=ask", "outside the
     // project: out_of_workdir=ask", "run mode allow-only turns ask into
-    // deny"). Pure: no prompt, no hook, no grant --
+    // deny"), and for an ask every step that resolved to it (ask_causes).
+    // Pure: no prompt, no hook, no grant --
     // which is also what makes it the /permissions dry run.
     using Verdict = PermissionVerdict;   // the SDK's name (permission_inspector.hpp)
     Verdict Explain(const Tool& tool, const nlohmann::json& input, const ToolContext& ctx) const;

@@ -79,6 +79,14 @@ PermissionAnswer ResolveModel(const BoundPermissionModel& bound, const Tool& too
     }
 }
 
+// The project root as confine() resolves it, which every cause's path is
+// resolved against: a symlinked root (/tmp on macOS) compares to them.
+std::filesystem::path CanonicalRoot(const std::filesystem::path& root) {
+    std::error_code ec;
+    std::filesystem::path canonical = std::filesystem::weakly_canonical(root, ec);
+    return ec ? root : canonical;
+}
+
 // The binding of a model by its plugin's name.
 const BoundPermissionModel* FindByName(const PermissionModels& models, std::string_view name) {
     for (const auto& bound : models) {
@@ -139,11 +147,19 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     // the same without it, for the model's denial.
     PermissionReason why;
     PermissionMode mode = PermissionMode::AlwaysDeny;
+    // Every step below that resolves to ask adds its cause, whether or not it
+    // is the one `why` ends up naming: a call asked about both for its
+    // command and for a file it writes is asked about both.
+    std::vector<AskCause> causes;
+    const auto note_ask = [&causes](PermissionMode step, AskCause cause) {
+        if (step == PermissionMode::Ask) causes.push_back(std::move(cause));
+    };
     if (claimant != nullptr) {
         PermissionAnswer answer =
             ResolveModel(*claimant, tool, permission_key, input, ctx, claimant->layer.get());
         mode = answer.mode;
         why = {std::move(answer.why), std::move(answer.model_why)};
+        note_ask(mode, {.kind = AskCause::Kind::Model});
     } else if (registry_.IsReserved(permission_key)) {
         // A dynamic tool in a reserved namespace that no model governs (its
         // plugin registered none, or none is bound to this preset). Fail
@@ -151,8 +167,10 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
         mode = PermissionMode::Ask;
         why = {"no permission model governs " + std::string(permission_key),
                "no rule covers this call"};
+        note_ask(mode, {.kind = AskCause::Kind::Rule});
     } else {
         mode = policy_.mode_for(rule_key, subjects, subject_is_path, &why);
+        note_ask(mode, {.kind = AskCause::Kind::Rule, .unallowed_stages = why.unallowed_stages});
     }
     auto tighten = [&](PermissionMode candidate, auto&& describe) {
         if (candidate < mode) {
@@ -190,6 +208,9 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
         PermissionReason outside_why;
         const PermissionMode folded = policy_.outside_mode_for(
             rule_key, outside_path, &outside_why, in_read_root(policy_, rule_key, outside_path));
+        note_ask(folded, {.kind = policy_.reads_only(rule_key) ? AskCause::Kind::OutsideRead
+                                                               : AskCause::Kind::OutsideWrite,
+                          .path = outside_path});
         tighten(folded, [&] {
             return PermissionReason{"outside the project: " + outside_why.text,
                                     "outside the project: " + outside_why.model};
@@ -248,6 +269,10 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
                     }
                 }
                 if (target_mode != PermissionMode::AlwaysAllow) files_restrict = true;
+                note_ask(target_mode,
+                         {.kind = reading ? AskCause::Kind::FileRead : AskCause::Kind::FileWrite,
+                          .path = target && where.ok ? std::optional(where.absolute_path)
+                                                     : std::nullopt});
                 tighten(target_mode, [&] {
                     const std::string what =
                         std::string(who) + std::string(verb) +
@@ -279,6 +304,7 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     //    tighten its own call, never widen one.
     if (mode != PermissionMode::AlwaysDeny) {
         if (auto narrowed = tool.mode_override_for(input, ctx)) {
+            note_ask(*narrowed, {.kind = AskCause::Kind::Tool});
             tighten(*narrowed, [&] {
                 // The model's words carry no config vocabulary ("ask").
                 return PermissionReason{
@@ -322,6 +348,7 @@ ToolExecutor::Verdict ToolExecutor::Explain(const Tool& tool, const nlohmann::js
     }
     verdict.reason = std::move(why.text);
     verdict.model_reason = std::move(why.model);
+    if (verdict.mode == PermissionMode::Ask) verdict.ask_causes = std::move(causes);
     return verdict;
 }
 
@@ -488,6 +515,8 @@ PreparedInvocation ToolExecutor::PrepareGuarded(const std::string& tool_use_id,
             request.tool_input = input;
             request.summary = disclosure.summary;
             request.reason = verdict.reason;
+            request.ask_causes = verdict.ask_causes;
+            request.project_root = CanonicalRoot(ctx.project_root);
             // The prompt offers only what the operator does NOT already hold:
             // a compound command sharing binaries with an earlier one
             // (`cd x; ls a | wc -l`, then `cd x; ls a | grep something`)
@@ -876,10 +905,13 @@ ToolExecutor::SubjectVerdict ToolExecutor::CheckSubject(const SubjectCheck& chec
     PermissionMode mode = check.default_mode;
     std::string why = "no " + check.owner + " rule for " + check.subject.kind + " " + key;
     // 1. The owner's own model (and only the owner's).
+    // The owner's model, when it answered; else the owner's default.
+    AskCause::Kind decided_by = AskCause::Kind::Rule;
     if (const BoundPermissionModel* own = FindByName(models_, check.owner)) {
         if (auto answer = ResolveSubjectGuarded(*own, check.subject)) {
             mode = answer->mode;
             why = std::move(answer->why);
+            decided_by = AskCause::Kind::Model;
         }
     }
     // 2. The run mode wraps the decision.
@@ -913,6 +945,8 @@ ToolExecutor::SubjectVerdict ToolExecutor::CheckSubject(const SubjectCheck& chec
     request.tool_input = check.subject.attributes;
     request.summary = check.summary;
     request.reason = why;
+    request.ask_causes = {AskCause{.kind = decided_by}};
+    request.project_root = CanonicalRoot(ctx.project_root);
     request.disclosure.summary = check.summary;
     request.disclosure.grants.push_back(GrantOffer{grant_key, label});
     request.disclosure.complete = true;

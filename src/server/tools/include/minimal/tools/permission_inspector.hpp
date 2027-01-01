@@ -42,6 +42,9 @@ struct PermissionVerdict {
     // project root both are on; one approved inside that no longer resolves
     // is refused too. A call the fold did not check is not re-checked.
     std::filesystem::path confined_path;
+    // When `mode` is Ask: every step that resolved to ask, in the order the
+    // gate took them (AskCause). Empty for any other mode.
+    std::vector<AskCause> ask_causes{};
 };
 
 // A plugin's request to gate something that is not a tool call (an inbound

@@ -83,6 +83,34 @@ struct ToolRule {
 struct PermissionReason {
     std::string text;
     std::string model;
+    // A staged subject's (bash's) stages no allow pattern won, as matched:
+    // the part of the call that kept it from being allowed. Empty when the
+    // call is allowed (by a pattern or the rule's default), for an unstaged
+    // subject, and for a rule with no patterns to win one.
+    std::vector<std::string> unallowed_stages{};
+};
+
+// One step of the gate that resolved a call to ask (ToolExecutor::Explain
+// keeps every one, not only the last): what an advisor reads to know WHY it
+// is asked, as structure rather than the operator's text. Facts only -- no
+// config file, preset or key name -- so a consumer may show them to a model.
+struct AskCause {
+    enum class Kind {
+        Rule,          // the tool's own rule: its mode, an ask pattern, or no rule at all
+        OutsideRead,   // the call's path is outside the project; the tool only reads it
+        OutsideWrite,  // the call's path is outside the project; the tool may write it
+        FileRead,      // a file the call reads beyond its path (bash: `cat f`, `< f`)
+        FileWrite,     // a file the call writes beyond its path (bash: `> f`, `sort -o f`)
+        Model,         // the plugin permission model governing the tool
+        Tool,          // the tool's own narrowing of this input
+    };
+    Kind kind = Kind::Rule;
+    // Outside*, File*: the file, absolute, when the host placed it. Nullopt
+    // when it could not: a path the shell computes (`> $OUT`, `> ~/x`), or
+    // one that does not resolve.
+    std::optional<std::filesystem::path> path{};
+    // Rule: PermissionReason::unallowed_stages.
+    std::vector<std::string> unallowed_stages{};
 };
 
 // What ToolExecutor consults for every tool no plugin permission MODEL
