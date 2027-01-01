@@ -285,14 +285,15 @@ TEST_CASE("picker rows: the name sort places groups by their label",
     minimal::session_view::PickerGroups groups;
     auto titled = ActiveGroup("01T", "zz-name", kNow);
     titled.set_title("Beta run");  // the label shown is what sorts
-    groups.groups = {ActiveGroup("01D", "Delta", kNow), titled};
+    groups.groups = {ActiveGroup("01D", "Delta", kNow), titled,
+                     ActiveGroup("01C", "delta", kNow)};  // one label: by id
     const std::vector<minimal::v1::SessionSummary> sessions = {
         Session("c", "charlie", "/p", kNow), Session("a", "alpha", "/p", kNow - 1),
         Session("e", "echo", "/p", kNow - 2)};
 
     const auto rows = BuildPickerRows(sessions, "", PickerSort::kName, kNow, groups);
     CHECK(RowIds(rows) ==
-          std::vector<std::string>{"", "a", "group:01T", "c", "group:01D", "e"});
+          std::vector<std::string>{"", "a", "group:01T", "c", "group:01C", "group:01D", "e"});
 }
 
 TEST_CASE("picker rows: a group shows its title, else its name; the filter matches both",
