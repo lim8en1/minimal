@@ -154,13 +154,17 @@ bool PrivateHost(std::string_view host) {
         // NOLINTEND(readability-magic-numbers)
     }
     if (host == "localhost" || host.find('.') == std::string_view::npos) return true;
+    // The suffix's own apex too: `home.arpa` is as private as `x.home.arpa`.
     return std::any_of(kPrivateSuffixes.begin(), kPrivateSuffixes.end(),
-                       [&](std::string_view suffix) { return host.ends_with(suffix); });
+                       [&](std::string_view suffix) {
+                           return host.ends_with(suffix) || host == suffix.substr(1);
+                       });
 }
 
 struct Target {
     std::string base;     // the URL, trailing '/' dropped
     std::string binding;  // host[:port], lowercase
+    std::string path;     // base's path after the authority, "" when none
 };
 
 // SEARXNG_URL checked and split. The URL is never quoted in a refusal: a
@@ -193,7 +197,9 @@ Target ParseUrl(const std::string& url) {
     target.base = url;
     while (target.base.size() > scheme && target.base.back() == '/') target.base.pop_back();
     const std::string_view rest = std::string_view(target.base).substr(scheme);
-    const std::string authority = ToLower(rest.substr(0, rest.find('/')));
+    const auto path_start = rest.find('/');
+    const std::string authority = ToLower(rest.substr(0, path_start));
+    if (path_start != std::string_view::npos) target.path = rest.substr(path_start);
     const auto colon = authority.find(':');
     const std::string host = authority.substr(0, colon);
     if (host.empty() || host.front() == '.' || host.back() == '.' ||
@@ -298,7 +304,8 @@ public:
         secret.hosts = {target.binding};
 
         std::string api_url = target.base;
-        if (!api_url.ends_with(kSearchPath)) api_url += kSearchPath;
+        // The path's, not the URL's, ending: `https://search` has no path.
+        if (!target.path.ends_with(kSearchPath)) api_url += kSearchPath;
         api_url += kJsonFormat;
         const std::string set = "  minimal plugin set tools-web ";
         secret.next_steps = {
