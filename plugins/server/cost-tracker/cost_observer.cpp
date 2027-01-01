@@ -1,7 +1,9 @@
 #include "cost_observer.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <utility>
+#include <vector>
 
 #include "minimal/common/logger.hpp"
 
@@ -23,30 +25,55 @@ void CostSessionObserver::OnTurnCompleted(const agent::SessionInfo& info,
         Changed(info);
         return;
     }
-    TurnRecord record;
-    record.model = summary.model;
-    record.provider = PricedProviderOf(summary.provider);
-    record.at_unix_ms =
+    // One record per model that served the turn, each priced at its own
+    // rate: a turn a fallback model took over mid-turn was billed by two
+    // models, and pricing its whole sum at the last one's rate mispriced it
+    // -- a fallback with no price left the priced share unpriced too. The
+    // records share the turn's seq range, so a rewind drops them together. A
+    // turn no model answered (it failed first) has no split: its sum and
+    // model stand alone. The live view's rule (InFlightUsage::Records), so
+    // the two agree: a model that reported nothing beside one that did is
+    // left out, and partial is the turn's.
+    std::vector<agent::ModelUsage> slices = summary.usage_by_model;
+    if (slices.empty()) {
+        slices.push_back(agent::ModelUsage{summary.model, summary.provider, summary.turn_usage,
+                                           summary.turn_usage_fully_reported});
+    }
+    const auto reported = [](const llm::Usage& usage) {
+        return usage.input_tokens > 0 || usage.output_tokens > 0 ||
+               usage.cache_read_input_tokens > 0 || usage.cache_creation_input_tokens > 0;
+    };
+    const bool turn_reported = std::any_of(
+        slices.begin(), slices.end(),
+        [&reported](const agent::ModelUsage& slice) { return reported(slice.usage); });
+    const std::int64_t now_unix_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch())
             .count();
-    record.usage.input_tokens = summary.turn_usage.input_tokens;
-    record.usage.output_tokens = summary.turn_usage.output_tokens;
-    record.usage.cache_read_tokens = summary.turn_usage.cache_read_input_tokens;
-    record.usage.cache_write_tokens = summary.turn_usage.cache_creation_input_tokens;
-    // Priced whenever any round reported: those rounds were billed, and a
-    // 500-round turn is not unknown because one round fell into the
-    // zero-usage proxy gap (or because the turn failed after billing). A sum
-    // that is not the whole turn is flagged partial -- the total becomes a
-    // floor (">= $X"), never an exact figure. Only an all-zero turn stays
-    // unpriced: its size is genuinely unknown.
-    record.usage.usage_reported =
-        summary.turn_usage.input_tokens > 0 || summary.turn_usage.output_tokens > 0 ||
-        summary.turn_usage.cache_read_input_tokens > 0 ||
-        summary.turn_usage.cache_creation_input_tokens > 0;
-    record.usage.usage_partial = !summary.turn_usage_fully_reported;
-    record.first_seq = summary.first_seq;
-    record.last_seq = summary.last_seq;
+    std::vector<TurnRecord> records;
+    records.reserve(slices.size());
+    for (const auto& slice : slices) {
+        if (turn_reported && !reported(slice.usage)) continue;
+        TurnRecord record;
+        record.model = slice.model;
+        record.provider = PricedProviderOf(slice.provider);
+        record.at_unix_ms = now_unix_ms;
+        record.usage.input_tokens = slice.usage.input_tokens;
+        record.usage.output_tokens = slice.usage.output_tokens;
+        record.usage.cache_read_tokens = slice.usage.cache_read_input_tokens;
+        record.usage.cache_write_tokens = slice.usage.cache_creation_input_tokens;
+        // Priced whenever any round reported: those rounds were billed, and a
+        // 500-round turn is not unknown because one round fell into the
+        // zero-usage proxy gap (or because the turn failed after billing). A
+        // sum that is not the whole turn is flagged partial -- the total
+        // becomes a floor (">= $X"), never an exact figure. Only an all-zero
+        // share stays unpriced: its size is genuinely unknown.
+        record.usage.usage_reported = reported(slice.usage);
+        record.usage.usage_partial = !summary.turn_usage_fully_reported;
+        record.first_seq = summary.first_seq;
+        record.last_seq = summary.last_seq;
+        records.push_back(std::move(record));
+    }
     {
         // The append and the Clear below are one step to a budget check
         // (InFlightUsage::LockCommits) -- and only they: Changed() runs after
@@ -54,10 +81,11 @@ void CostSessionObserver::OnTurnCompleted(const agent::SessionInfo& info,
         // push hub.
         const auto commit = in_flight_.LockCommits();
         try {
-            store_.AppendTurn(info.session_id,
-                              RollupParentOf(info.launched_by_session_id, info.depth),
-                              info.project_root.string(),
-                              record);
+            // One write: a store fault records none of them, and the
+            // rounds below stay to count instead.
+            store_.AppendTurns(info.session_id,
+                               RollupParentOf(info.launched_by_session_id, info.depth),
+                               info.project_root.string(), records);
             // The turn's provisional rounds are now superseded by the
             // authoritative record: dropped, so the totals RPC never counts a
             // round twice (live view + turn record). This turn's alone: a

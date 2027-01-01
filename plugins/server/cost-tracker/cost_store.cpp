@@ -382,7 +382,12 @@ CostStore::CostStore(plugins::PluginStorage* storage)
 
 void CostStore::AppendTurn(const std::string& session_id, const std::string& parent_session_id,
                            const std::string& project_root, const TurnRecord& turn) {
-    if (storage_ == nullptr) return;  // degraded: no storage seam, no history
+    AppendTurns(session_id, parent_session_id, project_root, std::span<const TurnRecord>(&turn, 1));
+}
+
+void CostStore::AppendTurns(const std::string& session_id, const std::string& parent_session_id,
+                            const std::string& project_root, std::span<const TurnRecord> turns) {
+    if (storage_ == nullptr || turns.empty()) return;  // degraded: no storage seam, no history
     if (session_id.empty()) {
         // An empty id would store under the degenerate key "session:" --
         // visible to every enumeration and shared by every caller that
@@ -405,10 +410,10 @@ void CostStore::AppendTurn(const std::string& session_id, const std::string& par
     if (head.fields.project_root.empty() && !project_root.empty()) {
         head.fields.project_root = project_root;
     }
-    head.tail.push_back(EncodeTurn(turn));
+    for (const auto& turn : turns) head.tail.push_back(EncodeTurn(turn));
     std::string value = DumpHead(head);
     if (value.size() > kHistoryChunkBytes && head.tail.size() > 1) {
-        // Seal every turn but the new one. A head from before chunks, its
+        // Seal every turn but the newest. A head from before chunks, its
         // whole history in its tail, is sealed the same way, into as many
         // chunks as it fills.
         nlohmann::json newest = std::move(head.tail.back());
