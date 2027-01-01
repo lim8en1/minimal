@@ -63,6 +63,9 @@ inline constexpr int kProtocolVersion = 1;  // NOLINT(readability-magic-numbers)
 bool IsValidName(std::string_view name);
 std::string ToolName(std::string_view toolset, std::string_view tool);
 std::string Group(std::string_view toolset);
+// Whether a toolset named so leaves room in kMaxToolNameBytes for a tool:
+// Serve refuses one that does not, so no preset can name it either.
+bool FitsAToolName(std::string_view toolset);
 // The toolset of an "sdk__<toolset>__<tool>" name, or "" when it is not one.
 std::string ToolsetOf(std::string_view tool_name);
 
