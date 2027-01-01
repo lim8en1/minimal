@@ -5,6 +5,44 @@
 #include <utility>
 
 namespace minimal::llm {
+namespace {
+
+// Whether `text` at `at` names one of the notice frames, in any ASCII
+// letter case (folded by hand: a locale's tolower is not ASCII's).
+bool NoticeTagAt(std::string_view text, std::size_t at) {
+    for (std::string_view tag : {common::kTaskResultTag, common::kFinalRoundTag,
+                                 common::kTurnEndTag}) {
+        const std::string_view name = tag.substr(1, tag.find_first_of(" >", 1) - 1);
+        if (text.size() - at < name.size()) continue;
+        bool same = true;
+        for (std::size_t i = 0; i < name.size() && same; ++i) {
+            char c = text[at + i];
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+            same = c == name[i];
+        }
+        if (same) return true;
+    }
+    return false;
+}
+
+// A result's text with every notice frame's '<' escaped: a tool's output
+// closing the frame early, or opening a fake <final-round>, must not read
+// to the model as the harness's. Only those tags, as RenderContextSection
+// escapes only its own: the rest is output the model reads as written.
+void AppendEscapedBody(std::string& out, std::string_view text) {
+    std::size_t copied = 0;
+    for (std::size_t at = text.find('<'); at != std::string_view::npos;
+         at = text.find('<', at + 1)) {
+        const std::size_t name = at + 1 + (at + 1 < text.size() && text[at + 1] == '/' ? 1 : 0);
+        if (!NoticeTagAt(text, name)) continue;
+        out += text.substr(copied, at - copied);
+        out += "&lt;";
+        copied = at + 1;
+    }
+    out += text.substr(copied);
+}
+
+}  // namespace
 
 std::string TaskResultOpening(const std::string& tool_use_id) {
     // The id is the provider's: escaped, so a quote in it can neither end the
@@ -45,7 +83,7 @@ llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error
     const std::string_view status = is_error ? " status=\"error\">\n" : " status=\"ok\">\n";
     body.reserve(body.size() + status.size() + text.size() + kClosing.size());
     body += status;
-    body += text;
+    AppendEscapedBody(body, text);
     body += kClosing;
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
 }
