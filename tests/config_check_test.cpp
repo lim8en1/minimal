@@ -71,6 +71,11 @@ TEST_CASE("an HTTP probe says what went wrong in words", "[config_check]") {
         CHECK_THAT(plugins::ProbeHttp(server.url("/"), "", 2s, kNever).problem,
                    ContainsSubstring("not as an API"));
     }
+    {
+        // A JSON `null` is JSON: it read as "not JSON" once parsed to null.
+        test::LoopbackHttpServer server({Response(200, "null")});
+        CHECK(plugins::ProbeHttp(server.url("/"), "", 2s, kNever).ok);
+    }
     CHECK_THAT(plugins::ProbeHttp("http://127.0.0.1:1/", "", 2s, kNever).problem,
                ContainsSubstring("cannot connect to 127.0.0.1:1"));
     // A URL's userinfo is a credential: the problem names the host alone.

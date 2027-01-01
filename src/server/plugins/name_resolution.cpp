@@ -70,6 +70,16 @@ void AddDeclaredToolCollisions(const NameTable::Result& tools,
         for (const auto& plugin : plugins) {
             if (std::find(all.begin(), all.end(), plugin) == all.end()) all.push_back(plugin);
         }
+        // Two registered tools of this name already collide: one finding,
+        // its claimants joined, not a second fatal for the same surface.
+        const auto table_collision =
+            std::find_if(collisions.begin(), collisions.end(), [&](const NameCollision& c) {
+                return c.space == NameSpace::kTool && c.surface == name;
+            });
+        if (table_collision != collisions.end()) {
+            table_collision->claimants = std::move(all);
+            continue;
+        }
         collisions.push_back({NameSpace::kTool, name, std::move(all)});
     }
 }

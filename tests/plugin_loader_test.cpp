@@ -1438,6 +1438,27 @@ TEST_CASE("the plugins endpoint refuses a save past the size a config file is re
     CHECK(CallJson(endpoint, "describe", {{"name", "fixture-config"}}).contains("config"));
 }
 
+TEST_CASE("a save's validation strips the permissions member with no permission spec too",
+          "[plugin_loader][config_endpoint][permissions][regression]") {
+    // Only a plugin with a described permission spec had its validator
+    // wrapped: without one, the strict parser met core's member on every save.
+    TempDir config_dir;
+    std::filesystem::create_directories(config_dir.path() / "plugins.d");
+    std::ofstream(config_dir.path() / "plugins.d" / "fixture-config.json")
+        << R"({"permissions": {"default": "deny"}})";
+    Harness h;
+    PluginCandidate candidate = Enabled("fixture-config");
+    candidate.config = {{"permissions", {{"default", "deny"}}}};
+    const std::vector<PluginCandidate> candidates = {candidate};
+    const auto records = h.loader.LoadAll(candidates);
+    REQUIRE(records[0].ok());
+    plugins::PluginConfigEndpoint endpoint(config_dir.path(), records, candidates);
+    const auto answer = CallJson(endpoint, "set", {{"name", "fixture-config"}, {"key", "limit"},
+                                                   {"value", 9}});
+    CHECK_FALSE(answer.contains("error"));
+    CHECK(answer.value("applied", "") == "live");
+}
+
 TEST_CASE("a live change reaches the plugin without the file's permissions member",
           "[plugin_loader][config_endpoint][permissions]") {
     // The plugin's parser refuses keys it does not know; handed the whole

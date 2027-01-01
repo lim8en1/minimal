@@ -514,7 +514,10 @@ PluginRecord PluginLoader::LoadOne(const PluginCandidate& candidate) {
         return record;
     }
 
-    // ABI tag is verified BEFORE any other plugin code runs. The old order
+    // ABI tag is verified BEFORE any other exported plugin function is
+    // called. Not before any plugin code at all: dlopen has already run the
+    // module's static initializers -- which is why a disabled plugin is never
+    // opened at startup. The old order
     // called name_fn()/version_fn() alongside the tag fetch -- both are
     // plugin-executed functions, and running them from a .so built against a
     // different toolchain/ABI is exactly what the ABI gate exists to prevent.
@@ -530,7 +533,7 @@ PluginRecord PluginLoader::LoadOne(const PluginCandidate& candidate) {
         return record;
     }
     // Checked before any registration callback runs: a plugin built against a
-    // different toolchain must never get to execute against our types.
+    // different toolchain must never get to call into our types.
     if (record.abi_tag != std::string(common::AbiTag())) {
         record.status = LoadStatus::AbiMismatch;
         record.error = "built for '" + record.abi_tag + "', host is '" +
@@ -674,8 +677,10 @@ PluginRecord PluginLoader::LoadOne(const PluginCandidate& candidate) {
         std::vector<std::string> owned = target->Owned(record.name);
         if (!owned.empty()) record.registered[target->label] = std::move(owned);
     }
+    // Moved out, as rollback does: nothing reads warnings_ after this load.
     if (const auto it = warnings_.find(record.name); it != warnings_.end()) {
-        record.warnings = it->second;
+        record.warnings = std::move(it->second);
+        warnings_.erase(it);
     }
 
     // The OPTIONAL per-root commands hook is never CALLED here (there is no

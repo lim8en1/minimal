@@ -147,3 +147,17 @@ TEST_CASE("a declared request-tool name cannot be aliased away, nor taken by an 
                                             {{"a", "record_summary"}, {"b", "record_summary"}})
               .collisions.size() == 1);
 }
+
+TEST_CASE("a declared name two registered tools already share is one collision",
+          "[name_resolution][regression]") {
+    // The table's collision and the declared-name one were both reported:
+    // two fatal findings for one surface.
+    tools::ToolRegistry registry;
+    RegisterTool(registry, "a", "record_summary");
+    RegisterTool(registry, "b", "record_summary");
+    const auto names = plugins::ResolveRegistrationNames(
+        registry, {}, nullptr, nullptr, nullptr, {{"compaction-structured", "record_summary"}});
+    REQUIRE(names.collisions.size() == 1);
+    CHECK(names.collisions[0].claimants ==
+          std::vector<std::string>{"a", "b", "compaction-structured"});
+}

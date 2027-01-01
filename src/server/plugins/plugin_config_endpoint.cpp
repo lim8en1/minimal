@@ -153,21 +153,25 @@ void PluginConfigEndpoint::AdoptSymbols(Entry& entry) {
         };
     }
     // The permissions member is core's: the plugin's parser never sees it
-    // (the loader strips it), so neither does its validator; the field joins
-    // the plugin's own form.
-    if (entry.permissions_field.is_null()) return;
-    if (entry.schema.is_null()) {
-        entry.schema = json{{"file", entry.label}, {"fields", json::array()}};
+    // (the loader strips it), so neither does its validator -- whether or not
+    // the plugin owns a permission spec; when it does, the field joins the
+    // plugin's own form.
+    if (!entry.permissions_field.is_null()) {
+        if (entry.schema.is_null()) {
+            entry.schema = json{{"file", entry.label}, {"fields", json::array()}};
+        }
+        // Once: a disabled plugin is adopted twice (at startup with no
+        // symbols, then when Inspect opens it), and a settings-free one keeps
+        // the schema the first pass built.
+        // A plugin's "fields" that is not an array is its schema's problem
+        // (the form renders none of it); appending to it would throw out of
+        // here.
+        if (entry.schema.contains("fields") && entry.schema.at("fields").is_array() &&
+            common::SchemaField(entry.schema, kPluginPermissionsMember) == nullptr) {
+            entry.schema["fields"].push_back(entry.permissions_field);
+        }
     }
-    // Once: a disabled plugin is adopted twice (at startup with no symbols,
-    // then when Inspect opens it), and a settings-free one keeps the schema
-    // the first pass built.
-    // A plugin's "fields" that is not an array is its schema's problem (the
-    // form renders none of it); appending to it would throw out of here.
-    if (entry.schema.contains("fields") && entry.schema.at("fields").is_array() &&
-        common::SchemaField(entry.schema, kPluginPermissionsMember) == nullptr) {
-        entry.schema["fields"].push_back(entry.permissions_field);
-    }
+    if (!entry.validate && !entry.validate_permissions) return;
     entry.validate = [plugin = std::move(entry.validate),
                       permissions = entry.validate_permissions](const json& next) {
         json own = next;
@@ -226,8 +230,14 @@ void PluginConfigEndpoint::StartCheck(const Entry& entry, const json& whole_file
         // The old findings describe the config this check replaces.
         state.results = json::array();
         check_queue_.push_back([this, name = entry.name, check = entry.symbols.check,
-                                services = entry.loaded ? services_ : nullptr, file, generation,
-                                on_demand] {
+                                services = entry.loaded ? services_ : nullptr,
+                                file = std::move(file), generation, on_demand] {
+            {
+                // Superseded while queued (a later save): its result would
+                // be dropped below, so the check is not run at all.
+                std::lock_guard<std::mutex> lock(checks_mutex_);
+                if (stopping_ || checks_[name].generation != generation) return;
+            }
             ConfigCheckContext context;
             context.services = services;
             context.budget = kConfigCheckBudget;

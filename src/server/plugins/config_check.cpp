@@ -104,7 +104,9 @@ ProbeResult ProbeHttp(const std::string& url, const std::string& authorization,
     }
     result.status = response.status;
     result.body = nlohmann::json::parse(response.body, nullptr, /*allow_exceptions=*/false);
-    if (result.body.is_discarded()) result.body = nullptr;
+    // Kept apart from the value: a valid JSON `null` is still JSON.
+    const bool is_json = !result.body.is_discarded();
+    if (!is_json) result.body = nullptr;
     if (!common::IsSuccessStatus(response.status)) {
         result.problem = StatusProblem(response.status);
         if (result.body.is_object()) {
@@ -123,7 +125,7 @@ ProbeResult ProbeHttp(const std::string& url, const std::string& authorization,
         }
         return result;
     }
-    if (expect_json && result.body.is_null()) {
+    if (expect_json && !is_json) {
         result.problem = "answered, but not as an API (not JSON) -- the wrong URL?";
         return result;
     }
