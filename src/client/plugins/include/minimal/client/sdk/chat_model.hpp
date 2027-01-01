@@ -185,7 +185,8 @@ std::string CompactionHeadline(const ChatRow& row);
 // (estimated; last reported 650k)". before/after are the server's token
 // counter's figures; reported_before is the backend's count of the last request's
 // context -- the status bar's basis -- and is left out when 0 (none
-// reported). Empty when there are no estimates. Every surface that shows a
+// reported). Empty when either counted figure is 0: the server could not
+// count it. Every surface that shows a
 // compaction's figures (the chat row, session-export) words them through this.
 std::string CompactionTokenFigures(int64_t estimated_before, int64_t estimated_after,
                                    int64_t reported_before);

@@ -268,7 +268,9 @@ std::string AssistantLabel(const std::string& agent, const std::string& model) {
 
 std::string CompactionTokenFigures(int64_t estimated_before, int64_t estimated_after,
                                    int64_t reported_before) {
-    if (estimated_before <= 0 && estimated_after <= 0) return {};
+    // 0 is a figure the server could not count (no token counter): a fold
+    // with either side unknown gives no sizes rather than a "~0".
+    if (estimated_before <= 0 || estimated_after <= 0) return {};
     const auto tokens = [](int64_t n) { return common::CompactCount(n); };
     // "~" alone was easy to read past: the bar beside it shows the backend's
     // count, and the two disagree by the estimate's error. Saying so, and

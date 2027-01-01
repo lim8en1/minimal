@@ -34,9 +34,11 @@ inline constexpr std::int64_t kConservativeBytesPerToken = 2;
 inline constexpr std::int64_t kMinToolResultCapBytes = 4096;
 
 // After the provider refused a request as too large, the counted context is
-// known to be short of the real one -- dense output undercounts at a
-// bytes-per-token guess by about what kConservativeBytesPerToken says (4 vs
-// 2) -- so the elision that makes it fit counts it at this percent.
+// known to be short of the real one, by an amount no counter says: so the
+// elision that makes it fit counts it at this percent. Sized for the default
+// bytes-per-token guess, which dense output undercounts by about what
+// kConservativeBytesPerToken says (4 vs 2); an exact counter only elides
+// more than it had to.
 inline constexpr std::int64_t kOverflowCountPercent = 200;
 
 // How long one token count may take before the session stops waiting and

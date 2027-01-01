@@ -1,6 +1,7 @@
 #include "minimal/agent/request_builder.hpp"
 
 #include <algorithm>
+#include <atomic>
 
 #include "minimal/agent/agent_preset.hpp"
 #include "minimal/agent/policy.hpp"
@@ -56,6 +57,17 @@ std::vector<llm::ToolDefinition> OfferedToolDefinitions(const AgentPreset& prese
     return out;
 }
 
+namespace {
+
+// Unique across builders, not per builder: the meter keys its counts of the
+// fixed part on it, and a meter can outlive the builder it first counted for.
+std::uint64_t NextCacheVersion() {
+    static std::atomic<std::uint64_t> versions{0};
+    return ++versions;
+}
+
+}  // namespace
+
 const RequestBuilder::Cache& RequestBuilder::EnsureCache() const {
     // Read the generation BEFORE building: a registry change racing the build
     // leaves a stale generation behind, so the next call rebuilds instead of
@@ -65,7 +77,7 @@ const RequestBuilder::Cache& RequestBuilder::EnsureCache() const {
         Cache fresh;
         fresh.value = ComputeSystemAndTools();
         fresh.registry_generation = generation;
-        fresh.version = ++cache_builds_;
+        fresh.version = NextCacheVersion();
         cache_ = std::move(fresh);
     }
     return *cache_;
@@ -129,8 +141,10 @@ RequestBuilder::SystemAndTools RequestBuilder::ComputeSystemAndTools() const {
 
 llm::ChatRequest RequestBuilder::BuildChatRequest() const {
     llm::ChatRequest request;
-    const Cache& cache = EnsureCache();
+    // Sized first: the count refreshes the cache, which would replace one
+    // bound here.
     const std::optional<std::int64_t> input_tokens = NextRequestInputTokens();
+    const Cache& cache = EnsureCache();
     request.system = cache.value.system;
     request.tools = cache.value.tools;
     request.messages = working_.messages();

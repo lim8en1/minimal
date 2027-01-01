@@ -1876,6 +1876,12 @@ TEST_CASE("compaction.estimate_zero_usage is dropped and reported", "[config_mig
         CHECK(notes.front().find("set tokens.counter to \"\" (the migration did not)") !=
               std::string::npos);
     }
+    SECTION("both sections holding it, differently: dropped, not refused") {
+        const auto [doc, notes] = migrate(
+            R"({"memory": {"estimate_zero_usage": false}, "compaction": {"estimate_zero_usage": true}})");
+        CHECK(doc == nlohmann::json::object());
+        CHECK(AnyContains(notes, "compaction.estimate_zero_usage dropped (it held true)"));
+    }
     SECTION("under the old memory section, with its rename") {
         const auto [doc, notes] = migrate(R"({"memory": {"estimate_zero_usage": true}})");
         CHECK(doc == nlohmann::json::object());

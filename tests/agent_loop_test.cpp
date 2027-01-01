@@ -2382,10 +2382,12 @@ TEST_CASE("the cached per-message counts match a full walk through every rewrite
     const auto check_running = [&] {
         // The fixed part and each message on their own, as the meter counts.
         const auto request = h.loop->BuildChatRequest();
+        // Each count rounded up, as the estimate counts.
+        const auto tokens = [](std::int64_t bytes) { return (bytes + 3) / 4; };
         std::int64_t expected =
-            tokens_estimate::EstimateBytes(request.system, request.tools, {}) / 4;
+            tokens(tokens_estimate::EstimateBytes(request.system, request.tools, {}));
         for (const auto& message : h.loop->history()) {
-            expected += tokens_estimate::EstimateBytes(std::nullopt, {}, std::span(&message, 1)) / 4;
+            expected += tokens(tokens_estimate::EstimateBytes(std::nullopt, {}, std::span(&message, 1)));
         }
         CHECK(h.loop->ContextTokens() == expected);
     };
@@ -2986,6 +2988,49 @@ TEST_CASE("after an overflow, compaction elides tool results until its own reque
     const auto* one = ResultFor(h.store, "tu1");
     REQUIRE(one != nullptr);
     CHECK(ResultBytes(*one) == 60000);
+}
+
+TEST_CASE("after an overflow with nothing to count it by, the largest result still goes",
+          "[agent_loop][compaction][tokens]") {
+    // No token counter: the last report predates what overflowed and the
+    // size is unknown, so the rescue cannot elide "until it fits" -- but the
+    // provider said it does not, and the summarizer resends it all.
+    Harness h;
+    h.registry.Register(std::make_unique<FakeTool>("one", std::string(60000, '1')));
+    h.registry.Register(std::make_unique<FakeTool>("two", std::string(30000, '2')));
+    h.provider.PushResponse(ToolUseResponse("tu1", "one"));
+    h.provider.PushResponse(ToolUseResponse("tu2", "two"));
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::RequestError,
+                                       "prompt is too long: 45000 tokens > 40000 maximum", 400));
+    h.provider.PushResponse(TextResponse("done"));
+
+    std::size_t one_seen = 0;
+    std::size_t two_seen = 0;
+    auto compactor = [&](std::span<const llm::Message> messages, llm::LlmProvider&,
+                         const agent::CompactionRequest&) {
+        for (const auto& message : messages) {
+            for (const auto& block : message.content) {
+                if (const auto* r = std::get_if<llm::ToolResultBlock>(&block)) {
+                    (r->tool_use_id == "tu1" ? one_seen : two_seen) = ResultBytes(*r);
+                }
+            }
+        }
+        return agent::CompactionResult{UserText("[summary]"), 0};
+    };
+    agent::AgentPreset preset;
+    preset.context_window_tokens = 40000;
+    agent::LoopConfig config;
+    config.auto_compact = true;
+    config.max_tool_result_bytes = 0;
+    config.max_tool_result_window_percent = 0;
+    config.token_counter = "";
+    h.Build(std::move(preset), config, compactor);
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(one_seen < 2000);
+    CHECK(two_seen == 30000);
+    CHECK(result.final_text == "done");
 }
 
 namespace {

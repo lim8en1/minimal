@@ -64,10 +64,14 @@ public:
         for (const auto& message : input.messages) {
             total += static_cast<std::int64_t>(llm::TextOf(message).size());
         }
-        return total;
+        // Cannot count messages, only the fixed part.
+        if (fixed_only && !input.messages.empty()) return std::nullopt;
+        return total * scale;
     }
 
     Behavior behavior;
+    std::int64_t scale = 1;  // another tokenizer: the same text, other counts
+    bool fixed_only = false;
     mutable int calls = 0;
     mutable std::string last_backend;
     mutable std::string last_model;
@@ -322,4 +326,73 @@ TEST_CASE("a whole-request count is taken once per working set, fixed part and m
     // come from the additive default.
     CHECK(rig.Meter().HistoryTokens() == 8);
     CHECK(exact->calls == 2);
+}
+
+TEST_CASE("a backed-off counter is passed over without costing the next one its counts",
+          "[context_meter][tokens]") {
+    Rig rig;
+    auto own = rig.Add("own", llm::CountBasis::Additive, Behavior::kThrow);
+    auto fallback = rig.Add("default", llm::CountBasis::Additive);
+    rig.model_counter = "own";
+    for (int i = 0; i < 4; ++i) rig.Append("abcd");
+    for (int i = 0; i < agent::kTokenCountFailureLimit; ++i) {
+        CHECK(rig.Meter().HistoryTokens() == 16);
+    }
+    const int counted = fallback->calls;
+    // While "own" is backed off, the default's counts are reused, call
+    // after call: nothing starts over.
+    for (int i = 0; i < 5; ++i) CHECK(rig.Meter().HistoryTokens() == 16);
+    CHECK(fallback->calls == counted);
+    CHECK(rig.Meter().MessageTokens(3) == 4);
+}
+
+TEST_CASE("a counter that cannot count one message keeps the next counter's cache",
+          "[context_meter][tokens]") {
+    Rig rig;
+    auto own = rig.Add("own", llm::CountBasis::Additive);
+    auto fallback = rig.Add("default", llm::CountBasis::Additive);
+    rig.model_counter = "own";
+    rig.Append("abc");
+    CHECK(rig.Meter().HistoryTokens() == 3);
+    own->behavior = Behavior::kCannot;
+    rig.Append("de");
+    // "own" resumes at the message it could not count, asked once per call;
+    // the default counts the whole history once and keeps it.
+    CHECK(rig.Meter().HistoryTokens() == 5);
+    const int after_first = fallback->calls;
+    CHECK(after_first == 2);
+    CHECK(rig.Meter().HistoryTokens() == 5);
+    CHECK(fallback->calls == after_first);
+}
+
+TEST_CASE("a request count never adds two counters' figures", "[context_meter][tokens]") {
+    Rig rig;
+    auto own = rig.Add("own", llm::CountBasis::Additive);
+    own->fixed_only = true;  // counts the fixed part, never a message
+    auto fallback = rig.Add("default", llm::CountBasis::Additive);
+    fallback->scale = 2;
+    rig.model_counter = "own";
+    rig.Append("hello");
+    // "own" counts the fixed part (13) but not the history: the request is
+    // the default's alone, both halves (2 * (13 + 5)), never 13 + 10.
+    CHECK(rig.Request() == 36);
+}
+
+TEST_CASE("a cannot-count answer does not reset a counter's failure streak",
+          "[context_meter][tokens]") {
+    Rig rig;
+    auto own = rig.Add("own", llm::CountBasis::Additive, Behavior::kThrow);
+    rig.Add("default", llm::CountBasis::Additive);
+    rig.model_counter = "own";
+    rig.Append("abc");
+    for (int i = 0; i < agent::kTokenCountFailureLimit - 1; ++i) {
+        (void)rig.Meter().CountMessages(rig.working.messages());
+    }
+    own->behavior = Behavior::kCannot;
+    (void)rig.Meter().CountMessages(rig.working.messages());
+    own->behavior = Behavior::kThrow;
+    (void)rig.Meter().CountMessages(rig.working.messages());  // the limit-th failure
+    const int calls = own->calls;
+    (void)rig.Meter().CountMessages(rig.working.messages());
+    CHECK(own->calls == calls);  // backed off
 }

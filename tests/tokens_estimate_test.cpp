@@ -42,6 +42,13 @@ TEST_CASE("the estimate is bytes over bytes_per_token, and additive", "[tokens_e
 
     const EstimateCounter dense{EstimateConfig{.bytes_per_token = 2}};
     CHECK(Count(dense, std::nullopt, {}, messages) == 220);
+
+    // Rounded up: a short message is not nothing, and per-message counts do
+    // not sum short of the whole.
+    const std::vector<llm::Message> short_one{UserText("ok")};
+    CHECK(Count(counter, std::nullopt, {}, short_one) == 1);
+    const std::vector<llm::Message> odd{UserText(std::string(5, 'z'))};
+    CHECK(Count(counter, std::nullopt, {}, odd) == 2);
 }
 
 TEST_CASE("the estimate sizes tool definitions and tool inputs as JSON", "[tokens_estimate]") {
