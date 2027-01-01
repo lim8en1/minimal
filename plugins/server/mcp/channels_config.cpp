@@ -76,9 +76,10 @@ ChannelsConfig ParseChannelsConfig(const nlohmann::json& doc) {
                 IsValidSignalName(name) ? name : std::string("(invalid channel name)");
             if (!value.is_object()) throw ConfigError("channels.json: " + where + ": must be an object");
             // Reader's unknown-field message quotes a key verbatim: one with a
-            // control byte would split or forge the line.
+            // control byte would split or forge the line. It skips comments.
             for (const auto& [key, unused] : value.items()) {
                 (void)unused;
+                if (IsCommentKey(key)) continue;
                 if (std::any_of(key.begin(), key.end(), [](char c) {
                         return std::iscntrl(static_cast<unsigned char>(c)) != 0;
                     })) {

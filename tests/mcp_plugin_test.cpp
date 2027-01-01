@@ -162,6 +162,14 @@ TEST_CASE("mcps.json and channels.json: a name with a line break stays off the d
     }));
     REQUIRE(field_servers.errors.size() == 1);
     CHECK(field_servers.errors[0].find('\n') == std::string::npos);
+    // A comment key is never quoted, so its bytes are its own business.
+    const auto commented_channels = config::ParseChannelsConfig(nlohmann::json{
+        {"ci", {{"mode", "extended"}, {"command", "/bin/echo"}, {"// a\nnote", 1}}}});
+    CHECK(commented_channels.errors.empty());
+    const auto commented_servers = config::ParseMcpsConfig(nlohmann::json::array({
+        {{"name", "s"}, {"transport", "stdio"}, {"command", "/bin/echo"}, {"// a\nnote", 1}},
+    }));
+    CHECK(commented_servers.errors.empty());
 }
 
 TEST_CASE("ValidateMcpConfig passes a parse error through with its one file name",

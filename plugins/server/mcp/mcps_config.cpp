@@ -81,9 +81,10 @@ McpsConfig ParseMcpsConfig(const nlohmann::json& doc) {
                 throw ConfigError("mcps.json: " + EntryPath(node, i) + ": must be an object");
             }
             // Reader's unknown-field message quotes a key verbatim: one with a
-            // control byte would split or forge the line.
+            // control byte would split or forge the line. It skips comments.
             for (const auto& [key, unused] : node.items()) {
                 (void)unused;
+                if (IsCommentKey(key)) continue;
                 if (HasControl(key)) {
                     throw ConfigError("mcps.json: " + EntryPath(node, i) +
                                       ": has a field name with a control character");
