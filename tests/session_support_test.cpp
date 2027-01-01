@@ -19,6 +19,7 @@
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/agent/session_support.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/common/policy.hpp"
 #include "child_links.hpp"
 #include "minimal/testing/temp_dir.hpp"
 
@@ -310,6 +311,25 @@ TEST_CASE("a user rename of an unknown name is refused, and an empty one never "
     CHECK(testing::DrainEvents(*session).empty());
 }
 
+TEST_CASE("ListSessions reports a terminated session not yet reaped as not live",
+          "[session_support][regression]") {
+    // A one-shot session stays in the registry until the reaper's next
+    // sweep; it was listed live, and in a live-only listing.
+    SupportFixture fixture;
+    auto session = fixture.CreateSession("ended");
+    REQUIRE(session != nullptr);
+    // Not asserted still registered: a reaper tick may collect it first,
+    // and the listing must say "not live" either way.
+    session->Terminate();
+    agent::SessionListQuery query;
+    query.live_only = true;
+    CHECK(fixture.support->ListSessions(query).empty());
+    query.live_only = false;
+    const auto listed = fixture.support->ListSessions(query);
+    REQUIRE(listed.size() == 1);
+    CHECK_FALSE(listed.front().live);
+}
+
 TEST_CASE("a roots-only stored listing is not crowded out by a review's node runs",
           "[session_support][signals_message]") {
     // search_sessions scans a bounded window of the newest stored sessions;
@@ -401,6 +421,24 @@ TEST_CASE("GroupOfSession reports a session's group and first member; SetGroupTi
     REQUIRE(fixture.db->MarkGroupDeleted(group.group_id));
     CHECK_FALSE(fixture.support->GroupOfSession(first.session_id).group);
     CHECK_FALSE(fixture.support->SetGroupTitle(group.group_id, "Late"));
+}
+
+TEST_CASE("SetGroupTitle holds a generated title to the rule a user's meets",
+          "[session_support][groups][regression]") {
+    // Only an all-blank title was refused: a newline, a control byte or an
+    // over-long title went into groups.title as the model wrote it.
+    SupportFixture fixture;
+    session::NewGroup request;
+    request.name = "titles";
+    request.project_root = "/p";
+    const auto group = fixture.db->CreateGroup(request);
+    CHECK_FALSE(fixture.support->SetGroupTitle(group.group_id, "two\nlines"));
+    CHECK_FALSE(fixture.support->SetGroupTitle(group.group_id, "bell\a"));
+    const std::string long_title(common::kGroupTitleMaxChars + 1, 'x');
+    CHECK_FALSE(fixture.support->SetGroupTitle(group.group_id, long_title));
+    CHECK(fixture.db->GetGroup(group.group_id)->title_source.empty());  // never titled
+    CHECK(fixture.support->SetGroupTitle(group.group_id, "  Review of main\n"));
+    CHECK(fixture.db->GetGroup(group.group_id)->title == "Review of main");
 }
 
 TEST_CASE("GroupOfSession tells a store error apart from no group",
