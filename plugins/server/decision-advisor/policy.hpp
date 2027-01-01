@@ -13,6 +13,9 @@ namespace minimal::decision_advisor {
 // what went wrong in a log line.
 inline constexpr std::size_t kMaxErrorDetailBytes = 200;
 
+// What ends a quoted error that was cut, inside kMaxErrorDetailBytes.
+inline constexpr std::string_view kEllipsis = "...";
+
 // What stands in for the api key where a server's error text echoed it.
 inline constexpr std::string_view kMaskedKey = "***";
 
