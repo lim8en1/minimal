@@ -73,7 +73,7 @@ Nothing is persisted. A background task cannot survive its session or the
 server, so there is nothing for a restart or resume to show.
 
 The wait tools read the same index: it waits on the turn's cancel token, which
-the observer also notifies after every change. The index is fed
+the observer also notifies after every change to the waiting session's tasks. The index is fed
 asynchronously, so an answer of "nothing pending" or "no such task" first
 waits `kIndexSettle` (250 ms, policy.hpp) for it to catch up. Every producer
 stages a task's result before it reports the end
