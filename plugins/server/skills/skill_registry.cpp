@@ -431,18 +431,26 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
         const auto skills_dirs = ProjectSkillDirs(dir);
         for (const auto& skills_dir : skills_dirs) {
             AddStamp(skills_dir, stamps);
+            // Absent is normal; anything else that is no directory is said,
+            // as the global one is.
+            if (IsDanglingLink(skills_dir)) {
+                common::DefaultLogger().warn(
+                    "project skills path {} is a link to nothing; not scanned",
+                    skills_dir.string());
+                continue;
+            }
             std::error_code ec;
-            if (!std::filesystem::is_directory(skills_dir, ec) || ec) {
-                // Absent is normal; there but no directory (a file, a link
-                // to nothing) is said, as the global one is.
-                std::error_code there_ec;
-                if (IsDanglingLink(skills_dir) ||
-                    (!ec && std::filesystem::exists(
-                                std::filesystem::symlink_status(skills_dir, there_ec)))) {
-                    common::DefaultLogger().warn(
-                        "project skills path {} is not a directory; not scanned",
-                        skills_dir.string());
-                }
+            const auto type = std::filesystem::status(skills_dir, ec).type();
+            if (type == std::filesystem::file_type::not_found) continue;
+            if (ec) {
+                common::DefaultLogger().warn("cannot stat project skills path {}: {}; not scanned",
+                                             skills_dir.string(), ec.message());
+                continue;
+            }
+            if (type != std::filesystem::file_type::directory) {
+                common::DefaultLogger().warn(
+                    "project skills path {} is not a directory; not scanned",
+                    skills_dir.string());
                 continue;
             }
             if (!StaysInside(skills_dir, boundary)) {

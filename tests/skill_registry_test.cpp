@@ -828,6 +828,40 @@ TEST_CASE("a project skills path that is not a directory is logged, not skipped 
     CHECK(logged);
 }
 
+TEST_CASE("a project skills path that links to nothing or loops says so",
+          "[skill_registry][regression]") {
+    // A stat that fails past "absent" (a link loop) was skipped in silence,
+    // and a link to nothing was called "not a directory".
+    TempConfigDir config;
+    config.Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+    std::filesystem::create_directories(config.dir / "proj" / ".minimal");
+    std::filesystem::create_directories(config.dir / "proj" / ".claude");
+    std::filesystem::create_directory_symlink(config.dir / "proj" / "gone",
+                                              config.dir / "proj" / ".minimal" / "skills");
+    const auto loop = config.dir / "proj" / ".claude" / "skills";
+    std::filesystem::create_directory_symlink(loop, loop);
+    const auto registry = SkillRegistry::Load(config.dir);
+
+    auto sink = std::make_shared<LineSink>();
+    const auto previous = spdlog::default_logger();
+    spdlog::set_default_logger(std::make_shared<spdlog::logger>("capture", sink));
+    const auto all = registry.AllFor(config.dir / "proj");
+    spdlog::set_default_logger(previous);
+
+    CHECK(all.empty());
+    bool dangling = false;
+    bool looped = false;
+    for (const auto& line : sink->lines) {
+        if (line.find(".minimal/skills is a link to nothing") != std::string::npos) dangling = true;
+        if (line.find("cannot stat project skills path") != std::string::npos &&
+            line.find(".claude/skills") != std::string::npos) {
+            looped = true;
+        }
+    }
+    CHECK(dangling);
+    CHECK(looped);
+}
+
 TEST_CASE("a project skills directory or skill that links outside the repository is refused",
           "[skill_registry]") {
     TempConfigDir config;
