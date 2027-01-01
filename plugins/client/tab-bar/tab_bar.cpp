@@ -82,8 +82,8 @@ ftxui::Color StateColor(const std::string& state, bool active, const Theme& them
     if (state == "done") return theme.ColorFor("system_message");
     // Distinct roles for thinking and working -- one shared color left no way
     // to tell "composing a reply" from "a tool is running" without opening
-    // the tools panel; StateGlyph gives them distinct SHAPES too, so the
-    // difference survives a theme that customizes neither role.
+    // the tools panel. Both animate the same spinner (StateGlyph): the
+    // roles are the difference, so a theme should tell them apart.
     if (state == "thinking") return theme.ColorFor("thinking");
     if (state == "working") return theme.ColorFor("working");
     // "idle" and anything unknown: the body-text roles every other label
@@ -239,9 +239,13 @@ ftxui::Element Bar::Render(const plugins::TabBarModel& model, const Theme& theme
     // short on a wide terminal with two tabs. An even share of the width
     // (less the label's own chrome), clamped -- the overflow window below
     // still handles "too many tabs" either way.
+    // The floor never makes one cell wider than the terminal: its trailing
+    // '!' was the part clipped.
+    const int dimx = Terminal::Size().dimx;
     const int shares = std::max(static_cast<int>(tabs.size()), 1);
-    const int per_tab = Terminal::Size().dimx / shares - 10;
-    const auto name_cap = static_cast<std::size_t>(std::clamp(per_tab, 12, 32));
+    const int per_tab = dimx / shares - kTabLabelChromeColumns;
+    const int floor = std::clamp(dimx - kTabLabelChromeColumns, 1, kTabNameMinColumns);
+    const auto name_cap = static_cast<std::size_t>(std::clamp(per_tab, floor, kTabNameMaxColumns));
     std::size_t focused_index = 0;
     for (std::size_t i = 0; i < tabs.size(); ++i) {
         auto [label, width] = LabelAndWidth(tabs[i], i + 1, name_cap);

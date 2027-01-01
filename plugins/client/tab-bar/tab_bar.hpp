@@ -2,8 +2,8 @@
 
 // The tab bar renders IDENTITY and ATTENTION and nothing else (ARCHITECTURE.md
 // "Tab states and attention"): the unit's name (truncated) with the
-// active-tab highlight, state carried by COLOR -- which costs zero width --
-// and the one exception, a literal `!` for Waiting, the single state that
+// active-tab highlight, state carried by COLOR and a glyph (a spinner while
+// busy, ✓/✗ once done), and a literal `!` for Waiting, the single state that
 // demands human action and must not depend on color alone. No trees, no
 // metadata: a tab is a unit, its members are the unit's business (which one
 // the chat shows, how many there are); the status bar and tools panel carry
