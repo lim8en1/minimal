@@ -246,6 +246,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     openai_llamacpp_test.cpp
     openai_deepseek_test.cpp
     anthropic_provider_test.cpp
+    anthropic_token_counter_test.cpp
     anthropic_model_catalog_test.cpp
     anthropic_request_test.cpp
     anthropic_response_test.cpp

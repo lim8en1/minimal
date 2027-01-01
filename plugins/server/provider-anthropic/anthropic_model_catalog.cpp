@@ -17,7 +17,6 @@ namespace {
 using nlohmann::json;
 
 
-constexpr const char* kAnthropicVersion = "2023-06-01";
 
 // The cursor is the remote's text: percent-encoded, a `&`, `#` or space in
 // it cannot change the query or fail the next page's request.

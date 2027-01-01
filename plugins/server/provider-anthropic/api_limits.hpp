@@ -5,6 +5,9 @@
 
 namespace minimal::provider_anthropic {
 
+// The Messages API version every request names (anthropic-version).
+inline constexpr const char* kAnthropicVersion = "2023-06-01";
+
 // NOLINTBEGIN(readability-magic-numbers) -- documented API limits.
 // The smallest thinking budget the API accepts (budget_tokens).
 inline constexpr int kMinThinkingBudgetTokens = 1024;

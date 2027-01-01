@@ -9,6 +9,7 @@
 #include "anthropic_request.hpp"
 #include "anthropic_response.hpp"
 #include "anthropic_stream_reassembler.hpp"
+#include "api_limits.hpp"
 #include "minimal/net/sse_parser.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/common/http_status.hpp"
@@ -18,7 +19,6 @@ namespace minimal::provider_anthropic {
 
 namespace {
 
-constexpr const char* kAnthropicVersion = "2023-06-01";
 
 [[noreturn]] void RethrowParseErrorAsLlmError(const AnthropicParseError& error) {
     throw llm::LlmError(llm::LlmErrorCategory::ParseError, error.what());
