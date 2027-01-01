@@ -3720,9 +3720,10 @@ AppState::PauseToggle AppState::RequestPaused(bool want_paused) {
     if (!want_paused) return PauseToggle::SentResume;
     // What the notice says: a running turn stops at its next tool-call
     // return; with none running there is nothing to stop after. The display
-    // state reads Idle between a turn's provider events, so the turn's own
-    // flag counts too.
-    const bool running = details.turn_in_flight || details.state == SessionStateKind::Thinking ||
+    // state reads Idle between a turn's provider events, so the turn edges
+    // count too (not turn_in_flight, which a command in flight also sets).
+    const bool running = details.turns_started > details.turns_ended ||
+                         details.state == SessionStateKind::Thinking ||
                          details.state == SessionStateKind::Working ||
                          details.state == SessionStateKind::Waiting;
     return running ? PauseToggle::SentPause : PauseToggle::SentPauseIdle;

@@ -61,8 +61,11 @@ TEST_CASE("an unsaved pause wakes the worker, paused or not, held work or none",
     CHECK(WorkerShouldProceed(in));
     in.queue_empty = false;   // a held turn
     CHECK(WorkerShouldProceed(in));
-    // Written: the held turn and every wake hold again.
+    // Written: the held turn holds again...
     in.pause_unsaved = false;
+    CHECK_FALSE(WorkerShouldProceed(in));
+    // ...and so does every wake of an idle paused worker.
+    in.queue_empty = true;
     in.continuation_pending = true;
     in.injections_have_user_text = true;
     CHECK_FALSE(WorkerShouldProceed(in));

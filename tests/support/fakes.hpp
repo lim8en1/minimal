@@ -15,10 +15,12 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -198,10 +200,21 @@ public:
         stored_pause_ = pause_state;
     }
     void PersistPauseState(session::PauseState pause_state) override {
+        // Outside the lock: a test holds the write here to order it.
+        if (during_pause_write) during_pause_write();
         std::lock_guard<std::mutex> lock(mu_);
         pause_writes_.push_back(pause_state);   // attempted, even when it fails
+        pause_writers_.push_back(std::this_thread::get_id());
         if (fail_pause_writes) throw std::runtime_error("simulated store failure");
         stored_pause_ = pause_state;
+    }
+    // Runs inside each PersistPauseState before it records. Set before the
+    // session starts.
+    std::function<void()> during_pause_write;
+    // The thread each PersistPauseState ran on, parallel to PauseWrites.
+    std::vector<std::thread::id> PauseWriters() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return pause_writers_;
     }
     // When set, RecordOutcome / PersistPauseState throw, as a failed UPDATE
     // does. Set before the session starts.
@@ -242,6 +255,7 @@ public:
 private:
     std::vector<Outcome> outcomes_;
     std::vector<session::PauseState> pause_writes_;
+    std::vector<std::thread::id> pause_writers_;
     session::PauseState stored_pause_ = session::PauseState::kNotPaused;
 };
 
