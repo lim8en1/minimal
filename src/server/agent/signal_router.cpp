@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cctype>
 #include <set>
 #include <string>
 #include <string_view>
@@ -10,7 +9,7 @@
 
 #include "minimal/agent/session.hpp"
 #include "minimal/common/logger.hpp"
-#include "minimal/common/notice_tags.hpp"
+#include "minimal/common/signal_frame.hpp"
 #include "minimal/llm/message.hpp"
 
 namespace minimal::agent {
@@ -39,85 +38,18 @@ bool IsReservedAttributeKey(const std::string& key) {
 std::map<std::string, std::string> SanitizeMeta(const std::map<std::string, std::string>& meta) {
     std::map<std::string, std::string> out;
     for (const auto& [key, value] : meta) {
-        if (!IsValidSignalName(key)) continue;
+        if (!common::IsValidSignalName(key)) continue;
         if (IsReservedAttributeKey(key)) continue;
         out.emplace(key, value);
     }
     return out;
 }
 
-// The content BODY is untrusted text placed between the wrapper's open and
-// close tags. Attribute values are escaped so one meta entry cannot break out
-// of its quoted attribute (see EscapeAttrValue) -- but the body sat verbatim,
-// so content containing a literal "</signal>" followed by a forged
-// "<signal source=\"...\">" produced a second, well-formed frame the model
-// could not distinguish from a real one. Escaping every '<' removes the
-// ability to open ANY tag from within the body -- the body's counterpart of
-// the attribute escaping, which keeps a value inside its quotes (a '<' there
-// is quoted text, not structure). '&' is escaped too, so the escaping is
-// reversible: otherwise content that already spells "&lt;signal" reads
-// exactly like an escaped tag.
-std::string EscapeContent(const std::string& content) {
-    std::string out;
-    out.reserve(content.size());
-    for (const char c : content) {
-        if (c == '&') out += "&amp;";
-        else if (c == '<') out += "&lt;";
-        else out += c;
-    }
-    return out;
-}
-
-// Attribute VALUES are escaped so one meta entry cannot break out of its
-// quoted attribute and masquerade as structure: backslash and quote are
-// escaped, control characters (CR/LF among them) are dropped. The VALUE text
-// itself is otherwise verbatim -- a session id (uppercase ULID) or anything a
-// channel sends; only the KEY is charset-filtered.
-std::string EscapeAttrValue(const std::string& value) {
-    std::string out;
-    out.reserve(value.size());
-    for (const char c : value) {
-        if (c == '\\') out += "\\\\";
-        else if (c == '"') out += "\\\"";
-        else if (std::iscntrl(static_cast<unsigned char>(c))) continue;  // control chars: dropped
-        else out += c;
-    }
-    return out;
-}
-
 }  // namespace
-
-std::string WrapSignal(const std::string& source, const std::string& signal,
-                       const std::map<std::string, std::string>& attributes,
-                       const std::string& content) {
-    // Escaped like every other attribute below (EscapeAttrValue), not left
-    // verbatim: both call sites today pre-validate source/signal against
-    // IsValidSignalName's [a-z0-9._-] charset, so this is currently
-    // unreachable in practice, but this function is documented (see the
-    // header) as reusable beyond those two callers -- a future caller
-    // passing an unvalidated value containing '"' would otherwise break out
-    // of the attribute and forge signal structure, exactly the injection
-    // class this function exists to prevent for every other field.
-    std::string tag = std::string(common::kSignalFrameOpening) + EscapeAttrValue(source) + "\"";
-    if (!signal.empty()) tag += " signal=\"" + EscapeAttrValue(signal) + "\"";
-    for (const auto& [key, value] : attributes) {
-        // The same charset rule as the wire params: a key outside it is
-        // silently dropped rather than rejected -- one odd attribute must not
-        // cost the whole signal.
-        if (!IsValidSignalName(key)) continue;
-        // The frame's own attributes, emitted above: a second spelling of
-        // either would let the map contradict the frame's provenance.
-        if (key == "source" || key == "signal") continue;
-        tag += " " + key + "=\"" + EscapeAttrValue(value) + "\"";
-    }
-    tag += ">";
-    if (content.empty()) return tag + "</signal>";
-    return tag + "\n" + EscapeContent(content) + "\n</signal>";
-}
 
 bool SignalRouter::RegisterExternalChannel(const ExternalChannel& channel,
                                            ExternalChannelSource* source, std::string& error) {
-    if (!IsValidSignalName(channel.name)) {
+    if (!common::IsValidSignalName(channel.name)) {
         error = "invalid channel name '" + channel.name + "' (names in [a-z0-9._-])";
         return false;
     }
@@ -135,7 +67,7 @@ bool SignalRouter::RegisterExternalChannel(const ExternalChannel& channel,
         return false;
     }
     for (const auto& signal : channel.signals) {
-        if (!IsValidSignalName(signal)) {
+        if (!common::IsValidSignalName(signal)) {
             error = "channel '" + channel.name + "' declares invalid signal '" + signal + "'";
             return false;
         }
@@ -175,7 +107,7 @@ bool SignalRouter::EnsureChannelAlive(const std::string& channel, std::string& e
 std::optional<SignalRouter::Framed> SignalRouter::FrameExternal(
     const std::string& channel, const std::string& signal, const std::string& content,
     const std::map<std::string, std::string>& meta) const {
-    if (!IsValidSignalName(signal)) {
+    if (!common::IsValidSignalName(signal)) {
         // A bad NAME is a contract violation worth one line per drop (config
         // drift or a misbehaving producer), unlike a bad meta key.
         minimal::common::DefaultLogger().warn("signal channel '{}': dropped a signal with invalid name '{}'",
@@ -213,7 +145,7 @@ std::optional<SignalRouter::Framed> SignalRouter::FrameExternal(
             return std::nullopt;
         }
     }
-    framed.wrapped = WrapSignal(channel, signal, SanitizeMeta(meta), content);
+    framed.wrapped = common::WrapSignal(channel, signal, SanitizeMeta(meta), content);
     return framed;
 }
 
@@ -300,7 +232,7 @@ SignalDelivery SignalRouter::DeliverInternal(const std::string& from_session,
     }
     if (target == nullptr) return Delivery::kNoSubscriber;
 
-    const std::string wrapped = WrapSignal(std::string(kInternalSignalSource),
+    const std::string wrapped = common::WrapSignal(std::string(kInternalSignalSource),
                                            /*signal=*/std::string(), {{"from", from_session}},
                                            content);
     // The message lands as a USER turn: injected signals are the same shape
@@ -449,7 +381,7 @@ bool SignalRouter::CheckSelector(const std::string& selector, std::string& error
     const std::string signal_part =
         slash == std::string::npos ? std::string() : selector.substr(slash + 1);
     if (channel_part.empty() ||
-        (!signal_part.empty() && !IsValidSignalName(signal_part))) {
+        (!signal_part.empty() && !common::IsValidSignalName(signal_part))) {
         error = "invalid signal selector '" + selector +
                 "' (expected 'channel' or 'channel/signal', names in [a-z0-9._-])";
         return false;

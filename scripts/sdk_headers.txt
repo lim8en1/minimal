@@ -122,6 +122,7 @@ minimal/common/plugin_config_label.hpp
 minimal/common/plugin_config_schema.hpp
 minimal/common/model_ref.hpp
 minimal/common/notice_tags.hpp     # the server-written notice tags turn_notices.hpp builds on
+minimal/common/signal_frame.hpp    # the signal name rule channels validate against
 minimal/common/read_file.hpp
 minimal/common/utf8.hpp
 minimal/common/units.hpp

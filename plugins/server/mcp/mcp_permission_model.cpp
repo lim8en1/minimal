@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include "minimal/agent/signal_service.hpp"
+#include "minimal/common/signal_frame.hpp"
 #include "minimal/mcp/naming.hpp"
 
 namespace minimal::mcp {
@@ -176,9 +176,9 @@ public:
                 if (IsComment(key) || key == "*") continue;
                 const auto slash = key.find('/');
                 const std::string channel = key.substr(0, slash);
-                if (!agent::IsValidSignalName(channel) ||
+                if (!common::IsValidSignalName(channel) ||
                     (slash != std::string::npos &&
-                     !agent::IsValidSignalName(std::string_view(key).substr(slash + 1)))) {
+                     !common::IsValidSignalName(std::string_view(key).substr(slash + 1)))) {
                     out.push_back("signal rule '" + key +
                                   "' is not <channel>/<signal>, <channel> or *");
                 } else if (is_channel_ && !is_channel_(channel)) {

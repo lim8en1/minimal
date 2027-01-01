@@ -8,6 +8,7 @@
 
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/notice_tags.hpp"
+#include "minimal/common/signal_frame.hpp"
 #include "minimal/proto/struct_json.hpp"
 #include "minimal/v1/session_service.pb.h"
 
@@ -634,7 +635,7 @@ void ScrollbackWindow::RetireEchoes(const v1::GetMessagesResponse& resp) {
             if (!block.has_text() || block.text().text().empty()) continue;
             const std::string& text = block.text().text();
             if (!common::IsServerNoticeText(text) &&
-                !text.starts_with(common::kSignalFrameOpening)) {
+                !common::IsSignalFrame(text)) {
                 ++user_text_rows;
                 echo_rows_through_ = std::max(echo_rows_through_, stored.seq());
             }

@@ -2,12 +2,14 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "minimal/agent/signal_service.hpp"
+#include "minimal/common/signal_frame.hpp"
 
 namespace minimal::config {
 
@@ -70,10 +72,10 @@ ChannelsConfig ParseChannelsConfig(const nlohmann::json& doc);
 // installs configure no channels at all, exactly like mcps.json.
 ChannelsConfig LoadChannelsConfig(const std::filesystem::path& path);
 
-// The signal system's name rule and reserved internal source, owned by core
-// (agent/signal_service.hpp) -- channels.json validates against the same
-// rule the router enforces.
-using agent::IsValidSignalName;
+// The signal system's name rule (common/signal_frame.hpp) and reserved
+// internal source (agent/signal_service.hpp), owned by core -- channels.json
+// validates against the same rule the router enforces.
+using common::IsValidSignalName;
 inline constexpr std::string_view kReservedInternalChannelName = agent::kInternalSignalSource;
 
 }  // namespace minimal::config

@@ -22,11 +22,6 @@ inline constexpr std::string_view kTurnEndTag = "<turn-end>";
 // as its launcher wrote it, without this harness line.
 inline constexpr std::string_view kTaskBudgetOpening = "\n\n(Budget: ";
 
-// How a delivered signal's User row opens: the signal router's frame always
-// names its source first. A signal is not a notice -- it wakes the session and
-// steers like a message -- but it is not something a person typed either.
-inline constexpr std::string_view kSignalFrameOpening = "<signal source=\"";
-
 // Whether a User-role text is one of the notices above (the task-result,
 // final-round and turn-end tags), not something a person typed. The
 // task-result tag is open (its attributes follow), so only as a whole tag

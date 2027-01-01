@@ -190,19 +190,4 @@ private:
     std::map<std::string, std::vector<Subscription>> subs_;
 };
 
-// The <signal> wrapper around delivered content -- the provenance frame that
-// tells the model where a message came from and that its text is UNTRUSTED
-// (external signal content is attacker-adjacent in every mode: the allowlist
-// gates shape, never content). Attribute keys outside [a-z0-9._-] or naming
-// the frame's own source/signal are silently dropped and values are escaped
-// (backslash, quote, control chars), so one entry cannot break out of its
-// attribute; values are otherwise verbatim. `from` passes: it is provenance
-// the internal path supplies itself, so a caller wrapping an UNTRUSTED map
-// strips it first (the router does so for external meta). The body is escaped too
-// ('&' -> "&amp;", '<' -> "&lt;"), so content cannot close the tag early and
-// forge a nested <signal> frame, nor pass for an escaped one. Exposed for the router's tests and the service facade.
-std::string WrapSignal(const std::string& source, const std::string& signal,
-                       const std::map<std::string, std::string>& attributes,
-                       const std::string& content);
-
 }  // namespace minimal::agent

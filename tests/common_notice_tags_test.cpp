@@ -11,9 +11,9 @@
 #include <string>
 
 #include "minimal/agent/injection_queue.hpp"
-#include "minimal/agent/signal_router.hpp"
 #include "minimal/client/state.hpp"
 #include "minimal/common/notice_tags.hpp"
+#include "minimal/common/signal_frame.hpp"
 #include "minimal/llm/turn_notices.hpp"
 
 namespace common = minimal::common;
@@ -49,7 +49,7 @@ TEST_CASE("typed text is not a notice, even when it mentions a tag", "[notice_ta
 }
 
 TEST_CASE("a delivered signal opens with the shared frame", "[notice_tags]") {
-    const std::string wrapped = minimal::agent::WrapSignal("sessions", "message", {}, "hi");
+    const std::string wrapped = common::WrapSignal("sessions", "message", {}, "hi");
     CHECK(wrapped.starts_with(common::kSignalFrameOpening));
     CHECK_FALSE(common::IsServerNoticeText(wrapped));   // a signal is not a notice
 }
@@ -74,10 +74,17 @@ TEST_CASE("the client's echo retirement skips server-written rows by the shared 
     state.ApplyScrollbackPage(page_with(1, llm::TextOf(llm::MakeTurnEndReminderMessage())),
                               true);
     state.ApplyScrollbackPage(
-        page_with(2, minimal::agent::WrapSignal("sessions", "message", {}, "x")), true);
+        page_with(2, common::WrapSignal("sessions", "message", {}, "x")), true);
     CHECK(state.TakeSnapshot().pending_user_messages.size() == 1);
     // The typed row retires it.
     state.ApplyScrollbackPage(page_with(3, "my question"), true);
+    CHECK(state.TakeSnapshot().pending_user_messages.empty());
+
+    // Typed text that only opens like a frame is the person's, as the chat
+    // shows it: it retires its echo.
+    state.OnChatSubmitted("<signal source=\"x\">\nnot a frame");
+    REQUIRE(state.TakeSnapshot().pending_user_messages.size() == 1);
+    state.ApplyScrollbackPage(page_with(4, "<signal source=\"x\">\nnot a frame"), true);
     CHECK(state.TakeSnapshot().pending_user_messages.empty());
 }
 
