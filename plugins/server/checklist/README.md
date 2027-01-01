@@ -22,7 +22,8 @@ the same state to UI consumers, pushed as it changes.
     only the named sessions that have a list. Omit `session_ids` to list every
     stored session (grows without bound; prefer the filter).
   - subscribe `changes` → one `{"type":"checklist","session_id","items"}` push
-    per session after every write (`items: []` = cleared), and
+    per session once a burst of writes settles, carrying the final list
+    (`items: []` = cleared), and
     `{"type":"heartbeat"}` every 500 ms while idle.
 - **RPC service**: `checklist.rpc` — the same `get` / `list`, for consumers
   that resolve it directly.

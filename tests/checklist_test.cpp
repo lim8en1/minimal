@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <limits>
 #include <string>
 #include <thread>
 #include <utility>
@@ -235,6 +236,19 @@ TEST_CASE("set refuses missing and malformed fields as error results", "[checkli
     CHECK(f.store->Load("s1").empty());
 }
 
+TEST_CASE("set refuses an item's id instead of dropping it", "[checklist][tool][regression]") {
+    // Echoing checklist_view's list back used to drop the ids silently while
+    // the list renumbered by position.
+    Fixture f;
+    auto ctx = f.Context();
+    const auto result = f.set->execute(
+        nlohmann::json{{"items", nlohmann::json::array({nlohmann::json{
+                                     {"id", 3}, {"text", "a"}, {"status", "pending"}}})}},
+        ctx);
+    CHECK(result.is_error);
+    CHECK(result.content_text.find("assigned by position") != std::string::npos);
+}
+
 TEST_CASE("update validates id, fields, and existence", "[checklist][tool]") {
     Fixture f;
     auto ctx = f.Context();
@@ -255,6 +269,20 @@ TEST_CASE("update validates id, fields, and existence", "[checklist][tool]") {
     // No refused update wrote any part of itself.
     CHECK(f.store->Load("s1")[0].status == checklist::ItemStatus::Pending);
     CHECK(f.store->Load("s1")[0].text == "one");
+
+    // JSON Schema's integer: 1.0 is item 1; an id past int64 is no item,
+    // not an exception in the result.
+    CHECK_FALSE((f.update->execute(nlohmann::json{{"id", 1.0}, {"status", "pending"}, {"text", "one"}},
+                                   ctx)
+                     .is_error));
+    CHECK((f.update->execute(nlohmann::json{{"id", 1.5}, {"status", "pending"}, {"text", "x"}}, ctx)
+               .is_error));
+    const auto huge = f.update->execute(
+        nlohmann::json{{"id", std::numeric_limits<std::uint64_t>::max()}, {"status", "pending"},
+                       {"text", "x"}},
+        ctx);
+    CHECK(huge.is_error);
+    CHECK(huge.content_text.find("no item with id") != std::string::npos);
 
     // The unknown-id error names the affordance: view is how the model recovers.
     const auto miss = f.update->execute(Fixture::Update(99, "completed", "x"), ctx);
@@ -586,6 +614,18 @@ TEST_CASE("the endpoint answers calls like .rpc and serves only the changes stre
     CHECK_FALSE(endpoint.Subscribe("changes", "{}", std::make_shared<RecordingSink>()));
 }
 
+TEST_CASE("without storage the subscription is refused like every call",
+          "[checklist][rpc][regression]") {
+    // It used to attach and serve heartbeats and empty pushes.
+    auto null_store = std::make_shared<checklist::ChecklistStore>(nullptr);
+    checklist::ChecklistRpcService service(*null_store);
+    checklist::ChecklistHub hub(*null_store);
+    checklist::ChecklistEndpoint endpoint(service, hub);
+    CHECK_THROWS_AS(endpoint.Subscribe("changes", "{}", std::make_shared<RecordingSink>()),
+                    plugins::PluginRefusal);
+    hub.Shutdown();
+}
+
 // --- a deleted session ------------------------------------------------------------
 
 TEST_CASE("a deleted session's checklist goes with it; an ended one's stays",
@@ -673,7 +713,8 @@ TEST_CASE("the first session created sweeps lists whose deletion notice was drop
     // No answer is no sweep: a host that cannot list, or a listing that fails.
     ListingSupport empty;
     CHECK(checklist::SweepOrphanedLists(*f.store, &empty).swept.empty());
-    CHECK_FALSE(checklist::SweepOrphanedLists(*f.store, &empty).retry);
+    // An empty listing is no answer either: the sweep is tried again.
+    CHECK(checklist::SweepOrphanedLists(*f.store, &empty).retry);
     ListingSupport failing;
     failing.fail = true;
     CHECK(checklist::SweepOrphanedLists(*f.store, &failing).swept.empty());

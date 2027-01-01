@@ -35,6 +35,12 @@ public:
 
     Reply Handle(const std::string& method, std::string_view json_payload) override;
 
+    // Whether the host gave the plugin storage; without it every call (and
+    // the endpoint's subscription) is refused with kUnavailable.
+    bool available() const { return store_.available(); }
+    static constexpr const char* kUnavailable =
+        "checklist: plugin storage is not available in this host";
+
 private:
     ChecklistStore& store_;
 };
