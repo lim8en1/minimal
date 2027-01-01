@@ -56,7 +56,8 @@ struct MemberJump {
 // jump.attention / jump.failed: the next member `pick` accepts, scanning every
 // tab's members (tab order, then each unit's tree order) from JUST AFTER the
 // focused tab's shown member and wrapping across every tab. Nullopt if none
-// qualify, including when the only qualifying member is the one shown.
+// qualify, including when the only qualifying member is the one shown -- in
+// any tab listing it (a popped-out member is in two).
 std::optional<MemberJump> NextMemberWhere(const std::vector<AppState::TabSnapshot>& tabs,
                                           const std::string& focused,
                                           const std::function<bool(const MemberRow&)>& pick);
@@ -74,13 +75,19 @@ bool AnyWorkInFlight(const std::vector<AppState::TabSnapshot>& tabs,
 // decided): nothing, it closes. A session unit with work in flight: detach
 // (it keeps running) / stop all (the root ends, and the runs it owns with
 // it) / cancel. A run group: detach / cancel -- its members are other
-// processes' runs, not this tab's to stop.
+// processes' runs, not this tab's to stop -- and so is a unit the tab only
+// watches (TabSnapshot::watching): another client drives it.
 enum class CloseAsk {
     kNone,
     kStopOrDetach,
     kDetachOnly,
 };
 CloseAsk CloseAskFor(const AppState::TabSnapshot& tab);
+
+// ctrl+c in any encoding a terminal sends it in (the legacy byte, kitty's,
+// modifyOtherKeys'): the reserved cancel / quit key (keybindings.cpp
+// ReservedKeys), which no binding may take.
+bool IsCtrlC(const ftxui::Event& event);
 
 // The parsed form of a Keybindings document, built ONCE after keybindings.json
 // (plus every plugin view's EnsureDefault) has settled, rather than re-parsed

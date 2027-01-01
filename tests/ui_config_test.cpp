@@ -115,9 +115,9 @@ TEST_CASE("a ui.json that cannot be read is said so, not called malformed") {
     const minimal::testing::TempDir tmp;
     std::filesystem::create_directories(tmp.path() / "ui.json");
     minimal::testing::LogCapture log;
-    // And on stderr: the TUI's log is file-only, and this runs before the
-    // screen is taken -- only the log heard of it, and the TUI started
-    // silently on defaults.
+    // Logged once, and only logged: the startup hold puts the log's
+    // warnings on the terminal before the TUI takes it (a direct print as
+    // well showed each twice).
     const auto said = tmp.path() / "stderr.txt";
     std::fflush(stderr);
     const int saved = ::dup(STDERR_FILENO);
@@ -133,7 +133,23 @@ TEST_CASE("a ui.json that cannot be read is said so, not called malformed") {
     CHECK(config.theme == UiConfig{}.theme);
     CHECK(log.Count("ui.json cannot be read") == 1);
     CHECK(log.Count("malformed") == 0);
-    CHECK(ReadAll(said).find("ui.json cannot be read") != std::string::npos);
+    CHECK(ReadAll(said).find("ui.json cannot be read") == std::string::npos);
+}
+
+TEST_CASE("a field warning in ui.json reaches the log") {
+    // It went to stderr only: client.log never heard of a typo.
+    const minimal::testing::TempDir tmp;
+    { std::ofstream(tmp.path() / "ui.json") << R"({"them": "light"})"; }
+    minimal::testing::LogCapture log;
+    (void)LoadUiConfig(tmp.path());
+    CHECK(log.Count("them") >= 1);
+}
+
+TEST_CASE("an empty ui.json takes a theme preference like a missing one") {
+    const minimal::testing::TempDir tmp;
+    { std::ofstream(tmp.path() / "ui.json"); }
+    SaveThemePreference(tmp.path(), "light");
+    CHECK(LoadUiConfig(tmp.path()).theme == "light");
 }
 
 TEST_CASE("status_segments that is not an object is ignored, and the rest of ui.json still reads") {

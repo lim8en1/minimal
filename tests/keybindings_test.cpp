@@ -164,6 +164,22 @@ TEST_CASE("collisions compare the encoded key, not the spelling", "[keybindings]
     CHECK(clash == "prompt.newline");
 }
 
+TEST_CASE("no collision is claimed for a removed action or an unapplied default",
+          "[keybindings]") {
+    // A removed action fires nothing: it was said to fight a live one.
+    auto removed = client::Keybindings::Parse(R"({"group.next": "alt+n", "tab.next": "alt+n"})");
+    REQUIRE(removed.warnings().size() == 1);
+    CHECK(removed.warnings()[0].find("no longer an action") != std::string::npos);
+
+    // tab.next rebound: its default alt+down is never applied, so it cannot
+    // collide with tab.previous moved onto alt+down. Said once, not per call.
+    auto moved = client::Keybindings::Parse(R"({"tab.next": "alt+pageup", "tab.previous": "alt+down"})");
+    moved.ApplyDefaults();
+    CHECK(moved.warnings().empty());
+    moved.ApplyDefaults();
+    CHECK(moved.warnings().empty());
+}
+
 TEST_CASE("EnsureDefault clears its out-param and names the reserved ctrl+c", "[keybindings]") {
     auto keys = client::Keybindings::Parse("{}");
     std::string clash = "stale";

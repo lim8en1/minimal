@@ -31,10 +31,11 @@ std::string FormatClockTime(int64_t unix_ms) {
     if (unix_ms <= 0) return "";
     const std::time_t seconds = common::UnixMillisToTimeT(unix_ms);
     std::tm local{};
+    // Out of the platform's range: no time, not a made-up midnight.
 #if defined(_WIN32)
-    localtime_s(&local, &seconds);
+    if (localtime_s(&local, &seconds) != 0) return "";
 #else
-    localtime_r(&seconds, &local);
+    if (localtime_r(&seconds, &local) == nullptr) return "";
 #endif
     char buf[sizeof("HH:MM:SS")];
     const int written = std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", local.tm_hour,

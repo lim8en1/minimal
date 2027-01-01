@@ -330,7 +330,14 @@ void TuiApp::BuildState() {
     // defeats this client's busy-cancel and quit confirmation. The client's
     // own dispatch (keybinding_dispatch.cpp) must see Ctrl+C first.
     screen_.ForceHandleCtrlC(false);
-    quit_ = screen_.ExitLoopClosure();
+    // The pump stops before the loop is told to end: once Loop returns,
+    // FTXUI's uninstall closes the wakeup pipe a PostEvent from the pump
+    // writes to (a data race, and a byte into whatever reuses the fd). Quit
+    // is asked on the UI thread, never the pump's.
+    quit_ = [this, exit = screen_.ExitLoopClosure()] {
+        StopPump();
+        exit();
+    };
 
     // Up-arrow recall survives restarts (data dir, beside the client log).
     try {
@@ -459,6 +466,10 @@ std::string TuiApp::KeyFor(std::string_view action) const {
 // A pane's id is its VIEW id (one per session shown): the AppState calls
 // below resolve a view id as they do a tab id (SlotForLocked).
 void TuiApp::CancelQueued(const std::string& view_id, std::uint64_t turn_id) {
+    // 0 is a message the server has not acknowledged yet: no turn to name
+    // (ChatHost::CancelQueued). Sent, it came back "not removed" and the
+    // tab showed an error for a message never cancelled.
+    if (turn_id == 0) return;
     // The view's session, resolved at click time (a pane may predate it).
     app_->SendCancelQueuedTurnByTab(view_id, turn_id);
 }
@@ -798,9 +809,11 @@ void TuiApp::RunPump() {
         const bool spinner_redraw_due =
             std::chrono::steady_clock::now() - last_post >= client::kSpinnerFrameInterval &&
             app_->AnyTabBusy();
+        // Taken every tick, not behind the || below: left latched while the
+        // editor wanted frames, it fired a frame of its own later.
+        const bool timer_due = env_.host_focus_provider->TakeRedrawDue();
         const bool debounce_pending =
-            prompt_editors_.WantsFrames(app_->FocusedTabId()) ||
-            env_.host_focus_provider->TakeRedrawDue() ||
+            prompt_editors_.WantsFrames(app_->FocusedTabId()) || timer_due ||
             running_tool_redraw_due || spinner_redraw_due ||
             tab_maintenance_->RefreshRetryDue() || tab_maintenance_->ModalRevealDue() ||
             tab_maintenance_->RerunDue() || app_->SlotSweepDue();
@@ -819,12 +832,16 @@ void TuiApp::RunPump() {
     }
 }
 
+void TuiApp::StopPump() {
+    running_.store(false, std::memory_order_release);
+    if (pump_.joinable()) pump_.join();
+}
+
 void TuiApp::Shutdown() {
     if (shut_down_) return;
     shut_down_ = true;
 
-    running_.store(false, std::memory_order_release);
-    if (pump_.joinable()) pump_.join();
+    StopPump();
 
     if (app_) {
         // Join the async RPC worker BEFORE tearing down tabs: a job's
@@ -881,6 +898,11 @@ void TuiApp::Shutdown() {
     // before the registries (and the plugin threads they join) do: plain
     // text from here on.
     if (env_.host_highlighter) env_.host_highlighter->Attach(nullptr);
+    // The same for the markdown and action-key proxies: they outlive the
+    // registry and the keymap they forward into (tui_bootstrap.hpp), so a
+    // plugin object using them while env_ unwinds must not reach either.
+    if (env_.host_markdown) env_.host_markdown->Detach();
+    if (env_.host_action_keys) env_.host_action_keys->Attach({}, {});
 
     // Cancel subscribe streams BEFORE the members unwind: `env_` is declared
     // after `client_`, so it is destroyed FIRST, and a subscribing plugin
@@ -1154,7 +1176,9 @@ void TuiApp::SubmitChat(const std::string& text) {
             app_->SubmitChatTurn(tab, text);
         },
         [this, tab, text] {
-            prompt_editors_.RestoreDraft(tab, text);
+            // Only into a tab still open: EntryFor builds an editor for any
+            // id, and one made for a closed tab was never forgotten.
+            if (app_->HasTab(tab)) prompt_editors_.RestoreDraft(tab, text);
         });
 }
 
@@ -1262,10 +1286,13 @@ void TuiApp::ApplyTheme(const std::string& name) {
 std::vector<std::string> TuiApp::ListThemeNames() const {
     std::vector<std::string> names;
     std::error_code ec;
-    for (const auto& entry : std::filesystem::directory_iterator(env_.config_dir / "themes", ec)) {
+    // Stepped with an error code: a range-for's ++ throws on an error mid-
+    // listing, out of the plugin render that asked, ending the TUI.
+    for (std::filesystem::directory_iterator it(env_.config_dir / "themes", ec), end;
+         !ec && it != end; it.increment(ec)) {
         std::error_code entry_ec;
-        if (!entry.is_regular_file(entry_ec) || entry.path().extension() != ".json") continue;
-        names.push_back(entry.path().stem().string());
+        if (!it->is_regular_file(entry_ec) || it->path().extension() != ".json") continue;
+        names.push_back(it->path().stem().string());
     }
     std::sort(names.begin(), names.end());
     return names;
@@ -1380,6 +1407,9 @@ ftxui::Component TuiApp::MakeQuitConfirm() {
         "", *env_.theme, [on_quit_choice, &options](const plugins::PromptReply& reply) {
             on_quit_choice(ConfirmationChoice(options, reply));
         });
+    // A modal that throws when drawn or keyed is "cancel", not the end of
+    // the TUI (MakeFailClosedModal: it draws nothing from then on).
+    modal = MakeFailClosedModal(std::move(modal), [on_quit_choice] { on_quit_choice("cancel"); });
     // Startup refuses without a "confirmation" renderer; if it threw here,
     // a bare layer that Escape still cancels -- never one that traps input.
     if (modal == nullptr) {
@@ -1409,6 +1439,9 @@ ftxui::Component TuiApp::MakeTrustConfirm(const TrustQuestion& question) {
         *env_.theme, [this, root](const plugins::PromptReply& reply) {
             AnswerTrust(root, ConfirmationChoice(TrustOptions(), reply));
         });
+    // One that throws when drawn or keyed leaves the question undecided
+    // (asked again next start), not the TUI ended.
+    modal = MakeFailClosedModal(std::move(modal), [this, root] { AnswerTrust(root, ""); });
     // Startup refuses without a "confirmation" renderer; if it threw here,
     // a bare layer that Escape dismisses (undecided) -- never one that traps
     // input.
