@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <ctime>
 #include <string>
+#include <vector>
 
 #include "minimal/client/sdk/group_rows.hpp"
 #include "session_rows.hpp"
@@ -180,13 +181,14 @@ TEST_CASE("picker rows: a retention badge, a children count and a part-of label"
     CHECK(plain[1].label.find("·") == std::string::npos);
 }
 
-TEST_CASE("picker rows: groups come first and unfold to their members",
+TEST_CASE("picker rows: a group row unfolds to its members",
           "[session_view][groups]") {
     constexpr int64_t kNow = 1'700'000'000'000;
     minimal::session_view::PickerGroups groups;
     minimal::v1::GroupSummary group;
     group.set_group_id("01GROUP");
     group.set_name("review-main");
+    group.set_last_activity_unix_ms(kNow);  // ties with s1: the group first
     group.set_member_count(22);
     group.set_failed_count(1);
     group.set_status("partial");
@@ -221,6 +223,76 @@ TEST_CASE("picker rows: groups come first and unfold to their members",
     rows = BuildPickerRows({}, "planner", PickerSort::kRecent, kNow, groups);
     REQUIRE(rows.size() == 4);
     CHECK(rows[1].session_id == "group:01GROUP");
+}
+
+namespace {
+
+minimal::v1::GroupSummary ActiveGroup(std::string id, std::string name, int64_t last_activity) {
+    minimal::v1::GroupSummary group;
+    group.set_group_id(std::move(id));
+    group.set_name(std::move(name));
+    group.set_member_count(1);
+    group.set_status("ok");
+    group.set_last_activity_unix_ms(last_activity);
+    return group;
+}
+
+std::vector<std::string> RowIds(const std::vector<PickerRow>& rows) {
+    std::vector<std::string> ids;
+    for (const auto& row : rows) ids.push_back(row.session_id);
+    return ids;
+}
+
+}  // namespace
+
+TEST_CASE("picker rows: groups stand among the sessions by their last activity",
+          "[session_view][groups][regression]") {
+    // A stale group above today's sessions pushed them down the list.
+    constexpr int64_t kNow = 1'700'000'000'000;
+    minimal::session_view::PickerGroups groups;
+    groups.groups = {ActiveGroup("01FRESH", "fresh", kNow - 1000),
+                     ActiveGroup("01STALE", "stale", kNow - 9000)};
+    const std::vector<minimal::v1::SessionSummary> sessions = {
+        Session("today", "today", "/p", kNow), Session("older", "older", "/p", kNow - 5000),
+        Session("oldest", "oldest", "/p", kNow - 10000)};
+
+    auto rows = BuildPickerRows(sessions, "", PickerSort::kRecent, kNow, groups);
+    CHECK(RowIds(rows) == std::vector<std::string>{"", "today", "group:01FRESH", "older",
+                                                   "group:01STALE", "oldest"});
+
+    // An unfolded group's members stay right under its row.
+    groups.expanded.insert("01STALE");
+    groups.members["01STALE"] = {Session("m1", "member", "/p", kNow - 9000)};
+    rows = BuildPickerRows(sessions, "", PickerSort::kRecent, kNow, groups);
+    CHECK(RowIds(rows) == std::vector<std::string>{"", "today", "group:01FRESH", "older",
+                                                   "group:01STALE", "m1", "oldest"});
+
+    // Older than every session loaded: after them (its page is not in yet).
+    groups.groups.push_back(ActiveGroup("01ANCIENT", "ancient", kNow - 20000));
+    rows = BuildPickerRows(sessions, "", PickerSort::kRecent, kNow, groups);
+    CHECK(rows.back().session_id == "group:01ANCIENT");
+
+    // The filter still picks groups and sessions alike, in the same order.
+    rows = BuildPickerRows(sessions, "old", PickerSort::kRecent, kNow, groups);
+    CHECK(RowIds(rows) == std::vector<std::string>{"", "older", "oldest"});
+    rows = BuildPickerRows(sessions, "st", PickerSort::kRecent, kNow, groups);
+    CHECK(RowIds(rows) == std::vector<std::string>{"", "group:01STALE", "m1", "oldest"});
+}
+
+TEST_CASE("picker rows: the name sort places groups by their label",
+          "[session_view][groups]") {
+    constexpr int64_t kNow = 1'700'000'000'000;
+    minimal::session_view::PickerGroups groups;
+    auto titled = ActiveGroup("01T", "zz-name", kNow);
+    titled.set_title("Beta run");  // the label shown is what sorts
+    groups.groups = {ActiveGroup("01D", "Delta", kNow), titled};
+    const std::vector<minimal::v1::SessionSummary> sessions = {
+        Session("c", "charlie", "/p", kNow), Session("a", "alpha", "/p", kNow - 1),
+        Session("e", "echo", "/p", kNow - 2)};
+
+    const auto rows = BuildPickerRows(sessions, "", PickerSort::kName, kNow, groups);
+    CHECK(RowIds(rows) ==
+          std::vector<std::string>{"", "a", "group:01T", "c", "group:01D", "e"});
 }
 
 TEST_CASE("picker rows: a group shows its title, else its name; the filter matches both",
@@ -269,6 +341,7 @@ TEST_CASE("picker rows: server strings are made safe, a listed member is not lis
     group.set_name("review");
     group.set_member_count(1);
     group.set_status("ok\x1b[31m");
+    group.set_last_activity_unix_ms(kNow);
     groups.groups.push_back(group);
     groups.project_root = "/p";
     groups.expanded.insert("01G");

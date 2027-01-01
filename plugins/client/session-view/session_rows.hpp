@@ -30,7 +30,8 @@ inline constexpr const char* kGroupRowPrefix = "group:";
 // The run groups of the picker's project, and which are unfolded (their
 // members fetched). Rows: each group (▸/▾ plus its one-line summary,
 // GroupSummaryLine -- tagged when another shown group has the same label)
-// with its unfolded members indented below it, ahead of the sessions.
+// with its unfolded members indented below it, placed among the sessions in
+// the sort's order: by its latest activity (kRecent) or its label (kName).
 struct PickerGroups {
     std::vector<v1::GroupSummary> groups;
     std::set<std::string> expanded;
@@ -66,7 +67,9 @@ std::string RetentionBadge(const v1::SessionSummary& session, std::int64_t now_u
 // ALWAYS, regardless of filter or sort, because the escape hatch to start
 // fresh must never depend on what the user happened to type into the filter
 // -- followed by every session whose name, id, or project_root contains
-// `filter` case-insensitively, in `sort` order.
+// `filter` case-insensitively, and every group shown (PickerGroups), in
+// `sort` order: a group by its last activity or its label, ahead of a
+// session it ties with.
 //
 // `sessions` is the RAW accumulated list, in whatever order the caller
 // fetched it (server delivery order, or with further pages appended by

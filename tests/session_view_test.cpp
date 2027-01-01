@@ -22,6 +22,10 @@ using namespace std::chrono_literals;
 
 namespace {
 
+// Newer than every session FakeHost stores: such a group's row is the first
+// after "+ new session".
+constexpr std::int64_t kFreshGroup = 1'000'000;
+
 v1::SessionSummary Session(std::string id, std::string name, std::int64_t updated, bool live = false,
                            std::string parent = {}) {
     v1::SessionSummary s;
@@ -302,6 +306,39 @@ TEST_CASE("the sessions view: arrow-down past the last row loads the next page b
           "s" + std::to_string(client::kSessionListPageSize - 1));  // the server's next_cursor
 }
 
+TEST_CASE("the sessions view: past a group on the last row, the next page loads",
+          "[session_view][groups][regression]") {
+    // Groups come with the first page and sort among the sessions by their
+    // last activity: one older than the whole first page is its last row
+    // until the page it belongs to is loaded.
+    FakeHost host;
+    v1::GroupSummary group;
+    group.set_group_id("01STALE");
+    group.set_name("old-sweep");
+    group.set_member_count(1);
+    group.set_last_activity_unix_ms(100000 - client::kSessionListPageSize - 2);
+    host.groups.push_back(group);
+    session_view::SessionsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    view.OnShow();
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 100, 40); };
+    REQUIRE(Eventually([&] { return frame().find("more below") != std::string::npos; }));
+    // The first page, then the group: its row is the last.
+    for (int i = 0; i < client::kSessionListPageSize + 1; ++i) {
+        minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
+    }
+    (void)frame();
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // past the end: load more
+    REQUIRE(Eventually([&] { return frame().find("more below") == std::string::npos; }));
+    REQUIRE(host.QueryCount() == 2);
+    REQUIRE(host.queries[1].before_id.has_value());
+    CHECK(*host.queries[1].before_id == "s" + std::to_string(client::kSessionListPageSize - 1));
+    // The group moved in among the new page's sessions, and the cursor with it.
+    minimal::testing::SendEvent(component, ftxui::Event::CtrlK);
+    CHECK(Eventually([&] { return frame().find("keep group: old-sweep") != std::string::npos; }));
+}
+
 TEST_CASE("the sessions view: a next_cursor that does not move on ends the listing",
           "[session_view][regression]") {
     FakeHost host;
@@ -540,7 +577,7 @@ TEST_CASE("the sessions view: under a filter the load-more hint says to clear it
 }
 
 
-TEST_CASE("the sessions view: the top level only, groups first and unfolding to members",
+TEST_CASE("the sessions view: the top level only, a group unfolding to its members",
           "[session_view][groups]") {
     FakeHost host;
     v1::GroupSummary group;
@@ -548,6 +585,7 @@ TEST_CASE("the sessions view: the top level only, groups first and unfolding to 
     group.set_name("review-main");
     group.set_member_count(2);
     group.set_status("running");
+    group.set_last_activity_unix_ms(kFreshGroup);  // above every stored session
     host.groups.push_back(group);
     host.members = {Session("m1", "planner", 50), Session("m2", "node", 40)};
     session_view::SessionsView view(host.seams());
@@ -608,6 +646,7 @@ TEST_CASE("the sessions view: a load-more while a group's members are out keeps 
     group.set_group_id("01GROUP");
     group.set_name("review-main");
     group.set_member_count(2);
+    group.set_last_activity_unix_ms(kFreshGroup);  // above every stored session
     host.groups.push_back(group);
     host.members = {Session("m1", "planner", 50), Session("m2", "node", 40)};
     host.HoldMembers();
@@ -649,6 +688,7 @@ TEST_CASE("the sessions view: an unfolded group lists every member, page by page
     group.set_name("sweep");
     const int count = client::kSessionListPageSize + 3;
     group.set_member_count(count);
+    group.set_last_activity_unix_ms(kFreshGroup);  // above every stored session
     host.groups.push_back(group);
     host.stored.resize(3);
     for (int i = 0; i < count; ++i) {
@@ -680,6 +720,7 @@ TEST_CASE("the sessions view: a failed group listing is said, not a silent gap",
     group.set_group_id("01GROUP");
     group.set_name("review-main");
     group.set_member_count(2);
+    group.set_last_activity_unix_ms(kFreshGroup);  // above every stored session
     host.groups.push_back(group);
     session_view::SessionsView view(host.seams());
     view.OnTheme(TestTheme());
@@ -718,6 +759,7 @@ TEST_CASE("the sessions view: ctrl+d on a group with live members says why inste
     group.set_name("review-main");
     group.set_member_count(2);
     group.set_live_count(1);
+    group.set_last_activity_unix_ms(kFreshGroup);  // above every stored session
     host.groups.push_back(group);
     session_view::SessionsView view(host.seams());
     view.OnTheme(TestTheme());
