@@ -567,6 +567,42 @@ TEST_CASE("two labels that read the same on one line are not distinct options",
     CHECK(result.content_text.find('\t') == std::string::npos);
 }
 
+TEST_CASE("ask_user refuses what would draw blank, and reads a null optional as absent",
+          "[tool_ask][regression]") {
+    auto tool = tool_ask::MakeAskTool();
+    tools::ToolContext ctx = Context();
+    SECTION("a whitespace or control-only label or question") {
+        nlohmann::json input = OneQuestion();
+        SECTION("label") { input["questions"][0]["options"][0]["label"] = " \t "; }
+        SECTION("question") { input["questions"][0]["question"] = "\x1b  "; }
+        CHECK(tool->execute(input, ctx).is_error);
+    }
+    SECTION("labels that differ only in surrounding spaces") {
+        nlohmann::json input = OneQuestion();
+        input["questions"][0]["options"][1]["label"] = "rewrite ";
+        const auto result = tool->execute(input, ctx);
+        CHECK(result.is_error);
+        CHECK(result.content_text.find("must be unique") != std::string::npos);
+    }
+    SECTION("a cap is measured on the folded text") {
+        // Stray continuation bytes count as no characters raw, and fold to
+        // one U+FFFD each.
+        nlohmann::json input = OneQuestion();
+        input["questions"][0]["header"] = std::string(tool_ask::kMaxHeaderChars + 1, '\x80');
+        const auto result = tool->execute(input, ctx);
+        CHECK(result.is_error);
+        CHECK(result.content_text.find("longer than") != std::string::npos);
+    }
+    SECTION("null optionals") {
+        nlohmann::json input = OneQuestion();
+        input["questions"][0]["header"] = nullptr;
+        input["questions"][0]["multiple"] = nullptr;
+        input["questions"][0]["allow_other"] = nullptr;
+        input["questions"][0]["options"][0]["description"] = nullptr;
+        CHECK_FALSE(tool->execute(input, ctx).is_error);
+    }
+}
+
 TEST_CASE("the prompt and the display record fold the control characters the model wrote",
           "[tool_ask][regression]") {
     // The modal and the transcript renderer draw them as they are: an ESC in
