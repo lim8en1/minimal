@@ -5,32 +5,93 @@
 
 #include <ftxui/component/event.hpp>
 
+#include "minimal/client/sdk/key_event_parser.hpp"
+#include "minimal/client/sdk/list_model.hpp"
 #include "minimal/client/sdk/member_path.hpp"
 
 namespace minimal::checklist_view {
 
 using minimal::client::Theme;
 
+namespace {
+
+constexpr std::string_view kSurfaceAction = "checklist.panel.surface";
+
+// The list widget's scroll keys, declared as every list view declares them
+// (one rebinding moves them everywhere), and the panel's own surface key.
+std::vector<plugins::DeclaredAction> PanelActions() {
+    std::vector<plugins::DeclaredAction> actions{
+        {std::string(kSurfaceAction), "tab", "checklist: this tab / all tabs"}};
+    for (auto& action : minimal::client::ListActions()) {
+        if (action.id == minimal::client::kListUp || action.id == minimal::client::kListDown ||
+            action.id == minimal::client::kListPageUp ||
+            action.id == minimal::client::kListPageDown ||
+            action.id == minimal::client::kListFirst || action.id == minimal::client::kListLast) {
+            actions.push_back(std::move(action));
+        }
+    }
+    return actions;
+}
+
+}  // namespace
+
 ChecklistPanelView::ChecklistPanelView(std::shared_ptr<ChecklistFeed> feed,
                                        plugins::FocusProvider* focus, plugins::HostUi* ui,
-                                       std::chrono::milliseconds unavailable_after)
-    : feed_(std::move(feed)), focus_(focus), ui_(ui),
+                                       std::chrono::milliseconds unavailable_after,
+                                       const plugins::ActionKeys* keys)
+    : feed_(std::move(feed)), focus_(focus), ui_(ui), keys_(keys),
       // The side column: a short list read beside the chat, full height.
-      spec_{"checklist.panel", "checklist", plugins::ViewPlacement::Side, "alt+l"},
+      spec_{"checklist.panel", "checklist", plugins::ViewPlacement::Side, "alt+l", "",
+            PanelActions()},
       unavailable_after_(unavailable_after) {
     auto body = ftxui::Renderer([this] { return RenderBody(); });
-    // Surface toggle: Tab flips FOCUSED <-> SUMMARY. The core's panel focus
-    // routing means this handler runs only while the panel holds focus, so
-    // the editor's Tab is never touched. Consumed here so it also cannot
-    // cycle anything else; every other event falls through (this view is
-    // read-only -- the model owns checklist mutations).
-    component_ = ftxui::CatchEvent(std::move(body), [this](const ftxui::Event& event) {
-        if (event == ftxui::Event::Tab) {
-            mode_ = mode_ == Mode::Focused ? Mode::Summary : Mode::Focused;
-            return true;
+    // The core's panel focus routing means this handler runs only while the
+    // panel holds focus, so the editor's keys are never touched. Every other
+    // event falls through (this view is read-only -- the model owns
+    // checklist mutations).
+    component_ = ftxui::CatchEvent(std::move(body),
+                                   [this](const ftxui::Event& event) { return OnEvent(event); });
+}
+
+bool ChecklistPanelView::Is(std::string_view action, const ftxui::Event& event) const {
+    if (keys_ != nullptr) return keys_->Matches(action, event);
+    for (const auto& declared : spec_.actions) {
+        if (declared.id != action) continue;
+        for (const auto& key : minimal::client::ParseKeySpec(declared.default_key)) {
+            if (key == event) return true;
         }
+    }
+    return false;
+}
+
+bool ChecklistPanelView::OnEvent(const ftxui::Event& event) {
+    // Surface toggle: FOCUSED <-> SUMMARY, each from its top (or its item in
+    // progress).
+    if (Is(kSurfaceAction, event)) {
+        mode_ = mode_ == Mode::Focused ? Mode::Summary : Mode::Focused;
+        scroll_.reset();
+        return true;
+    }
+    // Scrolling: from where the panel shows (the top, when it followed the
+    // item in progress), by a row or a page; Home goes back to following.
+    const int last = std::max(0, row_count_ - 1);
+    const int at = scroll_.value_or(0);
+    if (Is(minimal::client::kListFirst, event)) {
+        scroll_.reset();
+    } else if (Is(minimal::client::kListLast, event)) {
+        scroll_ = last;
+    } else if (Is(minimal::client::kListUp, event)) {
+        scroll_ = std::max(0, at - 1);
+    } else if (Is(minimal::client::kListDown, event)) {
+        scroll_ = std::min(last, at + 1);
+    } else if (Is(minimal::client::kListPageUp, event)) {
+        scroll_ = std::max(0, at - kPanelPageRows);
+    } else if (Is(minimal::client::kListPageDown, event)) {
+        scroll_ = std::min(last, at + kPanelPageRows);
+    } else {
         return false;
-    });
+    }
+    return true;
 }
 
 const plugins::ViewSpec& ChecklistPanelView::spec() const { return spec_; }
@@ -100,47 +161,49 @@ ftxui::Element ChecklistPanelView::StaleMarker() const {
     return ftxui::text(" (stale; reconnecting)") | ftxui::color(ColorFor("error"));
 }
 
-ftxui::Element ChecklistPanelView::FocusedSurface() const {
+ChecklistPanelView::Surface ChecklistPanelView::FocusedSurface() const {
     using namespace ftxui;
-    Elements rows;
+    Surface surface;
+    Elements& rows = surface.rows;
 
     const std::string session_id = focus_->FocusedSessionId();
     if (session_id.empty()) {
         rows.push_back(text(" (no session in this tab)") | color(ColorFor("system_message")));
-        return vbox(std::move(rows));
+        return surface;
     }
     const ChecklistFeed::SessionSnapshot snapshot = feed_->Session(session_id);
     if (!snapshot.known) {
         rows.push_back(Unfetched(session_id));
-        return vbox(std::move(rows));
+        return surface;
     }
-    if (snapshot.stale) rows.push_back(StaleMarker());
+    // Pinned above the rows: a list scrolled to its item in progress kept
+    // the warning out of view.
+    if (snapshot.stale) surface.head.push_back(StaleMarker());
     if (snapshot.items.empty()) {
         rows.push_back(text(" (no tasks)") | color(ColorFor("system_message")));
-        return vbox(std::move(rows));
+        return surface;
     }
 
-    // The first in-progress item takes the frame's focus, so a list taller
-    // than the panel scrolls to what is running now.
-    bool focused_row = false;
+    // The first in-progress item takes the frame's focus (RenderBody), so a
+    // list taller than the panel scrolls to what is running now.
     for (const auto& item : snapshot.items) {
-        auto row = hbox({StatusGlyph(item), paragraph(item.text) | flex});
-        if (!focused_row && item.status == Status::InProgress) {
-            row = row | focus;
-            focused_row = true;
+        if (surface.follow < 0 && item.status == Status::InProgress) {
+            surface.follow = static_cast<int>(rows.size());
         }
-        rows.push_back(std::move(row));
+        rows.push_back(hbox({StatusGlyph(item), paragraph(item.text) | flex}));
     }
     const Counts counts = CountOf(snapshot.items);
-    rows.push_back(text(" "));  // spacer
-    rows.push_back(text(std::to_string(counts.done) + "/" + std::to_string(counts.total) +
-                        " done") | color(ColorFor("system_message")));
-    return vbox(std::move(rows));
+    surface.foot.push_back(text(" "));  // spacer
+    surface.foot.push_back(text(std::to_string(counts.done) + "/" + std::to_string(counts.total) +
+                                " done") |
+                           color(ColorFor("system_message")));
+    return surface;
 }
 
-ftxui::Element ChecklistPanelView::SummarySurface() const {
+ChecklistPanelView::Surface ChecklistPanelView::SummarySurface() const {
     using namespace ftxui;
-    Elements rows;
+    Surface surface;
+    Elements& rows = surface.rows;
 
     // Open tabs only, in the host's own order (focused first): the summary
     // is per-TAB, the thing the user can act on -- a session whose tab is
@@ -149,9 +212,11 @@ ftxui::Element ChecklistPanelView::SummarySurface() const {
     // when the context carried a FocusProvider, so focus_ is live here.
     const std::string focused_session = focus_->FocusedSessionId();
     bool stale = false;
+    std::string unanswered;   // the first tab with no answer yet
     for (const auto& tab : focus_->Tabs()) {
         if (tab.session_id.empty()) continue;  // sessionless: no tasks possible
         const auto snapshot = feed_->Session(tab.session_id);
+        if (!snapshot.known && unanswered.empty()) unanswered = tab.session_id;
         if (snapshot.items.empty()) continue;
         // Only the figures shown can be stale: an empty tab draws none.
         stale = stale || snapshot.stale;
@@ -173,11 +238,15 @@ ftxui::Element ChecklistPanelView::SummarySurface() const {
         }
         rows.push_back(hbox(std::move(cells)));
     }
+    // "No tabs with tasks" only once every tab answered: until then (or
+    // with the server's plugin not answering) it is not known.
     if (rows.empty()) {
-        rows.push_back(text(" (no open tabs with tasks)") | color(ColorFor("system_message")));
+        rows.push_back(!unanswered.empty()
+                           ? Unfetched(unanswered)
+                           : text(" (no open tabs with tasks)") | color(ColorFor("system_message")));
     }
-    if (stale) rows.insert(rows.begin(), StaleMarker());
-    return vbox(std::move(rows));
+    if (stale) surface.head.push_back(StaleMarker());
+    return surface;
 }
 
 ftxui::Element ChecklistPanelView::RenderBody() const {
@@ -192,8 +261,34 @@ ftxui::Element ChecklistPanelView::RenderBody() const {
         text(" (tab switches)") | color(ColorFor("system_message")) | flex_shrink,
     });
     SettleWaits();
-    auto surface = mode_ == Mode::Focused ? FocusedSurface() : SummarySurface();
-    return vbox({std::move(header), std::move(surface) | vscroll_indicator | yframe | flex});
+    Surface surface = mode_ == Mode::Focused ? FocusedSurface() : SummarySurface();
+    row_count_ = static_cast<int>(surface.rows.size());
+    Elements rows;
+    if (scroll_) {
+        // Scrolled: from that row down, the rows above counted, and no row
+        // pulling the frame to the item in progress.
+        const int first = std::clamp(*scroll_, 0, std::max(0, row_count_ - 1));
+        scroll_ = first;
+        if (first > 0) {
+            rows.push_back(text(" ↑ " + std::to_string(first) + " above") |
+                           color(ColorFor("system_message")));
+        }
+        for (int i = first; i < row_count_; ++i) {
+            rows.push_back(std::move(surface.rows[static_cast<std::size_t>(i)]));
+        }
+        if (!rows.empty()) rows.front() |= focus;
+    } else {
+        rows = std::move(surface.rows);
+        if (surface.follow >= 0) rows[static_cast<std::size_t>(surface.follow)] |= focus;
+    }
+    // The banner and the footer stay in view; the rows between give way
+    // (yflex_shrink), so a short list keeps its footer right under it.
+    Elements column{std::move(header)};
+    for (auto& element : surface.head) column.push_back(std::move(element));
+    column.push_back(vbox(std::move(rows)) | vscroll_indicator | yframe | yflex_shrink);
+    for (auto& element : surface.foot) column.push_back(std::move(element));
+    column.push_back(filler());
+    return vbox(std::move(column));
 }
 
 }  // namespace minimal::checklist_view

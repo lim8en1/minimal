@@ -18,4 +18,8 @@ inline constexpr std::chrono::milliseconds kUnavailableAfter{5000};
 // through the plan reads with the activity.
 inline constexpr int kTodoOrder = 50;
 
+// A page key scrolls the panel this many rows: about a side column's
+// height, less a row to keep the reader's place.
+inline constexpr int kPanelPageRows = 10;
+
 }  // namespace minimal::checklist_view

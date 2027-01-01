@@ -705,3 +705,56 @@ TEST_CASE("a feed whose parser throws skips that payload and keeps running",
     REQUIRE(WaitFor([&] { return feed.Session("s1").known; }));
     CHECK(feed.Session("s1").items == std::vector<int>{7});
 }
+
+TEST_CASE("the panel scrolls a list taller than itself, its banner and count in view",
+          "[checklist_view][panel][regression]") {
+    // Review: no key scrolled, and the stale banner and the done count sat
+    // inside the scrolled frame, pushed out of view by a long list.
+    StreamApi api;
+    StubFocus focus;
+    focus.Set("s1", {{"t1", "s1", "first tab"}});
+    nlohmann::json items = nlohmann::json::array();
+    for (int k = 1; k <= 40; ++k) items.push_back(ItemJson(k, "item-" + std::to_string(k), "pending"));
+    api.SetList("s1", items);
+    auto theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    auto feed = std::make_shared<ChecklistFeed>(&api, &focus, kFastTiming);
+    ChecklistPanelView view(feed, &focus, nullptr);
+    view.OnTheme(theme);
+    ftxui::Component component = view.component();
+    REQUIRE(WaitFor([&] { return feed->Session("s1").items.size() == 40; }));
+    const auto draw = [&] {
+        auto screen = ftxui::Screen::Create(ftxui::Dimension::Fixed(30), ftxui::Dimension::Fixed(12));
+        ftxui::Render(screen, component->Render());
+        return screen.ToString();
+    };
+    const std::string top = draw();
+    CHECK(top.find("item-1 ") != std::string::npos);
+    CHECK(top.find("0/40 done") != std::string::npos);   // the count, below the rows
+
+    REQUIRE(component->OnEvent(ftxui::Event::End));   // list.last
+    const std::string bottom = draw();
+    CHECK(bottom.find("item-40") != std::string::npos);
+    CHECK(bottom.find("39 above") != std::string::npos);
+    CHECK(bottom.find("0/40 done") != std::string::npos);
+    REQUIRE(component->OnEvent(ftxui::Event::ArrowUp));
+    CHECK(draw().find("item-39") != std::string::npos);
+    REQUIRE(component->OnEvent(ftxui::Event::Home));   // back to the top
+    CHECK(draw().find("item-1 ") != std::string::npos);
+}
+
+TEST_CASE("the summary says fetching, not \"no tabs with tasks\", before the tabs answered",
+          "[checklist_view][panel][regression]") {
+    StreamApi api;
+    StubFocus focus;
+    focus.Set("s1", {{"t1", "s1", "first tab"}});
+    api.SetFail(true);   // nothing lands
+    auto theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    auto feed = std::make_shared<ChecklistFeed>(&api, &focus, kFastTiming);
+    ChecklistPanelView view(feed, &focus, nullptr);
+    view.OnTheme(theme);
+    ftxui::Component component = view.component();
+    REQUIRE(component->OnEvent(ftxui::Event::Tab));
+    const std::string text = ToText(component->Render());
+    CHECK(text.find("fetching") != std::string::npos);
+    CHECK(text.find("no open tabs with tasks") == std::string::npos);
+}
