@@ -280,7 +280,9 @@ public:
     // or construction, or the ended session's own teardown -- for at most
     // `limit`, waking every `poll` to ask `stop` (the stream is closing).
     // Null when nothing reopened it: the session simply ended, the resume
-    // failed, the wait ran out, or `stop` said so.
+    // failed, the wait ran out, or `stop` said so. `stop` runs under the
+    // registry's lock, so it must be a cheap check that never calls back
+    // into the registry (the stream's: two atomic loads).
     std::shared_ptr<Session> AwaitReopened(const std::string& session_id, const Session* previous,
                                            std::chrono::milliseconds limit,
                                            std::chrono::milliseconds poll,
