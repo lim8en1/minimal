@@ -185,12 +185,14 @@ std::string Reader::Where(std::string_view key) const {
     return file_ + ": " + (joined.empty() ? "the top level" : joined);
 }
 
+// The message folded too: callers quote the file's own values into it (a
+// server name, a selector), and the error stays one line.
 void Reader::Fail(std::string_view key, const std::string& message) const {
-    throw ConfigError(Where(key) + ": " + message);
+    throw ConfigError(Where(key) + ": " + common::FoldControls(message));
 }
 
 void Reader::Warn(std::string_view key, const std::string& message) const {
-    if (warn_) warn_(Where(key) + ": " + message);
+    if (warn_) warn_(Where(key) + ": " + common::FoldControls(message));
 }
 
 bool Reader::Has(std::string_view key) const { return node_->contains(std::string(key)); }

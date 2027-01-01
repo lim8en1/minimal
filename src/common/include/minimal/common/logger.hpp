@@ -38,9 +38,9 @@ private:
     // default_logger_raw(), not default_logger(): the latter takes spdlog's
     // registry-wide mutex and copies a shared_ptr on every call, ahead of the
     // level check, serializing every thread on output that is then discarded.
-    // The raw pointer is safe because the swap happens exactly once, while the
-    // process is still single-threaded (see ConfigureLogging); no thread can
-    // be mid-call on the logger being replaced.
+    // The raw pointer is safe because the swap happens exactly once, before
+    // any other thread can log (see ConfigureLogging); no thread can be
+    // mid-call on the logger being replaced.
     static spdlog::logger* current() { return spdlog::default_logger_raw(); }
 };
 

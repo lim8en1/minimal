@@ -132,6 +132,7 @@ inline std::size_t Utf8FloorToBoundary(std::string_view text, std::size_t pos) {
 // continuation bytes after it are no part of it, and walking on through them
 // stopped inside the character ("\xF0\x9F\x98\x80\x80" cut at 1 gave 1).
 inline std::size_t Utf8CeilToBoundary(std::string_view text, std::size_t pos) {
+    if (pos >= text.size()) return text.size();  // and pos + 4 cannot wrap below
     std::size_t end = pos + 4;  // no lead covers pos: the plain 3-byte walk
     if (pos < text.size() && IsUtf8Continuation(text[pos])) {
         for (std::size_t back = 1; back <= 3 && back <= pos; ++back) {

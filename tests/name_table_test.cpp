@@ -192,3 +192,16 @@ TEST_CASE("RouteAliases reads core from the empty plugin name, not a leading dot
     CHECK(routing.dangling.empty());
     CHECK(tools.Resolve().entries[0].surface_name == "baz");
 }
+
+TEST_CASE("RouteAliases refuses a key core and a dotted plugin both compose",
+          "[name_table][regression]") {
+    // Reported as core's, it was left "unapplied" while the hosts renamed the
+    // plugin's entry anyway: both claimants make it ambiguous.
+    NameTable tools(Policy::kName);
+    tools.Register("", "core.pre_tool_use");
+    tools.Register(".core", "pre_tool_use");
+    const std::array<NameTable*, 1> tables{&tools};
+    const auto routing = RouteAliases({{".core.pre_tool_use", "x"}}, tables);
+    CHECK(routing.targets_core.empty());
+    CHECK(routing.ambiguous == std::vector<std::string>{".core.pre_tool_use"});
+}

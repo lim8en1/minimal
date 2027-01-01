@@ -229,8 +229,9 @@ struct NameFeed {
 
 // The client's collision/alias pass (ARCHITECTURE.md, "Name collisions and
 // aliases"): one NameTable per namespace, client-plugins.json aliases routed
-// to every name namespace claiming them. Collisions are fatal; an alias naming
-// nothing, or naming a slot (which is never aliased), is a warning. Messages
+// to every name namespace claiming them. Collisions, and an alias key naming
+// an identity composed ambiguously, are fatal; an alias naming nothing, or
+// naming a slot (which is never aliased), is a warning. Messages
 // are ready to print. Pure: no registries, no plugin loading.
 struct ClientNameResolution {
     std::vector<std::string> fatal;

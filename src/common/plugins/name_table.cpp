@@ -113,21 +113,26 @@ AliasRouting RouteAliases(const std::map<std::string, std::string>& aliases,
         // Core's only when core registered it -- by its empty plugin name,
         // not the key's leading dot, which a plugin named ".foo" shares. An
         // unclaimed ".name" is as dangling as any other key.
-        if (std::any_of(tables.begin(), tables.end(),
-                        [&](NameTable* table) { return table->ClaimedByCore(key); })) {
-            routing.targets_core.push_back(key);
-            continue;
-        }
+        const bool core = std::any_of(tables.begin(), tables.end(),
+                                      [&](NameTable* table) { return table->ClaimedByCore(key); });
         std::vector<std::string> plugins;
         for (NameTable* table : tables) {
             for (auto& plugin : table->PluginsClaiming(key)) {
+                if (plugin.empty()) continue;  // core's own, counted above
                 if (std::find(plugins.begin(), plugins.end(), plugin) == plugins.end()) {
                     plugins.push_back(std::move(plugin));
                 }
             }
         }
-        if (plugins.size() > 1) {
+        // Core and a plugin (a dotted name composing core's key) both: as
+        // ambiguous as two plugins -- reported as core's, the hosts would
+        // still rename the plugin's entry.
+        if (plugins.size() > 1 || (core && !plugins.empty())) {
             routing.ambiguous.push_back(key);
+            continue;
+        }
+        if (core) {
+            routing.targets_core.push_back(key);
             continue;
         }
         bool named = false;

@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "deadline.hpp"
 #include "minimal/common/periodic_task.hpp"
 
 using minimal::common::PeriodicTask;
@@ -53,11 +54,13 @@ TEST_CASE("concurrent Stops from other threads all return with the task stopped"
         while (!go.load()) std::this_thread::yield();
         task.Stop();
     };
-    std::thread first(stopper);
-    std::thread second(stopper);
+    // Bounded: a Stop that regressed into a join deadlock fails the wait
+    // rather than hanging the suite.
+    auto first = minimal::testing::RunInBackground([&] { stopper(); return true; });
+    auto second = minimal::testing::RunInBackground([&] { stopper(); return true; });
     go = true;
-    first.join();
-    second.join();
+    REQUIRE(first.Ready());
+    REQUIRE(second.Ready());
     task.Stop();  // idempotent: the worker is joined, nothing left to wait on
     SUCCEED();
 }
