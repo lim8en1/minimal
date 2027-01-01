@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -141,8 +142,8 @@ TEST_CASE("an oversized SKILL.md is recorded as not loaded, never parsed",
     // agents/ is, and a `preload` skill's body is inlined verbatim into
     // the system prompt on every session start -- an oversized file is not
     // just a slow parse, it is unbounded prompt content. Refused by size
-    // before the frontmatter parser ever runs, same "could not be read"
-    // shape as a permissions failure so no new error path is needed.
+    // before the frontmatter parser ever runs, and said as a size: it is no
+    // permissions problem.
     TempConfigDir config;
     config.Write("skills/huge/SKILL.md",
                  "---\nname: huge\ndescription: d.\n---\n" + std::string(2 << 20, 'x'));
@@ -152,7 +153,34 @@ TEST_CASE("an oversized SKILL.md is recorded as not loaded, never parsed",
     const auto meta = FindSkill(registry, "huge");
     REQUIRE(meta.has_value());
     CHECK_FALSE(meta->loaded);
-    CHECK(meta->load_error == "SKILL.md could not be read (check permissions)");
+    CHECK(meta->load_error == "SKILL.md is over 1024 KiB");
+}
+
+TEST_CASE("a skill that cannot load says why as itself: a link to nothing, a control "
+          "character, a skills/ that is a file",
+          "[skill_registry][regression]") {
+    // A dangling link read as "found a file" or "no SKILL.md"; a directory
+    // name with a newline added lines to the listing; a skills/ that is a
+    // file was an empty registry, no skills configured.
+    TempConfigDir config;
+    std::filesystem::create_directories(config.dir / "skills" / "half");
+    std::filesystem::create_symlink("nowhere", config.dir / "skills" / "gone");
+    std::filesystem::create_symlink("nowhere.md", config.dir / "skills" / "half" / "SKILL.md");
+    config.Write("skills/x\n- injected/SKILL.md", "---\ndescription: d\n---\nB\n");
+
+    const auto registry = SkillRegistry::Load(config.dir);
+    CHECK(FindSkill(registry, "gone")->load_error == "the skill directory is a link to nothing");
+    CHECK(FindSkill(registry, "half")->load_error == "SKILL.md is a link to nothing");
+    const auto folded = FindSkill(registry, "x - injected");
+    REQUIRE(folded.has_value());
+    CHECK_FALSE(folded->loaded);
+    CHECK(folded->load_error == "the directory name holds a control character");
+
+    const auto elsewhere = config.dir / "elsewhere";
+    std::filesystem::create_directories(elsewhere);
+    std::ofstream(elsewhere / "skills") << "not a directory\n";
+    CHECK_THAT(SkillRegistry::Load(elsewhere).scan_error(),
+               Catch::Matchers::ContainsSubstring("is not a directory"));
 }
 
 TEST_CASE("an unterminated frontmatter block is recorded with the parse error", "[skill_registry]") {
@@ -602,9 +630,13 @@ TEST_CASE("learned: true counts only where memory writes skills", "[skill_regist
                  "---\ndescription: c.\nlearned: true\n---\nC.\n");
     config.Write("proj/.agents/skills/claims-agents/SKILL.md",
                  "---\ndescription: a.\nlearned: true\n---\nA.\n");
+    // A subdirectory's .minimal/ is not where memory writes: the worktree
+    // root's is.
+    config.Write("proj/sub/.minimal/skills/claims-sub/SKILL.md",
+                 "---\ndescription: s.\nlearned: true\n---\nS.\n");
 
     const SkillRegistry registry = SkillRegistry::Load(config.dir);
-    const auto project_root = config.dir / "proj";
+    const auto project_root = config.dir / "proj" / "sub";
     const auto learned = [&](const std::string& name) {
         const auto meta = registry.FindFor(project_root, name);
         REQUIRE(meta.has_value());
@@ -615,6 +647,7 @@ TEST_CASE("learned: true counts only where memory writes skills", "[skill_regist
     CHECK(learned("project-taught"));
     CHECK_FALSE(learned("claims-claude"));
     CHECK_FALSE(learned("claims-agents"));
+    CHECK_FALSE(learned("claims-sub"));
 }
 
 TEST_CASE("a skill saved while the server runs is found without a reload", "[skill_registry]") {

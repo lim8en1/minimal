@@ -55,7 +55,7 @@ own shape, not the standard one:
 | Key | Default |
 |---|---|
 | `"<skill name>"` | none -- `allow` (listed; the tool loads it), `ask` (listed; loading prompts), `deny` (hidden; refused) or `preload` (the body ships in the system prompt; not tool-callable) |
-| `"@learned"` | `allow` -- every learned skill (frontmatter `learned: true`, written by the memory plugin; honoured only in the global `skills/` and a project's `.minimal/skills/`, where memory writes, so a skill a repository ships in `.claude/skills/` or `.agents/skills/` claiming it is not learned) |
+| `"@learned"` | `allow` -- every learned skill (frontmatter `learned: true`, written by the memory plugin; honoured only in the global `skills/` and the worktree root's `.minimal/skills/`, where memory writes, so a skill a repository ships in `.claude/skills/` or `.agents/skills/` claiming it is not learned) |
 | `"*"` | none -- every other skill |
 
 A skill's mode is its own entry, else `@learned` when it is a learned skill,
