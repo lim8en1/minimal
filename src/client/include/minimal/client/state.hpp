@@ -438,6 +438,20 @@ public:
     // --- Turn boundaries (ToolExecution / TextDelta set Working/Thinking; these clear it) ---
     void OnTurnCompleted(const v1::TurnCompletedEvent& evt);
     void OnError(const std::string& error_message);
+    // The stream died on the transport and the tab reconnects on its own
+    // (AppState::ReconnectSlots): what OnError ends -- the turn, the running
+    // rows, the prompts (a re-attach replays the open ones as new arrivals)
+    // -- with `message` as a persistent notice that is not an error yet.
+    void OnConnectionLost(const std::string& message);
+    // A reconnect attempt failed and another follows: `message` replaces the
+    // persistent notice.
+    void OnReconnecting(const std::string& message);
+    // The slot's new stream is up: the persistent notice goes, `message` is a
+    // transient one, and the state starts over from the store and the
+    // server's word -- the transcript refetched, as a --resume reads it
+    // (OnResyncRequired without a snapshot; an observer attach's own resync,
+    // with one, follows on the stream).
+    void OnReconnected(const std::string& message);
     // A server ErrorEvent. During a turn the server has confirmed running
     // (TurnStartedEvent), an error does not end it -- a refused steering
     // message, a rejected rewind, a tool source that failed to start all
@@ -791,6 +805,10 @@ private:
     // Raises a notice: the temporary line, and the persistent slot too when
     // notice.persistent. Caller holds mtx_.
     void SetNoticeLocked(CommandNotice notice);
+    // What a dead stream ends (OnError, OnConnectionLost): the turn, the
+    // running rows, the prompts, the pending switches, the echoes; state_
+    // reads Error. Caller holds mtx_.
+    void EndStreamLocked();
     // A new turn's first event: LiveTurnBuffer::Arm, plus the in-flight edge.
     // Returns whether a new turn started. Caller holds mtx_.
     bool ArmNewTurnLocked();
@@ -1167,6 +1185,32 @@ public:
     // a frame for the sweep (nothing else would, on an idle screen).
     bool SlotSweepDue(std::chrono::steady_clock::time_point now =
                           std::chrono::steady_clock::now()) const;
+    // Reconnecting (ARCHITECTURE.md, "Reconnecting after the server went"): a
+    // slot whose stream died on the transport is brought back on its own.
+    // This starts the attempts due by `now`: ONE job on the RPC worker for
+    // all of them, which first brings a server back (SetServerRecovery -- one
+    // spawn however many tabs lost it), then re-attaches each session still
+    // live and resumes each one the server went down with. A failed attempt
+    // waits twice the last wait (kReconnectInitialDelay .. kReconnectMaxDelay);
+    // after kReconnectMaxAttempts the tab says so and stops, and its next
+    // submit starts over. Returns whether it started any. Called by the
+    // maintenance pass; `now` is a parameter so the backoff is testable.
+    bool ReconnectSlots(std::chrono::steady_clock::time_point now =
+                            std::chrono::steady_clock::now());
+    // True when a reconnect attempt is due by `now`: the pump wakes a frame
+    // for it (nothing else would, on an idle screen).
+    bool ReconnectDue(std::chrono::steady_clock::time_point now =
+                          std::chrono::steady_clock::now()) const;
+    // Brings a server back before a reconnect job's attempts: the TUI's
+    // starts one when none is running (the startup auto-spawn) and holds it
+    // again (SessionClient::Reconnect). Runs on the RPC worker, once per job;
+    // a failure is every due slot's failed attempt, its message their
+    // notice's reason. Unset, the attempts go to the channel as it is.
+    void SetServerRecovery(std::function<grpc::Status()> recover);
+    // Whether `tab_id`'s shown session is reconnecting (or gave up): what it
+    // refuses input for.
+    bool TabReconnecting(const std::string& tab_id) const;
+
     // Every view id a slot holds now: per-session UI caches for any other id
     // are stale (TabMaintenance prunes them).
     std::vector<std::string> ViewIds() const;
@@ -1200,8 +1244,14 @@ public:
     // lands on ONE session. On a sessioned tab both delegate inline, exactly
     // like the session-keyed senders always did (fire-and-forget enqueue; no
     // loop-thread blocking either way).
-    void SubmitChatTurn(const std::string& tab_id, const std::string& text);
-    void SubmitCommand(const std::string& tab_id, const std::string& line);
+    // False when refused, nothing taken: the tab is reconnecting (see
+    // ReconnectSlots). Input typed then is not queued behind the reconnect --
+    // the session it would reach is not yet known (the server may have gone
+    // down mid-turn) -- and the tab's notice says so; a tab that gave up
+    // starts over instead. The caller keeps the text (the TUI puts it back
+    // in the prompt).
+    bool SubmitChatTurn(const std::string& tab_id, const std::string& text);
+    bool SubmitCommand(const std::string& tab_id, const std::string& line);
 
     // The wire layer under the Submit* entries. Session-keyed: only legal on a
     // tab that HAS a session (the Submit* wrappers route around them
@@ -1726,6 +1776,24 @@ private:
         // When the last reason to keep it went (SweepSlots); nullopt while one
         // holds.
         std::optional<std::chrono::steady_clock::time_point> released_at;
+
+        // The stream died on the transport (WireOnClosed) and the slot comes
+        // back on its own (ReconnectSlots); input is refused meanwhile.
+        struct Reconnect {
+            bool active = false;
+            bool queued = false;      // a reconnect job holds it
+            bool connecting = false;  // its ConnectSlot is next (ReconnectSlot)
+            bool failed = false;      // gave up; the next submit starts over
+            bool driver = false;      // the dead stream drove: the new one does
+            bool turn_lost = false;   // a turn ran when it died
+            // Made since a stream of this slot last delivered an event: one
+            // that dies before any counts on, so a server that dies again
+            // at once is not retried for ever.
+            int attempts = 0;
+            std::chrono::steady_clock::time_point due{};
+            std::string error;        // the last connect's refusal (ConnectSlot)
+        };
+        Reconnect reconnect;
     };
 
     // One tab: a unit and the member it shows.
@@ -1810,6 +1878,7 @@ private:
     RpcQueue closer_{kStreamCloserQueueCapacity, /*drain_on_stop=*/true};
 
     std::shared_ptr<SessionClient> client_;
+    std::function<grpc::Status()> server_recovery_;   // SetServerRecovery; under mtx_
 
     // E5 seams (see the setters above).
     plugins::AttentionState* plugin_attention_ = nullptr;
@@ -1959,8 +2028,30 @@ private:
     // its).
     // An `attached` stream the server refuses turns its slot into a stored
     // view instead (no error: the member ended, its transcript stays).
+    // A stream that died on the transport makes its slot reconnect
+    // (ReconnectSlots) instead.
     void WireOnClosed(SessionClient::Stream& stream, const std::weak_ptr<SessionState>& state,
                       const std::string& slot_id, bool attached);
+    // WireOnClosed's transport death: lets the dead stream go and arms the
+    // slot's reconnect. False when the slot is not the stream's any more, has
+    // no session, or the client is going (the death is then an error).
+    bool BeginReconnect(SessionClient::Stream& stream, SessionState& state,
+                        const std::string& slot_id);
+    // One reconnect job (ReconnectSlots): the server brought back once, then
+    // each slot's attempt.
+    void RunReconnects(const std::vector<std::string>& slot_ids);
+    // One slot's attempt, after the recovery said `server`: attach (live) or
+    // resume (stored) through ConnectSlot.
+    void ReconnectSlot(const std::string& slot_id, const grpc::Status& server);
+    // A failed attempt: the next one scheduled from `now`, or -- the attempts
+    // spent, or `give_up` -- the tab says it gave up.
+    void RetryOrGiveUp(const std::string& slot_id, const std::string& reason,
+                       std::chrono::steady_clock::time_point now, bool give_up = false);
+    // A reconnecting slot's refusal of input (the Submit* entries); a slot
+    // that gave up starts over. Caller holds mtx_; returns the state to tell
+    // (null when not reconnecting) and whether it started over.
+    std::shared_ptr<SessionState> RefuseWhileReconnectingLocked(SessionSlot& slot,
+                                                                bool& restarted);
     // A stream whose events land in `state`.
     std::shared_ptr<SessionClient::Stream> MakeSlotStream(const std::shared_ptr<SessionState>& state);
 };

@@ -137,6 +137,11 @@ public:
                                           AttachMode mode = AttachMode::kDriver);
         // Still watching: no write has promoted it (see Attach).
         bool observing() const { return observing_.load(std::memory_order_acquire); }
+        // Promotes a watching stream now, ahead of any write: queues the
+        // Attach{DRIVER} a first write would. A reconnect attaches as an
+        // observer for the resync snapshot it is owed, then drives as the
+        // stream it replaces did. No-op when not watching.
+        void Promote();
 
         // Starts the reader + writer threads. Call AFTER the owning tab is registered in
         // AppState so a dispatched event can never find an unregistered entry, and after
@@ -413,9 +418,21 @@ public:
     // on its way out (client::IsServerDraining), UNIMPLEMENTED from a build
     // without the call -- or DEADLINE_EXCEEDED. The hold ends with this
     // object. A call that did not hold is ended before this returns, so a
-    // later attempt starts afresh; once held, a second call is refused.
+    // later attempt starts afresh; once held, a second call is refused --
+    // unless the held call has ended (its server went): the new call then
+    // replaces it, so a client that reconnects holds the next server.
     // Thread-safe: concurrent calls are answered one after another.
     grpc::Status HoldServer(std::chrono::milliseconds timeout);
+
+    // After the server went (a tab's stream died on the transport): makes the
+    // channel try the target again at once -- past the backoff its failed
+    // connects built up, which could hold a server that is back for seconds
+    // -- waits up to `timeout` for it to connect, and holds the server again
+    // (HoldServer) when the last hold ended: one that rode a connection that
+    // went is waited out (up to `timeout`) rather than taken for live. OK
+    // once connected and held (or the hold is still the live one). The caller has made sure a server is
+    // there to reach (EnsureServerRunning).
+    grpc::Status Reconnect(std::chrono::milliseconds timeout);
 
     // Hears every PresenceEvent of the held server -- the confirming one and
     // each change after it (the model-metadata fetches running, the model
@@ -974,8 +991,9 @@ private:
     std::shared_ptr<grpc::Channel> channel_;
     std::unique_ptr<ServiceStub> stub_;
     // The open presence call (HoldServer); null until one held. Set under
-    // the mutex, which HoldServer holds throughout; destroyed only by
-    // ~SessionClient, which no other thread can be inside.
+    // the mutex, which HoldServer holds throughout; replaced there once its
+    // call ended, else destroyed only by ~SessionClient, which no other
+    // thread can be inside.
     struct Presence;
     std::mutex presence_mutex_;
     std::unique_ptr<Presence> presence_;

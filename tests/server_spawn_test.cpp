@@ -48,6 +48,7 @@
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/client/server_spawn.hpp"
 #include "minimal/client/session_client.hpp"
+#include "minimal/client/state.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/common/logger.hpp"
@@ -1155,4 +1156,66 @@ TEST_CASE("a stop hint never names pid 0, and quotes the socket for the shell",
     REQUIRE(check.verdict == Verdict::kOther);
     CHECK(check.message.find("kill 0") == std::string::npos);
     CHECK(check.message.find("kill $(lsof -t '/tmp/my dir/it'\\''s.sock')") != std::string::npos);
+}
+
+TEST_CASE("a tab whose server was killed reconnects to the one its client starts, resumed",
+          "[server_spawn][e2e][reconnect]") {
+    // The whole path against the real binary: SIGKILL, the stale socket left
+    // behind, the respawn (ReconnectServer, what the TUI's recovery runs),
+    // the hold taken again, and the session resumed from the store.
+    minimal::testing::TempDir dir;
+    const auto config_dir = dir.path() / "config";
+    SeedConfig(config_dir);
+    std::filesystem::create_directories(dir.path() / "work");
+    ScopedEnv config_env("MINIMAL_CONFIG_DIR", config_dir.string().c_str());
+    ScopedEnv data_env("XDG_DATA_HOME", dir.path().string().c_str());
+    ScopedEnv server_env("MINIMAL_SERVER_BIN", MINIMAL_SPAWN_TEST_SERVER);
+    const auto socket_path = minimal::common::DataDir() / "reconnect.sock";
+    const std::string target = "unix://" + socket_path.string();
+
+    REQUIRE(EnsureServerRunning(target, ColdStartOptions()));
+    auto session_client = std::make_shared<client::SessionClient>(target);
+    REQUIRE(session_client->WaitForConnected(30s));
+    REQUIRE(session_client->HoldServer(30s).ok());
+    const auto first = session_client->GetServerInfo();
+    REQUIRE(first.status.ok());
+    client::SessionClient::CreateOptions opts;
+    opts.project_root = (dir.path() / "work").string();
+    opts.agent_preset = "main";
+    const auto created = session_client->CreateSession(opts);
+    REQUIRE(created.status.ok());
+
+    std::int64_t second_pid = 0;
+    {
+        client::AppState app(session_client);
+        app.SetServerRecovery([&session_client, &target] {
+            return client::ReconnectServer(*session_client, target, ColdStartOptions());
+        });
+        const auto tab = app.AttachTab(created.session_id, client::AttachMode::kDriver);
+        REQUIRE_FALSE(tab.empty());
+        const auto attached = [&app, &tab] {
+            for (const auto& snapshot : app.GetAllTabs()) {
+                if (snapshot.tab_id == tab) return snapshot.has_session;
+            }
+            return false;
+        };
+        REQUIRE(minimal::testing::WaitForDeadline(30s, attached));
+
+        REQUIRE(::kill(static_cast<pid_t>(first.info.pid()), SIGKILL) == 0);
+        REQUIRE(minimal::testing::WaitForDeadline(30s, [&] { return app.TabReconnecting(tab); }));
+        REQUIRE(app.ReconnectSlots(std::chrono::steady_clock::now() + std::chrono::hours(1)));
+        REQUIRE(minimal::testing::WaitForDeadline(90s, [&] {
+            return !app.TabReconnecting(tab) && attached();
+        }));
+
+        const auto second = session_client->GetServerInfo();
+        REQUIRE(second.status.ok());
+        second_pid = second.info.pid();
+        CHECK(second_pid != first.info.pid());
+        const auto found = session_client->GetSession(created.session_id);
+        REQUIRE(found.status.ok());
+        CHECK(found.summary.is_live());
+    }
+    // Ours: stopped rather than left to its idle exit past the temp dir.
+    if (second_pid > 0) ::kill(static_cast<pid_t>(second_pid), SIGTERM);
 }

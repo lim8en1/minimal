@@ -21,6 +21,7 @@
 #include "minimal/client/sdk/policy.hpp"
 #include "minimal/client/plugins/host_seams.hpp"
 #include "minimal/client/sdk/theme.hpp"
+#include "minimal/client/server_spawn.hpp"
 #include "minimal/client/ui_config.hpp"
 #include "minimal/client/keymap_help_model.hpp"
 #include "minimal/client/startup_warnings.hpp"
@@ -130,8 +131,9 @@ int TuiApp::Run() {
 // --- startup ------------------------------------------------------------------
 
 int TuiApp::Connect() {
-    const std::string target =
+    server_target_ =
         args_.headless.server.empty() ? DefaultServerTarget() : args_.headless.server;
+    const std::string& target = server_target_;
 
     // The same connect (auto-spawn first, 5 s wait) as the headless paths.
     client_ = ConnectOrReport(target, args_.headless.autospawn,
@@ -221,6 +223,18 @@ bool TuiApp::BuildEnvironment() {
 void TuiApp::BuildState() {
     app_ = std::make_shared<AppState>(client_);
     app_->SetPluginAttention(&env_.attention_state);
+    // A tab whose stream died on the transport reconnects on its own
+    // (AppState::ReconnectSlots); this brings a server back first, once for
+    // every tab due: the startup's auto-spawn when none is running, then
+    // the channel and the hold.
+    app_->SetServerRecovery([client = client_, target = server_target_,
+                             autospawn = args_.headless.autospawn] {
+        SpawnOptions spawn;
+        spawn.enabled = autospawn;
+        return ReconnectServer(*client, target, spawn, [](const std::string& line) {
+            common::DefaultLogger().info("reconnect: {}", line);
+        });
+    });
 
     command_catalog_cache_.emplace(
         CommandCatalogCache::Entries{},   // the client's own: SetClientSide, once the router is built
@@ -601,6 +615,7 @@ void TuiApp::BuildFrame() {
                 return prompt_editors_.DraftEmpty(tab_id);
             });
             app_->SweepSlots();
+            app_->ReconnectSlots();
         },
         tab_ui_, theme, registries.prompt_renderers, permission_child_, show_permission_,
         confirmation_child_, show_confirmation_, prompt_child_, show_prompt_,
@@ -816,7 +831,7 @@ void TuiApp::RunPump() {
             prompt_editors_.WantsFrames(app_->FocusedTabId()) || timer_due ||
             running_tool_redraw_due || spinner_redraw_due ||
             tab_maintenance_->RefreshRetryDue() || tab_maintenance_->ModalRevealDue() ||
-            tab_maintenance_->RerunDue() || app_->SlotSweepDue();
+            tab_maintenance_->RerunDue() || app_->SlotSweepDue() || app_->ReconnectDue();
         if (version != last_version || debounce_pending) {
             // Coalesce: skip the post while the previous Custom is still
             // unconsumed. last_version moves ONLY on a successful post, so a
@@ -1159,6 +1174,14 @@ bool TuiApp::HeldForStartupResume(const std::string& text) {
     return true;
 }
 
+void TuiApp::RestoreRefusedDraft(const std::string& tab, const std::string& text) {
+    // After the editor's own clear, as HeldForStartupResume's; only into a
+    // tab still open (EntryFor builds an editor for any id).
+    screen_.Post([this, tab, text] {
+        if (app_->HasTab(tab)) prompt_editors_.RestoreDraft(tab, text);
+    });
+}
+
 void TuiApp::SubmitChat(const std::string& text) {
     if (HeldForStartupResume(text)) return;
     const std::string tab = FocusedOrNewTab();
@@ -1173,7 +1196,7 @@ void TuiApp::SubmitChat(const std::string& text) {
             // somewhere below the visible viewport. Same for a row cursor left
             // over from browsing. (A sessionless tab has no chat view yet.)
             if (auto* pane = PaneOf(app_->ViewOf(tab))) GuardChat([&] { pane->OnSubmitted(); });
-            app_->SubmitChatTurn(tab, text);
+            if (!app_->SubmitChatTurn(tab, text)) RestoreRefusedDraft(tab, text);
         },
         [this, tab, text] {
             // Only into a tab still open: EntryFor builds an editor for any
@@ -1196,7 +1219,8 @@ void TuiApp::SubmitCommand(const std::string& line) {
     }
     if (command_router_.Dispatch(line)) return;
     if (!app_->FocusedSessionId().empty()) {
-        app_->SubmitCommand(app_->FocusedTabId(), line);
+        const std::string tab = app_->FocusedTabId();
+        if (!app_->SubmitCommand(tab, line)) RestoreRefusedDraft(tab, line);
         return;
     }
     // A name ABSENT from the catalog is reported as what it is -- unknown --

@@ -141,6 +141,9 @@ private:
     // startup resume would be overtaken by a submission -- see
     // startup_resume_pending_.
     bool HeldForStartupResume(const std::string& text);
+    // Puts text a reconnecting tab refused (AppState::SubmitChatTurn) back in
+    // its prompt.
+    void RestoreRefusedDraft(const std::string& tab, const std::string& text);
     // The create options every new tab starts from: the cwd's project root,
     // plus --agent/--model when given, else this project's remembered last
     // pick (a soft preference the server may fall back from).
@@ -186,6 +189,7 @@ private:
     // --- members, in dependency (= declaration) order ---
     const ParsedArgs& args_;
     std::shared_ptr<SessionClient> client_;
+    std::string server_target_;   // what Connect reached, and a reconnect reaches again
     std::optional<v1::SessionSummary> startup_resume_;
     // Started by Connect, collected by BuildEditor / BuildModals: both run
     // while the client plugins load. A future left uncollected (an early

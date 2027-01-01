@@ -11,6 +11,7 @@
 #include <system_error>
 #include <utility>
 
+#include <grpcpp/channel.h>
 #include <grpcpp/create_channel.h>
 #include <grpcpp/support/channel_arguments.h>
 
@@ -415,7 +416,19 @@ grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
     // call below becomes presence_ only once it holds.
     const std::lock_guard hold_lock(presence_mutex_);
     if (presence_ != nullptr) {
-        return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION, "the server is already held");
+        bool ended = false;
+        {
+            const std::lock_guard lock(presence_->mutex);
+            ended = presence_->ended;
+        }
+        if (!ended) {
+            return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                                "the server is already held");
+        }
+        // Its server went: nothing holds the next one. The reader has
+        // returned (`ended` is its last act), so the join is brief.
+        presence_->End();
+        presence_.reset();
     }
     auto started = std::make_unique<Presence>();
     Presence& presence = *started;
@@ -473,6 +486,30 @@ grpc::Status SessionClient::HoldServer(std::chrono::milliseconds timeout) {
     }
     if (answer.ok()) presence_ = std::move(started);
     return answer;
+}
+
+grpc::Status SessionClient::Reconnect(std::chrono::milliseconds timeout) {
+    // Not ready: the connection the hold rode is gone, so the hold is too --
+    // its reader may just not have seen it yet, and taken for live it would
+    // leave the next server unheld. Ready: only a stream went; the hold
+    // stands.
+    const bool connection_lost = channel_->GetState(false) != GRPC_CHANNEL_READY;
+    grpc::experimental::ChannelResetConnectionBackoff(channel_.get());
+    if (!WaitForConnected(timeout)) {
+        return grpc::Status(grpc::StatusCode::UNAVAILABLE, "the server is not reachable");
+    }
+    {
+        const std::lock_guard hold_lock(presence_mutex_);
+        if (presence_ == nullptr) return grpc::Status::OK;   // never held (a build without it)
+        if (connection_lost) {
+            std::unique_lock lock(presence_->mutex);
+            presence_->changed.wait_for(lock, timeout, [this] { return presence_->ended; });
+        }
+    }
+    const grpc::Status held = HoldServer(kPresenceConfirmDeadline);
+    // Still held: the hold survived whatever ended the tab's stream.
+    if (held.error_code() == grpc::StatusCode::FAILED_PRECONDITION) return grpc::Status::OK;
+    return held;
 }
 
 v1::CommandResult SessionClient::RunSessionlessCommand(const std::string& name,
@@ -1584,6 +1621,16 @@ void SessionClient::Stream::Resume() {
         abandon(/*reader_running=*/true);
         throw;
     }
+}
+
+void SessionClient::Stream::Promote() {
+    {
+        std::lock_guard lk(qmtx_);
+        if (closing_.load() || !observing_.load(std::memory_order_acquire)) return;
+        send_queue_.push_back(Promotion(session_id_));
+        observing_.store(false, std::memory_order_release);
+    }
+    send_cv_.notify_one();
 }
 
 void SessionClient::Stream::SetOnClosed(std::function<void(const grpc::Status&)> cb) {

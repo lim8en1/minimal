@@ -21,6 +21,7 @@
 #include <utility>
 
 #include "minimal/client/command_line.hpp"
+#include "minimal/client/connection_policy.hpp"
 #include "minimal/client/sdk/utf8.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/client/session_state_policy.hpp"
@@ -765,6 +766,53 @@ void SessionState::OnServerError(const std::string& error_message) {
 
 void SessionState::OnError(const std::string& error_message) {
     std::lock_guard lk(mtx_);
+    EndStreamLocked();
+    // The message is part of the outcome: dropped here, an errored tab showed
+    // only a state tint and "cannot send"/"connection lost"/"resume failed"
+    // explained nothing -- the failure read as the harness ignoring input.
+    // The notice line is the established transient surface; an error notice
+    // renders there in the error color, and its default STATUS display runs
+    // no view side-effects (TabMaintenance::HandleNotice).
+    CommandNotice notice{error_message, /*is_error=*/true, v1::COMMAND_DISPLAY_STATUS,
+                         /*view_hint=*/{}};
+    // The failure the user comes back to (a gateway error mid-turn): kept
+    // until closed, not lost to the countdown.
+    notice.persistent = true;
+    SetNoticeLocked(std::move(notice));
+}
+
+void SessionState::OnConnectionLost(const std::string& message) {
+    std::lock_guard lk(mtx_);
+    EndStreamLocked();
+    CommandNotice notice{message, /*is_error=*/false, v1::COMMAND_DISPLAY_STATUS,
+                         /*view_hint=*/{}};
+    notice.persistent = true;   // up until the reconnect settles, either way
+    SetNoticeLocked(std::move(notice));
+}
+
+void SessionState::OnReconnecting(const std::string& message) {
+    std::lock_guard lk(mtx_);
+    CommandNotice notice{message, /*is_error=*/false, v1::COMMAND_DISPLAY_STATUS,
+                         /*view_hint=*/{}};
+    notice.persistent = true;
+    SetNoticeLocked(std::move(notice));
+}
+
+void SessionState::OnReconnected(const std::string& message) {
+    {
+        std::lock_guard lk(mtx_);
+        // The "reconnecting" notice is over; the failure tint with it. What
+        // runs now is the server's to say (the resync below, the stream's
+        // own events after it).
+        persistent_notice_.reset();
+        if (state_ == SessionStateKind::Error) state_ = SessionStateKind::Idle;
+        SetNoticeLocked(CommandNotice{message, /*is_error=*/false, v1::COMMAND_DISPLAY_STATUS,
+                                      /*view_hint=*/{}});
+    }
+    OnResyncRequired("reconnected");
+}
+
+void SessionState::EndStreamLocked() {
     live_.EndTurn();   // the errored turn is over; the next stream is a new one
     EndTurnLocked(/*completed=*/false);   // dead streams end turns too -- the probe must not latch
     server_turn_active_ = false;
@@ -788,18 +836,6 @@ void SessionState::OnError(const std::string& error_message) {
     // message above the error.
     window_.ClearEchoes();
     state_ = SessionStateKind::Error;
-    // The message is part of the outcome: dropped here, an errored tab showed
-    // only a state tint and "cannot send"/"connection lost"/"resume failed"
-    // explained nothing -- the failure read as the harness ignoring input.
-    // The notice line is the established transient surface; an error notice
-    // renders there in the error color, and its default STATUS display runs
-    // no view side-effects (TabMaintenance::HandleNotice).
-    CommandNotice notice{error_message, /*is_error=*/true, v1::COMMAND_DISPLAY_STATUS,
-                         /*view_hint=*/{}};
-    // The failure the user comes back to (a gateway error mid-turn): kept
-    // until closed, not lost to the countdown.
-    notice.persistent = true;
-    SetNoticeLocked(std::move(notice));
 }
 
 void SessionState::OnNotice(const std::string& message) {
@@ -1479,6 +1515,13 @@ void AppState::WireOnClosed(SessionClient::Stream& stream, const std::weak_ptr<S
             // the clean Done. Only a stream that never delivered a single
             // event -- attach refused -- is an error.
             if (IsTransportDeath(status)) {
+                // The server crashed, restarted or dropped this stream: the
+                // tab comes back on its own (ReconnectSlots). Not while the
+                // client is going, nor for a slot another stream took.
+                if (BeginReconnect(stream, *state, slot_id)) {
+                    BumpUiVersion();
+                    return;
+                }
                 state->OnError("connection lost: " + status.error_message());
             } else if (!stream.received_any() && IsAttachRefusal(status)) {
                 state->OnError("session attach failed: " + status.error_message());
@@ -2498,6 +2541,248 @@ bool AppState::SlotSweepDue(std::chrono::steady_clock::time_point now) const {
     });
 }
 
+// --- Reconnecting ---------------------------------------------------------------
+
+namespace {
+
+// The wait before the attempt after `attempts` failed ones: twice the last,
+// from kReconnectInitialDelay, at most kReconnectMaxDelay.
+std::chrono::milliseconds ReconnectDelay(int attempts) {
+    auto delay = kReconnectInitialDelay;
+    for (int i = 1; i < attempts && delay < kReconnectMaxDelay; ++i) delay *= 2;
+    return std::min(delay, kReconnectMaxDelay);
+}
+
+std::string ReconnectingNotice(int failed, const std::string& reason) {
+    std::string notice = "connection to the server lost -- reconnecting";
+    if (failed > 0) {
+        notice += " (attempt " + std::to_string(failed) + " of " +
+                  std::to_string(kReconnectMaxAttempts) + " failed";
+        if (!reason.empty()) notice += ": " + reason;
+        notice += ")";
+    }
+    return notice + "...";
+}
+
+}  // namespace
+
+bool AppState::BeginReconnect(SessionClient::Stream& stream, SessionState& state,
+                              const std::string& slot_id) {
+    std::shared_ptr<SessionClient::Stream> dead;
+    int failed = 0;
+    {
+        std::lock_guard lk(mtx_);
+        if (shutting_down_.load(std::memory_order_acquire) ||
+            quitting_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        SessionSlot* slot = FindSlotLocked(slot_id);
+        if (slot == nullptr || slot->stream.get() != &stream || slot->session_id.empty()) {
+            return false;
+        }
+        // Cleared, not left for a send to find: a dead stream read as live
+        // sent into nothing ("closing or stalled") and kept every connect
+        // from running. Released off this (the stream's own reader) thread,
+        // as an attach refusal's is.
+        dead = std::move(slot->stream);
+        if (!closer_.Submit([dead] { dead->Close(); }, /*must_run=*/true)) {
+            refused_streams_.push_back(dead);
+        }
+        auto& reconnect = slot->reconnect;
+        if (stream.received_any()) reconnect.attempts = 0;   // it had come back
+        reconnect.active = true;
+        reconnect.failed = false;
+        reconnect.driver = !stream.observing();
+        // A turn the server may have taken down with it: said once it is
+        // known that it did (a resume).
+        reconnect.turn_lost = reconnect.turn_lost || state.TakeLightSnapshot().turn_in_flight;
+        reconnect.error.clear();
+        failed = reconnect.attempts;
+        reconnect.due = std::chrono::steady_clock::now() +
+                        (failed == 0 ? std::chrono::milliseconds::zero() : ReconnectDelay(failed));
+    }
+    if (failed >= kReconnectMaxAttempts) {
+        // Came back and died again before a single event, every time.
+        RetryOrGiveUp(slot_id, "the connection keeps dropping", std::chrono::steady_clock::now(),
+                      /*give_up=*/true);
+        return true;
+    }
+    state.OnConnectionLost(ReconnectingNotice(failed, ""));
+    return true;
+}
+
+bool AppState::ReconnectSlots(std::chrono::steady_clock::time_point now) {
+    std::vector<std::string> due;
+    {
+        std::lock_guard lk(mtx_);
+        if (shutting_down_.load(std::memory_order_acquire) ||
+            quitting_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        for (auto& slot : slots_) {
+            auto& reconnect = slot.reconnect;
+            if (!reconnect.active || reconnect.failed || reconnect.queued || now < reconnect.due) {
+                continue;
+            }
+            reconnect.queued = true;
+            due.push_back(slot.slot_id);
+        }
+    }
+    if (due.empty()) return false;
+    RunOnRpcQueue([this, due] { RunReconnects(due); });
+    return true;
+}
+
+bool AppState::ReconnectDue(std::chrono::steady_clock::time_point now) const {
+    std::lock_guard lk(mtx_);
+    return std::any_of(slots_.begin(), slots_.end(), [&](const SessionSlot& slot) {
+        const auto& reconnect = slot.reconnect;
+        return reconnect.active && !reconnect.failed && !reconnect.queued && now >= reconnect.due;
+    });
+}
+
+void AppState::SetServerRecovery(std::function<grpc::Status()> recover) {
+    std::lock_guard lk(mtx_);
+    server_recovery_ = std::move(recover);
+}
+
+bool AppState::TabReconnecting(const std::string& tab_id) const {
+    std::lock_guard lk(mtx_);
+    const SessionSlot* slot = SlotForLocked(tab_id);
+    return slot != nullptr && slot->reconnect.active;
+}
+
+void AppState::RunReconnects(const std::vector<std::string>& slot_ids) {
+    std::function<grpc::Status()> recover;
+    {
+        std::lock_guard lk(mtx_);
+        recover = server_recovery_;
+    }
+    // Once for every slot in the job: N tabs that lost one server start
+    // one. A job queued behind this one finds it up (the recovery probes
+    // before it spawns).
+    grpc::Status server = grpc::Status::OK;
+    if (recover) {
+        try {
+            server = recover();
+        } catch (const std::exception& error) {
+            server = grpc::Status(grpc::StatusCode::UNAVAILABLE, error.what());
+        }
+    }
+    for (const auto& slot_id : slot_ids) ReconnectSlot(slot_id, server);
+    BumpUiVersion();
+}
+
+void AppState::ReconnectSlot(const std::string& slot_id, const grpc::Status& server) {
+    std::string session_id;
+    {
+        std::lock_guard lk(mtx_);
+        SessionSlot* slot = FindSlotLocked(slot_id);
+        if (slot == nullptr) return;   // its tab closed meanwhile
+        slot->reconnect.queued = false;
+        if (!slot->reconnect.active || slot->stream != nullptr || slot->ensuring ||
+            shutting_down_.load(std::memory_order_acquire)) {
+            return;
+        }
+        ++slot->reconnect.attempts;
+        session_id = slot->session_id;
+    }
+    if (!server.ok()) {
+        RetryOrGiveUp(slot_id, server.error_message(), std::chrono::steady_clock::now());
+        return;
+    }
+    // Attach or resume -- whether the session outlived the stream: a server
+    // that only dropped the stream still runs it; one that went took it
+    // down, and the store has it.
+    const auto found = client_->GetSession(session_id);
+    if (found.status.error_code() == grpc::StatusCode::NOT_FOUND) {
+        RetryOrGiveUp(slot_id, "the server no longer has this session",
+                      std::chrono::steady_clock::now(), /*give_up=*/true);
+        return;
+    }
+    if (!found.status.ok()) {
+        RetryOrGiveUp(slot_id, found.status.error_message(), std::chrono::steady_clock::now());
+        return;
+    }
+    {
+        std::lock_guard lk(mtx_);
+        SessionSlot* slot = FindSlotLocked(slot_id);
+        if (slot == nullptr || !slot->reconnect.active) return;
+        slot->reconnect.connecting = true;   // ConnectSlot's, below
+        slot->attach = found.summary.is_live();
+        if (!slot->attach) {
+            // Resume carries session_id ONLY, as the picker's does: the
+            // stored row's name/preset/project_root govern.
+            slot->pending_create = SessionClient::CreateOptions{};
+            slot->pending_create.resume_session_id = session_id;
+        }
+    }
+    if (!ConnectSlot(slot_id).empty()) {
+        // Its unit's status watch went with the server too.
+        std::vector<std::string> tabs;
+        {
+            std::lock_guard lk(mtx_);
+            for (const auto& tab : tabs_) {
+                if (tab.root_slot == slot_id) tabs.push_back(tab.tab_id);
+            }
+        }
+        for (const auto& tab : tabs) WatchIfMembers(tab);
+        return;
+    }
+    std::string reason;
+    {
+        std::lock_guard lk(mtx_);
+        if (const SessionSlot* slot = FindSlotLocked(slot_id)) reason = slot->reconnect.error;
+    }
+    RetryOrGiveUp(slot_id, reason, std::chrono::steady_clock::now());
+}
+
+void AppState::RetryOrGiveUp(const std::string& slot_id, const std::string& reason,
+                             std::chrono::steady_clock::time_point now, bool give_up) {
+    std::shared_ptr<SessionState> state;
+    bool gave_up = false;
+    int failed = 0;
+    {
+        std::lock_guard lk(mtx_);
+        SessionSlot* slot = FindSlotLocked(slot_id);
+        if (slot == nullptr || !slot->reconnect.active || slot->stream != nullptr) return;
+        auto& reconnect = slot->reconnect;
+        reconnect.connecting = false;
+        failed = reconnect.attempts;
+        gave_up = give_up || failed >= kReconnectMaxAttempts;
+        if (gave_up) {
+            reconnect.failed = true;
+        } else {
+            reconnect.due = now + ReconnectDelay(failed);
+        }
+        state = slot->state;
+    }
+    if (gave_up) {
+        state->OnError("could not reconnect to the server" +
+                       (reason.empty() ? std::string() : ": " + reason) +
+                       " -- send a message to try again");
+    } else {
+        state->OnReconnecting(ReconnectingNotice(failed, reason));
+    }
+    BumpUiVersion();
+}
+
+std::shared_ptr<SessionState> AppState::RefuseWhileReconnectingLocked(SessionSlot& slot,
+                                                                      bool& restarted) {
+    restarted = false;
+    auto& reconnect = slot.reconnect;
+    if (!reconnect.active) return nullptr;
+    if (reconnect.failed) {
+        // The manual retry: the attempts start over, at once.
+        reconnect.failed = false;
+        reconnect.attempts = 0;
+        reconnect.error.clear();
+        reconnect.due = std::chrono::steady_clock::now();
+        restarted = true;
+    }
+    return slot.state;
+}
+
 std::vector<std::string> AppState::ViewIds() const {
     std::lock_guard lk(mtx_);
     std::vector<std::string> out;
@@ -2921,17 +3206,33 @@ void AppState::SendChatTurn(const std::string& session_id, const std::string& te
 // is resolved ONCE, here: a member selected away from before the connect
 // lands keeps what was sent to it.
 
-void AppState::SubmitChatTurn(const std::string& tab_id, const std::string& text) {
+namespace {
+
+// What a reconnecting tab says to input it refuses (AppState::SubmitChatTurn).
+void SayNotSentWhileReconnecting(SessionState& state, bool restarted) {
+    if (restarted) state.OnReconnecting("connection to the server lost -- reconnecting...");
+    state.OnNotice("not sent: reconnecting to the server -- send it again once reconnected");
+}
+
+}  // namespace
+
+bool AppState::SubmitChatTurn(const std::string& tab_id, const std::string& text) {
     // The sessioned fast path MUST call SendChatTurn OUTSIDE the lock: the
     // senders take mtx_ themselves (GetStream/GetState), and this mutex is
     // not recursive.
     std::string sessioned;
     std::string slot_id;
+    std::shared_ptr<SessionState> refused;
+    bool restarted = false;
     {
         std::lock_guard lk(mtx_);
         if (SessionSlot* slot = SlotForLocked(tab_id); slot != nullptr) {
             slot_id = slot->slot_id;
-            if (slot->stream != nullptr && !slot->draining) {
+            refused = RefuseWhileReconnectingLocked(*slot, restarted);
+            if (refused != nullptr) {
+                // Not queued behind the reconnect: the session it would
+                // reach is not known yet.
+            } else if (slot->stream != nullptr && !slot->draining) {
                 // `draining` keeps the fast path closed until the connect-time
                 // backlog is on the wire -- a send racing the drain would
                 // reorder FIFO submission order (see SessionSlot::draining).
@@ -2962,12 +3263,18 @@ void AppState::SubmitChatTurn(const std::string& tab_id, const std::string& text
             if (pending.model) SendSetModel(sessioned, *pending.model);
         }
         SendChatTurn(sessioned, text);
-        return;
+        return true;
+    }
+    if (refused != nullptr) {
+        SayNotSentWhileReconnecting(*refused, restarted);
+        BumpUiVersion();
+        return false;
     }
     if (!slot_id.empty()) RunEnsure(slot_id);
+    return true;
 }
 
-void AppState::SubmitCommand(const std::string& tab_id, const std::string& line) {
+bool AppState::SubmitCommand(const std::string& tab_id, const std::string& line) {
     // Symmetric with OnChatSubmitted's own clear: a stale notice from a
     // PREVIOUS command (an old /help listing, a stale /cost table) has
     // nothing to say about the one the user is submitting now. Before the
@@ -2975,11 +3282,16 @@ void AppState::SubmitCommand(const std::string& tab_id, const std::string& line)
     if (auto state = GetStateByTab(tab_id)) state->ClearNotice();
     std::string sessioned;
     std::string slot_id;
+    std::shared_ptr<SessionState> refused;
+    bool restarted = false;
     {
         std::lock_guard lk(mtx_);
         if (SessionSlot* slot = SlotForLocked(tab_id); slot != nullptr) {
             slot_id = slot->slot_id;
-            if (slot->stream != nullptr && !slot->draining) {
+            refused = RefuseWhileReconnectingLocked(*slot, restarted);
+            if (refused != nullptr) {
+                // As SubmitChatTurn's.
+            } else if (slot->stream != nullptr && !slot->draining) {
                 sessioned = slot->session_id;
             } else {
                 slot->pending.push_back([this, line](const std::string& sid) {
@@ -2990,9 +3302,15 @@ void AppState::SubmitCommand(const std::string& tab_id, const std::string& line)
     }
     if (!sessioned.empty()) {
         SendCommand(sessioned, line);
-        return;
+        return true;
+    }
+    if (refused != nullptr) {
+        SayNotSentWhileReconnecting(*refused, restarted);
+        BumpUiVersion();
+        return false;
     }
     if (!slot_id.empty()) RunEnsure(slot_id);
+    return true;
 }
 
 // Kicks ConnectSlot onto the RPC worker. Public entry points call this
@@ -3039,6 +3357,14 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
     AttachMode attach_mode = AttachMode::kObserver;
     std::shared_ptr<SessionState> state;
     bool name_default_agent = false;   // a resume following the default, its name unknown
+    // A reconnect (ReconnectSlot): the session comes back as it was -- no
+    // desired-state overlay (the next turn converges it, as on any live
+    // session) -- and an attach watches first, for the resync snapshot the
+    // server hands an observer (the turn running, the prompts open), then
+    // drives as the dead stream did.
+    bool reconnect = false;
+    bool promote = false;
+    bool turn_lost = false;
     {
         std::lock_guard lk(mtx_);
         SessionSlot* slot = FindSlotLocked(slot_id);
@@ -3052,11 +3378,21 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
         // anyway made a session (or resumed one) for nothing, after the
         // user was told their messages had failed.
         if (for_queued && slot->pending.empty()) return "";
+        // Only its reconnect brings a reconnecting slot back: another
+        // opener's connect would go out on whatever the slot held before the
+        // reconnect decided between attach and resume.
+        if (slot->reconnect.active && !slot->reconnect.connecting) return "";
         slot->ensuring = true;
         state = slot->state;
+        reconnect = slot->reconnect.active;
+        slot->reconnect.connecting = false;
+        turn_lost = slot->reconnect.turn_lost;
         if (slot->attach && !slot->session_id.empty()) {
             attach_to = slot->session_id;
-            attach_mode = AttachModeForLocked(*slot);
+            attach_mode = reconnect ? AttachMode::kObserver : AttachModeForLocked(*slot);
+            promote = reconnect && slot->reconnect.driver;
+        } else if (reconnect) {
+            opts = slot->pending_create;
         } else {
             opts = slot->pending_create;
             // DESIRED-STATE OVERLAY. The user's /agent //model choices (typed
@@ -3137,7 +3473,12 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
             // (An attach never fails here: the server's refusal arrives as
             // the stream's close, where WireOnClosed turns the slot into the
             // member's stored view.)
-            if (!sid) {
+            if (!sid && reconnect) {
+                // The reconnect's to retry or give up on (ReconnectSlot);
+                // nothing is queued behind it (input is refused meanwhile).
+                slot->reconnect.error = stream->status().error_message();
+                connect_failed = true;
+            } else if (!sid) {
                 // The create or resume was refused (or no server reachable).
                 // The slot STAYS -- a sessionless tab is a real tab, a
                 // refused resume retries on its next message -- with the
@@ -3173,6 +3514,14 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
             } else {
                 slot->stream = stream;
                 slot->attach = false;
+                if (reconnect) {
+                    // Back. The attempts count on until the new stream
+                    // delivers an event (BeginReconnect).
+                    slot->reconnect.active = false;
+                    slot->reconnect.failed = false;
+                    slot->reconnect.turn_lost = false;
+                    slot->reconnect.error.clear();
+                }
                 if (slot->session_id.empty()) {
                     // A sessionless tab's session now exists: its unit has a
                     // root.
@@ -3235,6 +3584,18 @@ std::string AppState::ConnectSlot(const std::string& slot_id, bool for_queued) {
     if (connect_failed) return "";
     if ((dropped_agent || dropped_model) && selection_hooks.dropped) {
         selection_hooks.dropped(dropped_agent, dropped_model);
+    }
+    if (reconnect) {
+        // Before the stream's first event: the transcript is refetched from
+        // the store, as a --resume reads it, and what the stream says lands
+        // on top (an observer's resync with the server's snapshot first).
+        std::string notice = "reconnected";
+        if (attach_to.empty()) {
+            notice += " -- the server had restarted; the session was resumed";
+            if (turn_lost) notice += " and the turn that was running did not finish";
+        }
+        state->OnReconnected(notice);
+        if (promote) stream->Promote();
     }
 
     WireOnClosed(*stream, state, slot_id, /*attached=*/!attach_to.empty());
@@ -4294,6 +4655,18 @@ bool AppState::SendOnStream(const std::string& session_id, const std::string& wh
         // A slot with no stream (a refused resume, a stored member) must say
         // why nothing happened -- a silent return reads as "ignored".
         if (auto state = GetState(session_id)) {
+            bool reconnecting = false;
+            {
+                std::lock_guard lk(mtx_);
+                const SessionSlot* slot = FindSlotBySession(session_id);
+                reconnecting = slot != nullptr && slot->reconnect.active;
+            }
+            if (reconnecting) {
+                // Said in passing, and nothing else: the tab's state and its
+                // standing notice are the reconnect's.
+                state->OnNotice("cannot " + what + ": reconnecting to the server");
+                return false;
+            }
             // The refusal's rule, as for a refused Send below: an answer
             // keeps its prompt up to retry.
             const std::string message = "cannot " + what + ": this session is not attached";
