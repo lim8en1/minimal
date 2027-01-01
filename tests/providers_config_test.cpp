@@ -2642,14 +2642,28 @@ TEST_CASE("a static model resolved while the catalog had no data is enriched onc
     const auto& before = config.Resolve(ModelRef{"p", "m"});
     REQUIRE(before != nullptr);
     CHECK_FALSE(before->context_window_tokens.has_value());
-    CHECK(config.Resolve(ModelRef{"p", "m@high"}) == nullptr);  // no ladder yet
+    // No ladder yet: a known effort word is taken on trust, as ResolveCached
+    // takes it -- not unknown until the catalog's download lands -- and is
+    // neither cached nor listed.
+    const auto trusted = config.Resolve(ModelRef{"p", "m@high"});
+    REQUIRE(trusted != nullptr);
+    CHECK(trusted->provisional);
+    CHECK(trusted->parameters.at("reasoning_effort") == "high");
+    CHECK(config.Resolve(ModelRef{"p", "m@sideways"}) == nullptr);
+    CHECK(config.VariantsOf(ModelRef{"p", "m"}).empty());
 
     hook.unavailable = false;  // the data arrived
     const auto& after = config.Resolve(ModelRef{"p", "m"});
     REQUIRE(after != nullptr);
     CHECK(*after->context_window_tokens == 200000);
     CHECK(config.VariantsOf(ModelRef{"p", "m"}) == std::vector<std::string>{"low", "high"});
-    CHECK(config.Resolve(ModelRef{"p", "m@high"}) != nullptr);
+    const auto recorded = config.Resolve(ModelRef{"p", "m@high"});
+    REQUIRE(recorded != nullptr);
+    CHECK_FALSE(recorded->provisional);
+
+    // With no catalog to ask, nothing ever records a ladder: a full resolve
+    // takes no word on trust.
+    CHECK(StaticConfig().Resolve(ModelRef{"p", "m@high"}) == nullptr);
 
     // A final miss, by contrast, is asked once.
     const int calls = hook.calls;
