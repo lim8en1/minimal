@@ -40,6 +40,17 @@ std::string RequireString(const json& request, const char* key) {
     return request.at(key).get<std::string>();
 }
 
+// What a serve request sent as its "protocol", for the refusal: a number as
+// written, anything else only by its JSON type, so a client's string is
+// never echoed back whole.
+std::string SentProtocol(const json& request) {
+    if (!request.is_object()) return "the request is not a JSON object";
+    if (!request.contains("protocol")) return "missing";
+    const auto& sent = request.at("protocol");
+    if (sent.is_number()) return "got " + sent.dump();
+    return std::string("got a JSON ") + sent.type_name();
+}
+
 // Whole seconds as "Ns"; anything else in milliseconds, so a sub-second
 // timeout never reads "0s".
 std::string Duration(std::chrono::milliseconds duration) {
@@ -334,7 +345,8 @@ std::string Hub::Serve(const json& request, std::shared_ptr<plugins::PluginSubsc
         !request.at("protocol").is_number_integer() ||
         request.at("protocol").get<std::int64_t>() != kProtocolVersion) {
         throw PluginRefusal("unsupported sdk-tools protocol: \"protocol\" must be " +
-                            std::to_string(kProtocolVersion) + ", the version this server speaks");
+                            std::to_string(kProtocolVersion) +
+                            ", the version this server speaks (" + SentProtocol(request) + ")");
     }
     auto decls = ParseToolsets(request);
     // A client restarting with changed tools would otherwise be refused until
