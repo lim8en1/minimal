@@ -365,13 +365,13 @@ TEST_CASE("compact_messages_structured: blank items are no entries", "[structure
         {"current_task", "the task"},
         {"done", nlohmann::json::array({" ", "kept"})},
         {"important", nlohmann::json::array({nlohmann::json{{"name", "a.txt"}, {"why", " "}},
-                                             nlohmann::json{{"name", "b.txt"}, {"why", "named"}}})}}));
+                                             nlohmann::json{{"name", "b.txt"}, {"why", "named"}, {"how", " "}}})}}));
     const auto result = compact_messages_structured(MixedHistory(), mixed, Params(10), kInstruction);
     REQUIRE(result.has_value());
     const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
     CHECK(text.find("## Done\n- kept\n## ") != std::string::npos);
     CHECK(text.find("a.txt") == std::string::npos);
-    CHECK(text.find("b.txt -- named") != std::string::npos);
+    CHECK(text.find("b.txt -- named\n") != std::string::npos);  // a blank how: no "(how: )"
 }
 
 TEST_CASE("compact_messages_structured: text beside another tool call is no summary",
