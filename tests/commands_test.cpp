@@ -1336,6 +1336,15 @@ TEST_CASE("/reload answers what changed, what it costs, and what it left alone",
               "its previous prompt and tools");
     }
 
+    SECTION("a swap that failed part-way does not claim the session is unchanged") {
+        fixture.reload.error = "agent preset 'build' failed part-way through applying (boom)";
+        fixture.reload.partial = true;
+        const auto result = fixture.Run("reload");
+        CHECK(result.status == Status::kError);
+        CHECK(result.message.find("keeps its previous") == std::string::npos);
+        CHECK(result.message.find("part-way between") != std::string::npos);
+    }
+
     SECTION("it takes no arguments") {
         CHECK(fixture.Run("reload", {"x"}).status == Status::kError);
         CHECK(fixture.reload_calls == 0);

@@ -100,6 +100,7 @@ commands::PromptReload Session::ReloadPrompt() {
         // Not "could not be applied": ApplyPreset commits the preset before
         // it rebuilds the policies and tool sources, so a throw is almost
         // always a swap left part-way, and the session is not as it was.
+        result.partial = true;
         result.error = "agent preset '" + preset_.key + "' failed part-way through applying (" +
                        std::string(error.what()) + ")";
         return result;

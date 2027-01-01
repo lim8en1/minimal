@@ -99,6 +99,9 @@ CommandResult Dispatch(const CommandRegistry& registry, const std::string& name,
         ConfirmationResponse answer;
         try {
             answer = context.confirmations().RequestConfirmation(request);
+        } catch (const std::exception& error) {
+            context.logger().warn("session {}: /{} confirmation threw: {}",
+                                  context.session().session_id(), name, error.what());
         } catch (...) {
             context.logger().warn("session {}: /{} confirmation threw",
                                   context.session().session_id(), name);
