@@ -80,6 +80,7 @@ private:
     // in progress. Clamped to the rows at each frame (mutable: render).
     mutable std::optional<int> scroll_;
     mutable int row_count_ = 0;   // the last frame's, for the page keys' clamp
+    mutable int follow_row_ = -1; // the last frame's item in progress (-1: none)
     std::chrono::milliseconds unavailable_after_;
     // Since when each unanswered session has waited (Unfetched): its own
     // wait, kept across visits to other tabs and ended by its answer -- a

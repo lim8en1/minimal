@@ -107,7 +107,16 @@ void SpendFeed::RunLoop() {
 std::shared_ptr<const SpendSnapshot> SpendFeed::Fetch(SpendKey key) const {
     nlohmann::json payload{{"by", SpendPeriodName(key.period)}};
     if (key.scope == SpendScope::kProject) payload["project"] = project_;
-    const auto response = api_->PluginCall(kPluginName, kMethod, payload.dump());
+    // A throw from the seam would end this thread and, uncaught, the client:
+    // a failed fetch, retried like any other (TotalsFeed's rule).
+    std::optional<std::string> response;
+    try {
+        response = api_->PluginCall(kPluginName, kMethod, payload.dump());
+    } catch (const std::exception& error) {
+        common::DefaultLogger().warn("cost-view: spend call threw: {}", error.what());
+    } catch (...) {
+        common::DefaultLogger().warn("cost-view: spend call threw");
+    }
     if (!response.has_value()) return nullptr;   // refused, no such method, or transport
     auto snapshot = ParseSpend(*response);
     if (!snapshot.has_value()) return nullptr;

@@ -240,25 +240,27 @@ TEST_CASE("the spend model parses the report and never prices the unknown as zer
     CHECK_FALSE(ParseSpend("[]").has_value());
     const auto hostile = ParseSpend(
         R"({"buckets": [{"label": 7, "cost": -1.0, "cost_known": true, "turns": "x"}, 5],
-            "total": {}})");
+            "total": {"turns": 0}})");
     REQUIRE(hostile.has_value());
     CHECK(hostile->buckets[0].label.empty());
     CHECK_FALSE(hostile->buckets[0].cost_known);
     CHECK(hostile->buckets[0].turns == 0);
     // A missing cost_known is unknown, not free.
-    CHECK_FALSE(ParseSpend(R"({"buckets": [{"cost": 0.0, "turns": 1}], "total": {}})")
+    CHECK_FALSE(ParseSpend(R"({"buckets": [{"cost": 0.0, "turns": 1}], "total": {"turns": 0}})")
                     ->buckets[0]
                     .cost_known);
     // Known with no figure (missing or mistyped) is unknown too: it read $0.
     const auto figureless = ParseSpend(
         R"({"buckets": [{"cost_known": true, "turns": 1}, {"cost": "2", "cost_known": true,
-            "turns": 1}], "total": {}})");
+            "turns": 1}], "total": {"turns": 0}})");
     REQUIRE(figureless.has_value());
     CHECK(FormatSpendCost(figureless->buckets[0]) == "cost?");
     CHECK(FormatSpendCost(figureless->buckets[1]) == "cost?");
     // No window total is no report: its line would read $0 over real spend.
     CHECK_FALSE(ParseSpend(R"({"buckets": []})").has_value());
     CHECK_FALSE(ParseSpend(R"({"buckets": [], "total": 5})").has_value());
+    // An empty total is none either: its 0 turns drew "$0.0000".
+    CHECK_FALSE(ParseSpend(R"({"buckets": [{"cost": 1.0, "turns": 1}], "total": {}})").has_value());
 }
 
 TEST_CASE("spend bars are proportional to the largest bucket", "[cost_view][spend]") {

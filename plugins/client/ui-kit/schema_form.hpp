@@ -9,11 +9,12 @@
 // sends the text to whoever owns the schema and reports the answer back
 // through the state's status line.
 //
-// Keys: up/down (k/j) select; enter (or space) toggles a boolean, steps or
-// hands an enum or a model ref to the owner's chooser (on_pick), opens the
-// inline editor (enter saves, esc cancels; a secret is typed masked), or
-// opens a structured value (a list item, a map entry, a schema-less object)
-// as a level of its own, left with esc (kept) or x (discarded); e edits a
+// Keys: up/down (k/j) select; enter toggles a boolean, hands an enum or a
+// model ref to the owner's chooser (on_pick; without one an enum steps),
+// opens the inline editor (enter saves, esc cancels; a secret is typed
+// masked), or opens a structured value (a list item, a map entry, a
+// schema-less object) as a level of its own, left with esc (kept) or x
+// (discarded); space toggles a boolean and steps an enum; e edits a
 // structured value's raw JSON on one line; a adds a member to a schema-less
 // level; ctrl+up/down (K/J) move a list item; d / delete resets the field to
 // its default or deletes an entry (a set secret or an entry asks for a

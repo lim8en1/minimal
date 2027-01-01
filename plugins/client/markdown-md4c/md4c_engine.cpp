@@ -75,8 +75,8 @@ private:
             rendered_epoch_ = theme.epoch();
             theme_ = &theme;
             if (finalize_pending_) {
+                view_.Finalize();   // a throw keeps it pending for the next frame
                 finalize_pending_ = false;
-                view_.Finalize();
             }
             return view_.Render();
         }

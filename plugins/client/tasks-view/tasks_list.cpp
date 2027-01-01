@@ -215,7 +215,9 @@ std::vector<ListRow> TasksSource::AllTabsRows(const ListFilterState& filter) con
         item.kind = TaskRowItem::Kind::Tab;
         item.session_id = tab.session_id;
         std::string name = OneLine(tab.display_name);
-        item.tab_name = name.empty() ? std::string(plugins::kUnnamedSessionLabel) : std::move(name);
+        item.tab_name = name.find_first_not_of(' ') == std::string::npos
+                            ? std::string(plugins::kUnnamedSessionLabel)
+                            : std::move(name);
         item.focused_tab = tab.session_id == focused;
         for (const auto& task : snapshot.tasks) {
             if (!TaskPasses(task, filter)) continue;

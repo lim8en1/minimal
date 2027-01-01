@@ -5,7 +5,6 @@
 #include <utility>
 
 #include "minimal/client/sdk/utf8.hpp"
-#include "minimal/client/sdk/wrapped_line.hpp"
 #include "notice_line_policy.hpp"
 
 namespace minimal::client::notice_line {
@@ -28,14 +27,12 @@ ftxui::Element RenderOne(const CommandNotice& notice, const Theme& theme,
         // One row per line, not one text() over the whole message: text()
         // declares itself ONE row tall regardless of embedded '\n's, so a
         // multi-line notice drew past its row over whatever came below.
-        // WrappedLine: a line wider than the terminal wraps inside the
+        // paragraph(): a line wider than the terminal wraps inside the
         // viewport instead of losing its tail -- an error's END is often the
-        // useful part. paragraph() broke only at spaces, so a long path or
-        // URL still lost it, and it folded the leading space away. Tabs go to
-        // their stops; a CRLF's CR and other controls are dropped.
-        Element line = WrappedLine(
-            {TextRun{" " + StripControlChars(ExpandTabs(remaining.substr(pos, end - pos)))}},
-            MutedColor(theme));
+        // useful part. A tab is a word break (FTXUI drops it, fusing the
+        // words either side); a CRLF's CR and other controls are dropped.
+        Element line = paragraph(
+            " " + StripControlChars(ExpandTabs(remaining.substr(pos, end - pos))));
         if (hits != nullptr && lines.empty()) {
             // In a vbox of its own: an hbox gives every child its full
             // height, and the reflected box spanned each wrapped row of the

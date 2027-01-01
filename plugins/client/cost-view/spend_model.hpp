@@ -111,8 +111,12 @@ inline std::optional<SpendSnapshot> ParseSpend(const std::string& payload) {
     for (const auto& bucket : *buckets) snapshot.buckets.push_back(ParseSpendRow(bucket));
     // No window total is no report: the panel's total line would read $0
     // over buckets that show real spend.
+    // An empty total ({}) counts as none: its 0 turns drew "$0.0000".
     const auto total = body.find("total");
-    if (total == body.end() || !total->is_object()) return std::nullopt;
+    if (total == body.end() || !total->is_object() || !total->contains("turns") ||
+        !total->at("turns").is_number()) {
+        return std::nullopt;
+    }
     snapshot.total = ParseSpendRow(*total);
     if (const auto current = body.find("current");
         current != body.end() && current->is_object()) {

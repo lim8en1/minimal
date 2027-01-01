@@ -61,8 +61,10 @@ public:
     // accumulated so far. NOT terminal: a later AppendDelta re-arms the view.
     void Finalize();
 
-    // Re-parses when nothing has been rendered yet (or since Invalidate), and
-    // otherwise only if !finalized_ && the text changed && elapsed >= debounce.
+    // Re-parses when nothing has been rendered yet (or since Invalidate), or
+    // when the last parse had no text (the first text is not held back a
+    // debounce), and otherwise only if !finalized_ && the text changed &&
+    // elapsed >= debounce.
     // Cheap between reparses: returns the cached element.
     ftxui::Element Render() const;
     // Drops the cached element, finalized or not: the next Render() reparses

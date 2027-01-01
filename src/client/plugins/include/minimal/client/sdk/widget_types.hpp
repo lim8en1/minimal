@@ -62,8 +62,9 @@ struct MenuRow {
 // read what the handler needs before calling it.
 struct MenuContext {
     const std::vector<MenuRow>& rows;
-    // -1 when no selectable row is highlighted -- an empty list, or one of
-    // headers only (`rows` may still hold them): check before indexing.
+    // An index into rows; -1 when no selectable row is highlighted (an empty
+    // list, or headers only). Check the row's `header` before acting on it:
+    // a move can pass over one.
     int selected;
     const std::string& filter;
 };

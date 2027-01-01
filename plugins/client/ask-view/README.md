@@ -27,7 +27,7 @@ aliased `ask_user` keeps them):
 | Space | Pick or toggle the highlighted row. Picking "Type your own answer" (by any key or a click) moves into its text line |
 | ↑/↓ | Move the highlight; past a list's first or last row, into the previous or next question |
 | Tab | Skip to the next question, leaving this one as it is (from its list or its text line, whose text stays); past the last (even a lone question's) the review list, which shows what goes unanswered |
-| Esc | In the text line: back to its list. Elsewhere: dismiss AND stop the turn (Esc is the turn-cancel key everywhere else). Once anything is picked, a second Esc is needed; moving the highlight is not a pick |
+| Esc | In the text line: back to its list. Elsewhere: dismiss AND stop the turn (Esc is the turn-cancel key everywhere else). Once anything would be sent (a pick, or text in a chosen "Type your own answer"), a second Esc is needed; moving the highlight is not a pick, and "Type your own answer" chosen with no text is no answer |
 
 The text line takes several lines. A paste keeps its line breaks and tabs
 (bracketed paste): nothing pasted is a key, so a pasted JSON block never
