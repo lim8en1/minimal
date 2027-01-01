@@ -19,6 +19,7 @@ public:
     using Clock = std::chrono::steady_clock;
 
     void NoteKeystroke(Clock::time_point at) { last_key_ = at; }
+    std::optional<Clock::time_point> last_key() const { return last_key_; }
 
     // Empty: show the modal for `request_id` now, recorded in `revealed_for`
     // so later keys keep it shown. Otherwise when to ask again. `request_id`

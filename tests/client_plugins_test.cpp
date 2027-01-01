@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <optional>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -773,11 +774,18 @@ TEST_CASE("host reads answer empty until the TUI attaches them, then through eve
     HostUi* bound = provider->UiFor("some-plugin");
     CHECK(bound->KeyBindings().empty());
     CHECK(bound->CommandCatalog().empty());
+    CHECK_FALSE(bound->LastKeyAt().has_value());
+    const auto typed_at = std::chrono::steady_clock::time_point{} + std::chrono::hours(1);
     provider->AttachReads(
         {.key_bindings = [] { return std::vector<KeyBindingInfo>{{"tab.next", "alt+down", "next tab", "tabs", 0}}; },
          .command_catalog = [] { return std::vector<CommandCatalogEntry>{{.name = "cost"}}; },
-         .client_plugins = [] { return std::vector<ClientPluginInfo>{{.id = "x.so", .name = "x"}}; }});
+         .client_plugins = [] { return std::vector<ClientPluginInfo>{{.id = "x.so", .name = "x"}}; },
+         .last_key = [typed_at] {
+             return std::optional<std::chrono::steady_clock::time_point>(typed_at);
+         }});
     REQUIRE(bound->KeyBindings().size() == 1);
+    // The consent prompts' typing guard reads the editor's keys through it.
+    CHECK(bound->LastKeyAt() == std::optional<std::chrono::steady_clock::time_point>(typed_at));
     // Every read reaches a plugin through its own bound ui, not just the
     // provider: a forward missing there answered the interface's empty default.
     REQUIRE(bound->ClientPlugins().size() == 1);
@@ -791,6 +799,7 @@ TEST_CASE("host reads answer empty until the TUI attaches them, then through eve
     provider->Detach();
     CHECK(bound->KeyBindings().empty());
     CHECK(provider->CommandCatalog().empty());
+    CHECK_FALSE(bound->LastKeyAt().has_value());
     CHECK(provider->Activity() != nullptr);  // the interface's "no tabs", never null
     CHECK(provider->Activity()->tabs.empty());
 }

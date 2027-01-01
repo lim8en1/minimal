@@ -57,6 +57,7 @@ TEST_CASE("modal reveal gate: a modal waits for typing to settle, then stays sho
     std::string revealed_for;
 
     SECTION("nobody typing: shown at once") {
+        CHECK_FALSE(gate.last_key().has_value());
         CHECK_FALSE(gate.HoldUntil(revealed_for, "r1", t0).has_value());
         CHECK(revealed_for == "r1");
     }
@@ -69,6 +70,7 @@ TEST_CASE("modal reveal gate: a modal waits for typing to settle, then stays sho
 
     SECTION("typing: held until the keys stop, then shown for good") {
         gate.NoteKeystroke(t0);
+        CHECK(gate.last_key() == std::optional<Clock::time_point>(t0));   // HostUi::LastKeyAt
         const auto hold = gate.HoldUntil(revealed_for, "r1", t0 + std::chrono::milliseconds(10));
         REQUIRE(hold.has_value());
         CHECK(*hold == t0 + kModalRevealSettle);
