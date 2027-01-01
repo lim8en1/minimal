@@ -17,13 +17,20 @@ reference is CONFIGURATION.md § commands/.
 Two separate hooks, because they run at two different times against two
 different registries:
 
-1. **Global** (`<config>/commands/`) — registered once, at server startup,
-   into the process-wide command registry. Trusted: this is the operator's
-   own config. A command re-reads its file at invocation when the file's
-   mtime or size moved, so an edit runs at once; a file that no longer
-   parses, or was removed, runs nothing and says why. Adding or removing a
-   file takes a restart: the reloadable `commands` reports edits, broken
-   files and the files waiting for a restart at `/reload`.
+1. **Global** (`<config>/commands/`) — loaded at server startup into the
+   plugin's replaceable command set
+   (`minimal_plugin_register_replaceable_commands`), consulted after the
+   built-in and plugin commands. Trusted: this is the operator's own
+   config. A command re-reads its file at invocation when the file's mtime
+   or size moved, so an edit runs at once; a file that no longer parses, or
+   was removed, runs nothing and says why. The reloadable `commands`
+   rescans the directory at each session start and `/reload` when its
+   fingerprint moved (a file added, removed or edited), replacing the set,
+   and reports `/x added`, `/x removed`, `/x re-read` and what did not load.
+   Lookups and the `/` listing never rescan; a command running from the
+   old set finishes on it. A file named like a built-in or plugin command
+   is left out (that command keeps the name) with a startup warning and a
+   `/reload` problem.
 2. **Project-local** (`<project_root>/.minimal/commands/`, walking
    ancestors up to the git root) — registered lazily, the first time a
    session rooted at that project asks for its command catalog

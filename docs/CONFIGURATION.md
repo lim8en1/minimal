@@ -3004,9 +3004,12 @@ Prompt content is read when it is used, so editing it needs no restart:
   edit that broke the preset leaves the session as it was. Headless:
   `minimal run --resume <id> /reload`.
 - **Commands**: an edit to a command file runs at its next invocation, in
-  every session. Adding or removing a global command still takes a
-  restart (`/reload` says which files are waiting for one); project
-  commands are rescanned on their own.
+  every session. A global command file added or removed is picked up at the
+  next session start or `/reload` in any tab, which rescans `commands/` when
+  anything in it changed (`/reload` lists each `/x added`, `/x removed` or
+  `/x re-read`, and a file that did not load, with why). Typing `/` or
+  listing commands never rescans. A command already running finishes as it
+  started. Project commands are rescanned on their own.
 - **Settings saved from `/config`**: `settings.json`'s live fields --
   `default_agent_preset`, `default_model`, `fallback_models` and
   `compaction.compaction_strategy` -- apply without a restart, to every
@@ -3041,13 +3044,17 @@ Prompt content is read when it is used, so editing it needs no restart:
 Every `commands/*.md` file becomes a `/`-command (the file stem is the name).
 Step-by-step walkthrough with runnable examples:
 **[docs/COMMANDS_HOWTO.md](COMMANDS_HOWTO.md)**.
-Discovery merges `<config>/commands/` (global, registered once at server
-startup) with the SESSION's own project root's `.minimal/commands/`
+Discovery merges `<config>/commands/` (global: loaded at server startup and
+rescanned at a session start or `/reload` when a file there was added,
+removed or changed) with the SESSION's own project root's `.minimal/commands/`
 (registered lazily, the first time a session rooted there needs its
 catalog, then cached for that root and rebuilt when a file there changes —
 `ProjectCommandSource`); the nearest
 directory wins a stem collision, and a project command may shadow a global
-markdown command of the same name (never a built-in or plugin command). The composed prompt is submitted as the turn itself via
+markdown command of the same name (never a built-in or plugin command). A
+global file named like a built-in or plugin command is not loaded: that
+command keeps the name, and the startup check and `/reload` warn (rename the
+file, or give it a `plugins.json` alias `"commands-md.<stem>"`). The composed prompt is submitted as the turn itself via
 the sanctioned shorthand path — results of the RUN (errors, the submit
 notice) never enter the chat.
 

@@ -36,7 +36,7 @@ Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled 
 | `metadata-modelsdev` | A metadata catalog over [models.dev](https://models.dev) for every backend kind: a model's missing context window, output cap and `@effort` ladder, after its config and its backend's listing (CONFIGURATION.md "Metadata enrichment"). Downloaded at the first lookup, never at startup or a session's start; stored in the plugin's data dir (`catalog.json`) and refreshed in the background (`plugins.d/metadata-modelsdev.json`: `refresh_hours`, `fetch_timeout_ms`). Offline, no answer, never a failed listing. Disabled, models get only what config and listings say |
 | `metadata-huggingface` | A metadata catalog over [Hugging Face](https://huggingface.co), asked after `metadata-modelsdev`, for a model whose listing names its weights (the `llamacpp` dialect's `--model` file or `--hf-repo`): the upstream repository of exactly that name, and from its chat template the `@effort` ladder -- `@none` when it switches thinking off on `enable_thinking`, the `reasoning_effort` values it compares (also by membership in a named list or dict, or through an alias); an upstream without a template read through its GGUF copy's extracted metadata from the API, never a model file; never a guessed one (CONFIGURATION.md "Metadata enrichment"). Looked up at a listing fetch, never at startup or a session's start; answers stored in the plugin's data dir (`answers.json`) and checked again by ETag (`plugins.d/metadata-huggingface.json`: `refresh_hours`, `fetch_timeout_ms`). Offline, no answer, never a failed listing. Disabled, nothing is asked |
 | `commands-core` | Commands `/help`, `/clear`, `/compact`, `/reload`, `/agent`, `/model`, `/sessions`, `/secret` (named secrets in `<data dir>/secrets.json`, referenced as `secret:<name>`; `/secret import` reads a key file in a format a plugin's `SecretImporter` provides) — `/mcp` is the `mcp` plugin's, `/subagent-model` the `subagents` plugin's |
-| `commands-md` | Turns `commands/*.md` files into `/`-commands (config dir and project `.minimal/commands/` — see CONFIGURATION.md, how-to in COMMANDS_HOWTO.md). An edited file runs at its next invocation; the reloadable `commands` reports at `/reload` what needs a restart |
+| `commands-md` | Turns `commands/*.md` files into `/`-commands (config dir and project `.minimal/commands/` — see CONFIGURATION.md, how-to in COMMANDS_HOWTO.md). An edited file runs at its next invocation; the global files are its replaceable command set, rescanned by its reloadable `commands` at a session start or `/reload` when the directory changed (a name a built-in holds is left out, with a warning) |
 | `checklist` | Tools `checklist_set`, `checklist_update`, `checklist_view` + cross-plugin RPC endpoint `checklist.rpc`, and the `checklist.endpoint` whose push stream `checklist-view` subscribes to. A session's list outlives its end (a resume keeps it) and goes when the session is deleted or purged (`OnSessionDeleted`) |
 | `sdk-tools` | Tools served by a connected SDK client (tool source `sdk`, tools `sdk__<toolset>__<tool>`): the client subscribes to `sdk-tools serve`, each call is pushed to it, and its `result` call answers. Routed per session (`bind`); default permission allow. Inert until a client connects. See its README |
 | `signals-message` | Tools `message_session` (message a session by id, or `"parent"`) and `search_sessions` (find sessions and their relation to you), on the core `signals` and `session_support` services |
@@ -396,6 +396,18 @@ registry it fills, and `plugin_context.hpp` comes with it):
   never persisted; the client drops the rows with the command's result
   (a failed command's stay until the next submit). Return
   `CommandResult::Cancelled` when the user declined or interrupted it
+- `minimal_plugin_register_replaceable_commands` — `/`-commands the plugin
+  replaces whole while the server runs, for commands built from content
+  that changes (commands-md's global files). Called once at startup with
+  the plugin's own `commands::ReplaceableCommands` set
+  (`minimal/commands/replaceable_commands.hpp`): keep it, fill it with
+  `Replace`, and call `Replace` again when the content changed -- from your
+  reloadable (below), so the work happens at a session start or `/reload`,
+  never when a command is looked up. `Replace` answers what it added and
+  removed. A name a code command (or an earlier plugin's set) holds is left
+  out and reported as a conflict: a startup warning, not a failed start.
+  `plugins.json` aliases apply to the set's commands at each `Replace`. A
+  command running from the old set finishes on it
 - `minimal_plugin_register_services` — cross-plugin pull services
   (`ServiceRegistry`)
 - `minimal_plugin_register_mention_resolver` — `@`-mentions (exclusive)
@@ -1073,7 +1085,8 @@ void minimal_plugin_register_reloadables(minimal::agent::ReloadRegistry& registr
   already fresh) or for content another plugin re-reads.
 
 The bundled consumers are `compaction-structured` (its instruction),
-`commands-md` (global command files) and `skills` (what does not load).
+`commands-md` (rescans its global command files) and `skills` (what does
+not load).
 
 ### Background work: `core.pending_tasks`
 

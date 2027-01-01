@@ -38,11 +38,14 @@ Nearest directory wins a stem collision; project shadows global:
 The two rows register at different times, because there is no session (and so
 no project root) until one exists:
 
-- **Global** (`<config>/commands/`) registers once, at **server startup**.
-  An **edit** to a file there needs no restart: the command re-reads its
-  file whenever it changed, so the next invocation runs the new version (a
-  file that no longer parses runs nothing and says why; `/reload` lists
-  it). **Adding or removing** a file still takes a server restart.
+- **Global** (`<config>/commands/`) loads at **server startup**. An **edit**
+  to a file there needs no restart: the command re-reads its file whenever
+  it changed, so the next invocation runs the new version (a file that no
+  longer parses runs nothing and says why; `/reload` lists it). A file
+  **added or removed** is picked up at the next **session start or
+  `/reload`** in any tab, which lists it (`/deploy added`). A file named
+  like a built-in command (`help.md`) is not loaded; the built-in keeps
+  the name and `/reload` says so.
 - **Project-local** registers lazily, the **first time a session rooted at
   that project** asks for its command catalog, and is cached for that root —
   **rebuilt automatically** when a file there is added, edited or removed
@@ -295,7 +298,7 @@ load (shape is checked at parse time).
 [`examples/commands/`](../examples/commands/) holds the files used in this
 walkthrough. Copy one into a discovery directory: a project's
 `.minimal/commands/` is picked up on the next invocation (§2); a copy in the
-global `commands/` needs a server restart.
+global `commands/` at the next `/reload` or new session.
 
 ```sh
 mkdir -p .minimal/commands
