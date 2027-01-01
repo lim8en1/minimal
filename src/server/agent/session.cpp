@@ -1442,7 +1442,9 @@ bool Session::InterruptRunningLocked() {
     // CANCEL BEATS PAUSE. Cancel is "stop now" -- the operator escalating past
     // a pause they just set (or forgot about). Leaving the paused component
     // set would fence the very next turn behind a state the operator just
-    // overrode.
+    // overrode. Not once the session is ending: there is no next turn, and
+    // Terminate may already have stored the pause it closes with.
+    if (terminated_.load(std::memory_order_acquire)) return false;
     const bool was_paused = pause_.paused();
     pause_.ClearPaused();
     // And what the pause left owed: a paused turn's continuation, run by the

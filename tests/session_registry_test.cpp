@@ -3059,3 +3059,20 @@ TEST_CASE("a message to a session reopened paused resumes it, and the row follow
     CHECK(f.providers.last->call_count() == 1);
     CHECK(f.Stored() == session::PauseState::kNotPaused);
 }
+
+TEST_CASE("a resume that closes the live paused session reopens it paused",
+          "[session_registry][pause][resume]") {
+    // ReleaseForResume: the detached live session is closed at once for the
+    // resume that names it, and the reopen finds the pause on the row.
+    PauseRestartFixture f;
+    auto session = f.Open(false);
+    const auto handle = Subscribe(*session);
+    Unsubscribe(*session, handle);
+    session->SetPaused(true);
+    REQUIRE(session->WaitForIdleForTesting(5s));
+    session.reset();
+
+    REQUIRE(f.fixture.registry->ReleaseForResume(f.id));
+    CHECK(f.Stored() == session::PauseState::kPaused);
+    CHECK(f.Open(true)->paused());
+}
