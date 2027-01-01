@@ -1358,8 +1358,10 @@ void SessionRegistry::ReapOnce() {
                              ": finished child session was detached; collecting");
                 continue;
             }
+            // The TTL counts from the later of the two as well: a brief
+            // attach between sweeps restarts it.
             if (reaper_config_.detached_idle_ttl.count() > 0 &&
-                quiet_for >= reaper_config_.detached_idle_ttl) {
+                std::min(quiet_for, detached_for) >= reaper_config_.detached_idle_ttl) {
                 reap(it, "session " + it->first + ": detached and quiescent for " +
                              std::to_string(reaper_config_.detached_idle_ttl.count()) +
                              "s; terminating");

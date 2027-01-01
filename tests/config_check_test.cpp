@@ -14,6 +14,7 @@
 #include "loopback_http_server.hpp"
 #include "minimal/agent/provider_resolver.hpp"
 #include "minimal/common/logger.hpp"
+#include "minimal/config/provider_config_extensions.hpp"
 #include "minimal/config/providers_config.hpp"
 #include "minimal/ext/tools-web/search_backend.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
@@ -132,6 +133,25 @@ TEST_CASE("a discover entry whose backend no plugin registers is a problem, not 
     const std::string problem = resolver.ModelRefProblem("disc/served");
     CHECK(problem.rfind("not checked", 0) != 0);
     CHECK_THAT(problem, ContainsSubstring("openai"));
+}
+
+TEST_CASE("a model under an entry skipped for its backend names the backend",
+          "[config_check][regression]") {
+    // The parse leaves an entry whose backend no loaded plugin registers out
+    // of provider_entries (unavailable_entries): "resolves to nothing" would
+    // send the operator looking for a typo instead of the missing plugin.
+    const testing::TempDir dir;
+    std::ofstream(dir.path() / "providers.json") << R"({"providers": {
+        "gone": {"backend": "unloaded", "url": "http://localhost:1/v1", "models": {"m": {}}}}})";
+    config::ProviderConfigExtensions extensions;
+    extensions.SetLoadedBackends({"openai"});
+    const auto catalog = config::LoadProvidersConfig(dir.path() / "providers.json", {}, &extensions);
+    REQUIRE(catalog.unavailable_entries().count("gone") == 1);
+    llm::ProviderFactoryRegistry factories;
+    const agent::ProviderResolver resolver(catalog, factories, common::DefaultLogger());
+
+    const std::string problem = resolver.ModelRefProblem("gone/m");
+    CHECK_THAT(problem, ContainsSubstring("needs backend 'unloaded'"));
 }
 
 TEST_CASE("a provider factory's non-standard throw is ResolveLlm's error, not an exception",
