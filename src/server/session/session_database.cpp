@@ -2596,6 +2596,8 @@ std::vector<SessionSummary> SessionDatabase::ListSessions(const ListSessionsFilt
     }
     std::optional<std::string> presets;
     if (!filter.agent_presets.empty()) presets = json_array(filter.agent_presets);
+    std::optional<std::string> fold_exempt;
+    if (!filter.fold_exempt.empty()) fold_exempt = json_array(filter.fold_exempt);
 
     std::lock_guard lock(mu_);
     // kSessionsPageSql (in the header) carries the full story of the cursor:
@@ -2642,6 +2644,7 @@ std::vector<SessionSummary> SessionDatabase::ListSessions(const ListSessionsFilt
     sqlite3_bind_int(query.stmt, 11, outcome_bits);
     BindOptionalText(query.stmt, 12, presets);
     BindOptionalText(query.stmt, 13, filter.root_session_id);
+    BindOptionalText(query.stmt, 14, fold_exempt);
 
     std::vector<SessionSummary> out;
     int rc = SQLITE_OK;

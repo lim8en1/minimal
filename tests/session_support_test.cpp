@@ -83,8 +83,9 @@ struct SupportFixture {
 
     // A session backed by a REAL row (SessionSupport's rename path reads and
     // writes the database, unlike registry-only tests).
-    std::shared_ptr<agent::Session> CreateSession(const std::string& name) {
-        const auto row = db->CreateSession(name, "/p", "build");
+    std::shared_ptr<agent::Session> CreateSession(const std::string& name,
+                                                  const session::SessionLinks& links = {}) {
+        const auto row = db->CreateSession(name, "/p", "build", std::nullopt, links);
         agent::SessionParams params;
         params.session_id = row.session_id;
         params.name = name;
@@ -360,6 +361,31 @@ TEST_CASE("a roots-only stored listing is not crowded out by a review's node run
                       [&](const auto& row) { return row.session_id == real.session_id; }));
     query.roots_only = false;
     CHECK(fixture.support->ListSessions(query).size() == 500);
+}
+
+TEST_CASE("a roots-only stored listing never folds a live session away",
+          "[session_support][signals_message][regression]") {
+    // The fold is for stored rows (SessionListQuery::roots_only); the store
+    // folded every launched row, live ones included, so a live run -- a
+    // subagent looking for itself -- went missing.
+    SupportFixture fixture;
+    const auto launcher = fixture.db->CreateSession("lead", "/p", "build");
+    session::SessionLinks links;
+    links.origin = "headless";
+    links.launched_by_session_id = launcher.session_id;
+    auto live_run = fixture.CreateSession("live run", links);
+    REQUIRE(live_run != nullptr);
+    const auto stored_run =
+        fixture.db->CreateSession("stored run", "/p", "node", std::nullopt, links);
+
+    agent::SessionListQuery query;
+    query.live_only = false;
+    query.roots_only = true;
+    std::vector<std::string> ids;
+    for (const auto& row : fixture.support->ListSessions(query)) ids.push_back(row.session_id);
+    CHECK(std::find(ids.begin(), ids.end(), live_run->info().session_id) != ids.end());
+    CHECK(std::find(ids.begin(), ids.end(), stored_run.session_id) == ids.end());
+    CHECK(std::find(ids.begin(), ids.end(), launcher.session_id) != ids.end());
 }
 
 TEST_CASE("GroupOfSession reports a session's group and first member; SetGroupTitle is once",

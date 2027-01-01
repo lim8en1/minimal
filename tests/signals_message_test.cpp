@@ -246,8 +246,10 @@ public:
         for (const auto& s : sessions) {
             if (query.live_only && !s.live) continue;
             if (query.project_root && s.project_root != *query.project_root) continue;
-            // Live rows too, as the store does.
-            if (fold_launched && query.roots_only && !s.launched_by_session_id.empty()) continue;
+            // Stored rows only: the host never folds a live one.
+            if (fold_launched && query.roots_only && !s.live && !s.launched_by_session_id.empty()) {
+                continue;
+            }
             if (query.limit > 0 && out.size() >= static_cast<std::size_t>(query.limit)) break;
             out.push_back(s);
         }

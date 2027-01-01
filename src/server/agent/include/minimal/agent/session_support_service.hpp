@@ -96,7 +96,8 @@ struct SessionListQuery {
     // in their OWN project -- a review's dozens of node sessions would
     // otherwise fill a bounded window and push the sessions people started
     // out of it. A run or member in another project than its launcher or
-    // group stays listed there.
+    // group stays listed there, and a live session is never folded (the fold
+    // is for stored rows; a live one competes for the window like any row).
     bool roots_only = false;
 };
 
