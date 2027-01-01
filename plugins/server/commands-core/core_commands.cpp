@@ -1152,16 +1152,17 @@ private:
         try {
             entries = config::ParseSecretStore(file.contents);
         } catch (const std::exception& e) {
-            return CommandResult::Error(e.what());
+            return CommandResult::Error(common::FoldControls(e.what()));
         }
         if (entries.empty()) return CommandResult::Ok("no secrets stored (" + path.string() + ")");
-        // Names and host bindings only -- never a value.
+        // Names and host bindings only -- never a value; folded, as a
+        // hand-edited store's keys can hold control bytes.
         std::string out = path.string() + ":";
         for (const auto& [name, entry] : entries) {
-            out += "\n  " + name;
+            out += "\n  " + common::FoldControls(name);
             if (!entry.hosts.empty()) {
                 out += "  hosts:";
-                for (const auto& host : entry.hosts) out += " " + host;
+                for (const auto& host : entry.hosts) out += " " + common::FoldControls(host);
             }
         }
         return CommandResult::Ok(out);
