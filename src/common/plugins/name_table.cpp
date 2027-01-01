@@ -28,6 +28,18 @@ bool NameTable::Claims(std::string_view qualified_key) const {
     return identities_.count(std::string(qualified_key)) != 0;
 }
 
+std::vector<std::string> NameTable::PluginsClaiming(std::string_view qualified_key) const {
+    std::vector<std::string> plugins;
+    if (!Claims(qualified_key)) return plugins;
+    for (const auto& r : registrations_) {
+        if (r.stable_identity == qualified_key &&
+            std::find(plugins.begin(), plugins.end(), r.plugin_name) == plugins.end()) {
+            plugins.push_back(r.plugin_name);
+        }
+    }
+    return plugins;
+}
+
 void NameTable::SetAlias(std::string qualified_key, std::string alias) {
     if (policy_ == Policy::kSlot) {
         common::DefaultLogger().warn("alias '{}' targets a non-aliasable key; ignored",
@@ -93,6 +105,18 @@ AliasRouting RouteAliases(const std::map<std::string, std::string>& aliases,
             const bool claimed = std::any_of(tables.begin(), tables.end(),
                                              [&](NameTable* table) { return table->Claims(key); });
             (claimed ? routing.targets_core : routing.dangling).push_back(key);
+            continue;
+        }
+        std::vector<std::string> plugins;
+        for (NameTable* table : tables) {
+            for (auto& plugin : table->PluginsClaiming(key)) {
+                if (std::find(plugins.begin(), plugins.end(), plugin) == plugins.end()) {
+                    plugins.push_back(std::move(plugin));
+                }
+            }
+        }
+        if (plugins.size() > 1) {
+            routing.ambiguous.push_back(key);
             continue;
         }
         bool named = false;

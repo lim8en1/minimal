@@ -141,3 +141,28 @@ TEST_CASE("RouteAliases reports a core-qualified key core never registered as da
     CHECK(routing.dangling == std::vector<std::string>{".spawn_subagnet"});
     CHECK(routing.targets_core.empty());
 }
+
+TEST_CASE("RouteAliases refuses a key two plugins compose across tables",
+          "[name_table][dotted][regression]") {
+    // Tool ("a.b","c") and command ("a","b.c") both compose "a.b.c", but each
+    // table sees one registration, so neither Resolve() called it ambiguous
+    // -- and the one alias renamed both unrelated names.
+    NameTable tools(Policy::kName);
+    NameTable commands(Policy::kName);
+    tools.Register("a.b", "c");
+    commands.Register("a", "b.c");
+    const std::array<NameTable*, 2> tables{&tools, &commands};
+
+    const auto routing = RouteAliases({{"a.b.c", "renamed"}}, tables);
+    CHECK(routing.ambiguous == std::vector<std::string>{"a.b.c"});
+    CHECK(routing.dangling.empty());
+    CHECK_FALSE(tools.Resolve().entries[0].aliased);
+    CHECK_FALSE(commands.Resolve().entries[0].aliased);
+    // One plugin's tool and command under one name is not ambiguous.
+    NameTable more_tools(Policy::kName);
+    NameTable more_commands(Policy::kName);
+    more_tools.Register("p", "x");
+    more_commands.Register("p", "x");
+    const std::array<NameTable*, 2> same{&more_tools, &more_commands};
+    CHECK(RouteAliases({{"p.x", "y"}}, same).ambiguous.empty());
+}
