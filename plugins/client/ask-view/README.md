@@ -21,10 +21,11 @@ aliased `ask_user` keeps them):
 
 | Key | While editing |
 | --- | --- |
-| Enter | Single-pick list: pick the highlighted row and move to the next question. On "Type your own answer" it moves into the text line instead. Checkbox list: next question -- or, with "Type your own answer" ticked and its line still empty, into that line. Text line: next question. After the last question it opens the review list, except a lone single-pick question, which submits its pick at once |
+| Enter | Single-pick list: pick the highlighted row and move to the next question. On "Type your own answer" it moves into the text line instead. Checkbox list: next question -- or, with "Type your own answer" ticked and its line still empty, into that line. Text line: next question -- blank, it stays (a blank line is no answer). After the last question it opens the review list, except a lone single-pick question, which submits its pick at once |
 | `prompt.newline` (default Alt+Enter) | In the text line: a line break. It is the prompt's own newline key, as `keybindings.json` binds it |
-| 1-9 | Pick (single) or toggle (checkbox) that row |
-| Space | Pick or toggle the highlighted row |
+| 1-9 | Single-pick list: pick that row and move on, as Enter does. Checkbox list: toggle that row |
+| Space | Pick or toggle the highlighted row. Picking "Type your own answer" (by any key or a click) moves into its text line |
+| ↑/↓ | Move the highlight; past a list's first or last row, into the previous or next question |
 | Tab | Skip to the next question, leaving this one as it is (from its list or its text line, whose text stays); past the last (even a lone question's) the review list, which shows what goes unanswered |
 | Esc | In the text line: back to its list. Elsewhere: dismiss AND stop the turn (Esc is the turn-cancel key everywhere else). Once anything is picked, a second Esc is needed; moving the highlight is not a pick |
 
@@ -33,7 +34,7 @@ The text line takes several lines. A paste keeps its line breaks and tabs
 advances, picks or submits. A paste that lands on a list rather than in the
 text line is dropped like stray typing: the keys answer again after an
 arrow, Tab or a click. While a paste is under way the hint line says so; if
-its end never arrives (a permission prompt opened over the modal mid-paste),
+its end never arrives (another layer hid the modal mid-paste and took it),
 Esc ends it.
 
 The line wraps to the modal's width and grows to 8 rows, then scrolls with

@@ -233,7 +233,7 @@ TEST_CASE("ask modal: Tab on a lone single-pick question reviews instead of send
     auto modal = MakeAskModal({Q("A", "q?", {"one", "two"})}, "", theme,
                               minimal_test::CoreWidgetKit(), replies.sink());
     const auto asking = RenderFrame(modal);
-    CHECK(asking.find("enter: pick & send") != std::string::npos);
+    CHECK(asking.find("pick & send") != std::string::npos);
     CHECK(asking.find("stop the turn") != std::string::npos);
     REQUIRE(SendEvent(modal, ftx::Event::Tab));
     CHECK(replies.sent.empty());
@@ -340,7 +340,7 @@ TEST_CASE("ask modal: review freezes the picks; Escape peels one level", "[ask_v
     CHECK_FALSE(SendEvent(modal, ftx::Event::CtrlC));       // the host's turn-cancel
     REQUIRE(SendEvent(modal, ftx::Event::Escape));          // -> editing
     CHECK(replies.sent.empty());
-    CHECK(RenderFrame(modal).find("enter: pick") != std::string::npos);
+    CHECK(RenderFrame(modal).find("pick & next") != std::string::npos);
 }
 
 TEST_CASE("ask modal: Escape dismisses at once when nothing is answered, and needs a "
@@ -1046,6 +1046,140 @@ TEST_CASE("ask modal: Tab on the text line skips ahead like the list, the text k
     CHECK(review.find("your answer: abc") != std::string::npos);
 }
 
+TEST_CASE("ask modal: picking \"Type your own answer\" by space or click moves into its line",
+          "[ask_view][regression]") {
+    // Review: only Enter and a digit moved the keys there; space and a click
+    // left them on the list, which swallowed the answer as stray typing.
+    const auto theme = TestTheme();
+    SECTION("space on a single pick") {
+        Replies replies;
+        auto modal = MakeAskModal({Q("A", "q?", {"one", "two"})}, "", theme,
+                                  minimal_test::CoreWidgetKit(), replies.sink());
+        REQUIRE(SendEvent(modal, ftx::Event::ArrowDown));
+        REQUIRE(SendEvent(modal, ftx::Event::ArrowDown));
+        REQUIRE(SendEvent(modal, ftx::Event::Character(" ")));
+        Type(modal, "hi");
+        REQUIRE(SendEvent(modal, ftx::Event::Return));
+        REQUIRE(replies.sent.size() == 1);
+        CHECK(replies.slot(0).at("other") == "hi");
+    }
+    SECTION("space on a checkbox list") {
+        Replies replies;
+        auto modal = MakeAskModal({Q("A", "q?", {"one"}, true)}, "", theme,
+                                  minimal_test::CoreWidgetKit(), replies.sink());
+        REQUIRE(SendEvent(modal, ftx::Event::ArrowDown));
+        REQUIRE(SendEvent(modal, ftx::Event::Character(" ")));
+        Type(modal, "hi");
+        REQUIRE(SendEvent(modal, ftx::Event::Return));   // -> review
+        CHECK(RenderFrame(modal).find("your answer: hi") != std::string::npos);
+    }
+}
+
+TEST_CASE("ask modal: text left in an unticked \"Type your own answer\" is no answer to "
+          "Escape",
+          "[ask_view][regression]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one"}, true)}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));   // tick "other": into its line
+    Type(modal, "abc");
+    REQUIRE(SendEvent(modal, ftx::Event::Escape));           // back to the list
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));   // untick it: nothing answered
+    REQUIRE(SendEvent(modal, ftx::Event::Escape));           // dismissed at once
+    REQUIRE(replies.sent.size() == 1);
+    CHECK(replies.sent[0].outcome == v1::PROMPT_OUTCOME_DISMISSED);
+}
+
+TEST_CASE("ask modal: the hints say what Enter and the digits do where the keys are",
+          "[ask_view][regression]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one"}), Q("B", "q2?", {"x"}, true)}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    CHECK(RenderFrame(modal, 120).find("enter/1-9: pick & next") != std::string::npos);
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));   // "other": into its line
+    // Blank, Enter stays put: the hint does not offer it.
+    auto frame = RenderFrame(modal, 120);
+    CHECK(frame.find("enter: next") == std::string::npos);
+    CHECK(frame.find("tab: skip") != std::string::npos);
+    Type(modal, "a");
+    CHECK(RenderFrame(modal, 120).find("enter: next") != std::string::npos);
+    REQUIRE(SendEvent(modal, ftx::Event::Return));            // -> the checkbox question
+    CHECK(RenderFrame(modal, 120).find("space/1-9: toggle") != std::string::npos);
+}
+
+TEST_CASE("ask modal: ArrowUp past a list's first row goes back to the earlier question",
+          "[ask_view]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one", "two"}), Q("B", "q2?", {"x"})}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));       // skip question 1
+    REQUIRE(SendEvent(modal, ftx::Event::ArrowUp));   // back into question 1
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));   // "two", on to question 2
+    REQUIRE(SendEvent(modal, ftx::Event::Character("1")));   // "x" -> review
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    REQUIRE(replies.sent.size() == 1);
+    CHECK(replies.slot(0).at("selected") == nlohmann::json::array({"two"}));
+    CHECK(replies.slot(1).at("selected") == nlohmann::json::array({"x"}));
+}
+
+TEST_CASE("ask modal: the review names each question, not only its number",
+          "[ask_view][regression]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("", "which approach?", {"one"}), Q("", "how much?", {"x"})}, "",
+                              theme, minimal_test::CoreWidgetKit(), replies.sink());
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));   // -> review
+    const auto review = RenderFrame(modal, 100, 30);
+    CHECK(review.find("1/2  which approach?") != std::string::npos);
+    CHECK(review.find("2/2  how much?") != std::string::npos);
+}
+
+TEST_CASE("ask modal: the review's hint says when a paste is under way", "[ask_view]") {
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("A", "q?", {"one"}, true)}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink());
+    REQUIRE(SendEvent(modal, ftx::Event::Tab));   // -> review
+    REQUIRE(SendEvent(modal, kPasteStart));
+    CHECK(RenderFrame(modal).find("esc: stop pasting") != std::string::npos);
+}
+
+TEST_CASE("ask modal: the newline key fits where one byte of room is left",
+          "[ask_view][regression]") {
+    // Review: the byte guard measured alt+enter's two bytes, not the one it inserts.
+    const auto theme = TestTheme();
+    Replies replies;
+    auto modal = MakeAskModal({Q("Config", "paste it", {"default"})}, "", theme,
+                              minimal_test::CoreWidgetKit(), replies.sink(), AltEnterNewline());
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+    Paste(modal, std::string(minimal::ask_view::kAnswerMaxBytes - 1, 'x'));
+    REQUIRE(SendEvent(modal, ParseKeySpec("alt+enter").front()));
+    Type(modal, "y");   // full now: dropped
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    REQUIRE(replies.sent.size() == 1);
+    const auto other = replies.slot(0).at("other").get<std::string>();
+    CHECK(other.size() == minimal::ask_view::kAnswerMaxBytes);
+    CHECK(other.back() == '\n');
+}
+
+TEST_CASE("answer field layout: an overflowing space breaks the row; a combining mark stays "
+          "with its glyph",
+          "[ask_view][regression]") {
+    using minimal::ask_view::LayoutAnswer;
+    const std::string spaced = "abcd efgh";
+    const auto layout = LayoutAnswer(spaced, 0, 4);
+    REQUIRE(layout.rows.size() == 2);
+    CHECK(spaced.substr(layout.rows[1].begin, layout.rows[1].end - layout.rows[1].begin) ==
+          "efgh");
+    // A wide glyph in a one-column field, then a combining acute accent.
+    const std::string combined = "\xE4\xB8\xAD\xCC\x81";
+    CHECK(LayoutAnswer(combined, 0, 1).rows.size() == 1);
+}
+
 // --- the transcript row --------------------------------------------------------
 
 namespace {
@@ -1260,4 +1394,38 @@ TEST_CASE("chat view: a display renderer whose collapse opinion throws costs tha
     std::string frame;
     CHECK_NOTHROW(frame = RenderElement(view.Render(snap), 100, 30));
     CHECK(frame.find("the pane still draws") != std::string::npos);
+}
+
+TEST_CASE("ask display: a long unbroken answer wraps instead of clipping its tail",
+          "[ask_view][regression]") {
+    const auto theme = TestTheme();
+    minimal::ask_view::AskDisplayRenderer renderer;
+    const nlohmann::json input = nlohmann::json::object();
+    const std::string answer = std::string(100, 'a') + "TAIL";
+    const auto display = AskDisplay("answered", answer);
+    const plugins::ToolResultView view{
+        .tool_name = "ask", .tool_input = input, .display = display, .result_text = "..."};
+    const auto expanded = RenderElement(renderer.Render(view, theme, {}), 60, 10);
+    CHECK(expanded.find("TAIL") != std::string::npos);
+    // The continuation row lines up under the answer, not the arrow.
+    const int row = ScreenLineOf(expanded, "\xE2\x86\xAA");
+    REQUIRE(row > 0);
+    ftxui::Screen screen(60, 10);
+    ftxui::Render(screen, renderer.Render(view, theme, {}));
+    CHECK(screen.PixelAt(5, row).character == "\xE2\x86\xAA");
+}
+
+TEST_CASE("ask display: the collapsed row keeps the answer beside a long question",
+          "[ask_view][regression]") {
+    const auto theme = TestTheme();
+    minimal::ask_view::AskDisplayRenderer renderer;
+    const nlohmann::json input = nlohmann::json::object();
+    auto display = AskDisplay("answered");
+    display["questions"][0]["question"] = std::string(150, 'q') + "?";
+    const plugins::ToolResultView view{
+        .tool_name = "ask", .tool_input = input, .display = display, .result_text = "..."};
+    plugins::RowRenderContext collapsed;
+    collapsed.collapsed = true;
+    CHECK(RenderElement(renderer.Render(view, theme, collapsed), 100).find("-> one") !=
+          std::string::npos);
 }

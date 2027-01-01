@@ -55,14 +55,15 @@ AskKeys ResolveAskKeys(const minimal::client::plugins::HostUi* ui);
 //              the next question (or into the free-text line for "Type your
 //              own answer"); on a checkbox list: next question, or into the
 //              text line while "Type your own answer" is ticked and empty; on
-//              the text line: next question. Past the last question: the
+//              the text line: next question (blank: it stays). Past the last question: the
 //              review list -- except a lone single-pick question, which
 //              submits at once.
 //   newline    (keys.newline, the prompt's newline key) in the text line: a
 //              line break. A bracketed paste keeps its own line breaks and
 //              tabs; nothing in it is a key but Esc, which ends it (a paste
 //              whose end marker another modal swallowed), and Ctrl+C.
-//   1-9        pick (or toggle) that row of the focused list.
+//   1-9        single pick: pick that row and move on, as Enter; checkbox:
+//              toggle it.
 //   Tab        next question, leaving this one as it is (skip), from the
 //              list or the text line; past the last, always the review list.
 //   space      pick/toggle the highlighted row.

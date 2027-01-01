@@ -119,6 +119,16 @@ int FocusedTextLine(const ModalState& state) {
     return -1;
 }
 
+// Whether the list that has the keys is a checkbox list.
+bool FocusedListIsCheckbox(const ModalState& state) {
+    for (std::size_t i = 0; i < state.qs.size(); ++i) {
+        if (const auto list = state.qs[i].list.lock(); list && list->Focused()) {
+            return state.questions[i].multiple;
+        }
+    }
+    return false;
+}
+
 // Whether `text` still fits in the answer (kAnswerMaxBytes).
 bool AnswerHasRoom(const QuestionState& q, std::size_t bytes) {
     return q.other_text.size() + bytes <= kAnswerMaxBytes;
@@ -160,11 +170,11 @@ bool SlotAnswered(const AskQuestion& question, const QuestionState& qs) {
     return qs.radio_touched && qs.radio >= 0 && qs.radio < OtherIndex(question);
 }
 
+// What Escape would discard: what submitting would send. Text typed into a
+// "Type your own answer" since unticked is no answer (CollectAnswer drops it).
 bool AnyAnswered(const ModalState& state) {
     for (std::size_t i = 0; i < state.questions.size(); ++i) {
-        if (SlotAnswered(state.questions[i], state.qs[i]) || HasText(state.qs[i].other_text)) {
-            return true;
-        }
+        if (SlotAnswered(state.questions[i], state.qs[i])) return true;
     }
     return false;
 }
@@ -458,6 +468,13 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         input_option.multiline = true;   // its arrows walk the answer's lines
         auto raw_input = Input(std::move(input_option));
         auto keyed = CatchEvent(raw_input, [state, i, advance, skip](const Event& event) {
+            // The prompt's own newline key, first: its event's bytes (alt+enter
+            // is two) are not what it inserts. Mid-paste a matching byte (a
+            // binding to a printable key) is text, which the Input types.
+            if (!state->pasting && MatchesAny(state->keys.newline, event)) {
+                if (AnswerHasRoom(state->qs[i], 1)) InsertAtCursor(state->qs[i], "\n");
+                return true;
+            }
             // A full answer takes no more text: typed or pasted, a character
             // past the bound is dropped here, before the Input inserts it.
             if (event.is_character() && !AnswerHasRoom(state->qs[i], event.character().size())) {
@@ -479,12 +496,6 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             // pasted text.)
             if (event == Event::Tab) {
                 skip(i);
-                return true;
-            }
-            // The prompt's own newline key. Mid-paste a matching byte (a
-            // binding to a printable key) is text, which the Input types.
-            if (!state->pasting && MatchesAny(state->keys.newline, event)) {
-                InsertAtCursor(state->qs[i], "\n");
                 return true;
             }
             return false;
@@ -536,12 +547,16 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                     if (!other_allowed) return;
                     // "Other" and real picks are mutually exclusive: the wire
                     // contract never accepts a selection alongside free text.
-                    if (is_other && q.boxes.back()) {
+                    const bool into_line = is_other && q.boxes.back();
+                    if (into_line) {
                         for (std::size_t k = 0; k + 1 < q.boxes.size(); ++k) q.boxes[k] = false;
                     } else if (!is_other && q.boxes[j]) {
                         q.boxes.back() = false;
                     }
                     sync_other();
+                    // Ticked, however: what comes next is the answer's text,
+                    // which the list would swallow as stray typing.
+                    if (into_line) Focus(q.input);
                 });
                 CheckboxOption option_state;
                 option_state.label = ConstStringRef(qs.entries[j]);
@@ -559,13 +574,23 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                 rows->push_back(boxes.back());
             }
             list = CatchEvent(Container::Vertical(std::move(boxes)),
-                              [state, i, toggled, advance, skip](const Event& event) {
+                              [state, i, toggled, rows, advance, skip](const Event& event) {
                 auto& q = state->qs[i];
                 if (const int digit = DigitOf(event);
                     digit > 0 && digit <= static_cast<int>(q.boxes.size())) {
                     q.boxes[digit - 1] = !q.boxes[digit - 1];
                     (*toggled)[digit - 1]();
                     return true;
+                }
+                // Space on the last row, toggled here: the Checkbox takes the
+                // focus back after its on_change, out of the line a tick of
+                // "Type your own answer" moved it into.
+                if (event == Event::Character(' ') && !rows->empty()) {
+                    if (const auto last = rows->back().lock(); last && last->Focused()) {
+                        q.boxes.back() = !q.boxes.back();
+                        toggled->back()();
+                        return true;
+                    }
                 }
                 if (event == Event::Tab) {   // skip ahead, picks as they are
                     skip(i);
@@ -612,22 +637,22 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             // selection CHANGES, and its render-time clamp already made row 0
             // "selected" -- so picking row 0 would otherwise never register.
             // The touch is recorded here, whatever FTXUI reports.
-            const auto commit = [state, i, radio, sync_other] {
+            // Picking "Type your own answer" -- by any key or a click --
+            // moves into its line: what comes next is the answer's text,
+            // which the list would swallow as stray typing.
+            const auto commit = [state, i, radio, sync_other, other_index] {
                 radio->OnEvent(Event::Character(" "));
                 state->qs[i].radio_touched = true;
                 sync_other();
+                if (state->qs[i].radio == other_index) Focus(state->qs[i].input);
             };
             const auto commit_and_move = [state, i, commit, advance, other_index] {
                 commit();
-                if (state->qs[i].radio == other_index) {
-                    Focus(state->qs[i].input);
-                } else {
-                    advance(i);
-                }
+                if (state->qs[i].radio != other_index) advance(i);
             };
             const int rows = static_cast<int>(qs.entries.size());
             list = CatchEvent(radio, [state, i, radio, rows, commit, commit_and_move, skip,
-                                      sync_other](Event event) {
+                                      sync_other, other_index](Event event) {
                 if (event.is_mouse()) {   // a left press: ClicksOnly drops the rest
                     if (!radio->OnEvent(event)) return false;
                     // A left press on a row picks it -- even the row FTXUI's
@@ -641,6 +666,7 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
                     for (int k = 0; k < rows; ++k) radio->OnEvent(Event::ArrowUp);
                     for (int k = 0; k < clicked; ++k) radio->OnEvent(Event::ArrowDown);
                     sync_other();
+                    if (clicked == other_index) Focus(state->qs[i].input);
                     return true;
                 }
                 if (event == Event::Tab) {   // skip ahead without picking
@@ -715,8 +741,10 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             for (int i = 0; i < count; ++i) {
                 const auto& question = state->questions[i];
                 if (i > 0) rows.push_back(widgets.ModalRule(theme));
+                // Its header, or -- with none, or only "2/3" to go by -- its
+                // question: the answers must map to what was asked.
                 std::string name = name_of(i, question);
-                if (name.empty()) name = question.question;
+                if (question.header.empty()) name += (name.empty() ? "" : "  ") + question.question;
                 rows.push_back(paragraph(name) | bold);
                 const auto lines = ReviewLines(question, state->qs[i]);
                 if (first_line < 0) first_line = static_cast<int>(rows.size());
@@ -733,7 +761,8 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
             }
             if (!state->interacted && first_line >= 0) rows[first_line] |= focus;
             return widgets.ModalFrame(theme, "review answers", std::move(rows), {},
-                                      "enter: submit  ·  esc: edit answers",
+                                      state->pasting ? "pasting  ·  esc: stop pasting"
+                                                     : "enter: submit  ·  esc: edit answers",
                                       client::ModalAccent::Attention);
         }
         for (int i = 0; i < count; ++i) {
@@ -756,22 +785,31 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         const bool sends_on_pick = count == 1 && !state->questions[0].multiple;
         const std::string newline_hint =
             state->keys.newline.empty() ? "" : "  ·  " + state->keys.newline_name + ": new line";
+        const int text_line = FocusedTextLine(*state);
+        // The keys of the list that has them: a single pick's Enter and digit
+        // pick AND move on; a checkbox list's toggle, its Enter moves on.
+        const bool on_checkboxes = FocusedListIsCheckbox(*state);
+        const std::string moves_on = sends_on_pick ? "send" : "next";
         const std::string hints =
             state->pasting ? "pasting  ·  esc: stop pasting"
             : state->dismiss_armed
                 ? "esc again: discard your answers & stop the turn  ·  any other key: keep editing"
-            : FocusedTextLine(*state) >= 0
-                ? std::string(AnswerHasRoom(state->qs[FocusedTextLine(*state)], 1)
-                                  ? ""
-                                  : "the answer is full  ·  ") +
-                      (sends_on_pick ? "enter: send" : "enter: next") + newline_hint +
-                      "  ·  esc: back to the list"
+            : text_line >= 0
+                ? std::string(AnswerHasRoom(state->qs[text_line], 1) ? ""
+                                                                     : "the answer is full  ·  ") +
+                      // Blank, Enter stays put: a blank line is no answer.
+                      (HasText(state->qs[text_line].other_text) ? "enter: " + moves_on
+                                                                : std::string("tab: skip")) +
+                      newline_hint + "  ·  esc: back to the list"
             : state->typing
                 ? "typing went here, not to the question  ·  ↑/↓: answer  ·  "
                   "esc: dismiss & stop the turn"
-                : std::string(sends_on_pick ? "enter: pick & send" : "enter: pick & next") +
-                      "  ·  1-9: pick  ·  space: pick/toggle  ·  tab: skip  ·  "
-                      "esc: dismiss & stop the turn";
+            : on_checkboxes
+                // One row at the modal's width: "esc: dismiss & stop the
+                // turn" wrapped these, splitting the Escape hint in two.
+                ? "space/1-9: toggle  ·  enter: next  ·  tab: skip  ·  esc: stop the turn"
+                : "enter/1-9: pick & " + moves_on +
+                      "  ·  space: pick  ·  tab: skip  ·  esc: stop the turn";
         const std::string window_title =
             count > 1 ? std::to_string(count) + " questions" : std::string("question");
         return widgets.ModalFrame(theme, window_title, std::move(rows), {}, hints,
@@ -812,8 +850,8 @@ ftxui::Component MakeAskModal(std::vector<AskQuestion> questions, std::string as
         }
         // Mid-paste nothing is a key -- a pasted line break must not advance,
         // pick or submit -- but Ctrl+C still reaches the turn-cancel, and
-        // Escape ends the paste: the end marker can go missing (a permission
-        // modal opening over this one mid-paste takes it), and without a way
+        // Escape ends the paste: the end marker can go missing (another layer
+        // hiding this one mid-paste takes it), and without a way
         // out every key would stay text. A lone Escape cannot come from a
         // paste: a pasted ESC byte arrives with what follows it.
         if (state->pasting && (event == Event::CtrlC || event == Event::Escape)) {
