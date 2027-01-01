@@ -207,3 +207,18 @@ TEST_CASE("OpenAiProvider::StreamComplete: a finished stream without [DONE] stil
     CHECK(response.stop_reason == llm::StopReason::EndTurn);
     CHECK(stops == 1);
 }
+
+TEST_CASE("OpenAiProvider::StreamComplete: a sink refusing the owed MessageStop cancels the turn",
+          "[openai_provider]") {
+    // Regression: the refusal was dropped, and a cancel landing on the last
+    // event came back as a completed turn, its calls to run.
+    const std::string body =
+        "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n";
+    LoopbackHttpServer server({HttpResponseOf(200, "OK", "text/event-stream", body)});
+    Request fixture;
+    const auto response = ProviderFor(server).StreamComplete(
+        fixture.request, [](const llm::StreamEvent& event) {
+            return !std::holds_alternative<llm::MessageStopEvent>(event);
+        });
+    CHECK(response.stop_reason == llm::StopReason::Cancelled);
+}

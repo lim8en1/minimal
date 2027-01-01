@@ -163,9 +163,11 @@ std::string ComposeMessage(const ParsedError& parsed, std::string fallback) {
     if (!parsed.facts.upstream.empty()) {
         std::string upstream = Truncated(common::ScrubUtf8(parsed.facts.upstream),
                                          common::kMaxQuotedErrorBytes / 2);
-        const std::size_t room = common::kMaxQuotedErrorBytes - upstream.size() -
-                                 std::string_view(" ()").size() - kTruncatedMark.size();
-        message = Truncated(std::move(message), room);
+        // What the text may take beside the detail; only a text past it
+        // is cut, and then the marker comes out of the same room.
+        const std::size_t room =
+            common::kMaxQuotedErrorBytes - upstream.size() - std::string_view(" ()").size();
+        if (message.size() > room) message = Truncated(std::move(message), room - kTruncatedMark.size());
         message += " (";
         message += upstream;
         message += ')';

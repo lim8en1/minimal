@@ -38,6 +38,17 @@ llm::ChatResponse ClassifiedFinish(Step&& step) {
     }
 }
 
+// A completed stream's response, after the MessageStop it owes the sink. A
+// sink refusing that stop is a cancel, as on the [DONE] path (whose refusal
+// aborts the transfer): the turn comes back Cancelled, not completed.
+llm::ChatResponse FinalizeEnded(OpenAiStreamReassembler& reassembler,
+                                const llm::StreamEventSink& sink) {
+    if (reassembler.EndMessage(sink)) return reassembler.Finalize();
+    llm::ChatResponse response = reassembler.Finalize(/*tolerate_malformed_tool_calls=*/true);
+    response.stop_reason = llm::StopReason::Cancelled;
+    return response;
+}
+
 // BuildRequestBody runs OUTSIDE the transport try/catch blocks below, so an
 // exception out of it used to escape the provider unclassified (and, on the
 // agent loop, brick the session: every subsequent turn -- and the compaction
@@ -67,18 +78,9 @@ net::HttpRequest OpenAiProvider::BuildHttpRequest(std::string body, bool streami
     if (const auto key = llm::RequestApiKey(config_)) {
         request.headers.push_back({"Authorization", "Bearer " + *key});
     }
-    // The dialect's hook runs here, outside the transport's classification:
-    // whatever it throws is a request that cannot be built, like the body.
-    std::vector<std::pair<std::string, std::string>> headers;
-    try {
-        headers = EntryHeaders(config_, *dialect_);
-    } catch (const llm::LlmError&) {
-        throw;
-    } catch (const std::exception& error) {
-        throw llm::LlmError(llm::LlmErrorCategory::RequestError,
-                            "failed to build request headers: " + std::string(error.what()));
-    }
-    for (auto& [name, value] : headers) {
+    // EntryHeaders classifies a throwing dialect hook: this runs outside the
+    // transport's classification.
+    for (auto& [name, value] : EntryHeaders(config_, *dialect_)) {
         request.headers.push_back({std::move(name), std::move(value)});
     }
     request.body = std::move(body);
@@ -288,8 +290,7 @@ llm::ChatResponse OpenAiProvider::StreamComplete(const llm::ChatRequest& request
         if (reassembler.completed()) {
             return ClassifiedFinish([&] {
                 reassembler.CloseOpenBlocks(sink);
-                (void)reassembler.EndMessage(sink);
-                return reassembler.Finalize();
+                return FinalizeEnded(reassembler, sink);
             });
         }
         // A transport failure DURING an error response: the status is the
@@ -326,8 +327,7 @@ llm::ChatResponse OpenAiProvider::StreamComplete(const llm::ChatRequest& request
         // A stream that stopped without a finish_reason still owes the client a
         // stop for every block it opened.
         reassembler.CloseOpenBlocks(sink);
-        (void)reassembler.EndMessage(sink);  // nothing follows it: a refusal needs no answer
-        return reassembler.Finalize();
+        return FinalizeEnded(reassembler, sink);
     });
 }
 

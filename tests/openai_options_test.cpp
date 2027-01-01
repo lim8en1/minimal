@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -446,4 +447,29 @@ TEST_CASE("an option two loaded dialects own names both", "[openai_options]") {
     services.Seal();
     CHECK_THROWS_WITH(Parse(Entry({{"options", {{"knob", 1}}}}), &services),
                       ContainsSubstring("options.knob: is an option of the alpha, beta dialects"));
+}
+
+namespace {
+
+class ThrowingHeaders final : public provider_openai::Dialect {
+public:
+    void ExtraHeaders(const llm::ProviderConfig&,
+                      std::vector<std::pair<std::string, std::string>>&) const override {
+        throw std::runtime_error("no headers");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a dialect's header hook that throws is a classified request error on every surface",
+          "[openai_options]") {
+    // Regression: the model listing let it out raw, while the chat path
+    // classified it; both read the headers here.
+    const ThrowingHeaders dialect;
+    try {
+        (void)provider_openai::EntryHeaders(llm::ProviderConfig{}, dialect);
+        FAIL("expected an LlmError");
+    } catch (const llm::LlmError& error) {
+        CHECK(error.category() == llm::LlmErrorCategory::RequestError);
+    }
 }
