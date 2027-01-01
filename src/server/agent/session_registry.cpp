@@ -841,40 +841,45 @@ bool SessionRegistry::PublishSession(const std::string& session_id,
                                      SignalRouter* signal_router,
                                      const std::vector<std::string>& signal_selectors,
                                      bool signal_resume) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (closed_) return false;
-    // Signal subscriptions register HERE, inside the same critical section
-    // that makes the session findable in sessions_ -- not afterward from
-    // the RPC layer. ApplySignals already validated every selector before
-    // the DB row/Session existed, so Subscribe here cannot fail for a
-    // reason a client could have avoided; a failure is logged, not
-    // surfaced, exactly like the RPC-layer code this replaces. This closes
-    // the TOCTOU window where an internal signal addressed to session_id,
-    // sent the instant after CreateSession's response, found no subscriber
-    // even though the request that minted the id had already declared one.
-    if (signal_router != nullptr && !signal_selectors.empty()) {
-        if (signal_resume) signal_router->Unsubscribe(session_id);
-        for (const auto& selector : signal_selectors) {
-            std::string error;
-            if (!signal_router->Subscribe(session, selector, error)) {
-                logger_.warn("session {}: subscribing '{}' failed: {}", session_id, selector, error);
+    // Logged after the unlock, as ReapOnce does: the sink may block on I/O.
+    std::vector<std::string> warnings;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_) return false;
+        // Signal subscriptions register HERE, inside the same critical section
+        // that makes the session findable in sessions_ -- not afterward from
+        // the RPC layer. ApplySignals already validated every selector before
+        // the DB row/Session existed, so Subscribe here cannot fail for a
+        // reason a client could have avoided; a failure is logged, not
+        // surfaced, exactly like the RPC-layer code this replaces. This closes
+        // the TOCTOU window where an internal signal addressed to session_id,
+        // sent the instant after CreateSession's response, found no subscriber
+        // even though the request that minted the id had already declared one.
+        if (signal_router != nullptr && !signal_selectors.empty()) {
+            if (signal_resume) signal_router->Unsubscribe(session_id);
+            for (const auto& selector : signal_selectors) {
+                std::string error;
+                if (!signal_router->Subscribe(session, selector, error)) {
+                    warnings.push_back("subscribing '" + selector + "' failed: " + error);
+                }
             }
         }
+        // The RESERVATION made at the top of CreateResolved is what guarantees
+        // exclusivity -- no other construction can be in flight for this id,
+        // and no live session carries it. Inserting and releasing the claim in
+        // the same critical section leaves no window between the two states.
+        sessions_[session_id] = session;
+        // In the same section: a watcher told of it finds it in sessions_. A
+        // failure (allocation) costs the session its watchers, never its start.
+        try {
+            JoinStatusHub(*session);
+        } catch (...) {
+            warnings.emplace_back("the status hub could not take it");
+        }
+        reserved_.erase(session_id);
     }
-    // The RESERVATION made at the top of CreateResolved is what guarantees
-    // exclusivity -- no other construction can be in flight for this id,
-    // and no live session carries it. Inserting and releasing the claim in
-    // the same critical section leaves no window between the two states.
-    sessions_[session_id] = session;
-    // In the same section: a watcher told of it finds it in sessions_. A
-    // failure (allocation) costs the session its watchers, never its start.
-    try {
-        JoinStatusHub(*session);
-    } catch (...) {
-        logger_.warn("session {}: the status hub could not take it", session_id);
-    }
-    reserved_.erase(session_id);
     reservations_cv_.notify_all();
+    for (const auto& warning : warnings) logger_.warn("session {}: {}", session_id, warning);
     return true;
 }
 
