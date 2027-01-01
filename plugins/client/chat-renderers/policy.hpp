@@ -16,9 +16,9 @@ namespace minimal::client::chat_renderers {
 // streamed delta re-renders one small chunk, not the whole row.
 inline constexpr std::size_t kMaxAnchorLines = 20;
 
-// An expanded attachment renders at most this much: an accidentally expanded
-// huge file must not wedge the renderer.
-inline constexpr std::size_t kAttachmentExpandedRenderCapChars = 200'000;
+// An expanded attachment renders at most this many bytes: an accidentally
+// expanded huge file must not wedge the renderer.
+inline constexpr std::size_t kAttachmentExpandedRenderCapBytes = 200'000;
 
 // A tool result's body shown on its row (the tail window): orientation, not
 // an archive -- the persisted result is the record.

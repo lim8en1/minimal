@@ -766,6 +766,32 @@ TEST_CASE("chat view: the core diff and process renderers draw their payloads") 
         CHECK(frame.find("exit 2") != std::string::npos);
         CHECK(frame.find("1.5s") != std::string::npos);
     }
+    SECTION("process: a command handed to the background says so, not `exit ?`") {
+        const nlohmann::json display = {{"kind", "process"},  {"command", "make"},
+                                        {"duration_ms", 1500}, {"output", "building\n"},
+                                        {"cancelled", false},  {"timed_out", false},
+                                        {"background_task", "t7"}};
+        const auto frame = h.Render(StoredToolCallWithDisplay("bash", "building\n", display));
+        CHECK(frame.find("background task t7") != std::string::npos);
+        CHECK(frame.find("exit ?") == std::string::npos);
+    }
+    SECTION("diff: the gutter is as wide as the last line number shown") {
+        nlohmann::json lines = nlohmann::json::array();
+        for (int k = 1; k <= 9; ++k) lines.push_back({{"op", " "}, {"text", "L" + std::to_string(k)}});
+        const nlohmann::json display = {{"kind", "diff"},
+                                        {"path", "a.txt"},
+                                        {"created", false},
+                                        {"hunks",
+                                         {{{"old_start", 1},
+                                           {"old_count", 9},
+                                           {"new_start", 1},
+                                           {"new_count", 9},
+                                           {"lines", lines}}}}};
+        const auto frame =
+            h.Render(StoredToolCallWithDisplay("edit", "replaced 1 occurrence", display));
+        CHECK(frame.find("9 9   L9") != std::string::npos);    // one column each
+        CHECK(frame.find(" 9  9   L9") == std::string::npos);
+    }
     SECTION("process: a multi-line command reads as its first line collapsed and whole "
             "(indent kept) expanded") {
         const nlohmann::json display = {
@@ -2771,4 +2797,23 @@ TEST_CASE("prompt editor: the suggestion list shares the editor's height budget"
         ++list_rows;
     }
     CHECK(list_rows == 1);
+}
+
+TEST_CASE("chat renderers: a table longer than a chunk renders as one table",
+          "[chat_renderers][regression]") {
+    // Review: the chunk cap split a table, and its second chunk (no header,
+    // no delimiter row) rendered as literal pipes.
+    DisplayHarness h;
+    const plugins::MessageRenderer* assistant = h.messages.Find(ChatRowKind::AgentMarkdown);
+    REQUIRE(assistant != nullptr);
+    ChatRow row;
+    row.kind = ChatRowKind::AgentMarkdown;
+    row.text = "| key | value |\n| --- | --- |\n";
+    for (int k = 0; k < 40; ++k) row.text += "| k" + std::to_string(k) + " | v |\n";
+    plugins::RowRenderContext ctx;
+    ctx.collapsed = false;
+    const auto frame =
+        RenderElement(ftxui::vbox(assistant->RenderBlocks(row, h.theme, ctx)), 80, 60);
+    CHECK(frame.find("k39") != std::string::npos);
+    CHECK(frame.find("| k") == std::string::npos);
 }
