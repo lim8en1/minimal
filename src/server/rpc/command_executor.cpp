@@ -186,6 +186,10 @@ void CommandExecutor::WatchdogMain() {
                 common::DefaultLogger().warn("command pool on_timeout callback threw");
             }
         }
+        // Destroyed unlocked: a callback's captures (a Session, command
+        // args) may be the last owners, and must not be freed under the pool
+        // lock.
+        notify.clear();
         lock.lock();
     }
 }

@@ -155,13 +155,11 @@ v1::SessionSummary SessionServiceImpl::Describe(const session::SessionSummary& r
 
 v1::GroupSummary SessionServiceImpl::Describe(const session::GroupRecord& group) const {
     v1::GroupSummary out = ToProto(group);
-    session::ListSessionsFilter members;
-    members.group_id = group.group_id;
-    int live = 0;
-    for (const auto& member : db_.ListSessions(members)) {
-        if (sessions_.Find(member.session_id) != nullptr) ++live;
-    }
-    out.set_live_count(live);
+    // ListGroups' count query: reading every member's row to test each
+    // against the registry cost a full row per member.
+    const auto live = db_.CountGroupMembersAmong({group.group_id}, sessions_.LiveSessionIds());
+    const auto found = live.find(group.group_id);
+    out.set_live_count(found == live.end() ? 0 : found->second);
     return out;
 }
 

@@ -11,10 +11,11 @@
 //
 // Direction matters for trust. domain -> proto is total: every domain value has
 // a wire counterpart, and the switches below have no `default:` so adding an
-// enumerator without a mapping is a compile error. proto -> domain is partial:
-// the input came off a socket, so it validates and degrades rather than
-// asserting -- an unset oneof yields nullopt, an unrepresentable block is
-// dropped with a warning.
+// enumerator without a mapping is a compile error. proto -> domain is only
+// what a client sends (permission answers, run modes, command args): the
+// input came off a socket, so it degrades rather than asserting -- an
+// unspecified run mode yields nullopt. Messages and content blocks have no
+// production inverse (see below).
 
 #include <optional>
 #include <string>

@@ -1,5 +1,6 @@
 #include "minimal/rpc/server.hpp"
 
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -62,6 +63,15 @@ std::optional<FileId> DeadSocketAt(const std::filesystem::path& path) {
 
     const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return std::nullopt;
+    // Non-blocking: a live but wedged server whose accept queue is full
+    // would park a blocking connect -- and startup with it. A unix connect
+    // never goes in progress: it answers at once, EAGAIN for that full queue
+    // (alive, so kept).
+    if (const int flags = ::fcntl(fd, F_GETFL);
+        flags < 0 || ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        ::close(fd);
+        return std::nullopt;
+    }
 
     sockaddr_un address{};
     address.sun_family = AF_UNIX;

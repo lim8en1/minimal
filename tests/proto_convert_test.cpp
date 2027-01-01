@@ -715,6 +715,17 @@ TEST_CASE("turn results, session rows and stored attribution are scrubbed too",
     CHECK(reparsed_message.ParseFromString(message.SerializeAsString()));
 }
 
+TEST_CASE("tool names and ids are scrubbed like free text", "[proto_convert][regression]") {
+    // Emitted raw: a tool name from a command's frontmatter or a model that
+    // was not valid UTF-8 dropped the client's whole stream message.
+    const std::string bad = std::string("x\xFFy");
+    const auto block = ToProto(llm::ContentBlock{llm::ToolUseBlock{bad, bad, nlohmann::json::object()}});
+    CHECK(block.tool_use().id() == "x\xEF\xBF\xBDy");
+    CHECK(block.tool_use().name() == "x\xEF\xBF\xBDy");
+    v1::ContentBlock reparsed;
+    CHECK(reparsed.ParseFromString(block.SerializeAsString()));
+}
+
 TEST_CASE("a compaction carries its estimates and the reported size, live and paged",
           "[proto_convert][compaction]") {
     // The live event and the scrollback record must agree: the client merges

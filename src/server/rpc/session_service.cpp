@@ -267,8 +267,24 @@ grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext*,
         if (has_agent) attempt(/*keep_agent=*/false, /*keep_model=*/false);
     }
     for (std::size_t i = 0; i < attempts.size(); ++i) {
+        std::optional<session::SessionSummary> launched;
         try {
-            *response->mutable_session() = Describe(agent::Launch(*launch_context_, attempts[i]));
+            launched = agent::Launch(*launch_context_, attempts[i]);
+        } catch (const agent::LaunchError& error) {
+            // Only a refusal can be the selection's (an unknown preset or
+            // model is invalid, an unusable one a precondition): a store
+            // failure retried would start a session on defaults instead.
+            const bool refusal = error.code() == agent::LaunchError::Code::kInvalidArgument ||
+                                 error.code() == agent::LaunchError::Code::kFailedPrecondition;
+            if (!refusal || i + 1 == attempts.size()) return ToStatus(error);
+            continue;
+        } catch (const std::exception& error) {
+            return grpc::Status(grpc::StatusCode::INTERNAL, error.what());
+        }
+        // Outside the retried block: the session is live now, and a second
+        // attempt would launch another one.
+        try {
+            *response->mutable_session() = Describe(*launched);
             if (i > 0) {
                 logger_.warn("CreateSession: the remembered selection (agent '{}', model '{}') "
                              "did not resolve; started with agent '{}' and {}",
@@ -278,12 +294,8 @@ grpc::Status SessionServiceImpl::CreateSession(grpc::ServerContext*,
                                  : "model '" + response->session().model() + "'");
             }
             return grpc::Status::OK;
-        } catch (const agent::LaunchError& error) {
-            if (i + 1 == attempts.size()) return ToStatus(error);
         } catch (const std::exception& error) {
-            if (i + 1 == attempts.size()) {
-                return grpc::Status(grpc::StatusCode::INTERNAL, error.what());
-            }
+            return grpc::Status(grpc::StatusCode::INTERNAL, error.what());
         }
     }
     return grpc::Status::OK;
@@ -1417,15 +1429,20 @@ grpc::Status SessionServiceImpl::ListAgentPresets(grpc::ServerContext*,
     if (!admission.ok()) return admission.status();
 
     if (presets_ == nullptr) return grpc::Status::OK;  // empty list; see set_presets
-    for (const auto& summary : presets_->ListAvailable(request->project_root())) {
-        auto* proto_summary = response->add_presets();
-        proto_summary->set_name(summary.name);
-        proto_summary->set_description(summary.description);
-        proto_summary->set_color(summary.color);
-        proto_summary->set_display_name(summary.display_name);
+    // Contained like every sibling: listing reads the preset files.
+    try {
+        for (const auto& summary : presets_->ListAvailable(request->project_root())) {
+            auto* proto_summary = response->add_presets();
+            proto_summary->set_name(summary.name);
+            proto_summary->set_description(summary.description);
+            proto_summary->set_color(summary.color);
+            proto_summary->set_display_name(summary.display_name);
+        }
+        response->set_default_agent_preset(
+            presets_->DefaultAgentPreset(request->project_root()).value_or(""));
+    } catch (const std::exception& error) {
+        return grpc::Status(grpc::StatusCode::INTERNAL, error.what());
     }
-    response->set_default_agent_preset(
-        presets_->DefaultAgentPreset(request->project_root()).value_or(""));
     return grpc::Status::OK;
 }
 
@@ -1475,7 +1492,11 @@ grpc::Status SessionServiceImpl::ListModels(grpc::ServerContext*,
 
     // What is built, never a resolve (BuildModelList) -- the same list the
     // catalog watch compares to announce a change.
-    *response = BuildModelList(*presets_);
+    try {
+        *response = BuildModelList(*presets_);
+    } catch (const std::exception& error) {
+        return grpc::Status(grpc::StatusCode::INTERNAL, error.what());
+    }
     return grpc::Status::OK;
 }
 

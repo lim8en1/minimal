@@ -150,21 +150,27 @@ void PendingRequests::Registration::Withdraw(const std::function<void()>& announ
     const ChangeNotice notice{*owner_};
     PendingRequests* const owner = std::exchange(owner_, nullptr);  // nothing left to unregister
     std::lock_guard<std::mutex> lock(owner->mutex_);
-    owner->slots_.erase(request_id_);
-    if (!owner->shutdown_ && announce) announce();
+    // Announced only for a prompt still open: one a racing Resolve answered
+    // was dismissed by that answer's own broadcast.
+    const auto it = owner->slots_.find(request_id_);
+    const bool open = it != owner->slots_.end() && !it->second.answer.has_value();
+    if (it != owner->slots_.end()) owner->slots_.erase(it);
+    if (open && !owner->shutdown_ && announce) announce();
 }
 
 bool PendingRequests::Resolve(const std::string& request_id, PendingAnswer answer,
                               const std::function<void()>& on_won) {
     bool won = false;
     // The waiter woken, and told once this call took the slot, even if
-    // `on_won` throws after it took it.
+    // `on_won` throws after it took it. Neither for an unknown id, a wrong
+    // kind or a duplicate: nothing changed that a waiter could see.
     const struct WonNotice {
         PendingRequests& requests;
         const bool& won;
         ~WonNotice() {
+            if (!won) return;
             requests.cv_.notify_all();
-            if (won) requests.NotifyChanged();
+            requests.NotifyChanged();
         }
     } notice{*this, won};
     {

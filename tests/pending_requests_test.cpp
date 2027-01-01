@@ -365,6 +365,21 @@ TEST_CASE("a cross-delivered answer keeps its type", "[pending_requests]") {
     CHECK(std::holds_alternative<minimal::rpc::PermissionAnswer>(*answer));
 }
 
+TEST_CASE("withdrawing a prompt an answer already took announces nothing",
+          "[pending_requests][regression]") {
+    // A waiter giving up as an answer arrived sent a second dismissal for
+    // the one the answer's own broadcast made.
+    PendingRequests pending;
+    minimal::v1::ServerEvent prompt;
+    prompt.mutable_confirmation_request()->set_request_id("req-1");
+    auto registration = pending.Register("req-1", prompt);
+    REQUIRE(pending.Resolve("req-1", ConfirmationAnswer{"yes"}));
+    int announced = 0;
+    registration.Withdraw([&] { ++announced; });
+    CHECK(announced == 0);
+    CHECK(pending.pending_count() == 0);
+}
+
 TEST_CASE("a withdrawn prompt is no longer replayed and is announced once",
           "[pending_requests]") {
     PendingRequests pending;

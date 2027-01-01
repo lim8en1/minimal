@@ -13,7 +13,9 @@
 namespace minimal::rpc {
 namespace {
 
-// Every free-text field below goes through this: a proto3 `string` holding
+// Every free-text field below goes through this -- identifiers too (a tool
+// name or id is whatever a model or a command's frontmatter said): a proto3
+// `string` holding
 // ill-formed UTF-8 makes the peer's parse reject the WHOLE message, and the
 // text comes from places no one validated -- subprocess output, provider error
 // bodies, plugin messages, a tool's display JSON.
@@ -136,12 +138,12 @@ v1::ContentBlock ToProto(const llm::ContentBlock& block) {
                                        !value.provider_data->empty());
             } else if constexpr (std::is_same_v<T, llm::ToolUseBlock>) {
                 auto* tool_use = out.mutable_tool_use();
-                tool_use->set_id(value.id);
-                tool_use->set_name(value.name);
+                tool_use->set_id(Clean(value.id));
+                tool_use->set_name(Clean(value.name));
                 *tool_use->mutable_input() = proto::JsonToStruct(value.input);
             } else if constexpr (std::is_same_v<T, llm::ToolResultBlock>) {
                 auto* result = out.mutable_tool_result();
-                result->set_tool_use_id(value.tool_use_id);
+                result->set_tool_use_id(Clean(value.tool_use_id));
                 result->set_is_error(value.is_error);
                 for (const auto& inner : value.content) {
                     // ToolResultContentBlock is variant<TextBlock> today, so this
@@ -190,8 +192,8 @@ v1::StreamEvent ToProto(const llm::StreamEvent& event) {
             using T = std::decay_t<decltype(value)>;
             if constexpr (std::is_same_v<T, llm::MessageStartEvent>) {
                 auto* start = out.mutable_message_start();
-                start->set_id(value.id);
-                start->set_model(value.model);
+                start->set_id(Clean(value.id));
+                start->set_model(Clean(value.model));
             } else if constexpr (std::is_same_v<T, llm::TextDeltaEvent>) {
                 auto* delta = out.mutable_text_delta();
                 delta->set_block_index(value.block_index);
@@ -199,8 +201,8 @@ v1::StreamEvent ToProto(const llm::StreamEvent& event) {
             } else if constexpr (std::is_same_v<T, llm::ToolUseStartEvent>) {
                 auto* start = out.mutable_tool_use_start();
                 start->set_block_index(value.block_index);
-                start->set_id(value.id);
-                start->set_name(value.name);
+                start->set_id(Clean(value.id));
+                start->set_name(Clean(value.name));
             } else if constexpr (std::is_same_v<T, llm::ToolUseInputDeltaEvent>) {
                 auto* delta = out.mutable_tool_use_input_delta();
                 delta->set_block_index(value.block_index);
@@ -253,8 +255,8 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 *out.mutable_stream_event() = ToProto(value);
             } else if constexpr (std::is_same_v<T, agent::ToolLifecycleEvent>) {
                 auto* execution = out.mutable_tool_execution();
-                execution->set_tool_use_id(value.tool_use_id);
-                execution->set_tool_name(value.tool_name);
+                execution->set_tool_use_id(Clean(value.tool_use_id));
+                execution->set_tool_name(Clean(value.tool_name));
                 *execution->mutable_input() = proto::JsonToStruct(value.input);
                 execution->set_summary(Clean(value.summary));
                 execution->set_started(value.started);
@@ -267,8 +269,8 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 execution->set_command_request_id(value.command_request_id);
             } else if constexpr (std::is_same_v<T, tools::BackgroundTaskEvent>) {
                 auto* message = out.mutable_background_task();
-                message->set_tool_use_id(value.tool_use_id);
-                message->set_tool_name(value.tool_name);
+                message->set_tool_use_id(Clean(value.tool_use_id));
+                message->set_tool_name(Clean(value.tool_name));
                 message->set_command(Clean(value.command));
                 switch (value.state) {
                     case tools::BackgroundTaskEvent::State::kStarted:
@@ -295,7 +297,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 FillProto(*result, value.result);
             } else if constexpr (std::is_same_v<T, agent::ToolOutputDelta>) {
                 auto* delta = out.mutable_tool_output_delta();
-                delta->set_tool_use_id(value.tool_use_id);
+                delta->set_tool_use_id(Clean(value.tool_use_id));
                 delta->set_chunk(Clean(value.chunk));
             } else if constexpr (std::is_same_v<T, agent::SessionLaunched>) {
                 auto* launched = out.mutable_session_launched();
@@ -513,7 +515,7 @@ v1::SessionSummary ToProto(const session::SessionSummary& summary) {
 v1::GroupSummary ToProto(const session::GroupRecord& group) {
     v1::GroupSummary out;
     out.set_group_id(group.group_id);
-    out.set_name(group.name);
+    out.set_name(Clean(group.name));
     out.set_project_root(Clean(group.project_root));
     out.set_tool(Clean(group.tool));
     out.set_status(group.status);
