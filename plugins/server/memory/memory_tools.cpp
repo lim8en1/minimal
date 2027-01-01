@@ -71,9 +71,8 @@ std::string OneLine(std::string_view text) {
     return out;
 }
 
-// A name as a result echoes it: a scanned one keeps a hand-named file's
-// control bytes (the entry is flagged, not renamed), a requested one is the
-// model's words.
+// A name as a result echoes it: a scanned one is already folded (FoldName),
+// a requested one is the model's words, unbounded.
 std::string ShownName(std::string_view name) {
     return common::TruncateCodePoints(OneLine(name), kMaxNameChars);
 }

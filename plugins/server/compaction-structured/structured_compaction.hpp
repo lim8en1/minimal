@@ -88,7 +88,7 @@ std::string RenderStructuredSummary(const StructuredSummary& summary);
 // with no usable text (the free-text fallback's own refusal), text beside a
 // call to another tool (the model carrying on, not summarizing), a
 // record_summary call with no usable field, a reply a content filter or a
-// refusal stopped, and tool-call args that do not parse as JSON at all. A provider that ignored tool_choice
+// refusal stopped, and tool-call args that are not a JSON object. A provider that ignored tool_choice
 // but produced text degrades to a framed free-text summary, logged -- the
 // same head shape compact_messages returns.
 // `instruction` is prompts/compression-structured.md's body; blank degrades

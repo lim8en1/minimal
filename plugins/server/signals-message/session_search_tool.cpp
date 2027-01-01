@@ -185,7 +185,7 @@ public:
         // read as "no such run" when the run was folded under its launcher.
         const std::string fold_note =
             *active ? std::string()
-                    : "(stored runs another session launched, and run-group members, are not "
+                    : "(stored runs another session launched, and stored run-group members, are not "
                       "listed when their launcher or group is still in the same project)\n";
         if (lines.empty()) {
             return tools::ToolResult{false, "no " + std::string(*active ? "live " : "") +
