@@ -75,8 +75,8 @@ public:
                  "the " +
                      std::to_string(kStoredSessionScanLimit) +
                      " most recently active are searched, before the pattern applies; the result "
-                     "says when older ones went unchecked. Stored runs whose launcher or run group "
-                     "is in the same project are not listed; live sessions always are."}}}}}};
+                     "says when older ones went unchecked. Stored runs whose launcher or group is "
+                     "still in the same project are not listed; live ones always are."}}}}}};
         spec_.definition.input_schema["additionalProperties"] = false;
     }
 
@@ -185,8 +185,8 @@ public:
         // read as "no such run" when the run was folded under its launcher.
         const std::string fold_note =
             *active ? std::string()
-                    : "(stored runs another session launched, and stored run-group members, are "
-                      "not listed when their launcher or group is in the same project)\n";
+                    : "(stored runs another session launched, and run-group members, are not "
+                      "listed when their launcher or group is still in the same project)\n";
         if (lines.empty()) {
             return tools::ToolResult{false, "no " + std::string(*active ? "live " : "") +
                                                 "sessions match" +
