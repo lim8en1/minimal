@@ -281,11 +281,12 @@ TEST_CASE("the reshaped tools cost about what they did", "[tool_conformance]") {
     }
     // Wording added since that no split repeats, approved for what it tells
     // the model: ask_user's stated caps, memory_save's type and body rules,
-    // search_sessions' fold scope, and the pre-1.3 review's corrections
-    // (glob's trailing-`/` rule, what case_insensitive does, python_exec's
-    // safety limit killing like a timeout, python_output's mid-run use) (net,
-    // as dumped).
-    constexpr std::size_t kWordingAddedSince = 180;
+    // search_sessions' fold scope (89, net, as dumped); and the pre-1.3
+    // review's corrections (124, net): glob's trailing-`/` rule and its
+    // file-valued path, what case_insensitive does (grep and grep_files),
+    // python_exec's safety limit killing like a timeout, python_output's
+    // loop advice narrowed to polling for a result.
+    constexpr std::size_t kWordingAddedSince = 89 + 124;
     INFO("after: " << total << " bytes, before: " << kBytesBefore);
     CHECK(total * 100 <= kBytesBefore * 105 + kWordingAddedSince * 100);
 }
