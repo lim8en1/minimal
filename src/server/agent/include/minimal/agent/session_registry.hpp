@@ -199,7 +199,8 @@ public:
     // instead of having it looked up by params.agent_preset. Starting a child
     // session is the consumer (ChildSessions::Start): it adapts the resolved
     // preset first (the starter's prompt prefix, the start's round bound), and
-    // no name-based lookup could express that.
+    // no name-based lookup could express that. A resume is the other
+    // (session_launch): it builds from the preset its preflight resolved.
     // params.agent_preset still names the preset for the database row and for
     // SessionInfo.
     //
