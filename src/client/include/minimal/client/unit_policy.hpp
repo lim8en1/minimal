@@ -20,8 +20,8 @@ inline constexpr std::size_t kUnitIndexCapacity = 512;
 // opens (the most recently active; the index takes them oldest first): its
 // ended members are members too, and a tab opened from the store knows of no
 // launch. Half the index, so one long unit's history never fills it -- the
-// rest holds the other open units', and the index evicts ended members
-// before live ones. What is older the tree pages from the store.
+// rest holds the other open units', and the index evicts ended leaves
+// first. What is older the tree pages from the store.
 inline constexpr std::size_t kUnitListingMaxMembers = kUnitIndexCapacity / 2;
 
 // How long a member's stream stays attached after nothing needs it any more

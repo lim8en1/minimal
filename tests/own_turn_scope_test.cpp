@@ -541,3 +541,88 @@ TEST_CASE("a gap after a refused or withdrawn end leaves that end as it was",
         CHECK_FALSE(scope.ended_in_gap());
     }
 }
+
+TEST_CASE("claiming a turn run whole before its acceptance leaves a later turn another client's",
+          "[own_turn_scope][regression]") {
+    OwnTurnScope scope("mine", OwnTurnScope::Session::kOwner);
+    scope.Submitted();
+    CHECK_FALSE(scope.Observe(Started(7)));
+    CHECK_FALSE(scope.Observe(Completed()));
+    CHECK_FALSE(scope.Observe(Started(8)));   // another client's, still running
+    CHECK(scope.Observe(Queued(7, "mine")));
+    CHECK_FALSE(scope.in_own_turn());
+    // Turn 8's output and prompts are not the run's.
+    CHECK_FALSE(scope.Observe(Delta("theirs")));
+    CHECK_FALSE(scope.Observe(Prompt()));
+}
+
+TEST_CASE("the run's own command's confirmation is its while another client's turn runs",
+          "[own_turn_scope][regression]") {
+    OwnTurnScope scope("cmd-1", OwnTurnScope::Session::kOwner);
+    scope.ExpectResult("cmd-1");
+    scope.Submitted();
+    CHECK_FALSE(scope.Observe(Started(4)));   // another client's turn
+    v1::ServerEvent ask;
+    ask.mutable_confirmation_request()->set_request_id("c-1");
+    ask.mutable_confirmation_request()->set_command_request_id("cmd-1");
+    CHECK(scope.Observe(ask));
+    ask.mutable_confirmation_request()->set_command_request_id("cmd-theirs");
+    CHECK_FALSE(scope.Observe(ask));
+}
+
+TEST_CASE("a gap while a switch's result is awaited ends the run",
+          "[own_turn_scope][regression]") {
+    OwnTurnScope scope("mine");
+    scope.ExpectResult("agent-1");
+    CHECK(scope.Observe(Gap(false)));
+    CHECK(scope.ended_in_gap());
+    // Answered before the gap: nothing of the run's was out.
+    OwnTurnScope answered("mine");
+    answered.ExpectResult("agent-1");
+    v1::ServerEvent result;
+    result.mutable_command_result()->set_request_id("agent-1");
+    REQUIRE(answered.Observe(result));
+    CHECK(answered.Observe(Gap(false)));
+    CHECK_FALSE(answered.finished());
+}
+
+TEST_CASE("a task end no turn of the run's started is another's wake, outside a turn too",
+          "[own_turn_scope][regression]") {
+    OwnTurnScope scope("mine", OwnTurnScope::Session::kOwner);
+    scope.Submitted();
+    REQUIRE(scope.Observe(Queued(1, "mine")));
+    REQUIRE(scope.Observe(Started(1)));
+    REQUIRE(scope.Observe(Completed()));
+    CHECK_FALSE(scope.Observe(TaskEnded("unseen")));
+    CHECK_FALSE(scope.Observe(Started(0)));
+    CHECK_FALSE(scope.Observe(Delta("their wake")));
+}
+
+TEST_CASE("a gap keeps the run's wake: running, or still owed",
+          "[own_turn_scope][regression]") {
+    SECTION("its wake turn running at the gap, no work left out") {
+        OwnTurnScope scope("mine");
+        scope.Submitted();
+        REQUIRE(scope.Observe(Queued(1, "mine")));
+        REQUIRE(scope.Observe(Started(1)));
+        REQUIRE(scope.Observe(TaskStarted()));
+        REQUIRE(scope.Observe(Completed()));
+        REQUIRE(scope.Observe(TaskEnded()));
+        REQUIRE(scope.Observe(Started(0)));
+        CHECK(scope.Observe(Gap(true, 0)));
+        CHECK(scope.in_own_turn());
+        CHECK(scope.Observe(Completed()));
+    }
+    SECTION("owed, with no turn running at the gap") {
+        OwnTurnScope scope("mine");
+        scope.Submitted();
+        REQUIRE(scope.Observe(Queued(1, "mine")));
+        REQUIRE(scope.Observe(Started(1)));
+        REQUIRE(scope.Observe(TaskStarted()));
+        REQUIRE(scope.Observe(Completed()));
+        REQUIRE(scope.Observe(TaskEnded()));
+        CHECK(scope.Observe(Gap(false)));
+        CHECK(scope.Observe(Started(0)));
+        CHECK(scope.in_own_turn());
+    }
+}

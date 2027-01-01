@@ -1549,6 +1549,11 @@ TEST_CASE("RequestPaused toggles the focused session's pause state", "[app_state
     CHECK(app.RequestPaused(true) == AppState::PauseToggle::SentPause);
     REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) { return t.paused; }));
     CHECK(app.RequestPaused(true) == AppState::PauseToggle::AlreadyPaused);
+    // Back to back, before the first is confirmed: the second reads the
+    // state the first asked for. It used to read the confirmed (paused)
+    // state and answer AlreadyPaused, the pause never reversed.
+    CHECK(app.RequestPaused(false) == AppState::PauseToggle::SentResume);
+    CHECK(app.RequestPaused(true) == AppState::PauseToggle::SentPause);
 
     // A sessionless tab has nothing to pause -- and focus is what selects
     // the target, so a sessionless tab focused INSTEAD changes the answer.
@@ -3044,6 +3049,14 @@ TEST_CASE("a session terminated server-side (not via CloseTab) reaches Done",
         return t.state == SessionStateKind::Done;
     }));
     CHECK(app.HasTab(tab));   // the tab itself is never removed automatically
+
+    // A message into the ended session is refused, said, and leaves it Done:
+    // it used to flip the tab to Error, read as a failure a retry could fix.
+    app.SubmitChatTurn(tab, "anyone there?");
+    const auto details = app.GetDetails(tab);
+    CHECK(details.state == SessionStateKind::Done);
+    REQUIRE(details.persistent_notice.has_value());
+    CHECK(details.persistent_notice->message.find("has ended") != std::string::npos);
 }
 
 TEST_CASE("EndTabSessions TERMINATE destroys the session server-side", "[app_state]") {
@@ -3611,7 +3624,8 @@ TEST_CASE("sends on a stream that died with the session are refused visibly",
     CHECK(WaitForDetails(app, tab, [](const SessionState::Snapshot& s) {
         return s.latest_notice.has_value() && s.latest_notice->is_error;
     }));
-    CHECK(app.GetDetails(tab).state == SessionStateKind::Error);
+    // Said, and still Done: Error would read as a failure a retry could fix.
+    CHECK(app.GetDetails(tab).state == SessionStateKind::Done);
 }
 
 TEST_CASE("a submit's fetch goes through the refresh latch, not beside it", "[app_state][refresh]") {

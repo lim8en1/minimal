@@ -124,6 +124,19 @@ TEST_CASE("a live tool marker keeps its row's final state past the turn-end swee
     CHECK_FALSE(marker.final_tool->started);
 }
 
+TEST_CASE("a foreground call unfinished at the turn's end is not captured as running",
+          "[session_state][regression]") {
+    // Copied with started=true, the marker showed a spinner and a growing
+    // elapsed time until a persisted row landed -- forever when none did.
+    SessionState state("s-1");
+    state.OnToolStarted(StartTool("t-1", "bash"));
+    state.OnTurnCompleted(v1::TurnCompletedEvent{});
+    const auto snap = state.TakeSnapshot();
+    REQUIRE(snap.live_segments.size() == 1);
+    REQUIRE(snap.live_segments.front().final_tool != nullptr);
+    CHECK_FALSE(snap.live_segments.front().final_tool->started);
+}
+
 TEST_CASE("the turn-end sweep bumps the fetch generation; a page apply does not",
           "[session_state][regression]") {
     SessionState state("s-1");
@@ -719,6 +732,28 @@ TEST_CASE("a reopened background row is labeled by the event's tool, not assumed
     CHECK(snap.tools[0].tool_name == "python_exec");
 }
 
+TEST_CASE("a background row's own end carries no earlier error and no ack duration",
+          "[session_state][background]") {
+    // A STARTED that reopened a failed row left it marked failed, and a
+    // finished row showed its launching call's ack (milliseconds) as the
+    // task's runtime.
+    SessionState state("s-1");
+    state.OnToolStarted(StartTool("t-1"));
+    state.OnBackgroundTask(BackgroundEvent("t-1", v1::BackgroundTaskEvent::STARTED));
+    state.OnToolFinished("t-1", FinishTool(/*is_error=*/false, /*duration_ms=*/5));
+    state.OnBackgroundTask(BackgroundEvent("t-1", v1::BackgroundTaskEvent::FAILED));
+    auto snap = state.TakeSnapshot();
+    REQUIRE(snap.tools.size() == 1);
+    CHECK(snap.tools[0].is_error);
+    CHECK(snap.tools[0].duration.count() == -1);
+
+    state.OnBackgroundTask(BackgroundEvent("t-1", v1::BackgroundTaskEvent::STARTED));
+    snap = state.TakeSnapshot();
+    REQUIRE(snap.tools.size() == 1);
+    CHECK(snap.tools[0].started);
+    CHECK_FALSE(snap.tools[0].is_error);
+}
+
 TEST_CASE("OnTurnCompleted records occupancy and clears tools, but does not set Done",
           "[session_state]") {
     SessionState state("s-1");
@@ -1222,6 +1257,32 @@ TEST_CASE("a mid-turn apply retires exactly the live segments the page proves pe
     CHECK_FALSE(snap.tools[0].started);
 }
 
+TEST_CASE("a retirement rebuilds this turn's flat text, not an older turn's leftovers",
+          "[session_state][retire]") {
+    // Retire rebuilt the flat accumulation from every surviving segment: a
+    // previous turn's segment no page had retired yet came back as the new
+    // turn's text.
+    SessionState state("s-1");
+    state.AppendStreamingText("old turn");
+    state.OnTurnCompleted(v1::TurnCompletedEvent{});
+    state.AppendStreamingText("new turn");
+    REQUIRE(state.FlatStreamingText() == "new turn");
+
+    v1::GetMessagesResponse resp;
+    *resp.add_messages() = AssistantText(3, "something else");
+    state.ApplyScrollbackPage(resp);
+    CHECK(state.FlatStreamingText() == "new turn");
+}
+
+TEST_CASE("a snapshot's live segment carries the seq it opened after", "[session_state][retire]") {
+    SessionState state("s-1");
+    state.ApplyScrollbackPage(PageOf({7, 6}, /*has_more=*/false));
+    state.AppendStreamingText("hi");
+    const auto snap = state.TakeSnapshot();
+    REQUIRE(snap.live_segments.size() == 1);
+    CHECK(snap.live_segments[0].opened_after_seq == 7);
+}
+
 TEST_CASE("an older block retires no newer segment of the same text",
           "[session_state][retire]") {
     SessionState state("s-1");
@@ -1389,9 +1450,10 @@ TEST_CASE("the segment count cap trims text/thinking BEFORE tool markers",
     for (const auto& segment : snap.live_segments) {
         REQUIRE_FALSE(segment.Text() == "[...truncated]");   // no synthetic row, ever
     }
-    // With the budget spent on text first, the survivors are tools only --
-    // and the OLDEST surviving marker is exactly the one the first erasure
-    // lands on, not shifted arbitrarily.
+    // With the budget spent on text first, the survivors are tools -- and
+    // the newest text, the one streaming (never the victim) -- and the
+    // OLDEST surviving marker is exactly the one the first erasure lands
+    // on, not shifted arbitrarily.
     std::size_t tool_markers = 0;
     std::size_t text_besides_tools = 0;
     for (const auto& segment : snap.live_segments) {
@@ -1401,8 +1463,9 @@ TEST_CASE("the segment count cap trims text/thinking BEFORE tool markers",
             ++text_besides_tools;
         }
     }
-    CHECK(tool_markers == minimal::client::kMaxLiveSegments);
-    CHECK(text_besides_tools == 0);
+    CHECK(tool_markers == minimal::client::kMaxLiveSegments - 1);
+    CHECK(text_besides_tools == 1);
+    CHECK(snap.live_segments.back().kind != LiveTurnSegment::Kind::Tool);
     // The newest marker survives, whatever else was trimmed.
     const auto newest = std::find_if(snap.live_segments.begin(), snap.live_segments.end(),
                                      [](const LiveTurnSegment& s) {
@@ -1410,6 +1473,23 @@ TEST_CASE("the segment count cap trims text/thinking BEFORE tool markers",
                                                 "t" + std::to_string(rounds - 1);
                                      });
     CHECK(newest != snap.live_segments.end());
+}
+
+TEST_CASE("the count cap never trims the segment streaming now", "[session_state][regression]") {
+    // With every other survivor a Tool marker, the new text segment was the
+    // first non-Tool: erased as it opened, and again on every delta.
+    SessionState state("s-1");
+    for (std::size_t i = 0; i < minimal::client::kMaxLiveSegments; ++i) {
+        std::string id = "t";
+        id += std::to_string(i);
+        state.OnToolStarted(ToolStart(id));
+    }
+    state.AppendStreamingText("the answer");
+    state.AppendStreamingText(", streaming");
+    const auto snap = state.TakeSnapshot();
+    REQUIRE(snap.live_segments.size() == minimal::client::kMaxLiveSegments);
+    CHECK(snap.live_segments.back().kind == LiveTurnSegment::Kind::Text);
+    CHECK(snap.live_segments.back().Text() == "the answer, streaming");
 }
 
 TEST_CASE("segment ids survive mid-turn removals, so per-segment stream slots stay aligned",
@@ -2116,6 +2196,33 @@ TEST_CASE("OnSessionRewound REDO clears the whole window for a refetch",
     CHECK(snap.has_streaming_text == false);
 }
 
+TEST_CASE("after a REDO the restored user rows retire no new echo", "[session_state][rewind][regression]") {
+    // The emptied window's floor fell to -1: a message sent before the
+    // refetch measured from there, and the restored (old) user rows retired
+    // its echo before its own row persisted.
+    SessionState state("s-1");
+    state.ApplyScrollbackPage(PageOf({40, 39, 38}, /*has_more=*/false));
+    state.OnSessionRewound(/*truncated_to_seq=*/-1, /*active_last_seq=*/42);
+    state.OnChatSubmitted("after the redo");
+
+    const auto user_row = [](int64_t seq, const char* text) {
+        v1::StoredMessage row = MakeMessage(seq);
+        row.mutable_message()->set_role(v1::ROLE_USER);
+        row.mutable_message()->add_content()->mutable_text()->set_text(text);
+        return row;
+    };
+    v1::GetMessagesResponse restored;
+    *restored.add_messages() = user_row(42, "an old message, restored");
+    *restored.add_messages() = user_row(41, "an older one");
+    state.ApplyScrollbackPage(restored);
+    CHECK(state.TakeSnapshot().pending_user_text == "after the redo");
+
+    v1::GetMessagesResponse landed;
+    *landed.add_messages() = user_row(43, "after the redo");
+    state.ApplyScrollbackPage(landed);
+    CHECK(state.TakeSnapshot().pending_user_text.empty());
+}
+
 // Track R2-5: the tool-output "ring buffer" caps AT APPEND (head 1/4 + marker +
 // tail 3/4), mirroring the server's persisted-result cap. The pre-R2 code
 // appended without bound and truncated only at RENDER time, so a chatty tool
@@ -2696,6 +2803,35 @@ TEST_CASE("RequestCancel flags a busy tab; the turn end clears it", "[session_st
     CHECK_FALSE(state.TakeSnapshot().cancel_requested);
 }
 
+TEST_CASE("a resync with no turn running keeps a submit the server still has queued",
+          "[session_state][regression]") {
+    // Armed here and acknowledged, not started: turn_in_flight=false is the
+    // truth about the running turn, not about this one -- it used to be
+    // ended, its echo dropped, and "updates were missed" said.
+    SessionState state("s-1");
+    state.OnChatSubmitted("queued message");
+    state.OnTurnQueued(7, "queued message", /*steered=*/false);
+    auto snapshot = SnapshotAt(3);
+    snapshot.add_queued_turns()->set_turn_id(7);
+    state.OnResyncRequired("overflow", /*turn_in_flight=*/false, &snapshot);
+    const auto snap = state.TakeSnapshot();
+    CHECK(snap.turn_in_flight);
+    CHECK(snap.pending_user_text == "queued message");
+}
+
+TEST_CASE("RequestCancel that sends nothing latches no cancelling hint",
+          "[session_state][regression]") {
+    // Working from another client's command run, with no turn or command of
+    // the tab's own: nothing is sent, and the latch used to stay with
+    // nothing to end it.
+    SessionState state("s-1");
+    state.OnCommandRunStarted(StartTool("run-1"));
+    REQUIRE(state.TakeSnapshot().state == SessionStateKind::Working);
+    const auto aim = state.RequestCancel();
+    CHECK_FALSE(aim.send);
+    CHECK_FALSE(state.TakeSnapshot().cancel_requested);
+}
+
 TEST_CASE("RequestCancel on a prompt with no turn of the tab's own sends, and the answer clears it",
           "[session_state]") {
     // A prompt replayed on attach (another client's command, a turn whose
@@ -2740,6 +2876,20 @@ TEST_CASE("answering a command confirmation leaves Waiting -- the wedge fix",
     auto snap = state.TakeSnapshot();
     CHECK(snap.state == SessionStateKind::Idle);
     CHECK_FALSE(snap.pending_confirmation.has_value());
+}
+
+TEST_CASE("answering a prompt a running tool raised moves the tab to Working",
+          "[session_state][regression]") {
+    SessionState state("s-1");
+    state.OnToolStarted(StartTool("t-1", "ask_user"));
+    auto cp = std::make_unique<PendingConfirmation>();
+    cp->request_id = "confirm-1";
+    cp->options = {"Yes", "No"};
+    state.SetConfirmationRequest(std::move(cp));
+    REQUIRE(state.TakeSnapshot().state == SessionStateKind::Waiting);
+    state.ClearPendingFor("confirm-1");
+    state.OnPendingResolved();
+    CHECK(state.TakeSnapshot().state == SessionStateKind::Working);
 }
 
 TEST_CASE("OnPendingResolved does not clobber an active tool", "[session_state]") {

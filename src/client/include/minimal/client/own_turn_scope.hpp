@@ -56,8 +56,10 @@ public:
     explicit OwnTurnScope(std::string request_id, Session session = Session::kGuest)
         : request_id_(std::move(request_id)), owner_(session == Session::kOwner) {}
 
-    // A request id of the run's own (a switch it sent before its turn): its
-    // CommandResult is the run's.
+    // A request id of the run's own (a switch it sent before its turn, or
+    // its command): its CommandResult is the run's, and so is a
+    // confirmation that command asks. Awaited until the result comes: a gap
+    // in the stream meanwhile may have swallowed it, and ends the run.
     void ExpectResult(const std::string& request_id) { results_.insert(request_id); }
     // The run's turn went out: from now a gap in the stream may have taken
     // its edges, and a resync is read for them.
@@ -106,7 +108,7 @@ private:
 
     std::string request_id_;
     bool owner_ = false;
-    std::set<std::string> results_;
+    std::set<std::string> results_;   // awaited: erased as each result comes
     std::optional<std::uint64_t> turn_id_;
     bool submitted_ = false;  // the run's turn went out (Submitted)
     bool started_ = false;    // the run's own turn has started

@@ -463,6 +463,20 @@ TEST_CASE("refresh failures surface once per streak; a success ends the streak",
     CHECK(state.TakeSnapshot().latest_notice.has_value());
 }
 
+TEST_CASE("an older page answering does not end the newest refresh's failure streak",
+          "[session_state][invariants]") {
+    // Only the newest-slice refresh retries per frame and carries the
+    // notice; a load-older success inside its streak reset it, and a dead
+    // newest refresh then never said so.
+    SessionState state("s");
+    const auto failures_until_notice = minimal::client::kScrollbackFailureNoticeAfter;
+    for (int i = 1; i < failures_until_notice; ++i) state.NoteRefreshFailed("x");
+    state.ApplyScrollbackPage(Page({}), /*delta=*/false, /*newest=*/false);
+    CHECK_FALSE(state.TakeSnapshot().latest_notice.has_value());
+    state.NoteRefreshFailed("x");
+    CHECK(state.TakeSnapshot().latest_notice.has_value());
+}
+
 TEST_CASE("the load-older latch admits one fetch at a time", "[session_state][invariants]") {
     SessionState state("s");
     CHECK(state.NewestScrollbackSeq() == -1);

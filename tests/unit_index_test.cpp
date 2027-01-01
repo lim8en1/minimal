@@ -549,6 +549,42 @@ TEST_CASE("UnitIndex: an older listing landing after a newer one does not undo i
     CHECK(index.Find("a")->state == MemberState::kDone);
 }
 
+TEST_CASE("UnitIndex: an older listing landing late does not revert a newer one's title",
+          "[unit_index]") {
+    UnitIndex index;
+    const auto older = index.Stamp();
+    index.OnLaunched(Launched("other", "root", "root", 1));   // live news between
+    const auto newer = index.Stamp();
+    REQUIRE(newer > older);
+    v1::SessionSummary row;
+    row.set_session_id("a");
+    row.set_launched_by_session_id("root");
+    row.set_root_session_id("root");
+    row.set_depth(1);
+    row.set_name("renamed");
+    row.set_updated_at_unix_ms(2000);
+    index.OnListed(row, newer);
+    row.set_name("first name");
+    row.set_updated_at_unix_ms(1000);
+    index.OnListed(row, older);
+    CHECK(index.Find("a")->title == "renamed");
+    CHECK(index.Find("a")->updated_at_unix_ms == 2000);
+}
+
+TEST_CASE("UnitIndex: a session's end is not undone by its launch's late task end",
+          "[unit_index]") {
+    UnitIndex index;
+    index.OnLaunched(Launched("a", "root", "root", 1));
+    index.OnEnded("a");
+    REQUIRE(index.Find("a")->state == MemberState::kGone);
+    v1::SessionLaunchEndedEvent task_end;
+    task_end.set_session_id("a");
+    task_end.set_generation(LatestLaunch("a"));
+    task_end.set_stop_reason(v1::STOP_REASON_END_TURN);
+    index.OnLaunchEnded(task_end);
+    CHECK(index.Find("a")->state == MemberState::kGone);
+}
+
 TEST_CASE("UnitIndex: a run group's member is the group's work, not a stray run",
           "[unit_index]") {
     UnitIndex index;

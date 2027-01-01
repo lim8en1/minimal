@@ -94,8 +94,9 @@ public:
     bool Has(std::string_view tool_use_id) const;
     // Opens a running row.
     void Start(const v1::ToolExecutionEvent& evt);
-    // Appends live output to the running row, capped at append (head + marker
-    // + tail).
+    // Appends live output to the running row's split working buffer (head,
+    // then a tail compacted at twice its budget: session_types.hpp); the
+    // exact head + marker + tail cap is applied at publish (Copy).
     void OutputDelta(const std::string& tool_use_id, const std::string& chunk);
     enum class Finished { None, Foreground, Background };
     // Records the finish on the running row. A background row stays running:
@@ -152,7 +153,9 @@ public:
         std::string text;
     };
     struct Coverage {
-        bool applied = false;   // rows changed (an empty page changes nothing)
+        // The page was merged: an empty one is not, while one of rows already
+        // held is -- its rows still prove what persisted.
+        bool applied = false;
         std::set<std::string> answered_tool_ids;
         std::vector<Block> assistant_text;
         std::vector<Block> assistant_thinking;
@@ -160,9 +163,10 @@ public:
 
     void SetMaxMessages(int max_messages) { max_messages_ = max_messages; }
 
-    // See SessionState::ApplyScrollbackPage. Ends any failure streak, and
-    // resolves the refresh attempt (refresh_seq) when `newest` -- only a
-    // newest-slice fetch is what the frame's refresh latch waits on.
+    // See SessionState::ApplyScrollbackPage. When `newest`, ends any failure
+    // streak and resolves the refresh attempt (refresh_seq) -- only a
+    // newest-slice fetch is what the frame's refresh latch waits on, and an
+    // older page answering says nothing of it.
     Coverage ApplyPage(const v1::GetMessagesResponse& resp, bool delta, bool newest = true);
     // See SessionState::OnSessionRewound: trims the window (and compactions)
     // to the active transcript, or clears it for a redo; drops the echoes;

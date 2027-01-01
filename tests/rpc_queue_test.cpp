@@ -257,3 +257,27 @@ TEST_CASE("a draining queue runs every queued job on Stop, then refuses more",
     CHECK_FALSE(queue.Submit([&] { ++ran; }));   // refused: stopped
     CHECK(ran.load() == 6);
 }
+
+TEST_CASE("RpcQueue: a running job sees Stopping() once Stop() begins", "[rpc_queue][regression]") {
+    // The multi-page scrollback refresh checks it between pages, so a quit
+    // waits out one page's deadline rather than fifty.
+    RpcQueue queue;
+    Gate started;
+    Gate proceed;
+    OpenOnExit open_proceed{proceed};
+    std::atomic<bool> before{true};
+    std::atomic<bool> after{false};
+    queue.Submit([&] {
+        before = queue.Stopping();
+        started.Open();
+        proceed.Wait();
+        after = queue.Stopping();
+    });
+    started.Wait();
+    std::thread stopper([&queue] { queue.Stop(); });
+    CHECK(WaitForDeadline(30s, [&queue] { return queue.Stopping(); }));
+    proceed.Open();
+    stopper.join();
+    CHECK_FALSE(before.load());
+    CHECK(after.load());
+}

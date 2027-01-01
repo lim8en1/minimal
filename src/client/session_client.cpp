@@ -113,6 +113,34 @@ std::shared_ptr<grpc::Channel> MakeChannel(const std::string& target) {
     args.SetInt(GRPC_ARG_HTTP2_MAX_PINGS_WITHOUT_DATA, 0);
     return grpc::CreateCustomChannel(target, grpc::InsecureChannelCredentials(), args);
 }
+
+// Runs `fn` when the scope ends, an exception's unwind included.
+template <typename Fn>
+class OnExit {
+public:
+    explicit OnExit(Fn fn) : fn_(std::move(fn)) {}
+    OnExit(const OnExit&) = delete;
+    OnExit& operator=(const OnExit&) = delete;
+    ~OnExit() { fn_(); }
+
+private:
+    Fn fn_;
+};
+
+// A presence listener is the caller's code, run on the hold's reader thread
+// (or on the SetPresenceListener caller's for the replay): contained there,
+// as the stream callbacks are -- a throw escaping a thread function is
+// std::terminate for the whole client.
+void CallPresenceListener(const SessionClient::PresenceListener& listener,
+                          const v1::PresenceEvent& event) {
+    try {
+        listener(event);
+    } catch (const std::exception& error) {
+        common::DefaultLogger().warn("presence listener threw: {}", error.what());
+    } catch (...) {
+        common::DefaultLogger().warn("presence listener threw a non-standard exception");
+    }
+}
 }  // namespace
 
 // Built in place: the generated Stub holds a pointer to itself (its async
@@ -164,7 +192,7 @@ struct SessionClient::PresenceFeed {
     void Deliver(v1::PresenceEvent event) {
         const std::lock_guard lock(mutex);
         latest = std::move(event);
-        if (listener) listener(*latest);
+        if (listener) CallPresenceListener(listener, *latest);
     }
 };
 
@@ -178,7 +206,7 @@ void SessionClient::SetPresenceListener(PresenceListener listener) {
     const std::lock_guard lock(presence_feed_->mutex);
     presence_feed_->listener = std::move(listener);
     if (presence_feed_->listener && presence_feed_->latest) {
-        presence_feed_->listener(*presence_feed_->latest);
+        CallPresenceListener(presence_feed_->listener, *presence_feed_->latest);
     }
 }
 
@@ -305,11 +333,16 @@ SessionClient::ListAllSessionsResult SessionClient::ListAllSessions(
             return out;
         }
         const auto& next = page.response.next_cursor();
-        // A cursor must move past the page it ends: one that repeats the
-        // request's (or names no row) would ask for the same page forever.
-        if (next.session_id().empty() ||
-            (options.before_updated_at == next.updated_at_unix_ms() &&
-             options.before_id == next.session_id())) {
+        // A cursor must move on in the listing's order (updated_at DESC, id
+        // ASC), as ListGroups checks: one that repeats the request's, steps
+        // back or names no row could ask forever, A -> B -> A included.
+        const bool advanced =
+            !next.session_id().empty() &&
+            (!options.before_id.has_value() ||
+             next.updated_at_unix_ms() < *options.before_updated_at ||
+             (next.updated_at_unix_ms() == *options.before_updated_at &&
+              next.session_id() > *options.before_id));
+        if (!advanced) {
             out.status = grpc::Status(grpc::StatusCode::INTERNAL,
                                       "the server's session-list cursor did not advance");
             return out;
@@ -357,7 +390,7 @@ SessionClient::GetSessionResult SessionClient::GetSession(const std::string& ses
 SessionClient::ForkSessionResult SessionClient::ForkSession(const std::string& source_session_id,
                                                            const std::string& instruction) {
     grpc::ClientContext context;
-    context.set_deadline(In(kUnaryDeadline));
+    context.set_deadline(In(kStoreMutationDeadline));
     v1::ForkSessionRequest request;
     request.set_source_session_id(source_session_id);
     request.set_instruction(instruction);
@@ -507,7 +540,7 @@ SessionClient::ListModelsResult SessionClient::ListModels(const ListModelsOption
 SessionClient::DeleteSessionResult SessionClient::DeleteSessionSet(const std::string& session_id,
                                                                   bool keep_launched) {
     grpc::ClientContext context;
-    context.set_deadline(In(kUnaryDeadline));
+    context.set_deadline(In(kStoreMutationDeadline));
     v1::DeleteSessionRequest request;
     request.set_session_id(session_id);
     request.set_keep_launched(keep_launched);
@@ -619,7 +652,7 @@ SessionClient::Answer<v1::GroupSummary> SessionClient::UpdateGroup(
 SessionClient::Answer<v1::DeleteGroupResponse> SessionClient::DeleteGroup(
     const std::string& ref, const std::string& project_root) {
     grpc::ClientContext context;
-    context.set_deadline(In(kUnaryDeadline));
+    context.set_deadline(In(kStoreMutationDeadline));
     v1::GroupRef request;
     request.set_ref(ref);
     request.set_project_root(project_root);
@@ -630,7 +663,7 @@ SessionClient::Answer<v1::DeleteGroupResponse> SessionClient::DeleteGroup(
 
 grpc::Status SessionClient::DeleteSession(const std::string& session_id) {
     grpc::ClientContext context;
-    context.set_deadline(In(kUnaryDeadline));
+    context.set_deadline(In(kStoreMutationDeadline));
     v1::DeleteSessionRequest request;
     request.set_session_id(session_id);
     v1::DeleteSessionResponse response;
@@ -874,7 +907,10 @@ std::shared_ptr<SessionClient::TurnControl> SessionClient::PublishTurnControl(
         }
     }
     if (control->terminate_pending) {
-        stream->Write(control->terminate_event);
+        if (!stream->Write(control->terminate_event)) {
+            minimal::common::DefaultLogger().warn(
+                "deferred session terminate could not be written (stream already dead)");
+        }
         stream->WritesDone();
         control->half_closed = true;
     }
@@ -909,12 +945,17 @@ grpc::Status SessionClient::RunTurn(
     }
 
     const auto control = PublishTurnControl(session_id, stream.get(), on_handle);
+    // However the run leaves -- a throwing on_event or on_confirm included --
+    // the handle it published must not write through the call it destroys.
+    const OnExit forget_stream([&control] {
+        std::lock_guard<std::mutex> lock(control->mu);
+        control->half_closed = true;
+        control->stream = nullptr;
+    });
 
     v1::ServerEvent event;
-    const auto closed = [&control] {
-        std::lock_guard<std::mutex> lock(control->mu);
-        return control->half_closed;
-    };
+    // A peek, not under mu: a Cancel() blocked in Write() holds it.
+    const auto closed = [&control] { return control->half_closed.load(); };
     while (stream->Read(&event)) {
         const bool half_closed = closed();
         // Another client's turn, prompt or error: not this run's to show,
@@ -1024,10 +1065,15 @@ grpc::Status SessionClient::RunCommand(
     }
 
     const auto control = PublishTurnControl(session_id, stream.get(), on_handle);
-    const auto closed = [&control] {
+    // However the run leaves -- a throwing on_event or on_confirm included --
+    // the handle it published must not write through the call it destroys.
+    const OnExit forget_stream([&control] {
         std::lock_guard<std::mutex> lock(control->mu);
-        return control->half_closed;
-    };
+        control->half_closed = true;
+        control->stream = nullptr;
+    });
+    // A peek, not under mu: a Cancel() blocked in Write() holds it.
+    const auto closed = [&control] { return control->half_closed.load(); };
 
     v1::ServerEvent event;
     // A prompt command's CommandResult (submitted_turn) is not the end: the
@@ -1165,16 +1211,18 @@ grpc::Status SessionClient::Observe(
     }
     const auto control =
         PublishTurnControl(session_id, stream.get(), on_handle, /*detach_on_terminate=*/true);
+    // However the run leaves -- a throwing on_event or on_confirm included --
+    // the handle it published must not write through the call it destroys.
+    const OnExit forget_stream([&control] {
+        std::lock_guard<std::mutex> lock(control->mu);
+        control->half_closed = true;
+        control->stream = nullptr;
+    });
     v1::ServerEvent event;
     while (stream->Read(&event)) {
         // Nothing is answered: a watcher's answer would be refused, and the
         // prompt belongs to whoever drives the session.
-        bool done = false;
-        {
-            std::lock_guard<std::mutex> lock(control->mu);
-            done = control->half_closed;
-        }
-        if (done) continue;   // left: drain to the end
+        if (control->half_closed.load()) continue;   // left: drain to the end
         if (!on_event(event) || event.has_session_ended()) {
             std::lock_guard<std::mutex> lock(control->mu);
             if (!control->half_closed) stream->WritesDone();
@@ -1205,6 +1253,13 @@ grpc::Status SessionClient::RunLiveTurn(
     }
     const auto control =
         PublishTurnControl(session_id, stream.get(), on_handle, /*detach_on_terminate=*/true);
+    // However the run leaves -- a throwing on_event or on_confirm included --
+    // the handle it published must not write through the call it destroys.
+    const OnExit forget_stream([&control] {
+        std::lock_guard<std::mutex> lock(control->mu);
+        control->half_closed = true;
+        control->stream = nullptr;
+    });
     // Every write after the first under the handle's mutex (gRPC's one
     // writer at a time), and none after the write side closed.
     const auto send = [&](const v1::ClientEvent& out) {
@@ -1323,11 +1378,7 @@ grpc::Status SessionClient::RunLiveTurn(
     v1::ServerEvent event;
     bool lost_end = false;
     while (stream->Read(&event)) {
-        bool half_closed = false;
-        {
-            std::lock_guard<std::mutex> lock(control->mu);
-            half_closed = control->half_closed;
-        }
+        const bool half_closed = control->half_closed.load();
         const bool own = scope.Observe(event);
         retarget_cancel();
         if (!half_closed) follow_cancel();
@@ -1916,7 +1967,9 @@ void SessionClient::Stream::LaunchWriterThread() {
             // Blocks freely here (writer thread), but never on the reader: gRPC permits one
             // concurrent Read + one Write per bidi. A blocked Write() means the server stopped
             // reading — a protocol bug worth surfacing loudly (see ARCHITECTURE.md Concurrency).
-            if (!bidi_->Write(ev)) {
+            // An unnamed stream (Resume() without Open()/Attach()) has no
+            // call: what was queued fails as a write would.
+            if (!bidi_ || !bidi_->Write(ev)) {
                 // Write error -- let Close() drain/Finish safely. Nothing will
                 // be written again, so Send() must refuse from here on rather
                 // than accept events into a queue nobody drains until the
