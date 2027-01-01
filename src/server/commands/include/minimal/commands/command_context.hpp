@@ -45,7 +45,9 @@ class CommandRegistry;
 struct PromptReload {
     // Non-empty: the rebuild failed -- a preset or prompt that does not
     // load, a provider that cannot be reached -- and the session is
-    // unchanged. The reason names the preset or prompt, never a path.
+    // unchanged; or, said as "failed part-way", the swap threw after it
+    // began and the session is not as it was. The reason names the preset
+    // or prompt, never a path.
     std::string error;
     // Each reloadable cache's refresh (agent::ReloadRegistry), in order:
     // what changed, and what it could not load. Process-wide: every
