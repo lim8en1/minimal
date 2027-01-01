@@ -18,8 +18,12 @@ std::vector<client::MenuRow> BuildKeymapRows(const std::vector<plugins::KeyBindi
                                              const std::string& filter) {
     const std::string needle = client::ToLower(filter);
     // Pointers to the matches: a keystroke in the filter copied every binding.
+    // The key column is as wide as every binding's, matched or not: measured
+    // on the matches, the descriptions moved with each keystroke.
     std::vector<const plugins::KeyBindingInfo*> shown;
+    std::size_t key_width = 0;
     for (const auto& binding : bindings) {
+        key_width = std::max(key_width, client::Utf8ColumnWidth(binding.key));
         if (client::MatchesFilter(needle, {binding.id, binding.key, binding.description})) {
             shown.push_back(&binding);
         }
@@ -38,10 +42,6 @@ std::vector<client::MenuRow> BuildKeymapRows(const std::vector<plugins::KeyBindi
         return std::tie(group_first.at(a->group), a->group, a->order, a->id) <
                std::tie(group_first.at(b->group), b->group, b->order, b->id);
     });
-    std::size_t key_width = 0;
-    for (const auto* binding : shown) {
-        key_width = std::max(key_width, client::Utf8ColumnWidth(binding->key));
-    }
     key_width = std::min(key_width, kKeyColumnCap);
 
     std::vector<client::MenuRow> rows;
@@ -65,11 +65,13 @@ std::vector<client::MenuRow> BuildCommandRows(const std::vector<client::CommandC
     std::vector<client::MenuRow> rows;
     for (const auto& entry : entries) {
         std::string label = "/" + entry.name + "  " + entry.summary;
+        // Matched on the command and its summary, not the notes below: every
+        // annotated command matched "turn".
+        if (!client::MatchesFilter(needle, {label})) continue;
         if (entry.submits_prompt) label += "  (submits a prompt as your turn)";
         // Command::RunsBesideTurn: it answers at once instead of waiting for
         // the turn.
         if (entry.runs_beside_turn) label += "  (runs during a turn)";
-        if (!client::MatchesFilter(needle, {label})) continue;
         rows.push_back({std::move(label), entry.name, /*header=*/false});
     }
     return rows;
