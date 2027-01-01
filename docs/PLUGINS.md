@@ -390,8 +390,9 @@ registry it fills, and `plugin_context.hpp` comes with it):
   (`ServiceRegistry`)
 - `minimal_plugin_register_mention_resolver` — `@`-mentions (exclusive)
 - `minimal_plugin_register_context_contributors` — sections pre-filled into
-  each session's system context (additive; asked once per session, frozen
-  for it; see `minimal/agent/context_contributor.hpp`). A contributor
+  each session's system context (additive; asked when the session is built
+  and again when its preset changes -- `/agent`, `/reload` -- and frozen in
+  between; see `minimal/agent/context_contributor.hpp`). A contributor
   returns a title, a body and, for text it did not write (a file), its
   source; core frames each section as
   `<context-section title=".." source="..">…</context-section>` (an empty
