@@ -831,10 +831,10 @@ public:
         // Pure read of the plugin's own buffers: nothing runs, nothing is
         // written -- reading must not cost a permission prompt.
         spec_.definition.description =
-            "Read a slice of one request's output (stdout) from this session's Python "
-            "interpreter: a running request's live buffer, or a finished one's final capture. "
-            "Output a running request's buffer no longer holds shows as a '[..., N bytes lost "
-            "...]' marker. Do not poll it in a loop for a result: that arrives on its own.";
+            "Read a slice of one request's output from this session's Python interpreter: a "
+            "running request's live buffer, or a finished one's final capture. Output no longer "
+            "held shows as a marker saying how much. Do not poll it in a loop for a result: "
+            "that arrives on its own.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
             {"properties",
