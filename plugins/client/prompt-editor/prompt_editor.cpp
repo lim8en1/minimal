@@ -491,6 +491,12 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
                     state.content =
                         state.content.substr(0, *at) + spliced + state.content.substr(end);
                     state.cursor_position = static_cast<int>(*at + spliced.size());
+                    // The token is done: its own answer re-opened the list
+                    // over it, and the next Enter completed again instead of
+                    // sending. A directory ("src/") goes on to its contents.
+                    if (completion.empty() || completion.back() != '/') {
+                        state.list_dismissed_for = state.content;
+                    }
                 } else {
                     // No '@' relative to the cursor -- should not normally
                     // happen (MentionPrefixAt gated the query that produced
@@ -601,8 +607,10 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
 
         // The "prompt.newline" action inserts a newline -- its encodings
         // (alt+enter's ESC CR / ESC LF, the kitty and modifyOtherKeys forms)
-        // are the key parser's; see the header's NEWLINE comment.
-        if (newline_check(event)) {
+        // are the key parser's; see the header's NEWLINE comment. Not
+        // mid-paste, like every binding: a paste's newlines are its Returns
+        // (above), and a printable key it is rebound to is pasted content.
+        if (!*pasting && newline_check(event)) {
             InsertNewlineAtCursor(state);
             return true;   // consumed
         }
@@ -1154,7 +1162,9 @@ ftxui::Component MakePromptEditor(const Theme& theme, PromptEditorState& state,
             // glyph only, so the painted caret is one cell, not the line.
             const std::string placeholder = kPromptPlaceholder;
             body.push_back(hbox({text(placeholder.substr(0, 1)) | Muted(theme) | caret_deco,
-                                 text(placeholder.substr(1)) | Muted(theme)}));
+                                 // paragraph: on a narrow terminal the
+                                 // hint's tail wraps instead of clipping.
+                                 paragraph(placeholder.substr(1)) | Muted(theme)}));
         } else {
             const auto cursor_byte = static_cast<std::size_t>(
                 std::clamp(state.cursor_position, 0, static_cast<int>(state.content.size())));
