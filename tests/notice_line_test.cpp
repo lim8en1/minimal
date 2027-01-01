@@ -102,9 +102,28 @@ TEST_CASE("notice line: the [x] hits only on its own row when the first line wra
     const std::string frame = minimal::testing::RenderElement(element, 40, 10);
     const int x_row = minimal::testing::ScreenLineOf(frame, "[x]");
     REQUIRE(x_row >= 0);
-    REQUIRE(minimal::testing::ScreenLineOf(frame, "word19") > x_row);   // it did wrap
+    REQUIRE(minimal::testing::ScreenLineOf(frame, "\u21aa") > x_row);   // it did wrap
     REQUIRE(hits.close_drawn);
     CHECK(hits.close->y_min == x_row);
     CHECK(hits.close->y_max == x_row);
     CHECK_FALSE(hits.CloseAt(hits.close->x_min, x_row + 1));
+}
+
+TEST_CASE("notice line: a token wider than the line wraps whole, the indent kept",
+          "[notice_line][regression]") {
+    // paragraph() broke only at spaces: a long path lost its tail -- the
+    // useful part of an error -- at the edge, and the leading space folded.
+    minimal::client::notice_line::Line line;
+    plugins::NoticeLineModel model;
+    const std::string token(90, 'z');
+    model.temporary = Notice("/" + token + "\r\n\tnext", /*is_error=*/true);
+    plugins::NoticeLineHits hits;
+    const std::string frame =
+        minimal::testing::RenderElement(line.Render(model, TestTheme(), hits), 40, 10);
+    INFO(frame);
+    std::size_t zs = 0;
+    for (const char c : frame) zs += c == 'z' ? 1 : 0;
+    CHECK(zs == token.size());
+    CHECK(frame.rfind(" /z", 0) == 0);          // the first row keeps its space
+    CHECK(frame.find("     next") != std::string::npos);   // " " + a tab to column 4
 }
