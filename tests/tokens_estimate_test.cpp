@@ -25,7 +25,9 @@ std::int64_t Count(const EstimateCounter& counter, const std::optional<std::stri
                    std::span<const llm::ToolDefinition> tools,
                    std::span<const llm::Message> messages) {
     const llm::ProviderConfig connection;
-    const llm::TokenCountInput input{"openai", connection, system, tools, messages, {}, {}};
+    const nlohmann::json parameters = nlohmann::json::object();
+    const llm::TokenCountInput input{"openai", connection, parameters, system, tools, messages,
+                                     {},       {}};
     return counter.Count(input).value();
 }
 

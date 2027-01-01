@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -11,6 +12,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "anthropic_request.hpp"
 #include "anthropic_token_counter.hpp"
 #include "loopback_http_server.hpp"
 #include "minimal/llm/provider.hpp"
@@ -28,8 +30,10 @@ struct Count {
     std::vector<llm::ToolDefinition> tools{
         llm::ToolDefinition{"read", "reads a file", nlohmann::json{{"type", "object"}}}};
     std::vector<llm::Message> messages{llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}}};
+    nlohmann::json parameters = nlohmann::json::object();
     std::string backend = "anthropic";
     std::chrono::milliseconds budget{2000};
+    std::function<bool()> should_abort;
 
     explicit Count(std::string base_url) {
         connection.base_url = std::move(base_url);
@@ -39,7 +43,7 @@ struct Count {
     std::optional<std::int64_t> Run() const {
         const provider_anthropic::AnthropicTokenCounter counter{net::HttpClient{}};
         return counter.Count(llm::TokenCountInput{
-            backend, connection, system, tools, messages, {},
+            backend, connection, parameters, system, tools, messages, should_abort,
             std::chrono::steady_clock::now() + budget});
     }
 };
@@ -47,7 +51,7 @@ struct Count {
 }  // namespace
 
 TEST_CASE("the count_tokens body is the chat body's counted fields",
-          "[anthropic_token_counter][tokens]") {
+          "[anthropic_token_counter][anthropic_request][tokens]") {
     const std::vector<llm::Message> messages{
         llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}}};
     llm::ChatRequest request;
@@ -55,14 +59,19 @@ TEST_CASE("the count_tokens body is the chat body's counted fields",
     request.system = "be brief";
     request.tools = {llm::ToolDefinition{"read", "reads a file", nlohmann::json{{"type", "object"}}}};
     request.messages = messages;
-    request.parameters = {{"temperature", 0.5}};
+    request.parameters = {{"temperature", 0.5},
+                          {"thinking", {{"type", "enabled"}, {"budget_tokens", 4096}}}};
 
-    const auto body = nlohmann::json::parse(provider_anthropic::BuildCountTokensBody(request));
+    // No max_tokens: a count needs none.
+    const auto body = nlohmann::json::parse(provider_anthropic::BuildRequestBody(
+        request, /*stream=*/false, provider_anthropic::BodyFor::kCountTokens));
 
     CHECK(body.at("model") == "claude-test");
     CHECK(body.at("messages").size() == 1);
     CHECK(body.at("tools").at(0).at("name") == "read");
     CHECK(body.contains("system"));
+    // Thinking is rendered into the count, as given.
+    CHECK(body.at("thinking").at("budget_tokens") == 4096);
     // Chat's own: an output cap the chat serializer demands, the stream
     // flag, sampling and the request-level cache breakpoint.
     for (const char* field : {"max_tokens", "stream", "temperature", "cache_control"}) {
@@ -74,6 +83,9 @@ TEST_CASE("the count_tokens body is the chat body's counted fields",
 TEST_CASE("a count_tokens response is its input_tokens", "[anthropic_token_counter][tokens]") {
     CHECK(provider_anthropic::ParseCountTokensResponse(R"({"input_tokens": 42})") == 42);
     CHECK(provider_anthropic::ParseCountTokensResponse(R"({"input_tokens": 0})") == 0);
+    std::string deep(600, '[');
+    deep.append(600, ']');
+    CHECK_THROWS_AS(provider_anthropic::ParseCountTokensResponse(deep), std::runtime_error);
     for (const char* body : {"not json", "[]", "{}", R"({"input_tokens": -1})",
                              R"({"input_tokens": "42"})", R"({"input_tokens": 4.5})"}) {
         INFO(body);
@@ -106,6 +118,10 @@ TEST_CASE("the anthropic counter counts only what it can", "[anthropic_token_cou
     }
     SECTION("a request with no message -- not a valid one to count") {
         count.messages.clear();
+        CHECK_FALSE(count.Run());
+    }
+    SECTION("a session already cancelled") {
+        count.should_abort = [] { return true; };
         CHECK_FALSE(count.Run());
     }
 }
