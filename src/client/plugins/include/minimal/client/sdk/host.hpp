@@ -67,6 +67,9 @@ struct UnitMember {
     bool failed = false;       // its last task failed
     bool run = false;          // a run its launcher's process started, not owned
     bool attached = false;     // the TUI holds its stream
+    // A plugin raised attention on it (AttentionSink): with "waiting", what
+    // TabActivity::attention is made of -- which member the tab's mark is for.
+    bool raised = false;
     bool operator==(const UnitMember&) const = default;
 };
 
@@ -155,7 +158,8 @@ public:
     virtual void RequestRedraw() = 0;
     // A frame no later than `delay` from now -- for state that changes with
     // time and no event (a debounced reparse coming due). The earliest of
-    // several requests wins. Any thread. (The default draws one now.)
+    // several requests wins. Any thread. (The default draws one now and none
+    // at `delay`: a host without a timer; minimal's overrides it.)
     virtual void RequestRedrawAfter(std::chrono::milliseconds delay) {
         (void)delay;
         RequestRedraw();
@@ -314,11 +318,14 @@ public:
 };
 
 // What a plugin may raise or clear. Core event derivation (the Waiting '!') is
-// the default source; a plugin raise WINS until cleared, and the glyph is the
-// same '!': the only color-independent signal, whatever raised it.
+// the default source; a plugin raise adds to it, holding the mark until
+// cleared (clearing takes away only the raise, never core's), and the glyph
+// is the same '!': the only color-independent signal, whatever raised it.
 //
-// Implemented by the host over a shared attention state block; handed to
-// plugins in the registration context.
+// By session id; "" names no session and is ignored. One mark per session,
+// shared by every plugin: a clear clears another plugin's raise too. Any
+// thread. Implemented by the host over a shared attention state block;
+// handed to plugins in the registration context.
 class AttentionSink {
 public:
     virtual ~AttentionSink() = default;
@@ -350,7 +357,8 @@ public:
     // semantics and bound core's scrollback uses (nullopt cursor = newest
     // page). Bounded like core's own refresh (2 s deadline). Blocking, like
     // ListModels. nullopt return: the call failed or timed out -- a transient
-    // condition, not an error to surface.
+    // condition, not an error to surface. `limit` <= 0: the server's page
+    // size; the server caps any larger one at its own maximum.
     virtual std::optional<MessagePage> GetMessages(const std::string& session_id,
                                                    std::optional<std::int64_t> before_seq,
                                                    int limit) = 0;
@@ -495,7 +503,9 @@ public:
 struct TabInfo {
     std::string tab_id{};        // the UI's tab handle (AppState's tab id)
     std::string session_id{};    // the member its chat shows; "" while the tab has no session
-    std::string display_name{};  // the session's name; "" until it is named
+    // The SHOWN session's name ("" until it is named) -- not the unit's, as
+    // TabActivity::display_name is: a tab showing a member names the member.
+    std::string display_name{};
     // What its session runs with -- "<provider>/<model>" and the preset's
     // name, as last reported; "" while unknown. A chooser marks the current one.
     std::string model{};

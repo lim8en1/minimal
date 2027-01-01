@@ -772,7 +772,8 @@ selection.
 session, or its group) and `unit_members` -- every session of the unit the
 TUI knows of now, in tree order (`UnitMember`: id, launcher, level, title,
 `state` -- `unknown`, `idle`, `running`, `waiting`, `done`, `gone` --
-`failed`, `run`, `attached`). That is the live set, fed by the unit's streams
+`failed`, `run`, `attached`, `raised` -- a plugin raised attention on it,
+which member the tab's `!` is for). That is the live set, fed by the unit's streams
 and its status watch and bounded like the member index; the history is
 `ListSessions`' to page (`SessionQuery::root_session_id`: one unit across
 projects, at any depth). The verbs on a member of the focused unit are

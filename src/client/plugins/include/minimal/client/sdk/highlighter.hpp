@@ -67,9 +67,13 @@ public:
     virtual ~CodeHighlighter() = default;
     // `code` as highlighted lines, colored by the current theme: one Element
     // per source line, each wrapping to the width it is laid out at
-    // (wrapped_line.hpp) rather than clipping. `block_id`
-    // (non-zero) names a growing streaming block, so its parse is
-    // incremental. An unknown language renders plain.
+    // (wrapped_line.hpp) rather than clipping. The Elements are made for
+    // this call: draw each in one place only -- an FTXUI node lays out at
+    // its one parent's position, so a cached one drawn twice shows twice in
+    // the same spot. `block_id` (non-zero) names a growing streaming block,
+    // so its parse is incremental: unique to one live block and the same
+    // for every call on it (0: parsed from scratch). An unknown language
+    // renders plain.
     virtual ftxui::Elements Highlight(std::string_view code, std::string_view language,
                                       std::size_t block_id = 0) const = 0;
     // A fence label's canonical language ("py" -> "python"); "" when no

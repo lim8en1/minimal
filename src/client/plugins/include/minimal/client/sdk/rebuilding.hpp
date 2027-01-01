@@ -49,16 +49,23 @@ private:
         }
         if (child_) DetachAllChildren();
         child_ = std::move(next);
-        Add(child_);
+        if (child_) Add(child_);   // a null build draws nothing and takes no keys
     }
     ftxui::Element OnRender() override {
-        Sync();
-        return child_->Render();
+        // Kept in here: a throw out of a render leaves FTXUI's re-entry latch
+        // set, and no later frame would run this again. The old child draws;
+        // the mark stands, so the next frame (or event) tries again -- an
+        // event's throw reaches the host, which logs it.
+        try {
+            Sync();
+        } catch (...) {
+        }
+        return child_ ? child_->Render() : ftxui::emptyElement();
     }
     bool OnEvent(ftxui::Event event) override {
         Sync();
         const ftxui::Component target = child_;  // a callback may mark it stale
-        return target->OnEvent(std::move(event));
+        return target != nullptr && target->OnEvent(std::move(event));
     }
     bool Focusable() const override { return true; }
     ftxui::Component ActiveChild() override { return child_; }  // no side effects

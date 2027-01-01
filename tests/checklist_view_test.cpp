@@ -123,10 +123,11 @@ public:
 
     std::optional<std::string> PluginCall(const std::string& plugin, const std::string& method,
                                           const std::string& payload) override {
-        std::lock_guard<std::mutex> lock(mtx_);
+        std::unique_lock<std::mutex> lock(mtx_);
         ++list_calls_;
         last_plugin_ = plugin;
         last_payload_ = payload;
+        cv_.wait(lock, [this] { return !hold_; });   // a call that takes its time
         if (fail_ || method != "list") return std::nullopt;
         const auto body = nlohmann::json::parse(payload);
         auto checklists = nlohmann::json::array();
@@ -202,6 +203,13 @@ public:
         std::lock_guard<std::mutex> lock(mtx_);
         ignore_filter_ = value;
     }
+    void SetHold(bool value) {
+        {
+            std::lock_guard<std::mutex> lock(mtx_);
+            hold_ = value;
+        }
+        cv_.notify_all();
+    }
     void SetList(const std::string& session_id, nlohmann::json items) {
         std::lock_guard<std::mutex> lock(mtx_);
         lists_[session_id] = std::move(items);
@@ -235,6 +243,7 @@ private:
     bool refuse_ = false;
     bool fail_ = false;
     bool ignore_filter_ = false;
+    bool hold_ = false;
     int subscribes_ = 0;
     int list_calls_ = 0;
     std::string last_plugin_;
@@ -657,6 +666,24 @@ TEST_CASE("a heartbeat that changes nothing asks for no frame", "[checklist_view
     const int after_push = ui.redraws.load();
     std::this_thread::sleep_for(100ms);   // ten heartbeats
     CHECK(ui.redraws.load() == after_push);
+}
+
+TEST_CASE("a lost stream draws its stale marks before the first poll answers",
+          "[checklist_view][feed]") {
+    // The marks were drawn only by the poll after them, which blocks for up
+    // to its call's deadline: until then the old items read as current.
+    StreamApi api;
+    CountingUi ui;
+    ChecklistFeed feed(&api, nullptr, kFastTiming);
+    feed.SetHostUi(&ui);
+    feed.SetFocus("s1");
+    api.Push(ChecklistPush("s1", kThree));
+    REQUIRE(WaitFor([&] { return feed.Session("s1").known && ui.redraws.load() > 0; }));
+    api.SetHold(true);   // every call from here waits
+    const int before = ui.redraws.load();
+    api.EndStream();
+    CHECK(WaitFor([&] { return feed.Session("s1").stale && ui.redraws.load() > before; }));
+    api.SetHold(false);
 }
 
 TEST_CASE("a feed whose parser throws skips that payload and keeps running",

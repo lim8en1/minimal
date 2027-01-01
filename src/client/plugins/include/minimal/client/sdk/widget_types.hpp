@@ -58,8 +58,12 @@ struct MenuRow {
 // arrow-down-at-end (load more, only when unfiltered and already on the
 // last row) both need the CURRENT row list, the highlighted index, and the
 // filter text, not just the event itself.
+// Valid for the call only: `rebuild()` replaces the rows these refer to, so
+// read what the handler needs before calling it.
 struct MenuContext {
     const std::vector<MenuRow>& rows;
+    // -1 when no selectable row is highlighted -- an empty list, or one of
+    // headers only (`rows` may still hold them): check before indexing.
     int selected;
     const std::string& filter;
 };
@@ -94,7 +98,8 @@ struct MenuMemory {
 
 // What the list's data source is doing, rendered in place of the empty
 // message: without it an open-while-fetching picker read "(no models
-// match)", and a failed fetch said the same thing forever.
+// match)", and a failed fetch said the same thing forever. With rows shown,
+// an error is a line after them, "loading more…" likewise -- the rows stay.
 struct MenuStatus {
     bool loading = false;
     std::string error{}; // the last fetch's failure, "" when none
@@ -103,7 +108,14 @@ struct MenuStatus {
 
 struct FilterableMenuSpec {
     std::string window_title{};  // "resume a session" / "switch agent preset"
-    std::string hint_line{};     // caller-composed key hints, rendered as the footer
+    // Caller-composed key hints, rendered as the footer: "key: what" parts
+    // joined by "  ·  ". While a filter is typed, Escape clears it, so the
+    // kit rewrites the part starting "esc: " (up to the next "  ·  ") to
+    // "esc: clear filter" -- word it that way for the rewrite to find it.
+    // The kit's own keys, which need no hint of the caller's: typing
+    // filters, backspace and ctrl+u edit the filter, up/down/tab/page/home/
+    // end move, Return selects, Escape clears the filter or closes.
+    std::string hint_line{};
     // Shown flush right on the filter line (a leading "  ·  " is dropped) --
     // the session picker adds sort/all-dirs/more-below; the agent picker
     // leaves this empty. Composed fresh each render so it reflects state
@@ -140,8 +152,9 @@ struct SchemaFormState {
 // its current value, and where the choice goes. `deliver` takes the chosen
 // value as the field's text, or nullopt to unset it; the form decides what
 // that does -- saved at once on the plugin's own form, kept in the draft of
-// a list item or map entry being edited. Calling it after the form moved on
-// is harmless.
+// a list item or map entry being edited. Call it while the form lives (the
+// chooser is part of the same view); after the form moved on to another
+// item or entry, a call is ignored.
 struct PickRequest {
     std::string path;          // the field's path, as its form knows it
     nlohmann::json field;      // its schema field ("choices", "format", ...)
@@ -152,10 +165,16 @@ struct PickRequest {
 struct SchemaFormCallbacks {
     std::function<void(const std::string& path, const std::string& text)> on_set{};
     std::function<void(const std::string& path)> on_unset{};
-    std::function<void()> on_back{};  // optional
+    // Optional: Escape and left-arrow step back out of the form (a nested
+    // form's way to its parent). Set, the form claims Escape
+    // (EscapeAware::WantsEscape) -- as it does while its inline editor or
+    // a nested item/entry frame is open, which Escape closes first -- so the
+    // host does not close the whole modal on it.
+    std::function<void()> on_back{};
     // Optional. Enter on an enum, or on a field with a "format" (a model
-    // ref): the owner shows a chooser and sends what is chosen through its
-    // own set/unset. Unset: an enum steps to its next choice and a formatted
+    // ref): the owner shows a chooser and hands what is chosen to
+    // request.deliver, which saves it or keeps it in the draft being edited.
+    // Unset: an enum steps to its next choice and a formatted
     // field opens the text editor, as before.
     std::function<void(const PickRequest& request)> on_pick{};
     // Optional: `c` asks for the plugin's config check again (the owner
