@@ -138,3 +138,19 @@ TEST_CASE("a task may stop its own executor: the backlog still runs and nothing 
     CHECK(finished.Get());
     CHECK(ran->load() == 2);
 }
+
+TEST_CASE("SerialExecutor::WaitForIdle returns after the task's captures are destroyed",
+          "[serial_executor][regression]") {
+    // The worker counted the task finished before destroying its closure, so
+    // a released waiter could tear down what those destructors still used.
+    SerialExecutor executor("test", 4, minimal::common::DefaultLogger());
+    auto released = std::make_shared<std::atomic<bool>>(false);
+    auto capture = std::shared_ptr<int>(new int(0), [released](int* p) {
+        released->store(true);
+        delete p;
+    });
+    REQUIRE(executor.TryPost([capture] {}));
+    capture.reset();
+    executor.WaitForIdle();
+    CHECK(released->load());
+}

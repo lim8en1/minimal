@@ -1,3 +1,4 @@
+#include <atomic>
 #include <chrono>
 #include <map>
 #include <memory>
@@ -9,6 +10,7 @@
 
 #include "deadline.hpp"
 #include "minimal/common/event_queue.hpp"
+#include "minimal/common/live_value.hpp"
 
 using minimal::common::EventQueue;
 using minimal::testing::RunInBackground;
@@ -190,4 +192,41 @@ TEST_CASE("DiscardPending drops the backlog and wakes parked producers", "[event
     CHECK(queue->DiscardPending() == 1);
     CHECK(producer.WaitFor(2s));
     CHECK(queue->Pop() == 2);
+}
+
+TEST_CASE("DiscardPending destroys what it drops outside its lock", "[event_queue][regression]") {
+    // A dropped event's destructor that used the queue deadlocked on the
+    // queue's own (non-recursive) mutex.
+    using Item = std::shared_ptr<int>;
+    auto queue = std::make_shared<EventQueue<Item>>();
+    auto seen = std::make_shared<std::atomic<std::size_t>>(99);
+    EventQueue<Item>* const raw = queue.get();
+    REQUIRE(queue->TryPush(Item(new int(1), [raw, seen](int* p) {
+        seen->store(raw->size());
+        delete p;
+    })));
+    auto discard = RunInBackground([queue] { return queue->DiscardPending(); });
+    REQUIRE(discard.Ready());
+    CHECK(discard.Get() == 1);
+    CHECK(seen->load() == 0);
+}
+
+TEST_CASE("LiveValue::Set releases the old snapshot outside its lock", "[live_value][regression]") {
+    // The old snapshot's last destructor ran under the lock: one that read
+    // the value deadlocked the swap.
+    using Item = std::shared_ptr<int>;
+    using minimal::common::LiveValue;
+    auto value = std::make_shared<LiveValue<Item>>(Item());
+    auto seen = std::make_shared<std::atomic<int>>(0);
+    LiveValue<Item>* const raw = value.get();
+    value->Set(Item(new int(1), [raw, seen](int* p) {
+        seen->store(**raw->Get());
+        delete p;
+    }));
+    auto swap = RunInBackground([value] {
+        value->Set(std::make_shared<int>(2));
+        return true;
+    });
+    REQUIRE(swap.Ready());
+    CHECK(seen->load() == 2);
 }

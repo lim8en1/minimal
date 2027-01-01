@@ -7,8 +7,9 @@
 // found twice), and an auto-spawned server has no terminal, so without the
 // file sink those go nowhere.
 //
-// Contract: call ONCE per process, early in main, while the process is still
-// single-threaded. DefaultLogger() resolves the default logger through a raw
+// Contract: call ONCE per process, early in main, before any other thread
+// can call DefaultLogger() (a thread that never logs -- the server's startup
+// deadline writes with write(2) -- may already run). DefaultLogger() resolves the default logger through a raw
 // pointer on every call (see logger.hpp), so swapping it while another thread
 // logs would free a logger under that thread. Lines logged before this call
 // go to spdlog's built-in console logger. It is a free function main calls

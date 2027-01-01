@@ -90,14 +90,16 @@ public:
     // blocked producers. For teardown paths that must not spend unbounded time
     // draining work nobody can consume anymore. Returns how many were dropped.
     std::size_t DiscardPending() {
-        std::size_t dropped = 0;
+        // Destroyed after the unlock: a dropped event's destructor may be
+        // slow or use this queue (size(), TryPush), and mutex_ is not
+        // recursive.
+        std::deque<T> dropped;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            dropped = events_.size();
-            events_.clear();
+            dropped.swap(events_);
         }
         space_cv_.notify_all();
-        return dropped;
+        return dropped.size();
     }
 
     bool closed() const {

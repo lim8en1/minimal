@@ -61,3 +61,30 @@ TEST_CASE("concurrent Stops from other threads all return with the task stopped"
     task.Stop();  // idempotent: the worker is joined, nothing left to wait on
     SUCCEED();
 }
+
+TEST_CASE("a task stopped by its tick asks its interval no more", "[periodic_task][regression]") {
+    // The loop asked interval() once more before it saw the stop.
+    std::atomic<int> asked{0};
+    std::atomic<int> asked_at_stop{-1};
+    std::atomic<PeriodicTask*> self{nullptr};
+    {
+        PeriodicTask task(
+            [&] {
+                ++asked;
+                return 1ms;
+            },
+            [&] {
+                PeriodicTask* const me = self.load();
+                if (me == nullptr || asked_at_stop.load() >= 0) return;
+                asked_at_stop = asked.load();
+                me->Stop();
+            });
+        self = &task;
+        const auto deadline = std::chrono::steady_clock::now() + 5s;
+        while (asked_at_stop.load() < 0 && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(1ms);
+        }
+        REQUIRE(asked_at_stop.load() >= 0);
+    }  // joins: the thread has finished whatever it was going to ask
+    CHECK(asked.load() == asked_at_stop.load());
+}
