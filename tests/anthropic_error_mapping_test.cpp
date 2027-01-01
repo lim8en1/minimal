@@ -166,3 +166,18 @@ TEST_CASE("ClassifyHttpFailure: a body nested past the depth limit is not parsed
     const auto frame = ClassifyErrorEventData(body);
     CHECK(frame.category() == llm::LlmErrorCategory::ServerError);
 }
+
+TEST_CASE("ClassifyErrorEventData: a null message keeps the error's type", "[anthropic_error]") {
+    // Regression: value() threw on the null, and an invalid_request_error
+    // fell back to a retried ServerError.
+    const auto error = ClassifyErrorEventData(
+        R"({"type":"error","error":{"type":"invalid_request_error","message":null}})");
+    CHECK(error.category() == llm::LlmErrorCategory::RequestError);
+}
+
+TEST_CASE("ClassifyHttpFailure: 501 is not retried", "[anthropic_error]") {
+    CHECK(ClassifyHttpFailure(501, "not implemented", {}).category() ==
+          llm::LlmErrorCategory::RequestError);
+    CHECK(ClassifyHttpFailure(502, "bad gateway", {}).category() ==
+          llm::LlmErrorCategory::ServerError);
+}

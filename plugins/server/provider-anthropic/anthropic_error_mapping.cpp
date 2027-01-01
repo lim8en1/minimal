@@ -51,8 +51,16 @@ ParsedError ParseErrorBody(const std::string& body) {
         auto json = nlohmann::json::parse(head);
         if (!json.contains("error")) return parsed;
         const auto& error = json.at("error");
-        parsed.type = error.value("type", "");
-        parsed.message = error.value("message", "");
+        // A present-but-null field degrades to empty, as in the stream
+        // reassembler: value() threw on it, and the whole classification
+        // fell back to the status (a null message turned an
+        // invalid_request_error into a retried ServerError).
+        const auto string_or_empty = [&error](const char* key) {
+            const auto it = error.find(key);
+            return it != error.end() && it->is_string() ? it->get<std::string>() : std::string{};
+        };
+        parsed.type = string_or_empty("type");
+        parsed.message = string_or_empty("message");
         if (parsed.message.size() > common::kMaxQuotedErrorBytes) {
             // On a character boundary: the message is shown and logged.
             parsed.message = common::TruncateUtf8Bytes(parsed.message, common::kMaxQuotedErrorBytes);
@@ -89,6 +97,9 @@ llm::LlmErrorCategory CategoryForStatus(int status) {
     if (status == common::kHttpTooManyRequests) return llm::LlmErrorCategory::RateLimit;
     if (status == common::kHttpUnauthorized || status == common::kHttpForbidden) return llm::LlmErrorCategory::AuthError;
     if (status == common::kHttpRequestTimeout) return llm::LlmErrorCategory::Transport;   // gateway timeout analogue
+    // 501: the endpoint or feature does not exist there; no retry brings it
+    // (provider-openai's rule).
+    if (status == common::kHttpNotImplemented) return llm::LlmErrorCategory::RequestError;
     if (status >= common::kHttpInternalServerError) return llm::LlmErrorCategory::ServerError;
     return llm::LlmErrorCategory::RequestError;
 }

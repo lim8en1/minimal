@@ -32,13 +32,20 @@ void AppendKey(std::string& out, std::string_view key) {
     out += "\":";
 }
 
+// The replace error handler keeps invalid UTF-8 (e.g. a binary tool result)
+// from throwing type_error.316 out of the builder: it becomes U+FFFD instead.
+// Every dump in this builder goes through here, as in provider-openai:
+// parameter values, replayed tool inputs and tool schemas come from configs,
+// plugins and MCP servers, and one bad byte in any of them failed every later
+// request of the session.
+std::string Dump(const nlohmann::json& value) {
+    return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 void AppendStringValue(std::string& out, std::string_view value) {
     // nlohmann for the escaping only, not the structure -- O(this string's
-    // length), never O(the history), same as provider-openai. The replace
-    // error handler keeps invalid UTF-8 (e.g. a binary tool result) from
-    // throwing type_error.316 out of the builder: it becomes U+FFFD instead.
-    out += nlohmann::json(value).dump(-1, ' ', false,
-                                      nlohmann::json::error_handler_t::replace);
+    // length), never O(the history), same as provider-openai.
+    out += Dump(nlohmann::json(value));
 }
 
 // Whitespace-only text is treated as absent on the wire. The APIs trim it to
@@ -66,8 +73,12 @@ std::string JoinResultContent(const std::vector<llm::ToolResultContentBlock>& co
 }
 
 std::string CacheTtl(const nlohmann::json& parameters) {
-    if (parameters.is_object() && parameters.contains("cache_ttl") &&
-        parameters.at("cache_ttl").is_string()) {
+    if (parameters.is_object() && parameters.contains("cache_ttl")) {
+        // A number or null used to fall back to the default unannounced.
+        if (!parameters.at("cache_ttl").is_string()) {
+            throw std::invalid_argument("cache_ttl must be \"5m\" or \"1h\" (got " +
+                                        Dump(parameters.at("cache_ttl")) + ")");
+        }
         const std::string ttl = parameters.at("cache_ttl").get<std::string>();
         // The API accepts exactly two values (README documents both); anything
         // else reaches the wire verbatim and fails there as an opaque 400.
@@ -162,6 +173,10 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
             "model or provider");
     }
 
+    // Checked before any of the history is serialized, and once for both
+    // breakpoints that carry it.
+    const std::string ttl = CacheTtl(request.parameters);
+
     std::string out;
 
     out += '{';
@@ -195,7 +210,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
             first_key = false;
             AppendStringValue(out, key);
             out += ':';
-            out += fitted ? fitted->dump() : value.dump();
+            out += Dump(fitted ? *fitted : value);
         }
     }
 
@@ -214,7 +229,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
         out += R"(,"system":[{"type":"text","text":)";
         AppendStringValue(out, *request.system);
         out += R"(,"cache_control":{"type":"ephemeral")";
-        if (const std::string ttl = CacheTtl(request.parameters); !ttl.empty()) {
+        if (!ttl.empty()) {
             out += R"(,"ttl":)";
             AppendStringValue(out, ttl);
         }
@@ -281,7 +296,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
                 // tool_use.input is a real object, unlike OpenAI's
                 // tool_calls[].function.arguments string.
                 item += R"(,"input":)";
-                item += tool_use->input.dump();
+                item += Dump(tool_use->input);
                 item += '}';
                 append_block(std::move(item));
             } else if (const auto* tool_result = std::get_if<llm::ToolResultBlock>(&block)) {
@@ -328,6 +343,12 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
         open_content += message_content;
     }
     close_open_message();
+    // Nothing to send (every message blank or unreplayable): "messages":[]
+    // is an opaque 400 from the API; say what is wrong instead, as
+    // provider-openai does.
+    if (first_wire_message) {
+        throw std::invalid_argument("the request has no messages with content to send");
+    }
     out += ']';
 
     out += R"(,"stream":)";
@@ -335,9 +356,9 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
 
     if (!request.tools.empty()) {
         out += R"(,"tools":)";
-        out += ToAnthropicTools(request.tools).dump();
+        out += Dump(ToAnthropicTools(request.tools));
         out += R"(,"tool_choice":)";
-        out += ToAnthropicToolChoice(request.tool_choice).dump();
+        out += Dump(ToAnthropicToolChoice(request.tool_choice));
     }
 
     // Top-level automatic caching for the growing conversation tail: the API
@@ -349,7 +370,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
     // breakpoint: a "1h" setting exists for sessions with long gaps between
     // turns, and a tail left at 5m would expire across exactly those gaps.
     out += R"(,"cache_control":{"type":"ephemeral")";
-    if (const std::string ttl = CacheTtl(request.parameters); !ttl.empty()) {
+    if (!ttl.empty()) {
         out += R"(,"ttl":)";
         AppendStringValue(out, ttl);
     }

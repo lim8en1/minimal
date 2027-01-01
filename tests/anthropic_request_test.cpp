@@ -602,3 +602,43 @@ TEST_CASE("BuildRequestBody: a strict tool carries strict:true, others carry no 
     CHECK_FALSE(tools[0].contains("strict"));
     CHECK(tools[1]["strict"] == true);
 }
+
+TEST_CASE("BuildRequestBody: invalid UTF-8 in any JSON value is replaced, never thrown",
+          "[anthropic_request]") {
+    // Regression: parameters, tool_use inputs and tool schemas were dumped
+    // with the strict handler, so one bad byte failed every later request.
+    std::string bad = "a";
+    bad += '\xff';
+    bad += 'b';
+    Fixture fixture({llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}},
+                     llm::Message{llm::Role::Assistant,
+                                  {llm::ToolUseBlock{"t1", "read", nlohmann::json{{"path", bad}}}}},
+                     llm::Message{llm::Role::User,
+                                  {llm::ToolResultBlock{"t1", {llm::TextBlock{"ok"}}, false}}}});
+    fixture.request.model = "claude-opus-5";
+    fixture.request.max_tokens = 1024;
+    fixture.request.parameters = {{"metadata", {{"user_id", bad}}}};
+    llm::ToolDefinition tool;
+    tool.name = "read";
+    tool.description = bad;
+    tool.input_schema = {{"type", "object"}, {"description", bad}};
+    fixture.request.tools = {tool};
+    const nlohmann::json body = ParseBody(fixture.request);
+    CHECK(body["metadata"]["user_id"] == "a\xEF\xBF\xBD" "b");
+    CHECK(body["messages"][1]["content"][0]["input"]["path"] == "a\xEF\xBF\xBD" "b");
+    CHECK(body["tools"][0]["input_schema"]["description"] == "a\xEF\xBF\xBD" "b");
+}
+
+TEST_CASE("BuildRequestBody: a cache_ttl that is not a string is refused", "[anthropic_request]") {
+    Fixture fixture = BaseRequest();
+    fixture.request.parameters = {{"cache_ttl", 60}};
+    CHECK_THROWS_AS(BuildRequestBody(fixture.request, false), std::invalid_argument);
+}
+
+TEST_CASE("BuildRequestBody: a request with nothing to send is refused", "[anthropic_request]") {
+    // Regression: every message dropped sent "messages":[], an opaque 400.
+    Fixture fixture({llm::Message{llm::Role::User, {llm::TextBlock{" \n"}}}});
+    fixture.request.model = "claude-opus-5";
+    fixture.request.max_tokens = 1024;
+    CHECK_THROWS_AS(BuildRequestBody(fixture.request, false), std::invalid_argument);
+}
