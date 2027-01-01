@@ -235,7 +235,7 @@ public:
     // The name of the strategy this session compacts with (the preset's, else
     // the settings-level one); "" for the built-in. WORKER THREAD ONLY.
     std::string EffectiveCompactionStrategy() const {
-        return std::string(config_.EffectiveStrategyName(preset_, compaction_strategies_));
+        return config_.EffectiveStrategyName(preset_, compaction_strategies_);
     }
     // The session's prefix and context tail around the preset body
     // (RequestBuilder). WORKER THREAD ONLY, like SetPreset.

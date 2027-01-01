@@ -229,6 +229,7 @@ public:
     // with it, and a running one takes it at its /reload. The caller checked
     // that it names a registered strategy. Any thread.
     void SetCompactionStrategy(std::string name) { compaction_strategy_.Set(std::move(name)); }
+    std::string compaction_strategy() const { return *compaction_strategy_.Get(); }
 
     // The live sessions `owner_id` OWNS now (Session::owned): their task is
     // running for it -- the ones that keep it from being idle. A child whose

@@ -1338,7 +1338,17 @@ TEST_CASE("/reload answers what changed, what it costs, and what it left alone",
               "reloaded:\n"
               "  tools added: record_summary\n"
               "the next request re-sends about 100 tokens without the prompt cache\n"
-              "compaction: summarize -> structured");
+              "compaction strategy: summarize -> structured");
+    }
+
+    SECTION("a strategy change without tools keeps the cache, and names the built-in") {
+        fixture.reload.compaction_strategy_before = "drop-oldest";
+        fixture.reload.compaction_strategy_after = "";
+        const auto result = fixture.Run("reload");
+        CHECK(result.status == Status::kOk);
+        CHECK(result.message ==
+              "this session's prompt and tools are unchanged; the prompt cache is kept\n"
+              "compaction strategy: drop-oldest -> built-in");
     }
 
     SECTION("a failure keeps the session, and says why") {

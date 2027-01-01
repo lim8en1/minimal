@@ -1979,7 +1979,7 @@ TEST_CASE("/config's live settings refuse an unregistered compaction strategy an
     RegisterTwoStrategies(strategies);
     ReloadFixture f;
     f.fixture.compaction_strategies = &strategies;
-    f.fixture.loop_config.compaction_strategy = "summarize";
+    f.fixture.loop_config.compaction_strategy = "structured";
     f.fixture.Build(/*register_provider_kind=*/false);
 
     std::string error;
@@ -1989,19 +1989,41 @@ TEST_CASE("/config's live settings refuse an unregistered compaction strategy an
     CHECK(error.find("'drop-oldest' is not registered") != std::string::npos);
     CHECK(error.find("summarize") != std::string::npos);
     CHECK(error.find("structured") != std::string::npos);
+    CHECK(f.fixture.registry->compaction_strategy() == "structured");
     const auto refused_row = f.fixture.db->CreateSession("", "/proj", "build");
     auto refused = f.fixture.registry->Create(Params(refused_row.session_id));
     REQUIRE(f.providers.last != nullptr);
-    CHECK(NextToolNames(*refused, *f.providers.last).empty());
+    CHECK(NextToolNames(*refused, *f.providers.last) ==
+          std::vector<std::string>{"record_summary"});
 
     error.clear();
     CHECK(agent::ApplyLiveSettings(
-        nlohmann::json{{"compaction", {{"compaction_strategy", "structured"}}}},
+        nlohmann::json{{"compaction", {{"compaction_strategy", "summarize"}}}},
         *f.fixture.presets, *f.fixture.registry, strategies, error));
     CHECK(error.empty());
+    CHECK(f.fixture.registry->compaction_strategy() == "summarize");
     const auto taken_row = f.fixture.db->CreateSession("", "/proj", "build");
     auto taken = f.fixture.registry->Create(Params(taken_row.session_id));
-    CHECK(NextToolNames(*taken, *f.providers.last) == std::vector<std::string>{"record_summary"});
+    CHECK(NextToolNames(*taken, *f.providers.last).empty());
+}
+
+TEST_CASE("an unregistered strategy the server already runs with does not hold back a save",
+          "[session_registry][compaction][config]") {
+    // The seeded "structured" with its plugin disabled: startup warned, and
+    // a /config save of another live field must still apply.
+    agent::CompactionStrategyRegistry strategies;
+    RegisterTwoStrategies(strategies);
+    ReloadFixture f;
+    f.fixture.compaction_strategies = &strategies;
+    f.fixture.loop_config.compaction_strategy = "gone";
+    f.fixture.Build(/*register_provider_kind=*/false);
+
+    std::string error;
+    CHECK(agent::ApplyLiveSettings(nlohmann::json{{"default_agent_preset", "build"},
+                                                  {"compaction", {{"compaction_strategy", "gone"}}}},
+                                   *f.fixture.presets, *f.fixture.registry, strategies, error));
+    CHECK(error.empty());
+    CHECK(f.fixture.registry->compaction_strategy() == "gone");
 }
 
 TEST_CASE("/reload with the strategy unchanged reports no compaction change",
