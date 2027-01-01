@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -240,11 +241,13 @@ std::int64_t SystemNow() {
 }
 
 HuggingFaceCatalog::HuggingFaceCatalog(Settings settings, std::filesystem::path store_file,
-                                       Fetcher fetch, Clock now)
+                                       Fetcher fetch, Clock now,
+                                       lifetime::PendingTaskService* tasks)
     : settings_(settings),
       store_file_(std::move(store_file)),
       fetch_(std::move(fetch)),
-      now_(std::move(now)) {}
+      now_(std::move(now)),
+      tasks_(tasks) {}
 
 HuggingFaceCatalog::~HuggingFaceCatalog() { Shutdown(); }
 
@@ -301,6 +304,15 @@ llm::MetadataResult HuggingFaceCatalog::Lookup(const llm::MetadataQuery& query,
     // A lookup that waited here finds what the one before it stored, or its
     // failure's back-off.
     if (auto result = held()) return *result;
+    // A pending task while it asks: its thread may be one the server's exit
+    // joins before the plugins shut down (a discovery refresh filling its
+    // listing), and the exit's cancel then abandons the request -- Shutdown's
+    // stopping_ would come only after that join waited out fetch_timeout.
+    std::unique_ptr<lifetime::PendingTask> task;
+    if (tasks_ != nullptr) {
+        task = tasks_->Begin(std::string(kPluginName) + ": model lookup",
+                             lifetime::PendingTaskKind::kModelMetadata);
+    }
     std::optional<StoredAnswer> previous;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -308,14 +320,22 @@ llm::MetadataResult HuggingFaceCatalog::Lookup(const llm::MetadataQuery& query,
     }
     StoredAnswer fresh;
     std::string error;
+    task_ = task.get();
     try {
         fresh = Resolve(*name, previous ? &*previous : nullptr);
     } catch (const std::exception& failure) {
         error = failure.what();
+    } catch (...) {
+        // A fetcher's own throw is a failure like any other, and task_ must
+        // not outlive the handle it names.
+        error = "unknown failure";
     }
+    const bool abandoned = AbandonedLocked();
+    task_ = nullptr;
     std::lock_guard<std::mutex> lock(mutex_);
-    // Abandoned by shutdown: nothing is stored or published.
-    if (stopping_) return {previous ? AnswerOf(*previous) : std::nullopt, !previous};
+    // Abandoned by shutdown or the cancel: nothing is stored or published,
+    // and no back-off -- this was no failure of Hugging Face's.
+    if (abandoned) return {previous ? AnswerOf(*previous) : std::nullopt, !previous};
     if (!error.empty()) {
         failed_at_ = now_();
         if (!failure_logged_) {
@@ -334,10 +354,14 @@ llm::MetadataResult HuggingFaceCatalog::Lookup(const llm::MetadataQuery& query,
     return {AnswerOf(fresh), false};
 }
 
+bool HuggingFaceCatalog::AbandonedLocked() const {
+    return stopping_.load() || (task_ != nullptr && task_->cancel_requested());
+}
+
 Fetched HuggingFaceCatalog::Get(const std::string& url, const net::HttpValidators& stored) const {
-    // Shutting down: no further request of a lookup that is under way.
-    if (stopping_) throw std::runtime_error("shutting down");
-    Fetched fetched = fetch_(url, stored, [this] { return stopping_.load(); });
+    // Abandoned: no further request of a lookup that is under way.
+    if (AbandonedLocked()) throw std::runtime_error("shutting down");
+    Fetched fetched = fetch_(url, stored, [this] { return AbandonedLocked(); });
     const bool answered = common::IsSuccessStatus(fetched.status) || Gone(fetched.status) ||
                           (fetched.status == common::kHttpNotModified && !stored.empty());
     if (!answered) throw std::runtime_error("HTTP " + std::to_string(fetched.status));

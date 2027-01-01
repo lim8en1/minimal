@@ -8,7 +8,9 @@
 
 #include "minimal/common/plugin_config_label.hpp"
 #include "minimal/common/plugin_config_schema.hpp"
+#include "minimal/lifetime/pending_task_service.hpp"
 #include "minimal/plugins/plugin_abi.h"
+#include "minimal/plugins/service_registry.hpp"
 
 #include "hf_catalog.hpp"
 #include "hf_settings.hpp"
@@ -41,12 +43,18 @@ void minimal_plugin_register_metadata_catalogs(
     const minimal::plugins::PluginRegistrationContext& context) {
     using namespace minimal::metadata_huggingface;
     const Settings settings = ParseSettings(context.config);
+    // core.pending_tasks: a lookup on the network is a task the exit cancels.
+    auto* tasks = context.services != nullptr
+                      ? static_cast<minimal::lifetime::PendingTaskService*>(
+                            context.services->Find(minimal::lifetime::kPendingTaskServiceName))
+                      : nullptr;
     // The answers are a file in the plugin's own data dir (none: memory
     // only, looked up again each server run).
     std::filesystem::path store_file;
     if (!context.data_dir.empty()) store_file = context.data_dir / kStoreFileName;
     Catalog() = std::make_shared<HuggingFaceCatalog>(settings, std::move(store_file),
-                                                     HttpFetcher(settings.fetch_timeout));
+                                                     HttpFetcher(settings.fetch_timeout),
+                                                     SystemNow, tasks);
     // A fallback ranked after the others: it answers for any backend whose
     // listing names a model's weights, and only what they leave open.
     registry.RegisterFallback(Catalog(), kFallbackPriority);

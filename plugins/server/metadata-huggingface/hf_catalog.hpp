@@ -15,8 +15,10 @@
 //
 // FETCHING IS LAZY AND PER MODEL. Nothing happens at registration. The
 // first lookup reads the stored answers (kStoreFileName in the plugin's data
-// dir); a model with none is looked up then, on the lookup's own thread (a
-// listing fetch, which holds the server already): a search and the chosen
+// dir); a model with none is looked up then, on the lookup's own thread, as
+// a core.pending_tasks task of kind kModelMetadata: the server's exit
+// cancels it, which abandons the request, rather than waiting out its
+// timeout on a thread the exit joins. A search and the chosen
 // repository's model info (and a GGUF copy's, below), two to four small
 // requests, one model at a time. Its answer -- the repository, or that there is none -- is stored. A
 // stored answer older than refresh_interval is checked again at its next
@@ -48,7 +50,8 @@
 // The answers are a map under a mutex; requests are serialized on their own
 // mutex (one model at a time; a lookup that waited finds the answer the
 // one before it stored). Shutdown() abandons the request in flight and
-// waits it out, so nothing writes the stored file after it.
+// waits it out, so nothing writes the stored file after it; the task's
+// cancel abandons it too, without waiting.
 
 #include <atomic>
 #include <chrono>
@@ -65,6 +68,7 @@
 
 #include "hf_settings.hpp"
 #include "hf_template.hpp"
+#include "minimal/lifetime/pending_task_service.hpp"
 #include "minimal/llm/metadata_catalog.hpp"
 #include "minimal/llm/policy.hpp"
 #include "minimal/net/http_client.hpp"
@@ -113,9 +117,11 @@ struct StoredAnswer {
 
 class HuggingFaceCatalog final : public llm::MetadataCatalog {
 public:
-    // `store_file` may be empty: answers then live in memory only.
+    // `store_file` may be empty: answers then live in memory only. `tasks`
+    // (core.pending_tasks) may be null: a lookup is then no task, and only
+    // Shutdown() abandons it.
     HuggingFaceCatalog(Settings settings, std::filesystem::path store_file, Fetcher fetch,
-                       Clock now = SystemNow);
+                       Clock now = SystemNow, lifetime::PendingTaskService* tasks = nullptr);
     ~HuggingFaceCatalog() override;
 
     HuggingFaceCatalog(const HuggingFaceCatalog&) = delete;
@@ -143,8 +149,10 @@ private:
     // nullopt when the copy no longer lends one.
     std::optional<StoredAnswer> CheckCopy(const StoredAnswer& previous, StoredAnswer next) const;
     // One request: a success, a 304 to a conditional one, or a repository's
-    // "not there"; throws on anything else, and once shutting down.
+    // "not there"; throws on anything else, and once abandoned.
     Fetched Get(const std::string& url, const net::HttpValidators& stored) const;
+    // Shutting down, or the lookup's task cancelled (fetch_mutex_ held).
+    bool AbandonedLocked() const;
     bool Fresh(const StoredAnswer& answer) const;
     bool BackingOffLocked() const;
     void LoadStoredLocked() const;
@@ -154,14 +162,18 @@ private:
     const std::filesystem::path store_file_;
     const Fetcher fetch_;
     const Clock now_;
+    lifetime::PendingTaskService* const tasks_;
 
-    mutable std::mutex mutex_;  // guards every member below but the atomic
+    mutable std::mutex mutex_;  // guards the members below, up to fetch_mutex_
     mutable bool loaded_ = false;
     mutable std::map<std::string, StoredAnswer> answers_;  // by lowercased name
     mutable std::optional<std::int64_t> failed_at_;
     mutable bool failure_logged_ = false;
 
     mutable std::mutex fetch_mutex_;  // one lookup on the network at a time
+    // The task of the lookup holding fetch_mutex_, which guards it; null
+    // when there is none (no task service).
+    mutable const lifetime::PendingTask* task_ = nullptr;
     std::atomic<bool> stopping_{false};
 };
 
