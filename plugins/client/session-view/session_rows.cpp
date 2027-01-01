@@ -272,8 +272,11 @@ std::vector<PickerRow> BuildPickerRows(const std::vector<v1::SessionSummary>& se
         for (std::size_t i = 0; i < shown_groups.size(); ++i) {
             keyed.emplace_back(ToLower(shown_labels[i]), i);
         }
-        std::stable_sort(keyed.begin(), keyed.end(),
-                         [](const auto& a, const auto& b) { return a.first < b.first; });
+        // Ties by id, as the sessions break theirs.
+        std::stable_sort(keyed.begin(), keyed.end(), [&](const auto& a, const auto& b) {
+            if (a.first != b.first) return a.first < b.first;
+            return shown_groups[a.second]->group_id() < shown_groups[b.second]->group_id();
+        });
         std::vector<const v1::GroupSummary*> sorted;
         sorted.reserve(keyed.size());
         for (auto& [key, index] : keyed) {
