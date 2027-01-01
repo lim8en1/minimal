@@ -176,6 +176,24 @@ TEST_CASE("huggingface: what is not the variable's code says nothing", "[metadat
     CHECK_FALSE(AnalyzeChatTemplate("{% from 'm' import enable_thinking %}").thinking_toggle);
     CHECK(AnalyzeChatTemplate("{% set enable_thinking = enable_thinking | default(true) %}")
               .thinking_toggle);
+    // Only the bound names are not reads: a binding tag's values, filters
+    // and defaults still read the switch.
+    CHECK(AnalyzeChatTemplate("{% with x = enable_thinking %}{% endwith %}").thinking_toggle);
+    CHECK(AnalyzeChatTemplate("{% for x in [1] if enable_thinking %}{% endfor %}").thinking_toggle);
+    CHECK(AnalyzeChatTemplate("{% macro m(a=enable_thinking) %}{% endmacro %}").thinking_toggle);
+    // A read of the bound name, in its scope or after a set, is not the
+    // caller's switch; after the scope closes it is again.
+    CHECK_FALSE(AnalyzeChatTemplate("{% macro m(enable_thinking) %}{% if enable_thinking %}x"
+                                    "{% endif %}{% endmacro %}")
+                    .thinking_toggle);
+    CHECK_FALSE(AnalyzeChatTemplate("{% set enable_thinking = true %}{% if enable_thinking %}x"
+                                    "{% endif %}")
+                    .thinking_toggle);
+    CHECK_FALSE(AnalyzeChatTemplate("{% set a, enable_thinking = 1, 2 %}{{ enable_thinking }}")
+                    .thinking_toggle);
+    CHECK(AnalyzeChatTemplate("{% for enable_thinking in [1] %}{{ enable_thinking }}{% endfor %}"
+                              "{% if enable_thinking %}x{% endif %}")
+              .thinking_toggle);
     // A list with anything but literals is no list of values.
     CHECK(AnalyzeChatTemplate("{% if reasoning_effort in ['low', level] %}x{% endif %}")
               .efforts.empty());
@@ -326,6 +344,8 @@ TEST_CASE("huggingface: a GGUF artifact reduces to its model's name", "[metadata
     CHECK(UpstreamName("Llama-3.2-1B-Instruct-UD-Q6_K_XL") == "Llama-3.2-1B-Instruct");
     CHECK(UpstreamName("Meta-Llama-3.1-8B-Instruct.Q4_K_M") == "Meta-Llama-3.1-8B-Instruct");
     CHECK(UpstreamName("gpt-oss-20b-mxfp4.gguf") == "gpt-oss-20b");
+    // A split file's shard suffix goes too.
+    CHECK(UpstreamName("Qwen3.5-4B-Q4_K_M-00001-of-00002.gguf") == "Qwen3.5-4B");
     CHECK(UpstreamName("qwen2.5-7b-instruct-q4_k_m") == "qwen2.5-7b-instruct");
     CHECK(UpstreamName("Hy-MT3-30B-A3B.i1-Q4_K_S") == "Hy-MT3-30B-A3B");
     CHECK(UpstreamName("Qwen3-8B-BF16") == "Qwen3-8B");

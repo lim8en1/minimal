@@ -105,7 +105,10 @@ std::optional<std::string> UpstreamName(std::string_view artifact) {
         EqualsNoCase(std::string_view(name).substr(name.size() - kGguf.size()), kGguf)) {
         name.resize(name.size() - kGguf.size());
     }
+    // A split GGUF's shard, "-00001-of-00002": llama.cpp's gguf-split names.
+    static const std::regex shard(R"(^(.+)-[0-9]{5}-of-[0-9]{5}$)", std::regex::ECMAScript);
     std::smatch match;
+    if (std::regex_match(name, match, shard)) name = match[1].str();
     while (std::regex_match(name, match, QuantSuffix())) name = match[1].str();
     if (!IsName(name)) return std::nullopt;
     return name;
