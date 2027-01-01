@@ -99,8 +99,15 @@ public:
     }
 
 private:
-    plugins::ViewSpec spec_{"fixture.panel", "Fixture Panel", plugins::ViewPlacement::Panel,
-                            "ctrl+p"};
+    // Declared actions for startup's claims (tui_bootstrap_test): an id
+    // another plugin (tasks-view) declares, and its own on the same key.
+    plugins::ViewSpec spec_{"fixture.panel",
+                            "Fixture Panel",
+                            plugins::ViewPlacement::Panel,
+                            "ctrl+p",
+                            "",
+                            {{"tasks.panel.running", "ctrl+r", "fixture: another plugin's id"},
+                             {"fixture.panel.go", "ctrl+r", "fixture: its own"}}};
 };
 
 class FixtureModalView final : public plugins::View {
