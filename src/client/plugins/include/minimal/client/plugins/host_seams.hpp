@@ -80,7 +80,8 @@ public:
     // for its whole run, so once this returns none is still in the engine
     // its registry is about to destroy -- a plugin's poller rendering
     // markdown then gets the plain engine. A Stream made before is the
-    // engine's own, not forwarded: not covered.
+    // engine's own, not forwarded: not covered (client_plugin_abi.h says
+    // what a plugin may do with one).
     void Detach();
     ftxui::Element Render(std::string_view markdown_text, const Theme& theme) const override;
     ftxui::Element RenderWith(std::string_view markdown_text, const Theme& theme,
@@ -210,20 +211,25 @@ std::unique_ptr<HostFocusProvider> MakeHostFocusProvider();
 // once it is built (after the plugins load); until then code renders plain.
 class HostCodeHighlighter final : public CodeHighlighter {
 public:
-    void Attach(const CodeHighlighter* target) { target_.store(target); }
+    // Attach(nullptr) is a barrier, as HostMarkdownEngine::Detach: every
+    // call holds the lock (shared) for its whole run.
+    void Attach(const CodeHighlighter* target);
     ftxui::Elements Highlight(std::string_view code, std::string_view language,
                               std::size_t block_id = 0) const override;
     std::string CanonicalLanguageFor(std::string_view language) const override;
 
 private:
-    std::atomic<const CodeHighlighter*> target_{nullptr};
+    mutable std::shared_mutex mtx_;
+    const CodeHighlighter* target_ = nullptr;
 };
 
 // The ActionKeys handed to plugins (views.hpp): forwards to the keymap once
 // it is built, after the plugins have registered and their views' declared
 // actions are in it; until then nothing matches and no key is named. Both
 // halves are set together, once, before the first frame (UI thread), and
-// cleared by an Attach of empty ones before the keymap goes (TuiApp::Shutdown).
+// cleared by an Attach of empty ones before the keymap goes (TuiApp::Shutdown,
+// ~TuiEnvironment) -- a barrier: every call holds the lock (shared) for its
+// whole run.
 class HostActionKeys final : public ActionKeys {
 public:
     using MatchFn = std::function<bool(std::string_view action, const ftxui::Event& event)>;
@@ -233,6 +239,7 @@ public:
     std::string KeyFor(std::string_view action) const override;
 
 private:
+    mutable std::shared_mutex mtx_;
     MatchFn matches_;
     KeyForFn key_for_;
 };

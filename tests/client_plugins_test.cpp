@@ -1748,6 +1748,30 @@ TEST_CASE("the highlighter plugins get: plain until the host's is built, then th
     proxy.Attach(&host);
     CHECK(proxy.CanonicalLanguageFor("py") == "python");
     CHECK(ToText(ftxui::vbox(proxy.Highlight("x = 1", "python"))).find("x = 1") != std::string::npos);
+    proxy.Attach(nullptr);   // teardown: plain again, the host's not reached
+    CHECK(proxy.CanonicalLanguageFor("py").empty());
+}
+
+TEST_CASE("the markdown and action-key seams answer emptily once detached", "[client_plugins]") {
+    // ~TuiEnvironment (and TuiApp::Shutdown) detach them before the
+    // registries and keymap they forward into go.
+    Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    MarkdownEngineRegistry engines;
+    minimal::client::markdown_md4c::RegisterEngine(engines, nullptr, nullptr);
+    minimal::client::plugins::HostMarkdownEngine proxy(engines);
+    CHECK(ToText(proxy.Render("**b**", theme)).find("**") == std::string::npos);   // the slot's
+    proxy.Detach();
+    CHECK(ToText(proxy.Render("**b**", theme)).find("**b**") != std::string::npos);   // plain
+    CHECK(proxy.MakeStream() != nullptr);
+
+    minimal::client::plugins::HostActionKeys keys;
+    keys.Attach([](std::string_view, const ftxui::Event&) { return true; },
+                [](std::string_view) { return std::string("ctrl+k"); });
+    CHECK(keys.Matches("a", ftxui::Event::Character('k')));
+    CHECK(keys.KeyFor("a") == "ctrl+k");
+    keys.Attach({}, {});
+    CHECK_FALSE(keys.Matches("a", ftxui::Event::Character('k')));
+    CHECK(keys.KeyFor("a").empty());
 }
 
 TEST_CASE("with no markdown plugin, markdown reads as plain text", "[client_plugins]") {

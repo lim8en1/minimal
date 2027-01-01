@@ -90,7 +90,9 @@ struct ClientPluginRegistrationContext {
     // The markdown engine (the markdown_engine slot's holder, or core's plain
     // one): a proxy resolving the slot per call, so it works whichever
     // plugin loads first. Usable once registration is over. Null on the
-    // same terms as `ui`.
+    // same terms as `ui`. A Stream it makes is the engine's own, not the
+    // proxy's: drawn and fed while the TUI runs, and only destroyed after
+    // (its engine may be gone first).
     const MarkdownEngine* markdown = nullptr;
 
     // The keys bound to the views' declared actions (views.hpp ActionKeys,

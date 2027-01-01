@@ -327,15 +327,18 @@ bool HostFocusProvider::WriteToTerminal(std::string_view bytes) {
 }
 
 void HostActionKeys::Attach(MatchFn matches, KeyForFn key_for) {
+    const std::unique_lock lock(mtx_);
     matches_ = std::move(matches);
     key_for_ = std::move(key_for);
 }
 
 bool HostActionKeys::Matches(std::string_view action, const ftxui::Event& event) const {
+    const std::shared_lock lock(mtx_);
     return matches_ && matches_(action, event);
 }
 
 std::string HostActionKeys::KeyFor(std::string_view action) const {
+    const std::shared_lock lock(mtx_);
     return key_for_ ? key_for_(action) : std::string();
 }
 
@@ -471,9 +474,15 @@ bool HostFocusProvider::TakeRedrawDue() {
     return true;
 }
 
+void HostCodeHighlighter::Attach(const CodeHighlighter* target) {
+    const std::unique_lock lock(mtx_);
+    target_ = target;
+}
+
 ftxui::Elements HostCodeHighlighter::Highlight(std::string_view code, std::string_view language,
                                                std::size_t block_id) const {
-    if (const CodeHighlighter* target = target_.load()) {
+    const std::shared_lock lock(mtx_);
+    if (const CodeHighlighter* target = target_) {
         return target->Highlight(code, language, block_id);
     }
     ftxui::Elements lines;
@@ -489,7 +498,8 @@ ftxui::Elements HostCodeHighlighter::Highlight(std::string_view code, std::strin
 }
 
 std::string HostCodeHighlighter::CanonicalLanguageFor(std::string_view language) const {
-    const CodeHighlighter* target = target_.load();
+    const std::shared_lock lock(mtx_);
+    const CodeHighlighter* target = target_;
     return target != nullptr ? target->CanonicalLanguageFor(language) : std::string();
 }
 

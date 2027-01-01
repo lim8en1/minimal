@@ -78,11 +78,13 @@ struct TuiEnvironment {
     TuiEnvironment& operator=(const TuiEnvironment&) = delete;
     TuiEnvironment(TuiEnvironment&&) = delete;
     TuiEnvironment& operator=(TuiEnvironment&&) = delete;
-    // Detaches the markdown and action-keys seams before any member goes:
-    // they forward into the registries and keymap declared after them, and
-    // every owner (the TUI, `minimal status-bar`, a teardown that threw)
-    // unwinds through here. TuiApp::Shutdown detaches them earlier too.
+    // Detaches the highlighter, markdown and action-keys seams before any
+    // member goes: they forward into the highlighter, registries and keymap
+    // declared after them, and every owner (the TUI, `minimal status-bar`, a
+    // teardown that threw) unwinds through here. TuiApp::Shutdown detaches
+    // them earlier too.
     ~TuiEnvironment() {
+        if (host_highlighter) host_highlighter->Attach(nullptr);
         if (host_markdown) host_markdown->Detach();
         if (host_action_keys) host_action_keys->Attach({}, {});
     }
