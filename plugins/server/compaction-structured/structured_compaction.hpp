@@ -70,7 +70,7 @@ std::string RenderStructuredSummary(const StructuredSummary& summary);
 // The "structured" compaction strategy's Compactor half: the same call
 // compact_messages makes -- verbatim range, preset sampling, session routing
 // key, cancel sink, and the refusals for blank prompt / LlmError / Cancelled /
-// MaxTokens -- with the summarizer's output requested as a `record_summary`
+// MaxTokens / ContentFilter / Refusal -- with the summarizer's output requested as a `record_summary`
 // tool call (offered, NOT forced: a forced tool_choice invalidates the
 // messages cache and is a 400 on newer Claude models) whose input is the
 // schema below, parsed and
@@ -86,8 +86,9 @@ std::string RenderStructuredSummary(const StructuredSummary& summary);
 // are kept with a warn (the list shape makes them detectable, which a dynamic
 // key object would not be). REFUSAL (nullopt) is reserved for: no tool call
 // with no usable text (the free-text fallback's own refusal), text beside a
-// call to another tool (the model carrying on, not summarizing), and tool-call
-// args that do not parse as JSON at all. A provider that ignored tool_choice
+// call to another tool (the model carrying on, not summarizing), a
+// record_summary call with no usable field, a reply a content filter or a
+// refusal stopped, and tool-call args that do not parse as JSON at all. A provider that ignored tool_choice
 // but produced text degrades to a framed free-text summary, logged -- the
 // same head shape compact_messages returns.
 // `instruction` is prompts/compression-structured.md's body; blank degrades
