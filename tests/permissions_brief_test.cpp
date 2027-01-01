@@ -259,6 +259,23 @@ TEST_CASE("the read-root note comes only where the call rule would allow the rea
     const auto outside = BashAndFs(json::object(), json{{"read", {{"out_of_workdir", {{"default", "deny"}}}}}});
     CHECK_THAT(permissions_brief::DescribeDenied(outside, {"read"}, {}, false),
                ContainsSubstring("skills and memory"));
+
+    // An asking default with an allow pattern lets the read through: the
+    // note holds for it too.
+    const auto patterned = BashAndFs(
+        json::object(),
+        json{{"read", {{"default", "ask"}, {"allow", {"**"}}, {"out_of_workdir", {{"default", "deny"}}}}}});
+    CHECK_THAT(permissions_brief::DescribeAllowOnly(patterned, {"read"}, {}, false),
+               ContainsSubstring("skills and memory"));
+    const auto denying = BashAndFs(
+        json::object(),
+        json{{"read", {{"default", "deny"}, {"allow", {"**"}}, {"out_of_workdir", {{"default", "deny"}}}}}});
+    CHECK_THAT(permissions_brief::DescribeDenied(denying, {"read"}, {}, false),
+               ContainsSubstring("skills and memory"));
+}
+
+TEST_CASE("an allow-only brief with nothing to list is empty", "[permissions_brief]") {
+    CHECK(permissions_brief::DescribeAllowOnly(PermissionPolicy{}, {}, {}, false).empty());
 }
 
 // --- The contributor -------------------------------------------------------------
