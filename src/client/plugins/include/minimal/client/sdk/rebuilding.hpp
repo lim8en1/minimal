@@ -8,6 +8,7 @@
 // would leave the frame writing into freed memory.
 
 #include <atomic>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -16,6 +17,7 @@
 #include <ftxui/component/component_base.hpp>
 
 #include "minimal/client/sdk/widget_types.hpp"
+#include "minimal/common/logger.hpp"
 
 namespace minimal::client {
 
@@ -39,7 +41,9 @@ private:
     // the next frame tries again.
     void Sync() {
         const bool stale = stale_->exchange(false);
-        if (child_ && !stale) return;
+        // `built_`, not `child_`: a build that made nothing is built too, and
+        // is not run again until marked.
+        if (built_ && !stale) return;
         ftxui::Component next;
         try {
             next = build_();
@@ -47,6 +51,8 @@ private:
             stale_->store(true);
             throw;
         }
+        built_ = true;
+        failing_ = false;
         if (child_) DetachAllChildren();
         child_ = std::move(next);
         if (child_) Add(child_);   // a null build draws nothing and takes no keys
@@ -54,11 +60,18 @@ private:
     ftxui::Element OnRender() override {
         // Kept in here: a throw out of a render leaves FTXUI's re-entry latch
         // set, and no later frame would run this again. The old child draws;
-        // the mark stands, so the next frame (or event) tries again -- an
-        // event's throw reaches the host, which logs it.
+        // the mark stands, so the next frame (or event) tries again. Logged
+        // once per run of failures, not per frame.
         try {
             Sync();
+        } catch (const std::exception& error) {
+            if (!failing_) {
+                minimal::common::DefaultLogger().warn("a view's rebuild threw: {}", error.what());
+            }
+            failing_ = true;
         } catch (...) {
+            if (!failing_) minimal::common::DefaultLogger().warn("a view's rebuild threw");
+            failing_ = true;
         }
         return child_ ? child_->Render() : ftxui::emptyElement();
     }
@@ -74,6 +87,8 @@ private:
     std::function<ftxui::Component()> build_;
     std::function<bool()> wants_escape_;
     ftxui::Component child_;
+    bool built_ = false;     // a build has returned (null included)
+    bool failing_ = false;   // the last render's build threw (logged)
 };
 
 }  // namespace minimal::client

@@ -42,8 +42,9 @@
 // id it is asked for is dropped at the next heartbeat and not fetched again.
 //
 // REDRAW: on the stream, the host is asked for a frame only when the cache
-// changed -- a heartbeat that changes nothing repaints nothing. Each
-// fallback poll asks for one.
+// changed -- a heartbeat that changes nothing repaints nothing. So does the
+// fallback poll: a frame for a poll that changed something, and one as soon
+// as a lost stream marks the cache stale (before the first poll answers).
 //
 // STARTUP: the worker starts on the first SetFocus/Session call naming a
 // session. Until a tab has one there is nothing to show, and a segment hidden
@@ -100,7 +101,9 @@ public:
         Items items;
         std::chrono::steady_clock::time_point received_at{};
         bool known = false;  // false: nothing fetched yet
-        bool stale = false;  // the stream is down; last-known items
+        // Last-known items, not kept current: the stream is down, or a change
+        // to them did not parse.
+        bool stale = false;
     };
 
     // Borrowed; either may be null. No ClientApi: nothing ever fills. No
