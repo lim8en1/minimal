@@ -122,8 +122,8 @@ plugins:
       requirements: [requirements.txt]
 ```
 
-Another key, or a value of the wrong shape, makes `python_exec` refuse to
-run (the server log names what is wrong).
+Another key, or a value of the wrong shape, fails the preset's resolve,
+naming the preset and the key.
 A preset that only declares packages and offers none of the tools writes
 `enabled_tools: []` beside them.
 

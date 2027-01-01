@@ -3704,6 +3704,10 @@ TEST_CASE("the interim subagents options.allowed becomes its permissions, commen
               "---\nname: ruled\nplugins:\n  subagents:\n"
               "    permissions: {default: ask, targets: {explore: allow, general: deny}}\n"
               "    options: {allowed: [explore, review]}\n---\nB\n");
+    // Another option is the user's: kept, and said to block the preset.
+    WriteFile(agents / "extra.md",
+              "---\nname: extra\nplugins:\n  subagents:\n"
+              "    options: {allowed: [explore], max: 2}\n---\nB\n");
     // A flow plugins map is no layout the line edit reads: emitted whole.
     WriteFile(agents / "flow.md",
               "---\nname: flow\nplugins: {subagents: {options: {allowed: [explore]}}}\n---\nB\n");
@@ -3739,6 +3743,16 @@ TEST_CASE("the interim subagents options.allowed becomes its permissions, commen
     CHECK(AnyContains(report.notes, "agents/ruled.md: subagents permissions.targets.general was "
                                     "dropped"));
     CHECK(permissions("flow.md") == nlohmann::json::array({"explore"}));
+    CHECK(permissions("extra.md") == nlohmann::json::array({"explore"}));
+    CHECK(agent::LoadAgentPresetFrontmatter(agents / "extra.md").plugins.at("subagents").options ==
+          nlohmann::json{{"max", 2}});
+    CHECK(AnyContains(report.notes, "agents/extra.md: subagents options other than allowed were "
+                                    "kept, but the plugin reads none"));
+    CHECK(AnyContains(report.notes, "agents/any.md: subagents' allowed list is its permissions "
+                                    "now: a preset it names starts without asking even where "
+                                    "plugins.d/subagents.json asks or denies (the preset's rule "
+                                    "wins), and \"*\" starts every other preset the operator's "
+                                    "rules do not decide without asking"));
     for (const char* name : {"lead.md", "any.md", "none.md", "ruled.md", "flow.md"}) {
         INFO(name);
         CHECK(agent::LoadAgentPresetFrontmatter(agents / name)

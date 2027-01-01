@@ -356,6 +356,14 @@ TEST_CASE("a preset's permissions list allows the presets it names and denies ev
     const nlohmann::json star_and = nlohmann::json::array({"*", "general"});
     CHECK(SpawnMode(op, star_and, true, "general") == tools::PermissionMode::AlwaysAllow);
     CHECK(SpawnMode(nullptr, star, false, "general") == tools::PermissionMode::Ask);
+    // The operator's own list: "*" is its default, nothing sits below it.
+    CHECK(SpawnMode(star, nullptr, true, "general") == tools::PermissionMode::AlwaysAllow);
+    CHECK(SpawnMode(nlohmann::json::array({"explore"}), nullptr, true, "general") ==
+          tools::PermissionMode::AlwaysDeny);
+    CHECK(SpawnMode(star, nlohmann::json::array({"explore"}), false, "general") ==
+          tools::PermissionMode::AlwaysDeny);
+    CHECK(SpawnMode(star, nlohmann::json::array({"explore"}), false, "explore") ==
+          tools::PermissionMode::AlwaysAllow);
     // [] and "deny": none at all.
     CHECK(SpawnMode(nullptr, nlohmann::json::array(), true, "explore") ==
           tools::PermissionMode::AlwaysDeny);

@@ -173,6 +173,12 @@ public:
                                       bool preset_trusted) const override {
         auto layer = std::make_shared<SpawnLayer>();
         layer->operator_rules = ParseSlice(operator_slice, "plugins.d/subagents.json permissions");
+        // Nothing sits below the operator's rules: its list's "*" is its
+        // default.
+        if (auto& rules = layer->operator_rules; rules.base_mode) {
+            rules.default_mode = rules.base_mode;
+            rules.base_mode.reset();
+        }
         layer->preset_rules = ParseSlice(preset_slice, "the preset's subagents entry");
         layer->preset_trusted = preset_trusted;
         return layer;
@@ -201,9 +207,11 @@ public:
             {"default", nlohmann::json::object()},
             {"doc", "Whether spawn_subagent may start a preset, per target preset key: "
                     "{\"default\": allow|ask|deny, \"targets\": {\"<preset>\": allow|ask|deny}}, "
-                    "a mode alone, or a list of the presets allowed (every other denied). "
-                    "Unset: ask. A trusted preset's `plugins:` entry's permissions override it "
-                    "per target and for the default; a project-local one's only narrows."},
+                    "a mode alone, or a list of the presets allowed (every other denied; \"*\" "
+                    "in it allows every preset -- in a preset's list, only those the operator's "
+                    "rules do not decide). Unset: ask. A trusted preset's `plugins:` entry's "
+                    "permissions override it per target and for the default; a project-local "
+                    "one's only narrows."},
             {"apply", "restart"}};
     }
 

@@ -150,9 +150,9 @@ Some things stay per project, not per preset:
 - **`/memory`** is the user's view of everything, whatever the preset.
 
 A learned skill in an `off` scope is no skill of the session's at all: the
-skill tool's list leaves it out, and a call naming it directly is refused as
-an unknown skill, by the skill tool's gate and by the tool (the skills plugin
-asks memory, through `memory.learned_visibility`).
+skill tool's list leaves it out, and a call naming it directly is refused
+exactly as a name no skill has (the skills plugin asks memory, through
+`memory.learned_visibility`).
 
 The options are parsed once per preset, when it resolves: malformed ones (an
 unknown key or scope, a value other than the three) fail that preset's

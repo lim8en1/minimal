@@ -39,7 +39,8 @@ plugins:
   subagents:
     # Who this preset may spawn with spawn_subagent (the subagents plugin;
     # preset keys = file stems): a list starts those without asking and
-    # denies every other. ["*"] = any, without asking; absent = any, each
+    # denies every other. ["*"] = any, without asking where the operator's
+    # plugins.d rules do not say otherwise; absent = any, each
     # start asks first; [] (or deny) withholds the tool. The map form sets
     # a mode per target: {default: ask, targets: {explore: allow}}.
     permissions: [explore, general]

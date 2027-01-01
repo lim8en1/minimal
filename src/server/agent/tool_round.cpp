@@ -260,9 +260,10 @@ ToolRound::Outcome ToolRound::Run(const std::vector<const llm::ToolUseBlock*>& t
             // The state the preset bound for the tool's plugin, set
             // BEFORE Prepare: Disclose() and grant checks run inside it, so
             // the disclosure (Ask prompt, grant keys) must already see it.
-            // Points into preset_, which is stable for the turn -- preset
-            // swaps land on this worker between turns (Session::ApplyPreset),
-            // never inside one. By the plugin that registered the tool: a
+            // Points into preset_, which outlives the call: a preset swap
+            // (Session::ApplyPreset) lands on this worker, between turns or
+            // at a tool-call boundary (a turn-fencing command), never while
+            // a call runs. By the plugin that registered the tool: a
             // group tool's is the namespace owner's, an aliased one's its
             // own plugin's (PluginOf takes the permission key, the name the
             // tool declared).
