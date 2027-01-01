@@ -83,7 +83,8 @@ minimal/
       plugins/  # client plugin host: loader, registries, host seams; include/.../sdk is the SDK
       session_client.{hpp,cpp}  state.cpp  tui_app.cpp  headless.cpp
   tests/
-    support/                  # FakeLlmProvider etc. -- minimal::test_support, in-tree only
+    sdk/include/minimal/testing/  # the test SDK: fakes a plugin's own tests may use
+    support/                  # in-tree fakes and fixtures -- minimal::test_support
 ```
 
 `common/` is narrowly justified rather than a catch-all: the client resolves the *same* config directory as the server (it reads `themes/*.json` and `keybindings.json`), both plugin loaders must compute an identical ABI tag and run one collision mechanism (`NameTable`), and both parse the same plugin-config shapes. Beyond that it holds small utilities, most of them on the SDK lists; a few are still used by one side only (`periodic_task`, some of `policy.hpp`) and could move.
@@ -107,7 +108,7 @@ The same trap exists on the client side of a bidi stream: gRPC's sync API blocks
 
 Not unit-tested: FTXUI render output (visual, low yield) and live provider calls.
 
-`tests/support/` is a build target (`minimal::test_support`), not just test-local code, so the in-tree plugins' tests link the same fakes as core's. It is not installed or exported: a plugin built outside this tree cannot link it.
+The fakes a plugin's own tests need -- the providers, the permission checkers and policies, `FakeTool`, `TempDir`, the FTXUI harness -- are the **test SDK** (`tests/sdk/include/minimal/testing/`, listed in `scripts/test_sdk_headers.txt`): header-only, framework-free and closed over the SDK, so a user plugin's test (`minimal_add_user_plugin_test`) uses the same fakes as core's tests (docs/PLUGINS.md, "Testing a plugin"). `tests/support/` (`minimal::test_support`) holds the rest, the in-tree fakes of core internals (the history store, the recording commands) and the harness fixtures, over the test SDK. Neither is installed or exported; plugins build in this tree.
 
 ## Policy constants
 

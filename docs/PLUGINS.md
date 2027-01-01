@@ -134,9 +134,11 @@ scripts/new-plugin.sh my-plugin            # server; add --client for the client
 scripts/new-plugin.sh --link ../my-plugins/server/my-plugin
 ```
 
-The scaffold writes `user-plugins/server/my-plugin/{CMakeLists.txt, plugin.cpp}`
-— a working minimal plugin (one tool, or one status segment) with commented
-pointers to every other registration hook. In-repo sources are unversioned
+The scaffold writes `user-plugins/server/my-plugin/{CMakeLists.txt, plugin.cpp,
+test.cpp}` (and the server side's `permission.hpp`) — a working minimal plugin
+(one tool, or one status segment) with commented pointers to every other
+registration hook, and a Catch2 test of it that `make test` runs (see
+["Testing a plugin"](#testing-a-plugin)). In-repo sources are unversioned
 (the directory is gitignored); move a plugin into its own repo and re-register
 with `--link` once it earns its keep.
 
@@ -845,9 +847,65 @@ instead of throwing `type_error` out of the worker that parsed it, as
 **Plugin storage:** per-plugin namespaced KV store (SQLite, under the data
 dir) plus a per-plugin scratch directory `<data>/plugins/<plugin_name>/`.
 
-Full API details and design notes: `docs/EXTENSIBILITY.md`. The test fakes in
-`tests/support/` (`minimal::test_support`) are an in-tree INTERFACE target for
-this repo's tests only — not installed or exported to plugin authors.
+Full API details and design notes: `docs/EXTENSIBILITY.md`.
+
+### Testing a plugin
+
+A plugin's tests build against the **test SDK**: header-only fakes and
+helpers under `tests/sdk/include/minimal/testing/`, listed in
+`scripts/test_sdk_headers.txt`, all in namespace `minimal::testing`. They
+include no test framework, so a plugin can test with any; the scaffold's
+tests use Catch2, as the harness's own do.
+
+| Header | Contents | For |
+|---|---|---|
+| `minimal/testing/server/fake_provider.hpp` | `FakeLlmProvider` (its own queue of responses and errors; every request recorded), `ScriptedProvider` (one script several providers consume in turn), `UserText`, `TextResponse`, `ToolUseResponse` | dialects, compaction strategies, commands or tools that call a model |
+| `minimal/testing/server/permission_fakes.hpp` | `AlwaysAllowPermissionChecker`, `AlwaysDenyPermissionChecker`, `UnreachablePermissionChecker`, `GrantingPermissionChecker`; the policies a permission spec produces, written directly: `Rules`, `AddPatterns`, `UniformPolicy`, `AllowAllPolicy`, `DenyAllPolicy` | permission models and advisors |
+| `minimal/testing/server/fake_tool.hpp` | `FakeTool`: a configurable tool that records its calls | round guards, hooks, anything that wraps tools |
+| `minimal/testing/temp_dir.hpp`, `minimal/testing/env_guard.hpp` | `TempDir` (a unique directory, removed on scope exit), `ScopedEnv`, `ProxyEnv` | plugins that read files or the environment |
+| `minimal/testing/client/ftxui_harness.hpp` | `RenderFrame`, `SendEvent`, `RenderElement`, `ScreenLineOf`: a component driven and rendered without a terminal | client views |
+
+The `server/` headers include only server SDK headers, the `client/` ones
+only client SDK headers and FTXUI, and the others only the standard library
+(ctest `plugin_conformance` holds them to it).
+
+**Registering a test.** One more line beside the plugin's, the same in a
+linked plugin repo:
+
+```cmake
+minimal_add_user_plugin(my-plugin plugin.cpp)
+minimal_add_user_plugin_test(my-plugin test.cpp)
+```
+
+`minimal_add_user_plugin_test` builds `my-plugin-tests` from the test sources
+and the plugin's own objects, its entry TU included, so a test calls the real
+`minimal_plugin_register_*` hooks as the host would. It links Catch2's own
+main (`Catch2::Catch2WithMain`) and the test SDK target for the plugin's kind:
+`minimal::plugin_test_support` (with the server core) or
+`minimal::client_plugin_test_support` (with the client core). Sources,
+include directories, definitions and libraries the plugin's CMakeLists adds
+to `my-plugin` reach the test as well; put sources in the
+`minimal_add_user_plugin` call or add them to `my-plugin`, not to its
+objects. Warnings are on, without `-Werror`, as for the plugin. The test is
+never deployed. A build without the test suite (`MINIMAL_BUILD_TESTS=OFF`,
+the server-only preset) skips it.
+
+**Running the tests.** `make build` skips the test binary, as it does the
+harness's own:
+
+- `make test` builds and runs them with the harness's own tests.
+- `ctest --preset default -L user-plugin` runs only user-plugin tests, and
+  `-LE user-plugin` skips them.
+- `cmake --build --preset default --target my-plugin-tests` rebuilds one.
+  Its tests run as `my-plugin: <test case>`.
+
+**Stability.** The test SDK is SDK surface and follows the SDK's rule: v0,
+unstable, source-compatible, rebuilt with the harness. A fake changes in the
+same change as the interface it fakes; the harness's own tests compile every
+fake, so a fake never drifts from its interface unnoticed. Renames and
+removals are named in the release notes, with no compatibility shims before
+2.0. Like the SDK, it is not installed: plugins and their tests build in this
+tree.
 
 ### Extending another plugin
 
