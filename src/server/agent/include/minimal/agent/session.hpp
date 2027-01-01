@@ -833,7 +833,9 @@ public:
     bool idle() const;
     // idle(), and nothing staged that the worker will wake for on its own: no
     // background result while wake-on-injection is on, no steering text, no
-    // pending continuation.
+    // pending continuation. Paused: nothing staged at all, and the pause and
+    // what it owes stored (the worker writes down what arrives; see
+    // RunArrivalsFlush).
     // What a SessionIdleEvent means, minus the live tasks and children the
     // registry checks (it owns the child map).
     bool settled() const;

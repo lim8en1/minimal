@@ -57,6 +57,12 @@ TEST_CASE("a paused idle session wakes only to write down what arrived",
     // Beside held turns too: they stay held, what arrived is written down.
     in.queue_empty = false;
     CHECK(WorkerShouldProceed(in));
+    // Only an idle worker takes it: a busy one flushes at its own boundary.
+    in.worker_idle = false;
+    CHECK_FALSE(WorkerShouldProceed(in));
+    // A runnable item (a command, a rewind) runs whatever else is staged.
+    in.queue_has_runnable = true;
+    CHECK(WorkerShouldProceed(in));
 }
 
 TEST_CASE("an unsaved pause wakes the worker, paused or not, held work or none",

@@ -3434,6 +3434,9 @@ TEST_CASE("a close tries a refused pause write once more", "[session][pause]") {
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
     REQUIRE(fixture.store->PauseWrites().size() == 1);
     REQUIRE(fixture.store->StoredPause() == session::PauseState::kNotPaused);
+    // The live session is the pause's only copy: it does not let the server
+    // exit, or the reaper take it.
+    CHECK_FALSE(fixture.session->settled());
 
     fixture.store->fail_pause_writes = false;   // the worker is parked
     fixture.session->Terminate();
