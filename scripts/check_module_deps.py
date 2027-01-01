@@ -13,7 +13,9 @@ quoted include that lands outside the plugin's directory
 header is itself held to the SDK: it may include only SDK headers and its own
 host's contracts, and the ext tree holds headers only (a contract is
 abstract; its symbols would live in the host's RTLD_LOCAL .so, out of every
-consumer's reach).
+consumer's reach). So is the test SDK (tests/sdk/include, listed in
+scripts/test_sdk_headers.txt): each header includes only its side's SDK and
+the test headers it may build on.
 
 The server core is one shared library, so layering needs a check of its own. This
 resolves every `#include "minimal/..."` in src/server/<module>/ to the module
@@ -134,16 +136,93 @@ def read_list(path):
 
 def check_plugins(root):
     """Server plugins against sdk_headers.txt, client plugins against
-    client_sdk_headers.txt."""
+    client_sdk_headers.txt, and the test SDK against both."""
     failed = False
     headers = project_headers(root)
+    sdks = {}
     for side, manifest in (("server", "sdk_headers.txt"), ("client", "client_sdk_headers.txt")):
         sdk = set(read_list(os.path.join(root, "scripts", manifest)))
+        sdks[side] = sdk
         plugins_root = os.path.join(root, "plugins", side)
         failed |= check_plugin_tree(root, plugins_root, sdk)
         failed |= check_ext_headers(root, plugins_root, sdk)
         failed |= check_sdk_closure(root, sdk, headers, manifest, strict=True)
+    failed |= check_test_sdk(root, sdks)
     return 1 if failed else 0
+
+
+TEST_SDK_INCLUDE = os.path.join("tests", "sdk", "include")
+TEST_SDK_PREFIX = "minimal/testing/"
+TEST_SDK_MANIFEST = "test_sdk_headers.txt"
+
+
+def test_sdk_side(header):
+    """'server' or 'client' for a minimal/testing/<side>/ header, '' for a
+    common one."""
+    side, _, rest = header[len(TEST_SDK_PREFIX):].partition("/")
+    return side if rest and side in ("server", "client") else ""
+
+
+def check_test_sdk(root, sdks):
+    """The test SDK (tests/sdk/include), what a plugin's own tests may
+    include, held to scripts/test_sdk_headers.txt both ways and to the
+    closure rule the SDK is: a server/ header includes only server SDK
+    headers, a client/ one only client SDK headers, each also the common test
+    headers and its own side's; a common one includes no project header. A
+    fake that pulled in a core header would hand it to every plugin test."""
+    failed = False
+    listed = set(read_list(os.path.join(root, "scripts", TEST_SDK_MANIFEST)))
+    base = os.path.join(root, TEST_SDK_INCLUDE)
+    present = {}
+    for dirpath, _, files in os.walk(base):
+        for name in files:
+            path = os.path.join(dirpath, name)
+            present[os.path.relpath(path, base).replace(os.sep, "/")] = path
+    for header in sorted(set(present) - listed):
+        failed = True
+        print(f"test SDK header not listed in {TEST_SDK_MANIFEST}: "
+              f"{os.path.relpath(present[header], root)}")
+    for header in sorted(listed - set(present)):
+        failed = True
+        print(f"{TEST_SDK_MANIFEST} lists a missing header: {header}")
+    for header, path in sorted(present.items()):
+        rel = os.path.relpath(path, root)
+        if not header.startswith(TEST_SDK_PREFIX) or not header.endswith((".hpp", ".h")):
+            failed = True
+            print(f"test SDK holds a non-header or one outside {TEST_SDK_PREFIX}: {rel}")
+            continue
+        side = test_sdk_side(header)
+        with open(path, errors="ignore") as handle:
+            for line in handle:
+                relative = RELATIVE_INCLUDE.search(line)
+                if relative:
+                    # Reached relative to the file, which no plugin's include
+                    # path sees: a test header names others by their path.
+                    failed = True
+                    print(f"test SDK header includes by a relative path: {rel}: {relative.group(1)}")
+                    continue
+                match = INCLUDE.search(line)
+                if not match:
+                    continue
+                target = included(match)
+                if not normalized(target):
+                    failed = True
+                    print(f"include path not normalized: {rel}: {target}")
+                elif target.startswith(TEST_SDK_PREFIX):
+                    if target not in listed:
+                        failed = True
+                        print(f"test SDK header includes an unlisted test header: {rel}: {target}")
+                    elif test_sdk_side(target) not in ("", side):
+                        failed = True
+                        print(f"test SDK header includes the other side's test header: "
+                              f"{rel}: {target}")
+                elif not side:
+                    failed = True
+                    print(f"common test SDK header includes a project header: {rel}: {target}")
+                elif not in_sdk(target, sdks[side]):
+                    failed = True
+                    print(f"test SDK header includes a non-SDK header: {rel}: {target}")
+    return failed
 
 
 ADD_PLUGIN = re.compile(r"minimal_add_plugin\s*\(")
