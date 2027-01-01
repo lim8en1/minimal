@@ -45,6 +45,12 @@ inline constexpr std::chrono::milliseconds kAdvisorWindDownCeiling = std::chrono
 // session from filling the project's .minimal/ with logs nobody reads.
 inline constexpr std::size_t kSpillKeepPerSession = 50;
 
+// One spill file's ceiling: a chatty background command streams into its
+// spill for as long as it runs, and the file is for read and grep, not an
+// archive. Far past any build log a model pages through; with
+// kSpillKeepPerSession it bounds a session's spills on disk.
+inline constexpr std::size_t kSpillMaxBytes = 64 * common::kMiB;
+
 // A background task's label (BackgroundTaskEvent::command) from the first line
 // of what started it -- a python snippet, a subagent's task: a tasks-panel row
 // and a wait_tasks line, not the text itself.

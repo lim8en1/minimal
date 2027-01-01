@@ -93,6 +93,16 @@ void Prune(const fs::path& dir, const std::string& keep) {
     }
 }
 
+// Whether `path` is itself a symlink. The spill path's own components under
+// the project root (.minimal, tool-output, the session dir) must not be: one a
+// checkout planted there routed the 0600 output -- and the truncating open --
+// to wherever it points, outside the project. Checked, not locked: a process
+// racing the check is not the threat (path_confinement.hpp).
+bool IsSymlink(const fs::path& path) {
+    std::error_code ec;
+    return fs::is_symlink(fs::symlink_status(path, ec));
+}
+
 }  // namespace
 
 fs::path ToolOutputDir(const fs::path& project_root, const std::string& session_id) {
@@ -132,6 +142,8 @@ ToolOutputSpill::ToolOutputSpill(ToolOutputSpill&& other) noexcept
       file_(std::exchange(other.file_, nullptr)),
       started_(other.started_),
       finished_(std::exchange(other.finished_, true)),
+      truncated_(other.truncated_),
+      written_(other.written_),
       error_(std::move(other.error_)) {}
 
 ToolOutputSpill::~ToolOutputSpill() { Finish(); }
@@ -144,6 +156,12 @@ bool ToolOutputSpill::Open() {
     }
     const fs::path root = common::ProjectLocalDir(project_root_) / kSpillDirName;
     const fs::path dir = ToolOutputDir(project_root_, session_id_);
+    for (const fs::path& own : {common::ProjectLocalDir(project_root_), root, dir}) {
+        if (IsSymlink(own)) {
+            error_ = own.string() + " is a symlink";
+            return false;
+        }
+    }
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) {
@@ -158,7 +176,9 @@ bool ToolOutputSpill::Open() {
     // 0600: tool output can carry whatever the command printed, secrets
     // included; the spill is for this user's model, not the group.
     const fs::path path = dir / name_;
-    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    // O_NOFOLLOW: the same planted link at the file itself.
+    const int fd =
+        ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) {
         error_ = "cannot open " + path.string() + ": " + std::strerror(errno);
         return false;
@@ -179,12 +199,22 @@ bool ToolOutputSpill::Append(std::string_view chunk) {
     if (finished_) return false;
     if (!started_ && !Open()) return false;
     if (!error_.empty()) return false;
-    if (chunk.empty()) return true;
-    if (std::fwrite(chunk.data(), 1, chunk.size(), file_) != chunk.size()) {
-        error_ = std::string("write failed: ") + std::strerror(errno);
-        return false;
-    }
-    return true;
+    if (chunk.empty() || truncated_) return true;
+    const auto write = [this](std::string_view bytes) {
+        if (std::fwrite(bytes.data(), 1, bytes.size(), file_) != bytes.size()) {
+            error_ = std::string("write failed: ") + std::strerror(errno);
+            return false;
+        }
+        written_ += bytes.size();
+        return true;
+    };
+    const std::size_t room = kSpillMaxBytes - written_;
+    if (chunk.size() <= room) return write(chunk);
+    // Cut on a character boundary, so the file stays valid UTF-8 for read.
+    truncated_ = true;
+    return write(chunk.substr(0, common::Utf8FloorToBoundary(chunk, room))) &&
+           write("\n[... the rest of the output was not saved: the file stops at " +
+                 std::to_string(kSpillMaxBytes) + " bytes ...]\n");
 }
 
 void ToolOutputSpill::Finish() {
@@ -219,8 +249,10 @@ std::string ToolOutputSpill::Note(std::size_t shown, std::size_t total) const {
     std::string note = "[Output cut to " + std::to_string(shown) + " of " +
                        std::to_string(total) + " bytes (the start and the end). ";
     if (ok()) {
-        note += "The full output is saved at " + RelativePath() +
-                " -- use read (offset/limit) or grep on it rather than re-running.]";
+        note += std::string(truncated_ ? "The output's first " + std::to_string(kSpillMaxBytes) +
+                                             " bytes are saved at "
+                                       : "The full output is saved at ") +
+                RelativePath() + " -- use read (offset/limit) or grep on it rather than re-running.]";
     } else {
         note += "Saving the full output failed (" + (error_.empty() ? "not written" : error_) +
                 ") -- re-run with narrower output (head, tail, grep) if you need more.]";
