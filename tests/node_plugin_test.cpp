@@ -192,6 +192,13 @@ TEST_CASE("node: strict compatibility needs every object closed and fully requir
     auto boolean = nested;
     boolean["properties"]["lines"]["items"]["properties"]["a"] = true;
     CHECK_FALSE(node::IsStrictCompatible(boolean));
+    // Nor does an empty one, or one with only a description.
+    for (const auto& shapeless :
+         {nlohmann::json::object(), nlohmann::json{{"description", "anything"}}}) {
+        auto open = nested;
+        open["properties"]["lines"]["items"]["properties"]["a"] = shapeless;
+        CHECK_FALSE(node::IsStrictCompatible(open));
+    }
 }
 
 TEST_CASE("node: the schema cache stays bounded and still answers", "[node]") {
@@ -598,6 +605,10 @@ TEST_CASE("node: the input gate checks a node's prompt against its input schema"
     REQUIRE(not_json.has_value());
     CHECK(not_json->find("not JSON") != std::string::npos);
     CHECK(not_json->find("at byte 1") != std::string::npos);
+    // A number no double holds is refused by the gate, not thrown past it.
+    const auto overflow = Gate(*gate, preset, R"({"text": 1e99999})");
+    REQUIRE(overflow.has_value());
+    CHECK(overflow->find("out of range") != std::string::npos);
 
     const auto wrong = Gate(*gate, preset, R"({"text": 12})");
     REQUIRE(wrong.has_value());

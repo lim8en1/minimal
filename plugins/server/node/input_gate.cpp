@@ -27,6 +27,10 @@ public:
             // Where it broke: a caller fixing a long document needs the spot.
             return "input is not JSON (syntax error at byte " + std::to_string(error.byte) +
                    "); this agent takes a JSON document matching its input schema";
+        } catch (const nlohmann::json::exception&) {
+            // Valid syntax the parser cannot hold: a number past a double.
+            return "input is not usable JSON (a number out of range); this agent takes a JSON "
+                   "document matching its input schema";
         }
         const auto violations = state->input_schema->Validate(input);
         if (!violations.empty()) {

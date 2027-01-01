@@ -1,6 +1,7 @@
 #include "schema_cache.hpp"
 
 #include <algorithm>
+#include <iterator>
 #include <stdexcept>
 #include <utility>
 
@@ -94,6 +95,11 @@ namespace {
 
 bool StrictObject(const nlohmann::json& schema);
 
+// The keywords that give a node a shape: a type, a choice, a reference, a
+// fixed value (or an object's own keywords).
+constexpr const char* kShapeKeywords[] = {"type",       "anyOf", "$ref", "enum", "const",
+                                          "properties", "additionalProperties"};
+
 bool StrictNode(const nlohmann::json& schema) {
     // A boolean subschema (`true`: anything) is not closed, and not a shape
     // strict mode can constrain.
@@ -108,6 +114,12 @@ bool StrictNode(const nlohmann::json& schema) {
           "propertyNames", "contains", "additionalItems", "prefixItems",
           "unevaluatedProperties", "unevaluatedItems", "oneOf", "allOf"}) {
         if (schema.contains(unsupported)) return false;
+    }
+    // A node that says what it is: `{}` (or only a description) accepts
+    // anything, as `true` does, and strict mode wants a shape at every level.
+    if (std::none_of(std::begin(kShapeKeywords), std::end(kShapeKeywords),
+                     [&](const char* keyword) { return schema.contains(keyword); })) {
+        return false;
     }
     // An object node by any of its object keywords: a subschema in
     // additionalProperties (with no type or properties beside it) is an open
