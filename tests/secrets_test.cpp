@@ -151,6 +151,9 @@ TEST_CASE("Bind: empty, literal and env references", "[secrets]") {
     CHECK(unset.configured());
     CHECK_THROWS_WITH(unset.Get(), ContainsSubstring("unset"));
     CHECK_THROWS(resolver.Bind("env:", "http://x"));
+    // A reference from a config file is escaped in its message, as hosts are.
+    const auto controls = resolver.Bind("env:MINIMAL_TEST_\x1b[31m", "http://x");
+    CHECK_THROWS_WITH(controls.Get(), ContainsSubstring("\\x1b[31m"));
 
     // A typo'd scheme is refused rather than sent as the key; the error names
     // the scheme, never the value.

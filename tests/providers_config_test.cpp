@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "minimal/common/config_reader.hpp"
+#include "minimal/config/catalog_runtime.hpp"
 #include "minimal/config/discovery_cache.hpp"
 #include "minimal/config/policy.hpp"
 #include "minimal/config/providers_config.hpp"
@@ -2877,6 +2878,66 @@ TEST_CASE("a malformed header never echoes its value", "[providers][regression]"
     }
 }
 
+TEST_CASE("DescribeModels names the entries left out for an unloaded backend",
+          "[providers]") {
+    // Review: with every entry's backend plugin disabled the file read as
+    // "empty", pointing the operator at a file that is not.
+    const auto doc = nlohmann::json::parse(R"({
+      "providers": {"claude": {"backend": "anthropic", "url": "https://api.anthropic.com",
+                               "models": {"m": {}}}}
+    })");
+    ProviderConfigExtensions extensions;
+    extensions.SetLoadedBackends({"openai"});
+    const auto config = ParseProvidersConfig(doc, {}, &extensions);
+    REQUIRE(config.provider_entries().empty());
+    const std::string described = DescribeModels(config);
+    CHECK(described.find("is empty") == std::string::npos);
+    CHECK(described.find("'claude' (backend 'anthropic')") != std::string::npos);
+}
+
+TEST_CASE("a name with whitespace at either end is refused, not left unaddressable",
+          "[providers]") {
+    // A model ref is trimmed before lookup, so " local " or "qwen4 " parsed
+    // into entries every input then missed as "unknown model".
+    for (const char* doc : {
+             R"({"providers": {" local ": {"backend": "openai", "url": "http://x/v1",
+                                           "models": {"m": {}}}}})",
+             R"({"providers": {"local": {"backend": "openai", "url": "http://x/v1",
+                                         "models": {"qwen4 ": {}}}}})",
+             R"({"providers": {"local": {"backend": "openai", "url": "http://x/v1",
+                                         "models": {"m": {"variants": {"hi ": {}}}}}}})"}) {
+        CAPTURE(doc);
+        CHECK_THROWS_WITH(ParseProvidersConfig(nlohmann::json::parse(doc)),
+                          Catch::Matchers::ContainsSubstring("whitespace at either end"));
+    }
+    // Inside a name it is the backend's business.
+    CHECK_NOTHROW(ParseProvidersConfig(nlohmann::json::parse(
+        R"({"providers": {"local": {"backend": "openai", "url": "http://x/v1",
+                                    "models": {"my model": {}}}}})")));
+}
+
+TEST_CASE("a header name or effort word with control bytes is escaped in its error",
+          "[providers]") {
+    // A name from the file is quoted as the other config values are: a newline
+    // or an ESC split or restyled the startup error.
+    for (const char* bad : {R"("headers": {"X-A\nB": "1"})", R"("headers": {"X-A\u001b": {}})",
+                            R"("variants": ["hi\u001b[31m"])"}) {
+        CAPTURE(bad);
+        std::string doc = R"({"providers": {"p": {"backend": "openai", "url": "http://x/v1",
+            "models": {"m": {}}, )";
+        doc += bad;
+        doc += "}}}";
+        try {
+            (void)ParseProvidersConfig(nlohmann::json::parse(doc));
+            FAIL("parsed");
+        } catch (const std::exception& error) {
+            const std::string what = error.what();
+            CHECK(what.find('\n') == std::string::npos);
+            CHECK(what.find('\x1b') == std::string::npos);
+        }
+    }
+}
+
 TEST_CASE("comment keys are allowed wherever fields are", "[providers]") {
     const auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
         "//": "top",
@@ -4841,6 +4902,60 @@ TEST_CASE("a refill keeps the ladder of a model the catalog cannot answer this t
     CHECK(listing.calls == listed);
 }
 
+TEST_CASE("ModelRefs lists the ladder the metadata catalog answered for a static model",
+          "[providers][metadata][variants]") {
+    // Review: the variant union listed only what a discovery listing names,
+    // so a plain entry's metadata ladder resolved but never reached the picker.
+    auto config = StaticConfig();
+    CountingMetadataHook hook;
+    hook.answers["m"] = llm::MetadataAnswer{200000, 65536, {"low", "high"}};
+    config.SetMetadataHook(
+        [&hook](const llm::MetadataQuery& q, llm::MetadataMatch m) { return hook.AsHook(q, m); });
+    REQUIRE(config.Resolve(ModelRef{"p", "m"}) != nullptr);
+    REQUIRE(config.VariantsOf(ModelRef{"p", "m"}) == std::vector<std::string>{"low", "high"});
+
+    const auto refs = config.ModelRefs();
+    CHECK(std::count(refs.begin(), refs.end(), "p/m") == 1);
+    CHECK(std::count(refs.begin(), refs.end(), "p/m@low") == 1);
+    CHECK(std::count(refs.begin(), refs.end(), "p/m@high") == 1);
+}
+
+TEST_CASE("a refill publishes a changed ladder while another model still waits",
+          "[providers][metadata][fluid_metadata][discover]") {
+    // Review: a model that already had a ladder was never "filled anew", so
+    // with another model still unanswered the refill kept serving the old one.
+    auto config = DiscoverConfig();
+    CountingHook listing;
+    listing.models = {{"a", 8192, nlohmann::json::object(), std::nullopt},
+                      {"b", std::nullopt, nlohmann::json::object(), std::nullopt}};
+    config.SetDiscoveryHook([&listing](const std::string& kind, const llm::ProviderConfig& c) {
+        return listing.AsHook(kind, c);
+    });
+    std::map<std::string, llm::MetadataAnswer> answers = {
+        {"a", llm::MetadataAnswer{std::nullopt, std::nullopt, {"low", "high"}}}};
+    config.SetMetadataHook([&](const llm::MetadataQuery& query, llm::MetadataMatch) {
+        if (query.model_id == "b") return llm::MetadataResult{std::nullopt, true};
+        const auto it = answers.find(query.model_id);
+        if (it == answers.end()) return llm::MetadataResult{};
+        return llm::MetadataResult{it->second, false};
+    });
+    (void)config.RefreshDiscovery();
+    REQUIRE(config.VariantsOf(ModelRef{"local", "a"}) == std::vector<std::string>{"low", "high"});
+
+    // The same ladder again: nothing to publish.
+    int changed = 0;
+    config.SetChangedHook([&changed] { ++changed; });
+    config.ReconsultMetadata();
+    CHECK(changed == 0);
+
+    answers["a"] = llm::MetadataAnswer{std::nullopt, std::nullopt, {"low", "max"}};
+    const int listed = listing.calls;
+    config.ReconsultMetadata();
+    CHECK(config.VariantsOf(ModelRef{"local", "a"}) == std::vector<std::string>{"low", "max"});
+    CHECK(changed == 1);
+    CHECK(listing.calls == listed);
+}
+
 TEST_CASE("a change made inside another catalog's call is reported by its own catalog",
           "[providers][metadata][fluid_metadata]") {
     // Two catalogs live in one process at startup: a call on one nested in
@@ -4865,4 +4980,13 @@ TEST_CASE("a change made inside another catalog's call is reported by its own ca
     CHECK(inner.Peek(ModelRef{"p", "m"})->context_window_tokens == 2000);
     CHECK(outer_changed == 1);
     CHECK(inner_changed == 1);
+}
+
+TEST_CASE("a catalog runtime moved into itself keeps its state", "[providers_config]") {
+    // Both locks would land on one non-recursive mutex; only ProvidersConfig's
+    // move-assign guarded it, not the runtime's own MoveFrom.
+    CatalogRuntime runtime;
+    runtime.generation_ = 7;
+    runtime.MoveFrom(std::move(runtime));  // NOLINT(bugprone-use-after-move)
+    CHECK(runtime.generation_ == 7);
 }

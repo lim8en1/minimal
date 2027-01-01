@@ -27,7 +27,9 @@ inline constexpr std::string_view kSecretImporterServicePrefix = "core.secret_im
 // What to store, and what the user still has to do with it. /secret stores
 // nothing, and says the importer is at fault, when a field breaks its rule.
 struct ImportedSecret {
-    std::string name;                 // stored as secret:<name>; non-empty, no ':' or whitespace
+    // Stored as secret:<name>: non-empty, no ':', whitespace or control
+    // byte, and not starting with "//" (the store's comment key).
+    std::string name;
     std::string value;                // non-empty; never shown
     // Each what config::ValidHostSpec accepts -- host, host:port, an IPv6
     // address (bare or [v6]) or [v6]:port; no '/', '@', '?', '#', whitespace
