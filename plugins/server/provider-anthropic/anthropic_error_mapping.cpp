@@ -150,6 +150,13 @@ llm::LlmError ClassifyHttpFailure(int status, const std::string& body,
     if (by_type == llm::LlmErrorCategory::RateLimit || by_type == llm::LlmErrorCategory::AuthError) {
         category = *by_type;
     }
+    // A missing model refines a status that was final anyway (a gateway's
+    // 400 naming not_found_error), never a retryable one: provider-openai's
+    // rule.
+    if (by_type == llm::LlmErrorCategory::ModelUnavailable &&
+        category == llm::LlmErrorCategory::RequestError) {
+        category = *by_type;
+    }
     const std::string message =
         parsed.ok && !parsed.message.empty() ? parsed.message : ("HTTP " + std::to_string(status));
     return llm::LlmError(category, message, status, retry_after);

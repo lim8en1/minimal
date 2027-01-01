@@ -367,6 +367,14 @@ TEST_CASE("every enum mapping is exhaustive", "[proto_convert]") {
             CHECK(ToProto(value) != v1::LLM_ERROR_CATEGORY_UNSPECIFIED);
             CHECK(FromProto(ToProto(value)) == value);
         }
+        // And from the wire side: every enumerator the proto defines has its
+        // own category, so a new one cannot fall to the inverse's default.
+        const auto* wire = v1::LlmErrorCategory_descriptor();
+        for (int i = 0; i < wire->value_count(); ++i) {
+            const auto value = static_cast<v1::LlmErrorCategory>(wire->value(i)->number());
+            if (value == v1::LLM_ERROR_CATEGORY_UNSPECIFIED) continue;
+            CHECK(ToProto(FromProto(value)) == value);
+        }
     }
 
     SECTION("PermissionRunMode") {
