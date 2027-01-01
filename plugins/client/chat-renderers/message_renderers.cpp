@@ -60,6 +60,13 @@ bool IsBlankLine(std::string_view line) {
 // close can be matched against the opener's length and character; `info` the
 // rest of the line (the language tag), needed to re-open the fence in the
 // continuation chunk with highlighting intact.
+// A GFM table row, by its leading pipe: a table parses only with its header
+// and delimiter rows, so a chunk must never start in the middle of one.
+bool IsTableLine(std::string_view line) {
+    const std::size_t first = line.find_first_not_of(' ');
+    return first != std::string_view::npos && line[first] == '|';
+}
+
 bool IsFenceLine(std::string_view line, std::string_view& marker, std::string_view& info) {
     std::size_t indent = 0;
     while (indent < line.size() && indent < 3 && line[indent] == ' ') ++indent;
@@ -134,10 +141,11 @@ std::vector<MarkdownBlock> SplitMarkdownBlocks(std::string_view body) {
             // Inside a fence only the CAP flushes (a blank line in code is
             // content, not a boundary); the chunk is re-fenced at the split.
             if (cur.size() >= kMaxAnchorLines) flush();
-        } else if (IsBlankLine(line) || cur.size() >= kMaxAnchorLines) {
+        } else if (IsBlankLine(line) || (cur.size() >= kMaxAnchorLines && !IsTableLine(line))) {
             // Paragraph boundary first (a break at a blank line always reads
             // better than a hard one), the cap as the fallback for a run with
-            // no blank lines at all.
+            // no blank lines at all -- never inside a table, whose rest
+            // would render as literal pipes.
             flush();
         }
     }
@@ -199,7 +207,7 @@ Element TextChunk(const std::string& chunk, const Theme& theme, bool preformatte
 // only.
 // A large `@`-mention (a 5k-symbol file, say) is unusable inline -- collapsed
 // shows only the header (path + size), expanded shows the full framed block,
-// capped at kAttachmentExpandedRenderCapChars so an accidentally-expanded
+// capped at kAttachmentExpandedRenderCapBytes so an accidentally-expanded
 // huge file cannot wedge the renderer (distinct from -- and much larger than
 // -- chat_model.hpp's CollapsedByDefault threshold, which only decides
 // whether a row STARTS collapsed).
@@ -217,8 +225,8 @@ Elements RenderUserAttachmentBlocks(const ChatRow& row, const Theme& theme,
     if (!ctx.collapsed) {
         std::string body = row.text;
         bool truncated = false;
-        if (body.size() > kAttachmentExpandedRenderCapChars) {
-            body = common::TruncateUtf8Bytes(body, kAttachmentExpandedRenderCapChars);
+        if (body.size() > kAttachmentExpandedRenderCapBytes) {
+            body = common::TruncateUtf8Bytes(body, kAttachmentExpandedRenderCapBytes);
             truncated = true;
         }
         for (auto& chunk : SplitTextBlocks(body)) {

@@ -102,9 +102,10 @@ public:
                 if (op == "+") ++added;
                 if (op == "-") ++removed;
             }
+            // The last line a hunk numbers is start + count - 1.
             widest = std::max({widest,
-                               hunk.at("old_start").get<int>() + hunk.at("old_count").get<int>(),
-                               hunk.at("new_start").get<int>() + hunk.at("new_count").get<int>()});
+                               hunk.at("old_start").get<int>() + hunk.at("old_count").get<int>() - 1,
+                               hunk.at("new_start").get<int>() + hunk.at("new_count").get<int>() - 1});
         }
 
         // The path is the one part allowed to shrink (see Header).
@@ -317,6 +318,12 @@ private:
             return text("  signal " + std::to_string(display.at("signal").get<int>())) |
                    color(theme.ColorFor("error"));
         }
+        // Handed to the background: it has no exit status yet, and the run
+        // did not fail -- its result arrives with the task.
+        if (const auto task = display.find("background_task");
+            task != display.end() && task->is_string()) {
+            return text("  background task " + task->get<std::string>()) | Muted(theme);
+        }
         if (!display.contains("exit_code")) return text("  exit ?") | color(theme.ColorFor("error"));
         const int code = display.at("exit_code").get<int>();
         if (code == 0) return emptyElement();   // the headline's ✓ already says it
@@ -335,7 +342,13 @@ public:
     Element Render(const ToolResultView& result, const Theme& theme,
                    const RowRenderContext& ctx) const override {
         using namespace ftxui;
-        Elements parts{Header(result, {}, theme, ctx)};
+        // What the call was about (which skill, which list), as the default
+        // row says it: the headline alone named only the tool.
+        Elements detail;
+        if (const std::string subject = SummarizeToolInput(result.tool_input); !subject.empty()) {
+            detail.push_back(text("  " + subject) | Muted(theme) | flex_shrink);
+        }
+        Elements parts{Header(result, std::move(detail), theme, ctx)};
         if (ctx.collapsed) return vbox(std::move(parts));
         // `text` is optional: absent means "render the result text itself"
         // (the one sanctioned exception to self-containment -- identical
