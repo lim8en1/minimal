@@ -599,6 +599,15 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     return false;
 }
 
+grpc::Status ReconnectServer(SessionClient& client, const std::string& target,
+                             const SpawnOptions& options,
+                             const std::function<void(const std::string&)>& progress) {
+    if (!EnsureServerRunning(target, options, progress)) {
+        return grpc::Status(grpc::StatusCode::UNAVAILABLE, "no server is running at " + target);
+    }
+    return client.Reconnect(kChannelConnectTimeout);
+}
+
 bool IsServerDraining(const grpc::Status& status) {
     return status.error_code() == grpc::StatusCode::UNAVAILABLE &&
            status.error_details() == common::kServerDrainingDetail;

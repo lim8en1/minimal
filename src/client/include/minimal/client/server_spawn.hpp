@@ -114,6 +114,15 @@ struct HeldConnection {
 HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& options,
                               const std::function<void(const std::string&)>& progress = {});
 
+// A reconnect's way back to a server (AppState::SetServerRecovery): the one
+// at `target`, or -- nothing running there -- one started as at startup
+// (EnsureServerRunning with `options`; concurrent callers start one), then
+// `client`'s channel and hold on it (SessionClient::Reconnect). UNAVAILABLE,
+// saying why, when none was reached. `progress` as EnsureServerRunning's.
+grpc::Status ReconnectServer(SessionClient& client, const std::string& target,
+                             const SpawnOptions& options,
+                             const std::function<void(const std::string&)>& progress = {});
+
 // Whether the server that answered GetServerInfo with (status, info) is the
 // same build as this client. Compares abi_tag (toolchain + git revision), not
 // the release version: the stale server that matters is the one left running

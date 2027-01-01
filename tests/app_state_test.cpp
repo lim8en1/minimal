@@ -38,6 +38,7 @@
 #include "minimal/client/keybinding_dispatch.hpp"
 #include "minimal/client/sdk/key_event_parser.hpp"
 #include "minimal/client/plugins/host_seams.hpp"
+#include "minimal/client/connection_policy.hpp"
 #include "minimal/client/rpc_policy.hpp"
 #include "minimal/client/session_client.hpp"
 #include "minimal/client/state.hpp"
@@ -168,7 +169,7 @@ struct ClientFixture {
             *sessions, *db, config::SettingsConfig{}, common::DefaultLogger(), registries, std::move(service_options));
 
         socket = dir / "test.sock";
-        server = std::make_unique<rpc::Server>(*service, socket);
+        server = std::make_unique<rpc::Server>(*service, socket, shutdown_grace);
         REQUIRE(server->listening());
 
         client = std::make_shared<SessionClient>(rpc::SocketTarget(socket));
@@ -204,6 +205,9 @@ struct ClientFixture {
     std::unique_ptr<rpc::Server> server;
     std::shared_ptr<SessionClient> client;
     std::chrono::milliseconds attach_guard = std::chrono::seconds(10);
+    // How long the server's shutdown waits for open calls: a test that stops
+    // the server under a tab's stream passes something short.
+    std::chrono::milliseconds shutdown_grace = rpc::kShutdownGrace;
     // False before Start(): the server as with commands-core disabled -- no
     // /agent, no /model, no /help.
     bool with_core_commands = true;
@@ -4965,4 +4969,320 @@ TEST_CASE("a tab this client started drives from the start", "[app_state][observ
     for (const auto& snapshot : app.GetAllTabs()) {
         if (snapshot.tab_id == tab) CHECK_FALSE(snapshot.watching);
     }
+}
+
+// --- Reconnecting after the transport died ------------------------------------
+
+namespace {
+
+// The server side of a reconnect: the fixture's server stopped under the
+// tabs' streams, and one started again on its socket by the recovery hook --
+// over the same registry (the sessions outlived the transport) or, `crashed`,
+// over a new one (the server went down with them; the store has them).
+struct ServerRestarts {
+    explicit ServerRestarts(ClientFixture& f) : fixture(f) {}
+    ServerRestarts(const ServerRestarts&) = delete;
+    ServerRestarts& operator=(const ServerRestarts&) = delete;
+    ~ServerRestarts() {
+        if (fixture.server) fixture.server->Shutdown();
+        fixture.server.reset();
+        if (registry) registry->TerminateAll();
+    }
+
+    // Every open stream dies on the transport.
+    void Stop() {
+        fixture.server->Shutdown();
+        fixture.server.reset();
+    }
+
+    // AppState::SetServerRecovery's hook: a server when none runs, then the
+    // channel and the hold, as the TUI's does.
+    grpc::Status Recover() {
+        ++recoveries;
+        if (fail) return grpc::Status(grpc::StatusCode::UNAVAILABLE, "no server (test)");
+        if (!fixture.server) {
+            ++starts;
+            const plugins::HostRegistries registries{.tools = &fixture.tools,
+                                                     .providers = &fixture.providers,
+                                                     .commands = &fixture.commands,
+                                                     .observers = fixture.observers.get()};
+            agent::SessionRegistry* sessions = fixture.sessions.get();
+            if (crashed) {
+                registry = std::make_unique<agent::SessionRegistry>(
+                    *fixture.presets, rpc::FinishSessionWiring, registries, *fixture.db,
+                    agent::LoopConfig{}, common::DefaultLogger(), fixture.attach_guard);
+                sessions = registry.get();
+            }
+            rpc::SessionServiceImpl::Options options;
+            options.presets = fixture.presets.get();
+            services.push_back(std::make_unique<rpc::SessionServiceImpl>(
+                *sessions, *fixture.db, config::SettingsConfig{}, common::DefaultLogger(),
+                registries, std::move(options)));
+            fixture.server = std::make_unique<rpc::Server>(*services.back(), fixture.socket,
+                                                           fixture.shutdown_grace);
+            if (!fixture.server->listening()) {
+                return grpc::Status(grpc::StatusCode::UNAVAILABLE, "did not listen (test)");
+            }
+        }
+        return fixture.client->Reconnect(10s);
+    }
+
+    ClientFixture& fixture;
+    std::atomic<bool> fail{false};
+    bool crashed = false;
+    std::atomic<int> recoveries{0};
+    std::atomic<int> starts{0};
+    std::unique_ptr<agent::SessionRegistry> registry;   // a crash's
+    std::vector<std::unique_ptr<rpc::SessionServiceImpl>> services;
+};
+
+// Past every backoff: a pass at this time finds each waiting attempt due.
+std::chrono::steady_clock::time_point Later() {
+    return std::chrono::steady_clock::now() + std::chrono::hours(1);
+}
+
+std::string NoticeText(AppState& app, const std::string& tab) {
+    const auto details = app.GetDetails(tab);
+    if (details.persistent_notice) return details.persistent_notice->message;
+    return details.latest_notice ? details.latest_notice->message : "";
+}
+
+bool WaitForStored(ClientFixture& fixture, const std::string& session_id, std::size_t n) {
+    return testing::WaitForDeadline(kWaitTimeout, [&] {
+        return fixture.db->LoadMessages(session_id).size() >= n;
+    });
+}
+
+// A tab with a session whose first turn ran to its end.
+std::string TabWithSession(AppState& app, ClientFixture& fixture, const std::string& name) {
+    const auto tab = app.OpenTab(fixture.Options(name));
+    REQUIRE(app.SubmitChatTurn(tab, "hello from " + name));
+    REQUIRE(WaitForSession(app, tab));
+    REQUIRE(WaitForStored(fixture, SessionIdOf(app, tab), 2));
+    REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
+        return t.state == SessionStateKind::Idle || t.state == SessionStateKind::Done;
+    }));
+    return tab;
+}
+
+bool HasStream(AppState& app, const std::string& tab) {
+    for (const auto& snapshot : app.GetAllTabs()) {
+        if (snapshot.tab_id == tab) return snapshot.has_session;
+    }
+    return false;
+}
+
+bool Reconnected(AppState& app, const std::string& tab) {
+    return testing::WaitForDeadline(kWaitTimeout, [&] {
+        return !app.TabReconnecting(tab) && HasStream(app, tab);
+    });
+}
+
+}  // namespace
+
+TEST_CASE("a tab whose stream died under a live server re-attaches and drives again",
+          "[app_state][reconnect]") {
+    ClientFixture fixture;
+    fixture.shutdown_grace = 0ms;
+    fixture.ScriptTwo("first reply", "second reply");
+    fixture.Start();
+    ServerRestarts restarts(fixture);
+    AppState app(fixture.client);
+    app.SetServerRecovery([&restarts] { return restarts.Recover(); });
+
+    const auto tab = TabWithSession(app, fixture, "a");
+    const auto sid = SessionIdOf(app, tab);
+    const auto session = fixture.sessions->Find(sid);
+    REQUIRE(session != nullptr);
+
+    restarts.Stop();
+    REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] { return app.TabReconnecting(tab); }));
+    CHECK(NoticeText(app, tab).find("reconnecting") != std::string::npos);
+    CHECK_FALSE(HasStream(app, tab));
+
+    REQUIRE(app.ReconnectSlots(Later()));
+    REQUIRE(Reconnected(app, tab));
+    CHECK(restarts.starts == 1);
+    CHECK(SessionIdOf(app, tab) == sid);
+    // Attached, not resumed: the session that ran is the one it reached.
+    CHECK(fixture.sessions->Find(sid) == session);
+    CHECK(NoticeText(app, tab).find("resumed") == std::string::npos);
+    // It drove before, so it drives again: promoted at once, no input needed.
+    CHECK(testing::WaitForDeadline(kWaitTimeout, [&] { return session->has_subscribers(); }));
+    CHECK(WaitFor(app, tab, [](const AppState::TabSnapshot& t) { return !t.watching; }));
+
+    REQUIRE(app.SubmitChatTurn(tab, "second message"));
+    CHECK(WaitForStored(fixture, sid, 4));
+}
+
+TEST_CASE("tabs whose server went down start one server and resume each session",
+          "[app_state][reconnect]") {
+    ClientFixture fixture;
+    fixture.shutdown_grace = 0ms;
+    fixture.ScriptSteps({testing::TextResponse("a reply"), testing::TextResponse("b reply"),
+                         testing::TextResponse("c reply")});
+    fixture.Start();
+    ServerRestarts restarts(fixture);
+    restarts.crashed = true;
+    AppState app(fixture.client);
+    app.SetServerRecovery([&restarts] { return restarts.Recover(); });
+
+    std::vector<std::string> tabs;
+    std::vector<std::string> sessions;
+    for (const char* name : {"a", "b", "c"}) {
+        tabs.push_back(TabWithSession(app, fixture, name));
+        sessions.push_back(SessionIdOf(app, tabs.back()));
+    }
+
+    restarts.Stop();
+    for (const auto& tab : tabs) {
+        REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] { return app.TabReconnecting(tab); }));
+    }
+    REQUIRE(app.ReconnectSlots(Later()));
+    for (std::size_t i = 0; i < tabs.size(); ++i) {
+        INFO("tab " << i);
+        REQUIRE(Reconnected(app, tabs[i]));
+        CHECK(SessionIdOf(app, tabs[i]) == sessions[i]);
+        CHECK(NoticeText(app, tabs[i]).find("resumed") != std::string::npos);
+        // Live again, in the server that came back.
+        CHECK(restarts.registry->Find(sessions[i]) != nullptr);
+    }
+    // One job for the three, one server for the three.
+    CHECK(restarts.recoveries == 1);
+    CHECK(restarts.starts == 1);
+}
+
+TEST_CASE("a reconnect that keeps failing gives up after its attempts; input starts it over",
+          "[app_state][reconnect]") {
+    ClientFixture fixture;
+    fixture.shutdown_grace = 0ms;
+    fixture.ScriptTwo("first reply", "second reply");
+    fixture.Start();
+    ServerRestarts restarts(fixture);
+    restarts.fail = true;
+    AppState app(fixture.client);
+    app.SetServerRecovery([&restarts] { return restarts.Recover(); });
+    const auto tab = TabWithSession(app, fixture, "a");
+    const auto sid = SessionIdOf(app, tab);
+
+    restarts.Stop();
+    REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] { return app.TabReconnecting(tab); }));
+    // Not due before its wait: the first attempt runs at once, the next
+    // after kReconnectInitialDelay.
+    for (int attempt = 1; attempt < client::kReconnectMaxAttempts; ++attempt) {
+        INFO("attempt " << attempt);
+        REQUIRE(app.ReconnectSlots(Later()));
+        const std::string said = "attempt " + std::to_string(attempt) + " of";
+        REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] {
+            return NoticeText(app, tab).find(said) != std::string::npos;
+        }));
+        CHECK_FALSE(app.ReconnectDue(std::chrono::steady_clock::now()));
+        CHECK(app.ReconnectDue(Later()));
+    }
+    REQUIRE(app.ReconnectSlots(Later()));
+    REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] {
+        return NoticeText(app, tab).find("could not reconnect") != std::string::npos;
+    }));
+    CHECK(restarts.recoveries == client::kReconnectMaxAttempts);
+    CHECK(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
+        return t.state == SessionStateKind::Error;
+    }));
+    CHECK_FALSE(app.ReconnectDue(Later()));
+    CHECK_FALSE(app.ReconnectSlots(Later()));
+
+    // The manual retry: the message is refused (kept by the caller), and the
+    // attempts start over.
+    CHECK_FALSE(app.SubmitChatTurn(tab, "are you back?"));
+    CHECK(app.ReconnectDue(std::chrono::steady_clock::now()));
+    restarts.fail = false;
+    REQUIRE(app.ReconnectSlots(Later()));
+    REQUIRE(Reconnected(app, tab));
+    REQUIRE(app.SubmitChatTurn(tab, "second message"));
+    CHECK(WaitForStored(fixture, sid, 4));
+    // The refused message never went out.
+    for (const auto& row : fixture.db->LoadMessages(sid)) {
+        CHECK(llm::TextOf(row.message.content) != "are you back?");
+    }
+}
+
+TEST_CASE("a turn in flight when the stream died is neither sent again nor joined by input "
+          "typed meanwhile",
+          "[app_state][reconnect]") {
+    ClientFixture fixture;
+    fixture.shutdown_grace = 0ms;
+    auto release = std::make_shared<std::promise<void>>();
+    std::shared_future<void> released = release->get_future().share();
+    auto provider_calls = std::make_shared<std::atomic<int>>(0);
+    fixture.providers.Register("fake", [released, provider_calls](const llm::ProviderConfig&) {
+        auto provider = std::make_unique<testing::FakeLlmProvider>();
+        provider->PushResponseDuring(testing::TextResponse("the reply"),
+                                     [released, provider_calls] {
+                                         ++*provider_calls;
+                                         released.wait();
+                                     });
+        return provider;
+    });
+    fixture.Start();
+    // Whatever happens below, the turn's worker is let go before teardown.
+    struct Release {
+        std::shared_ptr<std::promise<void>> promise;
+        bool done = false;
+        void Now() {
+            if (!done) promise->set_value();
+            done = true;
+        }
+        ~Release() { Now(); }
+    } let_go{release};
+    ServerRestarts restarts(fixture);
+    AppState app(fixture.client);
+    app.SetServerRecovery([&restarts] { return restarts.Recover(); });
+
+    const auto tab = app.OpenTab(fixture.Options("mid-turn"));
+    REQUIRE(app.SubmitChatTurn(tab, "the question"));
+    REQUIRE(WaitForSession(app, tab));
+    const auto sid = SessionIdOf(app, tab);
+    REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] { return *provider_calls == 1; }));
+
+    restarts.Stop();
+    REQUIRE(testing::WaitForDeadline(kWaitTimeout, [&] { return app.TabReconnecting(tab); }));
+    // Refused, not queued behind the reconnect.
+    CHECK_FALSE(app.SubmitChatTurn(tab, "typed while disconnected"));
+    CHECK(NoticeText(app, tab).find("reconnecting") != std::string::npos);
+
+    REQUIRE(app.ReconnectSlots(Later()));
+    REQUIRE(Reconnected(app, tab));
+    // The server's word on the re-attach: the turn still runs.
+    REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
+        return t.state == SessionStateKind::Working || t.state == SessionStateKind::Thinking;
+    }));
+    let_go.Now();
+    REQUIRE(WaitForStored(fixture, sid, 2));
+    REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
+        return t.state == SessionStateKind::Idle || t.state == SessionStateKind::Done;
+    }));
+    CHECK(*provider_calls == 1);
+    const auto rows = fixture.db->LoadMessages(sid);
+    REQUIRE(rows.size() == 2);
+    CHECK(llm::TextOf(rows[0].message.content) == "the question");
+    CHECK(llm::TextOf(rows[1].message.content) == "the reply");
+}
+
+TEST_CASE("a client's hold is taken again on the server a reconnect reaches",
+          "[app_state][reconnect]") {
+    ClientFixture fixture;
+    fixture.shutdown_grace = 0ms;
+    fixture.Start();
+    ServerRestarts restarts(fixture);
+    REQUIRE(fixture.client->HoldServer(10s).ok());
+    CHECK(fixture.client->HoldServer(10s).error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+
+    restarts.Stop();
+    REQUIRE(restarts.Recover().ok());
+    REQUIRE(restarts.services.size() == 1);
+    CHECK(testing::WaitForDeadline(kWaitTimeout, [&] {
+        return restarts.services.back()->attached_clients() == 1;
+    }));
+    // A hold still live is left as it is.
+    CHECK(fixture.client->Reconnect(10s).ok());
+    CHECK(restarts.services.back()->attached_clients() == 1);
 }

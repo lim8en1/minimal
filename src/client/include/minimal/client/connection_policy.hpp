@@ -38,4 +38,18 @@ inline constexpr std::chrono::seconds kChannelConnectTimeout{5};
 // already a server that exited the moment it started; a third is a loop.
 inline constexpr int kMaxServerHandovers = 2;
 
+// --- reconnecting a tab ----------------------------------------------------------
+
+// Attempts a tab whose stream died on the transport makes before it gives up
+// and says so (a message then starts over): with the delays below, about 15 s
+// plus the attempts' own time -- a server restart (or a respawn, which has its
+// own kServerStartupTimeout inside one attempt) fits, a server that keeps dying
+// is not retried for ever.
+inline constexpr int kReconnectMaxAttempts = 6;
+// The first attempt runs at once; each later one waits twice the last wait,
+// from this, up to the cap: a blip is bridged at once, a server still coming
+// up is not hammered.
+inline constexpr std::chrono::milliseconds kReconnectInitialDelay{500};
+inline constexpr std::chrono::milliseconds kReconnectMaxDelay = std::chrono::seconds(8);
+
 }  // namespace minimal::client
