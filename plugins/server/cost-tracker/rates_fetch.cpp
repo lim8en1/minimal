@@ -160,12 +160,13 @@ RatesFetchOutcome FetchAndUpdateRates(const CostSettings& settings, CostStore& s
         };
         for (std::size_t i = 0; i < sources.size(); ++i) {
             outcome.sources[i].name = sources[i].name;
-            // A thread that cannot be started (EAGAIN under a thread limit)
-            // fetches inline instead: unwinding past the joinable workers
-            // already started would std::terminate the server.
+            // A thread that cannot be started (EAGAIN under a thread limit,
+            // or no memory for its state) fetches inline instead: unwinding
+            // past the joinable workers already started would std::terminate
+            // the server.
             try {
                 workers.emplace_back(fetch, i);
-            } catch (const std::system_error&) {
+            } catch (...) {
                 fetch(i);
             }
         }

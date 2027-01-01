@@ -12,6 +12,9 @@
 //   {"type": "totals", "session_id": ..., <the "totals" RPC body>}
 //   {"type": "totals", "session_id": ..., "turns": 0}   nothing recorded
 //                                                       (e.g. rewound away)
+//   {"type": "totals", "session_id": ...,               nothing readable:
+//    "skipped_sessions": N} (no "turns")                not "nothing spent"
+//                                                       (rpc_service.hpp)
 //   {"type": "heartbeat"}                               every heartbeat
 //                                                       interval while idle
 // Dirtying a session dirties its whole ancestor chain: a subagent's spend
@@ -25,7 +28,8 @@
 // THREADING/LIFETIME: MarkDirty never blocks on the store (the observer
 // thread's "never wedge a turn" contract) -- ancestor expansion and the
 // recompute happen on the worker. The worker starts on the first AddSink,
-// so a server nobody subscribes to runs no thread. Shutdown() joins it and
+// so a server nobody subscribes to runs no thread, and parks while every
+// subscriber is gone. Shutdown() joins it and
 // must run before PluginStorage goes away: the plugin's
 // minimal_plugin_shutdown calls it (rates_refresh.hpp, LIFETIME). An observer
 // callback after it marks nothing (MarkDirty is then a no-op).
@@ -66,7 +70,9 @@ public:
     TotalsHub(const TotalsHub&) = delete;
     TotalsHub& operator=(const TotalsHub&) = delete;
 
-    void AddSink(std::shared_ptr<plugins::PluginSubscriptionSink> sink);
+    // False when the sink was not kept: after Shutdown, a null sink, or a
+    // push thread that could not start.
+    bool AddSink(std::shared_ptr<plugins::PluginSubscriptionSink> sink);
 
     // Observer-thread safe and cheap: a set insert and a notify, and a no-op
     // while nobody is subscribed.

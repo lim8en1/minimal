@@ -15,6 +15,11 @@
 //                                   (see in_flight.hpp) merged in, so a
 //                                   status line can move DURING a turn --
 //                                   subagent runs included. (see TotalsToJson)
+//                                   "skipped_sessions": subtree members whose
+//                                   history could not be read; non-zero makes
+//                                   "total_cost_known" false (a floor). When
+//                                   nothing readable is left, refused as
+//                                   unreadable -- never "no recorded cost".
 //   totals {"group": "<id>"}     -> the run group's total -- every member's
 //                                   subtree, running rounds included -- with
 //                                   "members": [each member's totals, most
@@ -26,7 +31,10 @@
 //                                   {"session_id"} for each id at once (each
 //                                   one's subtree and live rounds), for a
 //                                   list of rows fetched as a page; an id
-//                                   with nothing recorded is left out. At
+//                                   with nothing recorded is left out, one
+//                                   with nothing readable answers
+//                                   {"session_id", "parent_session_id",
+//                                   "skipped_sessions"} and no "turns". At
 //                                   most kMaxTotalsManySessions ids; each
 //                                   blob is read and folded once a call
 //                                   (SubtreeTotalsMany). Refused whole: no
@@ -35,7 +43,10 @@
 //                                   string (named by its index), or no
 //                                   cost store.
 //   list   {"project"?: dir}     -> {"sessions": [totals...]}   every session
-//                                   (per-session, no roll-up)
+//                                   (per-session, no roll-up); under a
+//                                   "project", also "unplaced_sessions": the
+//                                   older histories the session database
+//                                   could not place (left out)
 //   spend  {"by": "hour"|"day"|"week"|"month", "last"?: N, "format"?:
 //           "json"|"text", "project"?: dir}
 //                                -> every session's stored turns (subagents
@@ -58,9 +69,12 @@
 //                                   failure (every source down).
 //
 // Threading: Handle runs on gRPC handler threads, concurrently across calls;
-// all state sits behind PluginStorage's per-call mutex, RateTable's own, and
-// InFlightUsage's own.
+// all state sits behind PluginStorage's per-call mutex, RateTable's own,
+// InFlightUsage's own, and this service's fold memory's. refresh_rates runs
+// one at a time: a second caller meanwhile is refused.
 
+#include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -87,7 +101,8 @@ std::string TotalsToJson(const SessionTotals& totals);
 // (false when either count is non-zero), the four token
 // sums, "models": [totals' model rows]}...], "total": {the window, same
 // fields minus start/end/label}, "current": {"hour"|"day"|"week"|"month":
-// the bucket holding now}, "skipped_sessions", "project"}.
+// the bucket holding now}, "skipped_sessions", "project", "unplaced_sessions"
+// (older histories a "project" scope could not place; 0 unscoped)}.
 nlohmann::json SpendAsJson(const SpendReport& report);
 
 class CostRpcService : public plugins::PluginRpcHandler {
@@ -106,8 +121,10 @@ public:
                                             std::string_view json_payload) override;
 
     // The "totals" body for `session_id` and its subagent subtree, with the
-    // "includes_subagents"/"in_flight" flags; nullopt when nothing is
-    // recorded (stored or live). Corrupt member blobs are skipped and logged.
+    // "includes_subagents"/"in_flight"/"skipped_sessions" fields; nullopt
+    // when nothing is recorded (stored or live). Corrupt member blobs are
+    // skipped, logged and counted; with nothing readable left the body has
+    // no "turns" (see "totals" above).
     std::optional<nlohmann::json> SubtreeTotals(const std::string& session_id);
 
     // SubtreeTotals of each id, in order, from one pass: every subtree
@@ -124,13 +141,21 @@ private:
     // "totals_many" {"session_ids": [...]}.
     Reply ManyTotals(const nlohmann::json& payload);
     // One member's stored history, folded; nullopt when it cannot be read
-    // (skipped, logged).
+    // (skipped, logged). A fold is remembered (folds_) while the session's
+    // history and the rates stay as they were: a push per provider round
+    // re-reads only the history its commit wrote.
     struct StoredMember {
         std::string parent_session_id;
         SessionTotals totals;
     };
     using StoredMembers = std::unordered_map<std::string, std::optional<StoredMember>>;
-    StoredMembers FoldStored(const std::vector<std::string>& members, RateMemo& rate);
+    StoredMembers FoldStored(const std::vector<std::string>& members, RateMemo& rate,
+                             std::uint64_t rates_generation);
+    struct FoldMemo {
+        std::uint64_t session_generation = 0;  // CostStore::session_generation
+        std::uint64_t rates_generation = 0;    // RateTable::generation
+        StoredMember member;
+    };
 
     CostStore& store_;
     RateTable& rates_;
@@ -141,6 +166,9 @@ private:
     StoredProjects stored_projects_;  // old blobs' projects, for "project"
     GroupDirectory groups_;           // "totals" {"group"}
     SpendReportCache spend_cache_;  // the panel polls "spend"
+    std::mutex folds_mtx_;          // folds_
+    std::unordered_map<std::string, FoldMemo> folds_;  // at most kMaxRememberedFolds
+    std::mutex refresh_mtx_;        // one refresh_rates at a time
 };
 
 }  // namespace minimal::cost_tracker

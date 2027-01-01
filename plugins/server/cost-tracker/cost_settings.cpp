@@ -154,7 +154,12 @@ CostSettings ParseCostSettings(const nlohmann::json& config,
                 entry.Describe(field, {"$ per million tokens."});
                 (void)entry.MaybeDouble(field, 0.0);
             }
-            entry.Finish();
+            entry.Finish();   // a misspelt field is named as itself first
+            // The rate table drops a row with neither (RateFromJson): loaded
+            // silently, it would price nothing.
+            if (!entry.Has("input") && !entry.Has("output")) {
+                entry.Fail("input", "is required, or \"output\": a rate prices input or output");
+            }
         });
     if (const auto* rates = reader.Has("rates") ? &config.at("rates") : nullptr) {
         settings.rates = *rates;

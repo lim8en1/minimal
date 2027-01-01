@@ -28,8 +28,14 @@ bool RefreshRatesDue(const std::vector<std::optional<FetchedRates>>& snapshots,
 
 void RatesRefresher::MaybeStart() {
     // Storage is the fetch's cache; without the seam there is nothing to
-    // refresh (bundled/config tiers still price every report).
-    if (storage_ == nullptr) return;
+    // refresh (bundled/config tiers still price every report). Said, like
+    // every skip: a refresh that never ran must not read like one that did.
+    if (storage_ == nullptr) {
+        common::DefaultLogger().info(
+            "cost-tracker: no plugin storage to cache pricing snapshots in; not refreshing at "
+            "startup");
+        return;
+    }
     // A source removed or renamed since the last start: its snapshot prices
     // nothing any more (RateTable reads only configured names), so it goes.
     std::vector<std::string> configured;
@@ -62,9 +68,15 @@ void RatesRefresher::MaybeStart() {
             }
         }
     }
+    if (settings_.rate_sources.empty()) {
+        common::DefaultLogger().info(
+            "cost-tracker: no rate_sources configured; not refreshing at startup");
+        return;
+    }
     if (!RefreshRatesDue(snapshots, settings_)) {
         // Said, not silent: a skipped refresh must not read like one that
-        // never ran. The oldest snapshot is what the next fetch waits on.
+        // never ran. The oldest snapshot is what the next fetch waits on;
+        // every snapshot is present here (an absent one is due).
         const auto oldest = std::min_element(
             snapshots.begin(), snapshots.end(), [](const auto& a, const auto& b) {
                 return a && b && a->fetched_at_unix < b->fetched_at_unix;
@@ -108,14 +120,23 @@ void RatesRefresher::Run(const lifetime::PendingTask* task) {
     // Nothing may escape a thread body (std::terminate takes the server
     // down): a storage or allocation failure is the same log line as a
     // failed download.
-    RatesFetchOutcome outcome;
+    // The report below is inside the guard too: its formatting allocates.
     try {
-        outcome = FetchAndUpdateRates(settings_, store_, rates_, stopping);
-    } catch (const std::exception& error) {
-        outcome = RatesFetchOutcome{};
-        outcome.error = error.what();
+        RatesFetchOutcome outcome;
+        try {
+            outcome = FetchAndUpdateRates(settings_, store_, rates_, stopping);
+        } catch (const std::exception& error) {
+            outcome = RatesFetchOutcome{};
+            outcome.error = error.what();
+        }
+        if (stopping()) return;   // shutting down: nothing to report
+        Report(outcome);
+    } catch (...) {
+        // Nothing left to tell it with: the refresh's own outcome stands.
     }
-    if (stopping()) return;   // shutting down: nothing to report
+}
+
+void RatesRefresher::Report(const RatesFetchOutcome& outcome) {
     if (outcome.ok) {
         std::string per_source;
         for (const auto& source : outcome.sources) {

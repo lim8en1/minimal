@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
+#include "commit_read.hpp"
 #include "cost_command.hpp"
 #include "policy.hpp"
 #include "minimal/common/logger.hpp"
@@ -180,22 +182,23 @@ std::vector<std::optional<nlohmann::json>> CostRpcService::SubtreeTotalsMany(
         }
     }
 
-    // The stored histories are read and folded BEFORE the commit lock too: a
-    // long history is many chunks, and the observer's commit must not wait on
-    // them. Exact only if no history was written meanwhile -- the generation
-    // says, and a write landing (rare: once a turn) reads them again under
-    // the lock, where the stored and in-flight sides agree.
+    // The stored histories are read and folded BEFORE the commit lock too
+    // (commit_read.hpp): a long history is many chunks, and the observer's
+    // commit must not wait on them. Each member's fold is remembered until
+    // its history or the rates change (FoldStored), so a push per round
+    // re-reads only what that round's commit wrote.
+    const std::uint64_t rates_generation = rates_.generation();
     const auto resolver = rates_.Resolver();
     RateMemo rate(resolver);
-    const std::uint64_t generation = store_.history_generation();
-    StoredMembers stored = FoldStored(members, rate);
+    StoredMembers stored;
+    const auto fold_stored = [&] { stored = FoldStored(members, rate, rates_generation); };
     // Every member's in-flight rounds, read with the stored side's moment:
     // a turn committing (store append, then its rounds cleared) is counted
     // on one side, never on both.
     std::unordered_map<std::string, std::vector<TurnRecord>> live;
     {
-        const auto commit = in_flight_.LockCommits();
-        if (store_.history_generation() != generation) stored = FoldStored(members, rate);
+        const auto view = ReadThenLockCommits(store_, in_flight_, fold_stored);
+        if (!view.stored_current) fold_stored();
         for (const auto& id : members) {
             auto records = in_flight_.Records(id);
             if (!records.empty()) live.emplace(id, std::move(records));
@@ -219,35 +222,69 @@ std::vector<std::optional<nlohmann::json>> CostRpcService::SubtreeTotalsMany(
         TotalsAccumulator sum;
         std::string parent_session_id;
         bool in_flight = false;
+        int skipped = 0;
         for (const auto& id : subtrees[i]) {
             if (const auto& member = stored.at(id)) {
                 if (id == session_id) parent_session_id = member->parent_session_id;
                 sum.Merge(member->totals);
+            } else {
+                ++skipped;
             }
             if (const auto it = live_totals.find(id); it != live_totals.end()) {
                 in_flight = true;
                 sum.Merge(it->second);
             }
         }
-        const SessionTotals totals = sum.Finish(session_id, parent_session_id);
+        // Not stored yet (a first turn still running) or unreadable: the
+        // index still knows the edge the observer noted.
+        if (parent_session_id.empty()) {
+            const auto ancestors = index_.Ancestors(session_id);
+            if (!ancestors.empty()) parent_session_id = ancestors.front();
+        }
+        SessionTotals totals = sum.Finish(session_id, parent_session_id);
+        // What could not be read is not $0: the figure is a floor.
+        if (skipped > 0) totals.total_cost_known = false;
         // Nothing stored and nothing running: a fresh session mid-first-turn
         // has live rounds and NO stored blob yet, and still answers.
         if (totals.total_turns == 0) {
-            bodies.emplace_back(std::nullopt);
+            if (skipped == 0) {
+                bodies.emplace_back(std::nullopt);
+                continue;
+            }
+            // Nothing readable, but something unread: not "nothing recorded".
+            // No "turns", so no reader takes it for a session that spent
+            // nothing (rpc_service.hpp, "totals").
+            bodies.emplace_back(nlohmann::json{{"session_id", session_id},
+                                               {"parent_session_id", parent_session_id},
+                                               {"skipped_sessions", skipped}});
             continue;
         }
         nlohmann::json body = TotalsAsJson(totals);
         body["includes_subagents"] = subtrees[i].size() > 1;
         body["in_flight"] = in_flight;
+        body["skipped_sessions"] = skipped;
         bodies.emplace_back(std::move(body));
     }
     return bodies;
 }
 
 CostRpcService::StoredMembers CostRpcService::FoldStored(const std::vector<std::string>& members,
-                                                         RateMemo& rate) {
+                                                         RateMemo& rate,
+                                                         std::uint64_t rates_generation) {
     StoredMembers stored;
     for (const auto& id : members) {
+        // Stamped BEFORE the load: a write racing it leaves the fold under
+        // the older stamp, which the next call finds moved.
+        const std::uint64_t written = store_.session_generation(id);
+        {
+            const std::lock_guard<std::mutex> lock(folds_mtx_);
+            if (const auto it = folds_.find(id); it != folds_.end() &&
+                                                 it->second.session_generation == written &&
+                                                 it->second.rates_generation == rates_generation) {
+                stored.emplace(id, it->second.member);
+                continue;
+            }
+        }
         SessionHistory history;
         try {
             history = store_.Load(id);
@@ -265,7 +302,13 @@ CostRpcService::StoredMembers CostRpcService::FoldStored(const std::vector<std::
             fold.Add(turn, turn.usage.usage_reported ? rate(turn.provider, turn.model)
                                                      : std::nullopt);
         }
-        stored.emplace(id, StoredMember{std::move(history.parent_session_id), fold.Finish()});
+        StoredMember member{std::move(history.parent_session_id), fold.Finish()};
+        {
+            const std::lock_guard<std::mutex> lock(folds_mtx_);
+            if (folds_.size() >= kMaxRememberedFolds) folds_.clear();
+            folds_.insert_or_assign(id, FoldMemo{written, rates_generation, member});
+        }
+        stored.emplace(id, std::move(member));
     }
     return stored;
 }
@@ -402,6 +445,14 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
                 reply.error = "no recorded cost for session " + session_id;
                 return reply;
             }
+            if (!body->contains("turns")) {
+                reply.ok = false;
+                reply.error = "the cost history of session " + session_id +
+                              " cannot be read (" +
+                              std::to_string(body->at("skipped_sessions").get<int>()) +
+                              " unreadable session(s); the server log names them)";
+                return reply;
+            }
             reply.payload = body->dump();
         } catch (const std::exception& error) {
             reply.ok = false;
@@ -442,16 +493,30 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
         try {
             nlohmann::json sessions = nlohmann::json::array();
             for (const auto& session_id : store_.SessionIds()) {
+                const auto unreadable = [&session_id](const std::exception& error) {
+                    minimal::common::DefaultLogger().warn(
+                        "cost-tracker: skipping unreadable cost history for session {}: {}",
+                        session_id, error.what());
+                };
+                // Scoped: the head alone places the session, and one out of
+                // scope is never decoded whole.
+                if (scope) {
+                    SessionHistory fields;
+                    try {
+                        fields = store_.LoadFields(session_id);
+                    } catch (const std::exception& error) {
+                        unreadable(error);
+                        continue;
+                    }
+                    if (!scope->Contains(session_id, fields)) continue;
+                }
                 SessionHistory history;
                 try {
                     history = store_.Load(session_id);
                 } catch (const std::exception& error) {
-                    minimal::common::DefaultLogger().warn(
-                        "cost-tracker: skipping unreadable cost history for session {}: {}",
-                        session_id, error.what());
+                    unreadable(error);
                     continue;
                 }
-                if (scope && !scope->Contains(session_id, history)) continue;
                 sessions.push_back(TotalsAsJson(Aggregate(
                     session_id, history.parent_session_id, history.turns, rates_.Resolver())));
             }
@@ -510,6 +575,14 @@ plugins::PluginRpcHandler::Reply CostRpcService::Handle(const std::string& metho
     }
 
     if (method == "refresh_rates") {
+        // One at a time: a second caller would download and write the same
+        // snapshots beside the first, tying up another handler thread.
+        const std::unique_lock<std::mutex> single(refresh_mtx_, std::try_to_lock);
+        if (!single.owns_lock()) {
+            reply.ok = false;
+            reply.error = "a rates refresh is already running; try again when it is done";
+            return reply;
+        }
         const auto outcome = FetchAndUpdateRates(settings_, store_, rates_);
         if (!outcome.ok) {
             reply.ok = false;

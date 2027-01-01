@@ -68,8 +68,10 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "cost_model.hpp"
@@ -116,10 +118,13 @@ public:
 
     // Overwrites the session's history wholesale -- the OnSessionRewound
     // rollback path. Throws like AppendTurn, a stored head that cannot be read
-    // included.
+    // included. Past its commit it also deletes every chunk of the session
+    // its new head does not count -- the replaced generation's, and any a
+    // failed write left behind.
     void Save(const std::string& session_id, const SessionHistory& history);
 
-    // Every session id with a recorded turn, sorted.
+    // Every session id with a stored history, sorted -- one a rewind emptied
+    // included (its head keeps the pinned parent and project).
     std::vector<std::string> SessionIds() const;
 
     // Bumped by every history write (AppendTurn, Save) through ANY
@@ -129,6 +134,13 @@ public:
     std::uint64_t history_generation() const {
         return shared_->generation.load(std::memory_order_acquire);
     }
+
+    // The history_generation() at `session_id`'s last write through any
+    // CostStore over the same storage; 0 when it was not written since the
+    // process started. A reader that remembers a session's fold keys it on
+    // this: read it BEFORE the Load, and a write racing the load leaves the
+    // memory under an older stamp, which the next read finds moved.
+    std::uint64_t session_generation(const std::string& session_id) const;
 
     // One snapshot per rate source, under FetchedRatesKey(source_name): separate
     // blobs so each refreshes (and corrupts) independently.
@@ -145,6 +157,10 @@ public:
     struct Shared {
         std::atomic<std::uint64_t> generation{0};
         FairSharedMutex mu;  // histories: shared to read, exclusive to write
+        // session_generation(): one entry per session written by this
+        // process -- the sessions it ran turns for, as the index holds.
+        std::mutex stamps_mu;
+        std::unordered_map<std::string, std::uint64_t> stamps;
     };
 
 private:

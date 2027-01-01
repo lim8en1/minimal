@@ -1,6 +1,6 @@
 // cost-tracker -- per-session token usage and estimated cost.
 //
-// Five seams, one owner, one store:
+// Four seams, one owner, one store:
 //   - the SessionObserver records every completed turn (the store's only
 //     writer) and feeds every provider round into the in-flight provisional
 //     total, so a live UI can show usage MID-turn -- subagent runs included
@@ -9,8 +9,6 @@
 //     run group's split by member with `/cost group` (group_spend.hpp), and
 //     every session's spend by local period with `/cost by` (spend.hpp),
 //     either narrowed to one project tree with `/cost project`;
-//   - "cost-tracker.tracking" exposes read-only totals to other server-side
-//     plugins through the §2.2 service channel;
 //   - "cost-tracker.rpc" serves the same state as JSON over the generic
 //     PluginCall channel -- the data path cost-view and `minimal plugin
 //     call` consume -- including the on-demand refresh_rates and the
@@ -29,14 +27,16 @@
 // (ARCHITECTURE.md names usage tracking among SessionObserver's uses, and
 // TurnSummary::model exists so a per-model rate is resolvable at all).
 //
-// PRICING. config > each fetched rate source in list order > bundled: the
-// user's "rates" slice in plugins.json, the snapshots of rate_sources
-// (OpenRouter then LiteLLM by default, each cached by the startup
-// auto-refresh or the .rpc service's refresh_rates), and the seeded cost-rates.json in the
-// config dir (bundled/ treatment: user-editable text, never overwritten,
-// never compiled in). Keys are model ids -- the ccusage convention. A model with no rate
-// anywhere, and a turn whose usage the backend reported as all zeros (the
-// known proxy gap), render as "unknown", never as $0.00.
+// PRICING (README "Pricing"): by who served the turn. First hit wins: the
+// user's `rates` in plugins.d/cost-tracker.json ("<provider>/<model>", then
+// the bare model id); the provider's own listed price, as its discovered
+// listing stood at the call; then the catalogs that describe the provider's
+// platform -- the rate_sources snapshots in list order (each cached by the
+// startup auto-refresh or the .rpc service's refresh_rates), then the seeded
+// cost-rates.json in the config dir (bundled/ treatment: user-editable text,
+// never overwritten, never compiled in). A model with no rate anywhere, and a
+// turn whose usage the backend reported as all zeros (the known proxy gap),
+// render as "unknown", never as $0.00.
 //
 // LIFETIME. History blobs survive session termination and are NOT purged on
 // OnSessionEnded (a resumed session keeps its history), nor on
@@ -64,8 +64,6 @@
 #include "cost_observer.hpp"
 #include "cost_settings.hpp"
 #include "cost_store.hpp"
-#include "cost_tracking_service.hpp"
-#include "cost_tracking_service_impl.hpp"
 #include "endpoint.hpp"
 #include "group_spend.hpp"
 #include "project_scope.hpp"
@@ -303,10 +301,6 @@ void minimal_plugin_register_services(
     minimal::plugins::ServiceRegistry& registry,
     const minimal::plugins::PluginRegistrationContext& context) {
     EnsureSharedState(context);
-
-    static minimal::cost_tracker::CostTrackingServiceImpl tracking(*SharedStore(),
-                                                                   *SharedRates());
-    registry.Provide(minimal::cost_tracker::kCostTrackingServiceName, &tracking);
 
     // The PluginCall dispatch target, under the "<plugin_name>.rpc" convention
     // (see minimal/plugins/plugin_rpc.hpp).
