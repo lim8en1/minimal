@@ -269,6 +269,8 @@ BUILD.md).
 | `agents/*.md` | ≥ 1 required | agent presets (frontmatter + markdown) |
 | `prompts/*.md` | optional | system prompt fragments |
 | `keybindings.json`, `ui.json`, `themes/` | optional (client) | keymap, status bar, theme |
+| `client-plugins.json` | optional (client) | client plugin enable/disable, aliases |
+| `client-plugins.d/<name>.json` | optional (client) | one client plugin's own settings |
 
 **Upgrading from 1.1?** Read [Upgrading to 1.2](docs/CONFIGURATION.md#upgrading-to-12)
 first: what `minimal-server --migrate-config` converts, and what to change by
@@ -303,8 +305,8 @@ deliberate edits (see its [README](plugins/server/decision-advisor/README.md)).
 Drop your own into `<config>/plugins/` (`<config>/client-plugins/` for the
 client), enable/disable any plugin in `plugins.json` (`client-plugins.json`),
 configure it in `plugins.d/<name>.json` (`client-plugins.d/<name>.json`), and
-rename tools/commands via the `"aliases"` map in `plugins.json`
-(`client-plugins.json`) — see **[docs/PLUGINS.md](docs/PLUGINS.md)**; the full
+rename its tools and commands via `plugins.json`'s `"aliases"` map (a client
+plugin's views and status segments via `client-plugins.json`'s) — see **[docs/PLUGINS.md](docs/PLUGINS.md)**; the full
 extension surface is in **[docs/EXTENSIBILITY.md](docs/EXTENSIBILITY.md)**.
 
 Markdown-defined `/`-commands: put `.md` files in the project's
