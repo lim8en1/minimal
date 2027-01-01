@@ -121,7 +121,10 @@ CommandResult FormatReload(const minimal::commands::PromptReload& reload) {
     }
     if (!reload.error.empty()) {
         return CommandResult::Error("reload failed: " + reload.error +
-                                    "; the session keeps its previous prompt and tools" +
+                                    (reload.partial
+                                         ? "; the session is left part-way between its old and "
+                                           "new prompt and tools"
+                                         : "; the session keeps its previous prompt and tools") +
                                     (problems.empty() ? "" : "\nalso:" + problems) + launched);
     }
 
