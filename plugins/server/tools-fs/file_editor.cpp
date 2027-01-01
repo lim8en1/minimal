@@ -6,6 +6,7 @@
 #include <cerrno>
 #include <limits>
 #include <optional>
+#include <vector>
 
 #include "minimal/common/atomic_write.hpp"
 #include "minimal/common/policy.hpp"
@@ -128,22 +129,58 @@ struct Matches {
     std::size_t replaceable = 0;
 };
 
-Matches FindMatches(const std::string& haystack, std::string_view needle) {
+// Every offset `needle` starts at in `haystack`, overlaps included, in
+// order: Knuth-Morris-Pratt, one linear pass. std::string::find restarts its
+// compare at each candidate, so a periodic file and old_str ("aaaa..." in
+// "aaaa...") cost file bytes x old_str bytes -- trillions of compares inside
+// the edit cap, on the session worker. `fn(pos)` returns false to stop.
+class Occurrences {
+public:
+    explicit Occurrences(std::string_view needle) : needle_(needle), fail_(needle.size(), 0) {
+        for (std::size_t i = 1, k = 0; i < needle.size(); ++i) {
+            while (k > 0 && needle[i] != needle[k]) k = fail_[k - 1];
+            if (needle[i] == needle[k]) ++k;
+            fail_[i] = k;
+        }
+    }
+
+    template <typename Fn>
+    void ForEach(std::string_view haystack, const Fn& fn) const {
+        if (needle_.empty()) return;
+        std::size_t k = 0;
+        for (std::size_t i = 0; i < haystack.size(); ++i) {
+            while (k > 0 && haystack[i] != needle_[k]) k = fail_[k - 1];
+            if (haystack[i] == needle_[k]) ++k;
+            if (k == needle_.size()) {
+                if (!fn(i + 1 - k)) return;
+                k = fail_[k - 1];
+            }
+        }
+    }
+
+private:
+    std::string_view needle_;
+    std::vector<std::size_t> fail_;
+};
+
+Matches FindMatches(std::string_view haystack, std::string_view needle) {
     Matches matches;
-    if (needle.empty()) return matches;
+    // Also keeps the failure table to what could match: old_str is the
+    // model's and unbounded.
+    if (needle.empty() || needle.size() > haystack.size()) return matches;
     std::size_t free_from = 0;  // the first offset no counted occurrence covers
-    for (std::size_t pos = haystack.find(needle); pos != std::string::npos;
-         pos = haystack.find(needle, pos + 1)) {
+    Occurrences(needle).ForEach(haystack, [&](std::size_t pos) {
         ++matches.positions;
         if (pos >= free_from) {
             ++matches.replaceable;
             free_from = pos + needle.size();
         }
-    }
+        return true;
+    });
     return matches;
 }
 
-std::string Occurrences(std::size_t count) {
+std::string CountText(std::size_t count) {
     return std::to_string(count) + (count == 1 ? " occurrence" : " occurrences");
 }
 
@@ -210,8 +247,15 @@ EditOutcome FileEditor::Replace(const std::filesystem::path& path, std::string_v
         if (matches.positions > 0) old_str = crlf_old;
     }
     if (matches.positions == 0) {
+        // In a mixed file read strips the \r the model would have to send,
+        // so "copy exactly" alone was a dead end for an old_str across lines.
+        const bool mixed = !crlf && old_str.find('\n') != std::string_view::npos &&
+                           loaded.content.find("\r\n") != std::string::npos;
         outcome.error = "old_str not found in " + path.string() +
-                        "; re-read the file and copy the text exactly";
+                        (mixed ? "; the file mixes CRLF and LF line endings, which read does not "
+                                 "show, so text across lines may not match -- edit one line at a "
+                                 "time"
+                               : "; re-read the file and copy the text exactly");
         return outcome;
     }
     if (matches.positions > 1 && !replace_all) {
@@ -226,7 +270,7 @@ EditOutcome FileEditor::Replace(const std::filesystem::path& path, std::string_v
                                "replace_all to change every occurrence"
                              : ", overlapping; include more surrounding text so it matches "
                                "once, or set replace_all to replace " +
-                                   Occurrences(matches.replaceable) + ", left to right");
+                                   CountText(matches.replaceable) + ", left to right");
         return outcome;
     }
 
@@ -253,12 +297,14 @@ EditOutcome FileEditor::Replace(const std::filesystem::path& path, std::string_v
     updated.reserve(loaded.content.size() - to_replace * old_str.size() +
                     to_replace * new_str.size());
     std::size_t from = 0;
-    for (std::size_t done = 0; done < to_replace; ++done) {
-        const std::size_t pos = loaded.content.find(old_str, from);
+    std::size_t done = 0;
+    Occurrences(old_str).ForEach(loaded.content, [&](std::size_t pos) {
+        if (pos < from) return true;   // overlaps one just replaced
         updated.append(loaded.content, from, pos - from);
         updated += new_str;
         from = pos + old_str.size();
-    }
+        return ++done < to_replace;
+    });
     updated.append(loaded.content, from, std::string::npos);
 
     const auto written = common::write_file(path, updated);
@@ -268,7 +314,7 @@ EditOutcome FileEditor::Replace(const std::filesystem::path& path, std::string_v
     }
 
     outcome.ok = true;
-    outcome.summary = "Replaced " + Occurrences(to_replace);
+    outcome.summary = "Replaced " + CountText(to_replace);
     // Moved, not copied: a large file is held as before and after only.
     outcome.before = std::move(loaded.content);
     outcome.after = std::move(updated);

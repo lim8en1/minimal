@@ -27,6 +27,11 @@ third-party plugin uses; the tools are not structurally privileged.
   byte-exact.
 - A file that grows past `edit.max_editable_file_bytes` while being read is
   refused whole, never edited as a truncated prefix.
+- `edit` reads the file, replaces and writes it back in one call, matching
+  `old_str` against the file as it is then, not as the model last read it.
+  A change another process makes to the file during that call is lost (the
+  last writer wins); the write is a rename, so the file is never left
+  half-written.
 
 ## Configuration
 

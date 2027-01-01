@@ -16,6 +16,7 @@
 #include "line_diff.hpp"
 #include "policy.hpp"
 #include "minimal/common/atomic_write.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/tools/path_confinement.hpp"
 
 namespace minimal::tools_fs {
@@ -78,7 +79,9 @@ nlohmann::json FileDisplay(const nlohmann::json& input, const tools::FileWindow&
 nlohmann::json WriteDisplay(const nlohmann::json& input, const std::optional<std::string>& previous,
                             std::string_view content, bool created) {
     if (!created && !previous) return nullptr;
-    return DiffDisplay(DisplayPath(input), previous.value_or(""), content, created);
+    // Not value_or(""): that copies the whole previous file for a view.
+    return DiffDisplay(DisplayPath(input), previous ? std::string_view(*previous) : "", content,
+                       created);
 }
 
 // `write` makes the directories the file needs, so the model never has to
@@ -97,6 +100,68 @@ ToolResult CreateParents(const std::filesystem::path& absolute_path) {
     return ToolResult{false, ""};
 }
 
+// A write's or edit's text for the permission prompt: each line prefixed
+// (`+ ` added, `- ` removed), at most kPermissionPreviewMaxLines lines and
+// kPermissionPreviewMaxBytes bytes over every Add, and one footer saying how
+// much was left out. Bytes too: the model's content is not size-checked before
+// the prompt, and one minified line of megabytes was copied whole into the
+// modal. Counted across calls: edit's old_str filling the cap used to leave
+// new_str shown not at all, under a second footer.
+class Preview {
+public:
+    // `max_lines`: this text's share of the line cap.
+    void Add(std::string_view text, std::string_view prefix,
+             std::size_t max_lines = kPermissionPreviewMaxLines) {
+        const std::size_t line_cap = std::min(kPermissionPreviewMaxLines, shown_ + max_lines);
+        std::size_t start = 0;
+        while (start < text.size()) {
+            const std::size_t newline = text.find('\n', start);
+            const std::size_t end = newline == std::string_view::npos ? text.size() : newline;
+            const std::string_view line = text.substr(start, end - start);
+            const std::size_t room =
+                kPermissionPreviewMaxBytes - std::min(kPermissionPreviewMaxBytes, out_.size());
+            if (shown_ < line_cap && room > prefix.size() + 1) {
+                out_ += prefix;
+                const std::size_t fits = room - prefix.size() - 1;
+                if (line.size() <= fits) {
+                    out_ += line;
+                } else {
+                    out_.append(line.substr(0, common::Utf8FloorToBoundary(line, fits)));
+                    cut_ = true;
+                }
+                out_ += '\n';
+                ++shown_;
+            } else {
+                ++omitted_;
+            }
+            if (newline == std::string_view::npos) break;
+            start = newline + 1;
+        }
+    }
+
+    std::string Finish() && {
+        if (omitted_ > 0) {
+            out_ += "… " + std::to_string(omitted_) +
+                    (omitted_ == 1 ? " more line\n" : " more lines\n");
+        } else if (cut_) {
+            out_ += "… cut at the preview's size limit\n";
+        }
+        return std::move(out_);
+    }
+
+private:
+    std::string out_;
+    std::size_t shown_ = 0;
+    std::size_t omitted_ = 0;
+    bool cut_ = false;
+};
+
+std::string_view StringField(const nlohmann::json& input, const char* key) {
+    const auto it = input.find(key);
+    return it != input.end() && it->is_string() ? std::string_view(it->get_ref<const std::string&>())
+                                                : std::string_view();
+}
+
 // The Ask prompt shows the path AS THE MODEL TYPED it, but a symlink planted
 // by an earlier round (or a ".." segment) hides where the operation actually
 // lands: the operator would consent to a name, not a destination. When the
@@ -104,39 +169,6 @@ ToolResult CreateParents(const std::filesystem::path& absolute_path) {
 // the place too. Resolved through tools::confine -- the resolver execute()
 // itself uses -- and compared against the LEXICALLY normalized join, so a
 // cosmetic `./a` or `a//b` is not mistaken for a redirect.
-// A write's or edit's text for the permission prompt: each line prefixed
-// (`+ ` added, `- ` removed) into `out`, which stops at
-// kPermissionPreviewMaxLines overall and says how much it left out.
-void AppendPreviewLines(std::string& out, std::string_view text, std::string_view prefix) {
-    if (text.empty()) return;
-    std::size_t shown = static_cast<std::size_t>(std::count(out.begin(), out.end(), '\n'));
-    std::size_t start = 0;
-    std::size_t lines = 0;
-    while (start <= text.size()) {
-        const std::size_t newline = text.find('\n', start);
-        const std::size_t end = newline == std::string_view::npos ? text.size() : newline;
-        if (newline == std::string_view::npos && start == text.size()) break;   // trailing newline
-        if (shown < kPermissionPreviewMaxLines) {
-            out += prefix;
-            out += text.substr(start, end - start);
-            out += '\n';
-            ++shown;
-        } else {
-            ++lines;
-        }
-        if (newline == std::string_view::npos) break;
-        start = newline + 1;
-    }
-    if (lines > 0) {
-        out += "… " + std::to_string(lines) + (lines == 1 ? " more line\n" : " more lines\n");
-    }
-}
-
-std::string StringField(const nlohmann::json& input, const char* key) {
-    const auto it = input.find(key);
-    return it != input.end() && it->is_string() ? it->get<std::string>() : std::string();
-}
-
 std::string DisclosedPath(const ToolContext& ctx, const std::string& typed) {
     std::error_code ec;
     const std::filesystem::path root = std::filesystem::weakly_canonical(ctx.project_root, ec);
@@ -440,10 +472,12 @@ public:
         }
         std::string size_note;
         if (const auto it = input.find("content"); it != input.end() && it->is_string()) {
-            size_note = " (" + std::to_string(it->get<std::string>().size()) + " bytes)";
+            size_note = " (" + std::to_string(it->get_ref<const std::string&>().size()) + " bytes)";
         }
         disclosure.summary = "write: " + DisclosedPath(ctx, *path) + size_note + WriteNote(ctx, *path);
-        AppendPreviewLines(disclosure.preview, StringField(input, "content"), "+ ");
+        Preview preview;
+        preview.Add(StringField(input, "content"), "+ ");
+        disclosure.preview = std::move(preview).Finish();
         if (auto grant = ProjectEditGrant(ctx, *path)) disclosure.grants.push_back(std::move(*grant));
         return disclosure;
     }
@@ -458,8 +492,8 @@ public:
         const auto resolved = ResolveForUse(ctx, input, /*must_exist=*/false, error);
         if (!error.empty()) return Error(error);
 
-        return WriteWholeFile(input, resolved.absolute_path, input.at("content").get<std::string>(),
-                              S());
+        return WriteWholeFile(input, resolved.absolute_path,
+                              input.at("content").get_ref<const std::string&>(), S());
     }
 
 private:
@@ -533,8 +567,19 @@ public:
         disclosure.summary = "edit: " + DisclosedPath(ctx, *path) +
                              (all ? " -- replaces every occurrence of text in this file"
                                   : " -- replaces text in this file");
-        AppendPreviewLines(disclosure.preview, StringField(input, "old_str"), "- ");
-        AppendPreviewLines(disclosure.preview, StringField(input, "new_str"), "+ ");
+        // new_str keeps at least half the lines: a long old_str took them
+        // all, and the operator approved a replacement never shown.
+        const std::string_view old_str = StringField(input, "old_str");
+        const std::string_view new_str = StringField(input, "new_str");
+        const std::size_t new_lines = static_cast<std::size_t>(
+            std::count(new_str.begin(), new_str.end(), '\n') +
+            (!new_str.empty() && new_str.back() != '\n' ? 1 : 0));
+        Preview preview;
+        preview.Add(old_str, "- ",
+                    kPermissionPreviewMaxLines -
+                        std::min(new_lines, kPermissionPreviewMaxLines / 2));
+        preview.Add(new_str, "+ ");
+        disclosure.preview = std::move(preview).Finish();
         if (auto grant = ProjectEditGrant(ctx, *path)) disclosure.grants.push_back(std::move(*grant));
         return disclosure;
     }
@@ -586,7 +631,9 @@ std::string RenderWindow(const tools::FileWindow& window, std::string_view reaso
         out << "\n[Lines " << window.start_line << "\u2013" << window.end_line << " of "
             << window.total_lines;
         if (!reason.empty()) out << "; " << reason;
-        out << ". Continue with offset=" << (window.end_line + 1) << ".]";
+        // int64: an end_line of INT_MAX must not wrap to a negative offset.
+        out << ". Continue with offset=" << (static_cast<std::int64_t>(window.end_line) + 1)
+            << ".]";
     }
     return out.str();
 }
