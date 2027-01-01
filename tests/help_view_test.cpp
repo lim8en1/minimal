@@ -137,6 +137,16 @@ TEST_CASE("command rows: every entry, with what kind it is, filtered case-insens
     CHECK(rows[16].label == "/cost  spend so far  (runs during a turn)");
     CHECK(rows[16].id == "cost");
     REQUIRE(BuildCommandRows(entries, "SPEND").size() == 1);
+    // The notes are not matched: "turn" is in every annotated row's note.
+    CHECK(BuildCommandRows(entries, "turn").empty());
+}
+
+TEST_CASE("keymap rows: the key column keeps its width while filtering", "[help_view]") {
+    // agent.picker's "alt+g" is padded to "alt+down"'s width even when the
+    // filter hides tab.next: the descriptions stay where they were.
+    const auto rows = BuildKeymapRows(Bindings(kKeys), "switch");
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[1].label == "alt+g     switch agent");
 }
 
 TEST_CASE("the commands overlay: Enter puts the command in the prompt and closes",
