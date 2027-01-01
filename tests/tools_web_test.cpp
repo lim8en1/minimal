@@ -1298,6 +1298,12 @@ TEST_CASE("web_search: an answer past the response cap is refused, not read",
     const auto result = SearchAgainst(std::string(3 * common::kMiB, ' '));
     CHECK(result.is_error);
     CHECK(result.content_text.find("could not be read") != std::string::npos);
+    // A POST backend's answer too (the transport's own POST cap is 64 MiB).
+    LoopbackServer server(
+        {HttpResponseOf(200, "OK", "application/json", std::string(3 * common::kMiB, ' '))});
+    const auto posted = Search(RowsSettings(server.url(), {{"method", "post"}}));
+    CHECK(posted.is_error);
+    CHECK(posted.content_text.find("could not be read") != std::string::npos);
 }
 
 TEST_CASE("web_search: an api_url with no http(s) origin is blamed, not the backend",
