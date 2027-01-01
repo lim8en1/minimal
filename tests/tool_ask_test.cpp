@@ -85,10 +85,11 @@ TEST_CASE("ask_user's permission disclosure never throws on a malformed question
         {"questions", {{{"question", "Which?\u009b2J\u0085next"}, {"options", {"a", "b"}}}}}};
     CHECK(tool->Disclose(c1, ctx).summary == "ask the user: Which? 2J next");
     CHECK(tool->Summary(forged) == "Which? allow: yes [2J");
-    // An encoded surrogate has no encoding of its own: U+FFFD, never dropped.
+    // An encoded surrogate has no encoding of its own: U+FFFD, never dropped
+    // -- one per maximal ill-formed subpart (ED, A0, 80), as ScrubUtf8 gives.
     const nlohmann::json surrogate = {
         {"questions", {{{"question", "Which\xED\xA0\x80?"}, {"options", {"a", "b"}}}}}};
-    CHECK(tool->Disclose(surrogate, ctx).summary == "ask the user: Which\uFFFD?");
+    CHECK(tool->Disclose(surrogate, ctx).summary == "ask the user: Which\uFFFD\uFFFD\uFFFD?");
 }
 
 TEST_CASE("ask_user's permission disclosure counts the questions after the first",
