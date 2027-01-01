@@ -40,14 +40,38 @@ std::string Stamp(std::int64_t unix_ms) {
     return unix_ms > 0 ? FormatLocal(unix_ms, "%Y-%m-%d %H:%M") : std::string{};
 }
 
+// A line without the markdown that opens it -- a quote's ">", a heading's
+// "#"s, a list item's "- " or "* " -- and only that: "-5" and "**bold**"
+// keep their first characters.
+std::string_view WithoutLineMarkup(std::string_view line) {
+    while (true) {
+        const auto first = line.find_first_not_of(" \t\r");
+        if (first == std::string_view::npos) return {};
+        line.remove_prefix(first);
+        if (line.front() == '>') {
+            line.remove_prefix(1);
+            continue;
+        }
+        const auto hashes = line.find_first_not_of('#');
+        if (hashes > 0 && hashes != std::string_view::npos && line[hashes] == ' ') {
+            line.remove_prefix(hashes);
+            continue;
+        }
+        if (line.size() > 1 && (line[0] == '-' || line[0] == '*') && line[1] == ' ') {
+            line.remove_prefix(1);
+            continue;
+        }
+        return line;
+    }
+}
+
 // The first non-blank line, cut to the preview width.
 std::string Preview(const std::string& text) {
     std::istringstream lines(text);
-    std::string line;
-    while (std::getline(lines, line)) {
-        const auto first = line.find_first_not_of(" \t\r#>*-");
-        if (first == std::string::npos) continue;
-        line.erase(0, first);
+    std::string source;
+    while (std::getline(lines, source)) {
+        std::string line(WithoutLineMarkup(source));
+        if (line.empty()) continue;
         while (!line.empty() && (line.back() == ' ' || line.back() == '\r')) line.pop_back();
         return client::TruncateUtf8Columns(line, kPreviewColumns);
     }
@@ -295,8 +319,53 @@ std::string SignalPart(const common::SignalFrame& frame, bool plain) {
 
 // The rendered blocks of one message under `options`; empty = nothing left
 // to show, and the message is dropped.
+// A notice the server wrote into the user role: its body, without the tag
+// lines that frame it for the model -- as the chat shows it (core's
+// ServerNoticeBody, chat_model.cpp).
+std::string NoticeBody(std::string_view text) {
+    const auto open_end = text.find('>');
+    if (open_end == std::string_view::npos) return std::string(text);
+    std::string_view body = text.substr(open_end + 1);
+    if (const auto close = body.rfind("</"); close != std::string_view::npos) {
+        body = body.substr(0, close);
+    }
+    while (!body.empty() && (body.front() == '\n' || body.front() == '\r')) body.remove_prefix(1);
+    while (!body.empty() && (body.back() == '\n' || body.back() == '\r')) body.remove_suffix(1);
+    return std::string(body);
+}
+
+// A task without the budget line the harness appended to it: the model
+// reads that line, a reader of the session is told the task (the chat
+// view's BudgetLineAt: its opening, a round count and one closing
+// parenthesis ending the text, on one line).
+std::string WithoutBudgetLine(std::string text) {
+    const std::size_t at = text.rfind(common::kTaskBudgetOpening);
+    if (at == std::string::npos || text.empty() || text.back() != ')') return text;
+    const std::string_view tail = std::string_view(text).substr(at + common::kTaskBudgetOpening.size());
+    std::size_t digits = 0;
+    while (digits < tail.size() && tail[digits] >= '0' && tail[digits] <= '9') ++digits;
+    if (digits == 0 || tail.substr(digits).rfind(" round", 0) != 0) return text;
+    if (tail.find('\n') != std::string_view::npos || tail.find(')') != tail.size() - 1) return text;
+    text.resize(at);
+    return text;
+}
+
+// How a user-role message's text reads in the document.
+enum class UserText { kAsWritten, kNotice, kTask };
+
+UserText UserTextOf(const v1::StoredMessage& stored) {
+    const auto& message = stored.message();
+    if (message.role() == v1::ROLE_ASSISTANT) return UserText::kAsWritten;
+    if (message.content_size() > 0 && message.content(0).has_text() &&
+        common::IsServerNoticeText(message.content(0).text().text())) {
+        return UserText::kNotice;
+    }
+    return stored.sent_by_session_id().empty() ? UserText::kAsWritten : UserText::kTask;
+}
+
 std::vector<std::string> RenderBlocks(const v1::Message& message, const ExportOptions& options,
-                                      const ToolIndex& tools) {
+                                      const ToolIndex& tools,
+                                      UserText shape) {
     const bool plain = options.plain_text;
     std::vector<std::string> parts;
     // Brief lines in a row are one part: one fenced block in markdown, so a
@@ -347,7 +416,11 @@ std::vector<std::string> RenderBlocks(const v1::Message& message, const ExportOp
         }
         std::string part;
         if (block.has_text()) {
-            const std::string text = TrimTrailingNewlines(block.text().text());
+            const std::string& source = block.text().text();
+            const std::string text = TrimTrailingNewlines(
+                shape == UserText::kNotice ? NoticeBody(source)
+                : shape == UserText::kTask ? WithoutBudgetLine(source)
+                                           : source);
             if (!text.empty()) part = text + "\n";
         } else if (block.has_thinking()) {
             if (!options.thinking) continue;
@@ -388,15 +461,18 @@ bool OnlyToolResults(const v1::Message& message) {
 std::string Heading(const v1::StoredMessage& stored, bool signal, bool plain) {
     const auto& message = stored.message();
     // Text the server wrote into the user role (a task's result, a budget
-    // notice) is the harness's, as the chat shows it -- not the person's.
-    const bool notice = message.role() != v1::ROLE_ASSISTANT && message.content_size() > 0 &&
-                        message.content(0).has_text() &&
-                        common::IsServerNoticeText(message.content(0).text().text());
-    std::string heading = message.role() == v1::ROLE_ASSISTANT ? "Assistant"
-                          : OnlyToolResults(message)            ? "Tool"
-                          : notice                              ? "System"
-                          : signal                              ? "Signal"
-                                                                : "User";
+    // notice) is the harness's, as the chat shows it -- not the person's;
+    // and another session's model sent a task, named by its session.
+    const UserText shape = UserTextOf(stored);
+    std::string heading =
+        message.role() == v1::ROLE_ASSISTANT ? "Assistant"
+        : OnlyToolResults(message)          ? "Tool"
+        : shape == UserText::kNotice        ? "System"
+        : signal                            ? "Signal"
+        : shape == UserText::kTask
+            ? "Task from " + client::StripControlChars(
+                                 stored.sent_by_session_id().substr(0, kSenderIdChars))
+            : "User";
     if (const std::string when = Stamp(stored.created_at_unix_ms()); !when.empty()) {
         heading += " · " + when;
     }
@@ -483,7 +559,8 @@ Rendered Render(const Transcript& transcript, const ExportOptions& options) {
         if (stored.seq() < first_seq) continue;
         const auto signal = SignalOf(stored.message());
         const auto parts = signal ? std::vector<std::string>{SignalPart(*signal, plain)}
-                                  : RenderBlocks(stored.message(), options, tools);
+                                  : RenderBlocks(stored.message(), options, tools,
+                                                 UserTextOf(stored));
         if (parts.empty()) continue;
         out += "\n" + Heading(stored, signal.has_value(), plain);
         for (const auto& part : parts) out += "\n" + part;

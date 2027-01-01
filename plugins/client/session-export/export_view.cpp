@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <exception>
 #include <system_error>
 #include <utility>
 
@@ -427,8 +428,18 @@ void ExportFeed::Export(std::filesystem::path path, ExportOptions options) {
     if (!transcript) return;
     worker_.Post([this, path = std::move(path), options = std::move(options),
                   transcript = std::move(transcript), id] {
-        const Rendered rendered = Render(*transcript, options);
-        const auto outcome = common::write_file(path, rendered.document);
+        // A throw (a render over a malformed row, an allocation) is a failed
+        // export, not a modal left on "exporting..." for good.
+        Rendered rendered;
+        common::WriteOutcome outcome;
+        try {
+            rendered = Render(*transcript, options);
+            outcome = common::write_file(path, rendered.document);
+        } catch (const std::exception& error) {
+            outcome.error = error.what();
+        } catch (...) {
+            outcome.error = "unexpected error";
+        }
         std::lock_guard<std::mutex> lock(mu_);
         if (id != load_id_) return;  // reopened meanwhile: that open owns the status line
         // The last export's outcome, whichever finished first: a failure
