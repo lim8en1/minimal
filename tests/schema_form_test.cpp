@@ -1334,6 +1334,18 @@ TEST_CASE("form helpers: a map's key descriptor or entry name of another type an
     CHECK_FALSE(error.empty());
     CHECK(servers.empty());
     CHECK_FALSE(client::MapWithEntry(servers, "", json::array(), error));
+    json in_the_way = "a string";   // refused: not made an object either
+    CHECK_FALSE(client::MapWithEntry(in_the_way, "", draft, error));
+    CHECK(in_the_way == "a string");
+
+    client::FormRow member;   // index 5 of a two-item array: no such item
+    member.path = "5";
+    member.field = {{"path", "5"}, {"member", true}};
+    json items = json::array({1, 2});
+    error.clear();
+    CHECK_FALSE(client::SetNode(items, member, 3, error));
+    CHECK_FALSE(error.empty());
+    CHECK(items == json::array({1, 2}));
     CHECK(client::SchemaFlag(json{{"member", true}}, "member"));
     CHECK_FALSE(client::SchemaFlag(json{{"member", "true"}}, "member"));
     CHECK_FALSE(client::SchemaFlag(json::array(), "member"));

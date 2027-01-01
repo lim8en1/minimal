@@ -257,6 +257,11 @@ TEST_CASE("a terminal under three columns leaves the bar no content columns", "[
     ftxui::Screen screen(2, 1);
     ftxui::Render(screen, tiny);
     CHECK(screen.ToString().find('l') == std::string::npos);
+    // 0 itself (no width known) stays unbounded: the whole bar.
+    auto unbounded = minimal::client::RenderStatusBar(format, values, theme, 0);
+    ftxui::Screen wide(40, 1);
+    ftxui::Render(wide, unbounded);
+    CHECK(wide.ToString().find("local/qwen") != std::string::npos);
 }
 
 TEST_CASE("a plugin segment gives way by its own declared priority", "[status_bar]") {
