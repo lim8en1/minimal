@@ -174,6 +174,36 @@ TEST_CASE("PermissionModel: a throwing model fails closed", "[permission_model]"
     CHECK(verdict.model_reason == "the permission check for this call failed");
 }
 
+TEST_CASE("PermissionModel: a mode outside the enum fails closed", "[permission_model]") {
+    // Matching none of the Deny/Ask checks, it used to run the call unprompted.
+    Fixture f;
+    f.AddTool("fetch");
+    auto model = std::make_shared<const FakeModel>(std::set<std::string>{"fetch"});
+    UnreachablePermissionChecker checker;
+    const auto bogus = static_cast<PermissionMode>(7);
+    tools::ToolExecutor executor(f.registry, checker, AllowAllPolicy(f.registry),
+                                 tools::PermissionModels{Bound(model, {bogus})},
+                                 PermissionRunMode::Normal);
+    auto ctx = f.Context();
+    const auto verdict = executor.Explain(*f.registry.Find("fetch"), nlohmann::json::object(), ctx);
+    CHECK(verdict.mode == PermissionMode::AlwaysDeny);
+    CHECK(verdict.reason == "permission model 'fake' answered an unknown mode (7)");
+    CHECK(verdict.model_reason == "the permission check for this call failed");
+    CHECK(executor.Run("t1", "fetch", nlohmann::json::object(), ctx).is_error);
+    CHECK(f.tool->calls.empty());
+    CHECK_FALSE(checker.called);
+
+    // A subject's answer the same way.
+    tools::ToolExecutor subjects(f.registry, checker, AskAll(),
+                                 tools::PermissionModels{Bound(model, {bogus})},
+                                 PermissionRunMode::Normal);
+    const auto subject = subjects.CheckSubject(
+        {"fake", tools::PermissionSubject{"thing", "x"}, "thing x", PermissionMode::Ask}, ctx);
+    CHECK_FALSE(subject.allowed);
+    CHECK(subject.why == "permission model 'fake' answered an unknown mode (7)");
+    CHECK_FALSE(checker.called);
+}
+
 TEST_CASE("PermissionModel: a model that gives no model text still tells the model a rule "
           "decided",
           "[permission_model]") {
