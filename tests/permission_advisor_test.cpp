@@ -13,7 +13,9 @@
 
 #include "deadline.hpp"
 #include "fakes.hpp"
+#include "minimal/common/in_flight.hpp"
 #include "minimal/tools/permission_advisor.hpp"
+#include "minimal/tools/policy.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
 
@@ -498,6 +500,30 @@ TEST_CASE("abandoned advisor threads stay counted until they exit",
     CHECK(checker.in_flight_advisors() == 1);
     (void)checker.check(tools::PermissionRequest{});  // abandons a second thread
     CHECK(checker.in_flight_advisors() == 2);
+}
+
+TEST_CASE("the advisor thread ceiling spans every checker sharing the host's count",
+          "[permission_advisor][invariant]") {
+    // Each session has its own checker; the host's count is every one's. A
+    // wedged advisor's threads, held elsewhere, skip the advisor here too.
+    auto threads = std::make_shared<common::InFlight>();
+    std::vector<common::InFlight::Hold> held;
+    for (std::size_t i = 0; i < tools::kMaxAdvisorThreads; ++i) held.emplace_back(threads);
+
+    auto advisor = std::make_shared<ScriptedAdvisor>();
+    advisor->next = PermissionResponse{PermissionDecision::Deny, {}};
+    tools::AdvisedPermissionChecker checker(
+        advisor, std::make_unique<AlwaysAllowPermissionChecker>(),
+        std::make_shared<tools::AdvisorCancelSource>(), std::chrono::milliseconds{5000}, threads);
+
+    // At the ceiling: straight to the human, the advisor never asked.
+    CHECK(checker.check(tools::PermissionRequest{}).decision == PermissionDecision::Allow);
+    CHECK(advisor->seen.empty());
+    CHECK(checker.in_flight_advisors() == 0);
+
+    held.pop_back();  // one exited: the advisor is consulted again
+    CHECK(checker.check(tools::PermissionRequest{}).decision == PermissionDecision::Deny);
+    CHECK(advisor->seen.size() == 1);
 }
 
 TEST_CASE("a check's cancel probe is sticky for that check and fresh for the next turn",
