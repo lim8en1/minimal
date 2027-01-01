@@ -188,8 +188,10 @@ agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRe
                         (forms.empty()
                              ? " For a preset marked JSON task, the task is JSON text instead "
                                "of a brief."
+                             // Only an object schema is inlined as a form: any
+                             // other JSON task goes as text.
                              : " For a preset marked JSON task, the task is JSON instead of a "
-                               "brief: the value, or its JSON as text.");
+                               "brief: a form's object, or JSON text.");
         }
         if (!forms.empty()) {
             // anyOf ON THE PROPERTY, never at the schema's root: a provider

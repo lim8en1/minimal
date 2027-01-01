@@ -953,6 +953,12 @@ TEST_CASE("spawn_subagent continues a child: core's continue, a slot, the child'
         CHECK_THAT(other.content_text, ContainsSubstring("was not started by you"));
         CHECK(fx.children.starts == asked);
         CHECK(fx.tree->LiveForTesting() == 0);
+        // Nor is a session that is no subagent at all, of any unit.
+        fx.children.places["top"] = agent::LaunchPlace{"top", 0};
+        const auto top =
+            fx.Run({{"agent_preset", "worker"}, {"task", "x"}, {"session_id", "top"}});
+        CHECK_THAT(top.content_text, ContainsSubstring("is not a subagent"));
+        CHECK(fx.children.starts == asked);
     }
     SECTION("a non-blocking continue is a background task of its own") {
         std::vector<tools::BackgroundTaskEvent> events;
@@ -1037,6 +1043,8 @@ TEST_CASE("spawn_subagent's task: a node preset whose schema is not an object ta
         CAPTURE(result.content_text);
         CHECK_FALSE(result.is_error);
         CHECK(nlohmann::json::parse(fx.children.seeded_task) == files);
+        // A JSON task, as text too, is titled by its preset.
+        CHECK(fx.children.last_title == "list-node");
     }
     SECTION("as the value") {
         const auto result = run(files);
@@ -1049,6 +1057,30 @@ TEST_CASE("spawn_subagent's task: a node preset whose schema is not an object ta
         CHECK(result.is_error);
         CHECK_THAT(result.content_text, ContainsSubstring("does not match"));
     }
+}
+
+TEST_CASE("spawn_subagent's task: a node preset whose schema takes a string takes the text",
+          "[subagents][tool][node][regression]") {
+    // Every string task was read as JSON text: "hello" was refused and "42"
+    // became a number.
+    ToolFixture fx;
+    const nlohmann::json node_options = {{"input_schema", {{"type", "string"}}}};
+    fx.children.plan_preset.plugin_states["node"] =
+        node::MakeNodeBinder(std::make_shared<node::SchemaCache>())(
+            agent::PresetStateContext{"text-node", &node_options});
+    const auto run = [&fx](const std::string& task) {
+        return fx.Run({{"agent_preset", "text-node"}, {"task", task}});
+    };
+    for (const std::string task : {"hello", "42", "\"quoted\""}) {
+        INFO(task);
+        const auto result = run(task);
+        CAPTURE(result.content_text);
+        CHECK_FALSE(result.is_error);
+    }
+    REQUIRE_FALSE(run("42").is_error);
+    CHECK(nlohmann::json::parse(fx.children.seeded_task) == nlohmann::json("42"));
+    REQUIRE_FALSE(run("\"quoted\"").is_error);
+    CHECK(nlohmann::json::parse(fx.children.seeded_task) == nlohmann::json("quoted"));
 }
 
 TEST_CASE("spawn_subagent's task: a JSON object for a node preset, checked; a brief otherwise",
