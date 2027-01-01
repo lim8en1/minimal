@@ -35,6 +35,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <variant>
 
 #include "minimal/agent/agent_loop.hpp"
@@ -400,16 +401,17 @@ public:
     std::uint64_t launch_generation() const {
         return launch_generation_.load(std::memory_order_acquire);
     }
-    void set_launch_generation(std::uint64_t generation) {
-        launch_generation_.store(generation, std::memory_order_release);
-    }
     // A new owned task: false (and nothing changed) when a task is pending
     // already (owned or not) or the session is terminated. An empty owner arms the task without
     // ownership (nothing counts it as anyone's). The caller submits the
     // task's seeded turn next; until it runs, a terminate still fires
     // `on_finished` -- so a caller whose seed is refused (a full backlog)
     // terminates the session, which is what reports the task's end.
-    bool BeginTask(std::string owner, std::function<void(const TurnResult&)> on_finished);
+    // `launch_generation` becomes the session's in the same step, so a
+    // teardown racing the start announces this task's end, never the one
+    // before.
+    bool BeginTask(std::string owner, std::function<void(const TurnResult&)> on_finished,
+                   std::uint64_t launch_generation);
 
     // SessionControl: SubmitTurn carrying PER-TURN overrides. The model is
     // re-rendered to its raw "<provider>/<model>" form and everything is
@@ -650,6 +652,13 @@ public:
     // immutable fields (session_id, launched_by_session_id, project_root).
     void SetName(std::string name);
 
+    // A rename's store write and its SetName as one step: `persist` runs
+    // the write, and only its true is published. Serialized per session, so
+    // two renames racing (a user's /rename and the titler's) leave the live
+    // name and the store agreeing on the same winner. Safe from any thread;
+    // `persist` may throw, and then nothing is published.
+    bool RenameWith(const std::function<bool()>& persist, std::string name);
+
     // The provider this session is currently running, shared (instances are
     // stateless by contract). The ONLY writer is ApplyPreset on the worker
     // between turns, and that swap now takes mutex_ too, so a titler thread can
@@ -657,6 +666,13 @@ public:
     std::shared_ptr<llm::LlmProvider> ProviderSnapshot() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return provider_;
+    }
+    // The provider and the model name it serves, under one hold: ApplyPreset
+    // swaps both under mutex_, so two separate reads could pair an old
+    // provider with a new preset's model.
+    std::pair<std::shared_ptr<llm::LlmProvider>, std::string> ProviderAndModelSnapshot() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return {provider_, preset_.provider.model_name};
     }
 
     // The session's transcript read side. Bound at construction and never
@@ -846,6 +862,14 @@ public:
         return work_.size();
     }
 
+    // Testing seam: how many later Terminate callers wait for the first
+    // one's teardown to finish, so a test can hold that teardown until the
+    // second caller is provably waiting on it.
+    std::size_t TeardownWaitersForTesting() const {
+        std::lock_guard<std::mutex> lock(teardown_mu_);
+        return teardown_waiters_;
+    }
+
 private:
     void WorkerMain();
     // info_ copied under mutex_ -- the snapshot the Notify* call sites take, so
@@ -976,6 +1000,14 @@ private:
     // this without blocking on itself, and only an external caller's call
     // should ever perform or wait on the real join.
     void JoinWorkerOnce();
+    // Is the caller the worker thread? Reads worker_id_, never worker_:
+    // std::thread::get_id() races the join another caller may be running.
+    bool OnWorker() const {
+        return worker_id_.load(std::memory_order_acquire) == std::this_thread::get_id();
+    }
+    // A later Terminate caller's wait for the first one's whole teardown
+    // (teardown_done_). Returns at once on the first caller's own thread.
+    void AwaitTeardown();
 
     SessionParams params_;
     SessionInfo info_;
@@ -1181,9 +1213,31 @@ private:
     // queued /compact lifts the pause it raised only while this is unchanged.
     // Guarded by mutex_.
     std::uint64_t pause_epoch_ = 0;
+    // The fenced commands still to run that share the pause one of them
+    // raised at fence_epoch_: only the last one to finish lifts it.
+    // Guarded by mutex_.
+    std::size_t fence_holders_ = 0;
+    std::uint64_t fence_epoch_ = 0;
+
+    // Serializes RenameWith: a rename's store write and its publish.
+    std::mutex rename_mu_;
 
     std::thread worker_;
+    // The worker's id, stored by the worker itself as it starts (see
+    // OnWorker); a default id until then, which no caller's thread has.
+    std::atomic<std::thread::id> worker_id_{};
     std::once_flag join_once_;
+    // The first Terminate's teardown, for every later caller to wait out: a
+    // second caller (the destructor, most dangerously) must not return while
+    // the first is still emitting SessionEnded, closing the transport or
+    // firing the task hook through this object. terminator_ is the first
+    // caller's thread, so a Terminate re-entered from its own teardown (a
+    // hook that ends the session) returns instead of waiting on itself.
+    mutable std::mutex teardown_mu_;
+    std::condition_variable teardown_cv_;
+    bool teardown_done_ = false;
+    std::thread::id terminator_;
+    std::size_t teardown_waiters_ = 0;
 };
 
 }  // namespace minimal::agent

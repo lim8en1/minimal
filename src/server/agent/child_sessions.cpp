@@ -510,8 +510,9 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // hear of it (its stream is closed) or to collect its result. The start
     // fails as if the parent were gone at entry; ending the child fires its
     // hook into the finisher, which never delivers it -- on_finished is for
-    // a child Start returned.
-    if (parent->terminated()) {
+    // a child Start returned. Gone from the registry counts too: a
+    // terminate erases the parent before it sets terminated().
+    if (parent->terminated() || sessions->Find(parent_id) != parent) {
         try {
             sessions->Terminate(child_id);
         } catch (const std::exception& e) {
@@ -699,8 +700,8 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
     finisher->on_finished = std::move(spec.on_finished);
     finisher->SetChild(child);
     const std::uint64_t generation = sessions->NextLaunchGeneration();
-    if (!child->BeginTask(parent_id,
-                          TaskFinished(announce_to_, child_info, finisher, generation))) {
+    if (!child->BeginTask(parent_id, TaskFinished(announce_to_, child_info, finisher, generation),
+                          generation)) {
         // Another continue (or a start of its own) won the race, or it is
         // ending.
         return fail(ChildStartError::kBusy, child_id);
@@ -708,8 +709,9 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
     // The parent ended while the task was being prepared (or the child
     // reopened): its cascade may have run before the child was its own, and
     // nobody is left to hear of the task. The child is its now, so it ends
-    // as an owned run ends with its owner.
-    if (parent->terminated()) {
+    // as an owned run ends with its owner. Gone from the registry counts
+    // too, as at a start.
+    if (parent->terminated() || sessions->Find(parent_id) != parent) {
         try {
             sessions->Terminate(child_id);
         } catch (const std::exception& e) {
@@ -720,10 +722,11 @@ ChildStart ChildSessions::Continue(const std::string& child_id, ChildSpec spec) 
     }
     // The stance is the parent's for this task, as at a start -- once the
     // task is this parent's (a losing continue must not change another's).
-    child->SetRunMode(parent->run_mode());
-    // Before the announcement: the end a teardown says from here on is this
-    // task's.
-    child->set_launch_generation(generation);
+    // Refused only for a child already ending: its teardown reports the
+    // task's end, and the continue fails as one that lost to it does.
+    if (!child->SetRunMode(parent->run_mode())) {
+        return fail(ChildStartError::kBusy, child_id);
+    }
     AnnounceLaunch(*sessions, *child, child_info,
                    LaunchedEvent(child_info, spec, plan.preset_key, generation), logger_);
     CallOnStarted(spec, child_id, parent_id, logger_);

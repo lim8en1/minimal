@@ -25,7 +25,9 @@
 // Close is called by Session::Terminate.
 
 #include <cstdint>
+#include <cstddef>
 #include <deque>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -192,6 +194,10 @@ public:
     // it -- AppendAndPersist touches SQLite and must not hold this mutex.
     // A sink taking (llm::Message, const InjectionGate*) also sees each
     // message's gate (null: ungated); a one-argument sink sees messages only.
+    //
+    // A sink that throws costs only the message it threw on: what is still
+    // undrained goes back to the front of the queue, in order, for the next
+    // flush -- not destroyed with the local batch.
     template <typename Sink>
     void DrainAll(Sink&& sink) {
         std::deque<Staged> ready;
@@ -199,7 +205,20 @@ public:
             std::lock_guard<std::mutex> lock(mutex_);
             ready.swap(pending_);
         }
-        for (auto& staged : ready) {
+        struct Restore {
+            InjectionQueue& queue;
+            std::deque<Staged>& ready;
+            std::size_t next = 0;
+            ~Restore() {
+                if (next >= ready.size()) return;
+                std::lock_guard<std::mutex> lock(queue.mutex_);
+                queue.pending_.insert(queue.pending_.begin(),
+                                      std::make_move_iterator(ready.begin() + next),
+                                      std::make_move_iterator(ready.end()));
+            }
+        } restore{*this, ready};
+        while (restore.next < ready.size()) {
+            auto& staged = ready[restore.next++];
             if constexpr (std::is_invocable_v<Sink&, llm::Message, const InjectionGate*>) {
                 sink(std::move(staged.message), staged.gate ? &*staged.gate : nullptr);
             } else {

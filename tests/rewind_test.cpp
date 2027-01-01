@@ -8,6 +8,7 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -17,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "deadline.hpp"
 #include "fakes.hpp"
 #include "session_events.hpp"
 #include "minimal/agent/agent_loop.hpp"
@@ -568,6 +570,38 @@ TEST_CASE("a rewind truncates the transcript, the working set, and answers the w
     const auto* text = std::get_if<llm::TextBlock>(&seed.content.front());
     REQUIRE(text != nullptr);
     CHECK(text->text == "first");
+}
+
+TEST_CASE("a rewind past a paused turn leaves no continuation for the unpause",
+          "[rewind][session][pause]") {
+    // The paused turn's continuation is owed to a transcript the rewind cut
+    // away: unpausing afterwards must not run it on the rewound history.
+    SqliteSessionFixture fx;
+    std::atomic<bool> started{false};
+    auto tool = std::make_unique<testing::GatedTool>("gate", started);
+    auto* gate = tool.get();
+    fx.registry.Register(std::move(tool));
+    fx.Start();
+    fx.RunTurn("first", "re: first");  // seqs 0, 1
+
+    fx.Script(testing::ToolUseResponse("call-1", "gate"));
+    REQUIRE(fx.session->SubmitTurn("second"));  // seq 2
+    REQUIRE(testing::WaitForDeadline(5s, [&] { return started.load(); }));
+    fx.session->SetPaused(true);
+    gate->Release();
+    REQUIRE(fx.session->WaitForIdleForTesting(5s));
+    REQUIRE(fx.provider->requests().size() == 2);
+
+    REQUIRE(fx.session->SubmitRewind(agent::QueuedRewind{2, false}));
+    REQUIRE(fx.session->WaitForIdleForTesting(5s));
+    fx.session->SetPaused(false);
+    CHECK(fx.session->QueuedWorkForTesting() == 0);  // no resume kick queued
+
+    // A turn after the unpause: FIFO behind any kick, so by its end a kick
+    // would have run too. Only this turn reached the provider.
+    fx.Script(testing::TextResponse("spare"));
+    fx.RunTurn("third", "re: third");
+    CHECK(fx.provider->requests().size() == 3);
 }
 
 TEST_CASE("a redo restores the discarded tail into transcript and working set",
