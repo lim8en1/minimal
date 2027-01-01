@@ -334,9 +334,23 @@ TEST_CASE("the sessions view: past a group on the last row, the next page loads"
     REQUIRE(host.QueryCount() == 2);
     REQUIRE(host.queries[1].before_id.has_value());
     CHECK(*host.queries[1].before_id == "s" + std::to_string(client::kSessionListPageSize - 1));
-    // The group moved in among the new page's sessions, and the cursor with it.
+    // The server's cursor, not the displayed last row (the group).
+    REQUIRE(host.queries[1].before_updated_at.has_value());
+    CHECK(*host.queries[1].before_updated_at == 100000 - (client::kSessionListPageSize - 1));
+    // The cursor stayed on the group row...
     minimal::testing::SendEvent(component, ftxui::Event::CtrlK);
-    CHECK(Eventually([&] { return frame().find("keep group: old-sweep") != std::string::npos; }));
+    REQUIRE(Eventually([&] { return frame().find("keep group: old-sweep") != std::string::npos; }));
+    minimal::testing::SendEvent(component, ftxui::Event::Escape);
+    REQUIRE(Eventually([&] { return frame().find("keep group:") == std::string::npos; }));
+    // ...which moved in among the new page's sessions: ahead of the one it
+    // ties with, not after the last.
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
+    (void)frame();
+    minimal::testing::SendEvent(component, ftxui::Event::CtrlK);
+    CHECK(Eventually([&] {
+        return frame().find("keep session: session " +
+                            std::to_string(client::kSessionListPageSize + 2)) != std::string::npos;
+    }));
 }
 
 TEST_CASE("the sessions view: a next_cursor that does not move on ends the listing",

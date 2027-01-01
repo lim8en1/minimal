@@ -8,23 +8,26 @@ The session and subagent pickers, and the unit's member tree and finder.
   with a `+ new session` row -- the top level only: a run another session
   launched and a run group's member fold under their launcher or group.
   The project's run groups stand among them by latest activity (by title,
-  else name, under the name sort), one row each (`13:42 · review-main ·
-  22 sessions · 1 failed · partial · report.md`): when it started (the time
-  today, else the date), its title or name -- with its id's last four
-  characters (`#7k2q`) when another row shows the same one, as a tool's
-  reruns titled by one request do -- and its status, `unfinished` for a group
-  still `running` with no member live (its tool stopped before `minimal
-  group finish`; the stored status is unchanged) -- and, listing every
-  project's, whose it is. `enter` or `→` unfolds one to its members, all of
-  them up to the first 5000 (from any project, labelled with theirs; a
-  larger group says it lists only those), `←` folds it. A
-  session row carries its retention badge (blank for `keep`, the time left,
-  `end` for a class purged when it ends, `?` for a class the server no
-  longer defines) and `+N` when it has children; `→` on it opens the
-  children view. `ctrl+k` sets the retention class of the highlighted
-  session or group (a chooser of the server's classes). Arrow-down past the
-  last row loads the next page; `tab` sorts by recency or name; `ctrl+a`
-  lists every project's; `ctrl+d` deletes the highlighted session -- with
+  else name, under the name sort; a group first on a tie), one row each
+  (`13:42 · review-main · 22 sessions · 1 failed · partial · report.md`):
+  when it started (the time today, else the date), its title or name -- with
+  its id's last four characters (`#7k2q`) when another group row shows the
+  same one, as a tool's reruns titled by one request do -- and its status,
+  `unfinished` for a group still `running` with no member live (its tool
+  stopped before `minimal group finish`; the stored status is unchanged) --
+  and, listing every project's, whose it is. `enter` (which also folds) or
+  `→` unfolds one to its members, all of them up to the first 5000 (from any
+  project, labelled with theirs; a larger group says it lists only those),
+  `←` folds it. A session row carries its retention badge (blank for `keep`,
+  the time left, `due` once it is up, `end` for a class purged when it ends,
+  `?` for a class the server no longer defines, `rec` for a purged run's
+  record) and `+N` when it has children; `→` on it opens the children view.
+  `ctrl+k` sets the retention class of the highlighted session or group (a
+  chooser of the server's classes). Arrow-down past the last row loads the
+  next page (with no filter typed; the groups all come with the first, so
+  one older than every session loaded sits last until its page is in); `tab`
+  sorts by recency or name; `ctrl+a` lists every project's; `ctrl+d` deletes
+  the highlighted session -- with
   its subagents and the runs it launched (the count is shown) -- or group
   (its members; the group's record stays) after a confirmation (`y`
   deletes; `n` or Escape cancels; Enter answers nothing) -- not a live (`●`)
