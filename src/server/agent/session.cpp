@@ -2141,14 +2141,15 @@ void Session::RunArrivalsFlush(std::uint64_t cancel_base) {
     // here too. Marked even when a resume landed meanwhile (owed-not-paused
     // is what runs the continuation then) and when the session is closing
     // (Terminate stores it once the worker is done). Not after a cancel that
-    // landed during the flush: it halted what was owed, and cleared the
-    // pause (InterruptRunningLocked). Marked for what was appended before a
-    // store failure too -- that much is in the transcript.
+    // landed during the flush and cleared the pause: it halted what was owed
+    // (InterruptRunningLocked). One that left the pause held -- it raced the
+    // close, which keeps the gate -- halted nothing here. Marked for what was
+    // appended before a store failure too -- that much is in the transcript.
     AgentLoop::FlushedArrivals flushed;
     const auto mark_owed = [&] {
         if (!flushed.user_text && !(params_.wake_on_injection && flushed.any)) return;
         std::lock_guard<std::mutex> lock(mutex_);
-        if (cancel_gen_.load(std::memory_order_acquire) == cancel_base) {
+        if (cancel_gen_.load(std::memory_order_acquire) == cancel_base || pause_.paused()) {
             pause_.MarkContinuationPending();
         }
     };
@@ -2689,8 +2690,13 @@ bool Session::settled() const {
     // once nothing is staged. A turn queued behind the pause (auto-resume
     // off) is in memory only, and holds it (the work_ check above).
     // Stored means stored: a pause or an owed continuation the worker has
-    // not written yet holds too (WakeInputs::pause_unsaved).
-    if (pause_.paused()) return channels_->injections.empty() && pause_.state() == pause_saved_;
+    // not written yet holds too (WakeInputs::pause_unsaved), and so does one
+    // the store refused -- this live session is then its only copy, and
+    // Terminate's retry the only other chance.
+    if (pause_.paused()) {
+        return channels_->injections.empty() && pause_.state() == pause_saved_ &&
+               !pause_save_failed_;
+    }
     // The wake paths of WorkerShouldProceed that come from outside the worker.
     // The history-based ones are worker-only reads and only ever hold for the
     // instant between a turn's end and the worker's next wait.

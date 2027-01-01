@@ -83,7 +83,8 @@ fired as you cancel it is told once that fire is over: its prompt may still
 arrive, and the notice comes after it. The notice takes
 the signal path too, so it wakes an idle session for a short turn of its own
 (the path has no delivery that waits for the session's next turn); a busy
-one reads it between its model rounds, a paused one when it is resumed. Only
+one reads it between its model rounds; a paused one writes it down and reads
+it when it is resumed. Only
 a live session is told: one the reaper closed is not reopened for a notice
 (`list_schedules` says what is left when it next runs), and a deleted one has
 nothing to tell.

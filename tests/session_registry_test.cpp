@@ -3247,6 +3247,8 @@ TEST_CASE("what arrived while paused survives a restart, and the resume answers 
     auto reopened = f.Open(true);
     CHECK(reopened->paused());
     auto& provider = *f.providers.last;
+    REQUIRE(reopened->WaitForIdleForTesting(5s));
+    CHECK(provider.call_count() == 0);   // the reopen answers nothing by itself
     provider.PushResponse(testing::TextResponse("MANGO"));
     reopened->SetPaused(false);
     REQUIRE(WaitForCalls(provider, 1));

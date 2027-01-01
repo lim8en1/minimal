@@ -80,9 +80,9 @@ public:
         // terminated after being quiescent this long. Collecting a quiescent
         // session is lossless: the transcript stays in SQLite, and re-attach
         // becomes resume. 0 = never reap detached sessions -- except a
-        // subagent's session whose task has finished (paused or not: the
-        // pause is stored), which goes initial_attach_guard after the last
-        // client let it go, whatever this says.
+        // quiescent subagent's session whose task has finished (paused or
+        // not: the pause is stored), which goes initial_attach_guard after
+        // the last client let it go, whatever this says.
         std::chrono::seconds detached_idle_ttl = config::kDefaultDetachedIdleTtl;
     };
 
