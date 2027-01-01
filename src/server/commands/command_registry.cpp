@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "minimal/commands/replaceable_commands.hpp"
 #include "minimal/common/logger.hpp"
 
 namespace minimal::commands {
@@ -94,6 +95,122 @@ void CommandRegistry::RemoveByAttribution(std::string plugin_name) {
     for (const auto& surface : surfaces_owned_by_removed) {
         commands_.erase(surface);
     }
+    // Closed, not destroyed: the plugin may still hold its set.
+    for (const auto& set : replaceable_) {
+        if (set->plugin() == plugin_name) set->Close();
+    }
+}
+
+ReplaceableCommands& CommandRegistry::OpenReplaceable(std::string plugin) {
+    replaceable_.push_back(std::make_shared<ReplaceableCommands>(*this, std::move(plugin)));
+    return *replaceable_.back();
+}
+
+ReplaceableSnapshot CommandRegistry::Snapshot() const {
+    ReplaceableSnapshot out;
+    out.reserve(replaceable_.size());
+    for (const auto& set : replaceable_) out.push_back(set->Current());
+    return out;
+}
+
+void CommandRegistry::Erase(const std::string& surface) {
+    commands_.erase(surface);
+    std::erase_if(attributions_,
+                  [&](const Attribution& attr) { return attr.surface_name == surface; });
+}
+
+namespace {
+
+// `name` in the first set of `replaceable` holding it; null when none does.
+Command* FindReplaceable(const ReplaceableSnapshot& replaceable, const std::string& name) {
+    for (const auto& set : replaceable) {
+        if (Command* found = set->Find(name)) return found;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+ReplaceableCommands::ReplaceableCommands(const CommandRegistry& owner, std::string plugin)
+    : owner_(owner),
+      plugin_(std::move(plugin)),
+      current_(std::make_shared<const CommandRegistry>()) {}
+
+ReplaceableCommands::Change ReplaceableCommands::Replace(
+    std::vector<std::unique_ptr<Command>> commands) {
+    std::lock_guard<std::mutex> replacing(replace_mu_);
+    Change change;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (closed_) return change;
+    }
+    // Built outside mu_: a lookup meanwhile reads the set as it was.
+    auto next = std::make_shared<CommandRegistry>();
+    next->SetAliases(owner_.aliases_);
+    next->SetAttribution(plugin_);
+    for (auto& command : commands) next->Register(std::move(command));
+    next->ClearAttribution();
+
+    // What the code holds wins, then the sets opened before this one. The
+    // owner's own map and its set list are fixed once sessions run.
+    for (const auto& entry : next->All()) {
+        const std::string* holder = nullptr;
+        if (owner_.Find(entry.surface) != nullptr) {
+            static const std::string kUnknown;
+            holder = &kUnknown;
+            for (const auto& attr : owner_.attributions_) {
+                if (attr.surface_name == entry.surface) {
+                    holder = &attr.plugin_name;
+                    break;
+                }
+            }
+        } else {
+            for (const auto& set : owner_.replaceable_) {
+                if (set.get() == this) break;
+                if (set->Current()->Find(entry.surface) != nullptr) {
+                    holder = &set->plugin();
+                    break;
+                }
+            }
+        }
+        if (holder != nullptr) change.conflicts.push_back({entry.surface, *holder});
+    }
+    for (const auto& conflict : change.conflicts) next->Erase(conflict.surface);
+
+    std::shared_ptr<const CommandRegistry> previous;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (closed_) return {};
+        previous = std::exchange(current_, next);
+        conflicts_ = change.conflicts;
+    }
+    for (const auto& entry : next->All()) {
+        if (previous->Find(entry.surface) == nullptr) change.added.push_back(entry.surface);
+    }
+    for (const auto& entry : previous->All()) {
+        if (next->Find(entry.surface) == nullptr) change.removed.push_back(entry.surface);
+    }
+    // `previous` is released here, outside mu_: its last holder may be a
+    // command still running, which keeps it alive past this swap.
+    return change;
+}
+
+std::shared_ptr<const CommandRegistry> ReplaceableCommands::Current() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return current_;
+}
+
+std::vector<ReplaceableCommands::Conflict> ReplaceableCommands::conflicts() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return conflicts_;
+}
+
+void ReplaceableCommands::Close() {
+    std::shared_ptr<const CommandRegistry> previous;
+    std::lock_guard<std::mutex> lock(mu_);
+    closed_ = true;
+    conflicts_.clear();
+    previous = std::exchange(current_, std::make_shared<const CommandRegistry>());
 }
 
 bool ProjectMayShadow(const Command* global_command) {
@@ -101,9 +218,10 @@ bool ProjectMayShadow(const Command* global_command) {
            dynamic_cast<const PromptShorthandCommand*>(global_command) != nullptr;
 }
 
-Command* FindEffective(const CommandRegistry& global, const CommandRegistry* project,
-                       const std::string& name) {
+Command* FindEffective(const CommandRegistry& global, const ReplaceableSnapshot& replaceable,
+                       const CommandRegistry* project, const std::string& name) {
     Command* global_command = global.Find(name);
+    if (global_command == nullptr) global_command = FindReplaceable(replaceable, name);
     if (project != nullptr && ProjectMayShadow(global_command)) {
         if (Command* found = project->Find(name)) return found;
     }
@@ -111,18 +229,30 @@ Command* FindEffective(const CommandRegistry& global, const CommandRegistry* pro
 }
 
 std::vector<CommandRegistry::Entry> EffectiveCatalog(const CommandRegistry& global,
+                                                     const ReplaceableSnapshot& replaceable,
                                                      const CommandRegistry* project) {
     std::vector<CommandRegistry::Entry> out;
-    std::set<std::string> shadowed;
+    // Each surface once, the one FindEffective resolves: the project's where
+    // it may shadow, else the code's, else the first set's.
+    std::set<std::string> taken;
     if (project != nullptr) {
         for (const auto& entry : project->All()) {
-            if (!ProjectMayShadow(global.Find(entry.surface))) continue;
-            shadowed.insert(entry.surface);
+            Command* global_command = global.Find(entry.surface);
+            if (global_command == nullptr) {
+                global_command = FindReplaceable(replaceable, entry.surface);
+            }
+            if (!ProjectMayShadow(global_command)) continue;
+            taken.insert(entry.surface);
             out.push_back(entry);
         }
     }
     for (const auto& entry : global.All()) {
-        if (shadowed.count(entry.surface) == 0) out.push_back(entry);
+        if (taken.insert(entry.surface).second) out.push_back(entry);
+    }
+    for (const auto& set : replaceable) {
+        for (const auto& entry : set->All()) {
+            if (taken.insert(entry.surface).second) out.push_back(entry);
+        }
     }
     std::sort(out.begin(), out.end(),
               [](const CommandRegistry::Entry& a, const CommandRegistry::Entry& b) {

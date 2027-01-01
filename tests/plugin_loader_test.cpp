@@ -18,6 +18,7 @@
 #include "minimal/commands/command_dispatcher.hpp"
 #include "minimal/commands/policy.hpp"
 #include "minimal/commands/project_command_source.hpp"
+#include "minimal/commands/replaceable_commands.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/policy.hpp"
@@ -1236,14 +1237,38 @@ TEST_CASE("a project registry entry shadows a global prompt shorthand, never a h
     // FindEffective is the precedence rule every dispatch path uses -- see
     // command_dispatcher.hpp -- and it is what actually makes "shadows" true
     // end to end, not merely "both exist".
-    CHECK(commands::FindEffective(h.commands, &project, "shared")->Summary() ==
+    CHECK(commands::FindEffective(h.commands, {}, &project, "shared")->Summary() ==
           "from the project registry");
 
     // A global harness command keeps its name: project commands are working-
     // tree content and must not take over /secret, /clear, ...
     REQUIRE(project.Find("shared-harness") != nullptr);
-    CHECK(commands::FindEffective(h.commands, &project, "shared-harness")->Summary() ==
+    CHECK(commands::FindEffective(h.commands, {}, &project, "shared-harness")->Summary() ==
           "from the global registry");
+}
+
+TEST_CASE("a plugin's replaceable command set is opened for it, after its code commands",
+          "[plugin_loader][replaceable]") {
+    Harness h;
+    const auto records = h.loader.LoadAll({Enabled("fixture-project-commands")});
+    REQUIRE(records.front().status == LoadStatus::Loaded);
+
+    // The record lists both hooks' commands under one label.
+    const auto& owned = records.front().Registered("command");
+    CHECK(std::find(owned.begin(), owned.end(), "global-only") != owned.end());
+    CHECK(std::find(owned.begin(), owned.end(), "replaceable-only") != owned.end());
+
+    REQUIRE(h.commands.replaceable().size() == 1);
+    const auto& set = *h.commands.replaceable().front();
+    CHECK(set.plugin() == "fixture-project-commands");
+    const auto replaceable = h.commands.Snapshot();
+    CHECK(commands::FindEffective(h.commands, replaceable, nullptr, "replaceable-only")
+              ->Summary() == "from the replaceable set");
+    // The code's command keeps its name; the set's is reported.
+    CHECK(commands::FindEffective(h.commands, replaceable, nullptr, "global-only")->Summary() ==
+          "from the global registry");
+    REQUIRE(set.conflicts().size() == 1);
+    CHECK(set.conflicts().front().holder == "fixture-project-commands");
 }
 
 TEST_CASE("a project-commands hook that throws leaves none of its registrations behind",

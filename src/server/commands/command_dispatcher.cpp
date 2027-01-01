@@ -66,7 +66,11 @@ CommandResult ExecuteAndShape(Command& command, const std::string& name,
 CommandResult Dispatch(const CommandRegistry& registry, const std::string& name,
                        const CommandArgs& args, CommandContext& context, bool busy,
                        const CommandRegistry* project_registry) {
-    Command* command = FindEffective(registry, project_registry, name);
+    // Held to the end: a command from a replaceable set runs to completion
+    // even if its set is replaced meanwhile (a rescan at another session's
+    // start).
+    const ReplaceableSnapshot replaceable = registry.Snapshot();
+    Command* command = FindEffective(registry, replaceable, project_registry, name);
     if (command == nullptr) {
         // Answered, never dropped: a client waiting on a CommandResult would
         // otherwise hang on a request the server quietly discarded.
@@ -125,7 +129,10 @@ CommandResult Dispatch(const CommandRegistry& registry, const std::string& name,
 
 CommandResult DispatchSessionless(const CommandRegistry& registry, const std::string& name,
                                   const CommandArgs& args, CommandContext& context) {
-    Command* command = registry.Find(name);
+    // A replaceable set's command is answered too (it needs a session),
+    // never "unknown".
+    const ReplaceableSnapshot replaceable = registry.Snapshot();
+    Command* command = FindEffective(registry, replaceable, nullptr, name);
     if (command == nullptr) {
         // Same answered-never-dropped rule as Dispatch: the unary caller maps
         // an error result to its notice line either way.

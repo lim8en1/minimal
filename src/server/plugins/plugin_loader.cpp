@@ -24,6 +24,7 @@
 #include "minimal/agent/stream_guard.hpp"
 #include "minimal/agent/turn_gate.hpp"
 #include "minimal/commands/command_registry.hpp"
+#include "minimal/commands/replaceable_commands.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/logger.hpp"
@@ -240,6 +241,40 @@ void AddTarget(std::vector<std::unique_ptr<PluginLoader::Target>>& targets, cons
         std::make_unique<TargetFor<Registry>>(symbol, label, *registry, std::move(owned)));
 }
 
+// minimal_plugin_register_replaceable_commands: the plugin's own command set
+// is opened only for a plugin exporting the hook, then handed to it. The
+// command registry's attribution window does not apply (the set is the
+// plugin's alone); a rollback closes the set (RemoveByAttribution).
+class ReplaceableCommandsTarget final : public PluginLoader::Target {
+public:
+    explicit ReplaceableCommandsTarget(commands::CommandRegistry& registry)
+        : Target("minimal_plugin_register_replaceable_commands", "command"),
+          registry_(registry) {}
+
+    void Invoke(void* handle, const PluginRegistrationContext& context) override {
+        using Fn = void (*)(commands::ReplaceableCommands&, const PluginRegistrationContext&);
+        if (auto fn = Lookup<Fn>(handle, symbol)) fn(registry_.OpenReplaceable(plugin_), context);
+    }
+    void Open(const std::string& plugin_name) override { plugin_ = plugin_name; }
+    void Close() override { plugin_.clear(); }
+    void Remove(const std::string& plugin_name) override {
+        registry_.RemoveByAttribution(plugin_name);
+    }
+    // What the set holds now; it changes at each rescan.
+    std::vector<std::string> Owned(const std::string& plugin_name) const override {
+        std::vector<std::string> out;
+        for (const auto& set : registry_.replaceable()) {
+            if (set->plugin() != plugin_name) continue;
+            for (const auto& entry : set->Current()->All()) out.push_back(entry.surface);
+        }
+        return out;
+    }
+
+private:
+    commands::CommandRegistry& registry_;
+    std::string plugin_;
+};
+
 // Owned() for registries keyed by kind.
 template <typename Registry>
 std::vector<std::string> KindsOwned(const Registry& registry, const std::string& plugin) {
@@ -359,6 +394,9 @@ void PluginLoader::BuildTargets() {
                   }
                   return out;
               });
+    if (registries_.commands != nullptr) {
+        targets_.push_back(std::make_unique<ReplaceableCommandsTarget>(*registries_.commands));
+    }
     AddTarget(targets_, "minimal_plugin_register_session_observer", "observer", registries_.observers,
               [](const agent::SessionObserverRegistry& registry, const std::string& plugin) {
                   return Repeat(registry.CountOwnedBy(plugin), "session lifecycle");
@@ -675,7 +713,11 @@ PluginRecord PluginLoader::LoadOne(const PluginCandidate& candidate) {
     }
     for (const auto& target : targets_) {
         std::vector<std::string> owned = target->Owned(record.name);
-        if (!owned.empty()) record.registered[target->label] = std::move(owned);
+        if (owned.empty()) continue;
+        // Appended: two targets share "command" (a plugin's code commands
+        // and its replaceable set).
+        auto& listed = record.registered[target->label];
+        listed.insert(listed.end(), owned.begin(), owned.end());
     }
     // Moved out, as rollback does: nothing reads warnings_ after this load.
     if (const auto it = warnings_.find(record.name); it != warnings_.end()) {

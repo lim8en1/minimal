@@ -42,6 +42,7 @@
 #include "child_links.hpp"
 #include "minimal/testing/temp_dir.hpp"
 #include "../../plugins/server/commands-core/core_commands.hpp"
+#include "minimal/commands/replaceable_commands.hpp"
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/rpc/stream_attachment.hpp"
 #include "minimal/agent/signal_router.hpp"
@@ -2897,6 +2898,46 @@ TEST_CASE("ListCommands carries name, summary, usage, kind, display and runs_bes
     CHECK_FALSE(by_name["review"]->runs_beside_turn());
 
     CHECK(by_name["openview"]->summary() == "opens a view");
+}
+
+TEST_CASE("a replaceable command set is listed and dispatched as it is now",
+          "[session_service][commands][replaceable]") {
+    // commands-md's global files, rescanned at another session's start: the
+    // listing and the stream's precheck read the set in memory, and follow
+    // a replace without a restart.
+    ServiceFixture fixture;
+    auto& set = fixture.commands.OpenReplaceable("commands-md");
+    fixture.Start();
+    const std::string session_id = fixture.CreateSession();
+
+    const auto listed = [&fixture] {
+        grpc::ClientContext context;
+        v1::ListCommandsResponse response;
+        REQUIRE(fixture.stub->ListCommands(&context, v1::ListCommandsRequest{}, &response).ok());
+        return std::any_of(response.commands().begin(), response.commands().end(),
+                           [](const v1::CommandInfo& info) { return info.name() == "openview"; });
+    };
+    CHECK_FALSE(listed());
+
+    std::vector<std::unique_ptr<commands::Command>> added;
+    added.push_back(std::make_unique<OpenViewCommand>());
+    (void)set.Replace(std::move(added));
+    CHECK(listed());
+
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    const auto view = RunCommand(stream, session_id, "openview");
+    REQUIRE(view.has_value());
+    CHECK(view->status() == v1::COMMAND_STATUS_OK);
+    CHECK(view->display() == v1::COMMAND_DISPLAY_VIEW);
+
+    (void)set.Replace({});
+    CHECK_FALSE(listed());
+    const auto gone = RunCommand(stream, session_id, "openview");
+    REQUIRE(gone.has_value());
+    CHECK(gone->status() == v1::COMMAND_STATUS_ERROR);
+
+    (void)DrainAndFinish(stream);
 }
 
 TEST_CASE("a CommandResult carries its display mode, and an error degrades to the status line",

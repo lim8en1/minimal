@@ -598,9 +598,12 @@ void SessionServiceImpl::DispatchCommand(const v1::CommandInvocation& invocation
             // A fencing command is known without the project half: queued
             // plainly, /compact or /reload would wait out the whole turn
             // instead of landing at its next tool-call return.
+            const commands::ReplaceableSnapshot replaceable =
+                commands_ != nullptr ? commands_->Snapshot() : commands::ReplaceableSnapshot{};
             const commands::Command* global =
-                commands_ != nullptr ? commands::FindEffective(*commands_, nullptr, queued.name)
-                                     : nullptr;
+                commands_ != nullptr
+                    ? commands::FindEffective(*commands_, replaceable, nullptr, queued.name)
+                    : nullptr;
             if (global != nullptr && !global->RunsBesideTurnFor(queued.args) &&
                 global->FencesTurn()) {
                 session.SubmitFenced(std::move(queued),
@@ -632,9 +635,14 @@ void SessionServiceImpl::RouteCommand(
     // both must agree, or the unknown-command refusal below fires before the
     // command ever gets a chance to run.
     const commands::CommandRegistry* project_registry = project_holder.get();
+    // The replaceable sets as they are now -- a pointer copy, no I/O, never a
+    // wait on a rescan -- held while `command` is read below.
+    const commands::ReplaceableSnapshot replaceable =
+        commands_ != nullptr ? commands_->Snapshot() : commands::ReplaceableSnapshot{};
     const commands::Command* command =
-        commands_ != nullptr ? commands::FindEffective(*commands_, project_registry, queued.name)
-                             : nullptr;
+        commands_ != nullptr
+            ? commands::FindEffective(*commands_, replaceable, project_registry, queued.name)
+            : nullptr;
     // No child guard: only a person sends commands, and a person's command
     // in a child's tab runs as in any session. One queued behind the child's
     // task runs when the task ends; one the session ends before is answered
@@ -1736,8 +1744,10 @@ grpc::Status SessionServiceImpl::ListCommands(grpc::ServerContext*,
             project_commands_ != nullptr && !project_root.empty()
                 ? project_commands_->For(project_root)
                 : nullptr;
+        // The replaceable sets as they are in memory: listing never rescans.
+        const commands::ReplaceableSnapshot replaceable = commands_->Snapshot();
         for (const auto& entry :
-             commands::EffectiveCatalog(*commands_, project_registry.get())) {
+             commands::EffectiveCatalog(*commands_, replaceable, project_registry.get())) {
             append(entry);
         }
     } catch (const std::exception& e) {

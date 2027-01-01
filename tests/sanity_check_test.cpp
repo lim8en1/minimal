@@ -19,6 +19,7 @@
 #include "commands_core_fixture.hpp"
 #include "minimal/config/config_bundle.hpp"
 #include "minimal/startup/sanity_check.hpp"
+#include "minimal/commands/replaceable_commands.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
 #include "sdk_tools.hpp"
@@ -1502,6 +1503,32 @@ TEST_CASE("a colliding COMMAND name is fatal and names both plugins",
     CHECK(hits[0]->message.find("command name '/boom'") != std::string::npos);
     CHECK(hits[0]->message.find("plugin-a") != std::string::npos);
     CHECK(hits[0]->message.find("plugin-b") != std::string::npos);
+}
+
+TEST_CASE("a replaceable command named like a code command warns, naming the holder",
+          "[sanity_check][name_collisions]") {
+    // commands-md's global files: a user's file must not stop the server, so
+    // the code's command keeps the name and the file is left out, reported.
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+
+    commands::CommandRegistry registry;
+    registry.SetAttribution("plugin-a");
+    registry.Register(std::make_unique<testing::ThrowingCommand>());
+    registry.ClearAttribution();
+    std::vector<std::unique_ptr<commands::Command>> files;
+    files.push_back(std::make_unique<testing::ThrowingCommand>());
+    (void)registry.OpenReplaceable("commands-md").Replace(std::move(files));
+
+    const auto results = RunChecks(f, {}, {}, &registry);
+    const auto hits = ByCheck(results, "name_collisions");
+    REQUIRE(hits.size() == 1);
+    CHECK(hits[0]->severity == CheckSeverity::Warning);
+    CHECK(hits[0]->message ==
+          "command name '/boom' from plugin 'commands-md' is taken by plugin 'plugin-a', whose "
+          "command runs -- rename it, or give it an aliases entry");
+    CHECK_FALSE(HasFatal(results));
 }
 
 TEST_CASE("an aliases key naming a COMMAND is not reported dangling",

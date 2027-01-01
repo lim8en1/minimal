@@ -61,6 +61,7 @@
 #include "minimal/agent/hook_observer_bridge.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
 #include "minimal/commands/command_registry.hpp"
+#include "minimal/commands/replaceable_commands.hpp"
 #include "minimal/plugins/name_resolution.hpp"
 #include "minimal/plugins/plugin_config_endpoint.hpp"
 #include "minimal/plugins/project_trust_endpoint.hpp"
@@ -884,9 +885,19 @@ static int RunServer(int argc, char** argv) {
     for (auto& [plugin, name] : compaction_strategies.RequestToolOwners()) {
         strategy_tool_names.push_back({std::move(plugin), std::move(name)});
     }
+    // A plugin's replaceable command set applies its own aliases at each
+    // rescan, and its conflicts are warnings (check_name_collisions): the
+    // aliases its current commands used are not routed here, where they
+    // would read as naming nothing. One naming a file that is not there
+    // still does.
+    auto routed_aliases = plugin_config.aliases;
+    for (const auto& set : commands.replaceable()) {
+        for (const auto& attribution : set->Current()->attributions()) {
+            routed_aliases.erase(attribution.plugin_name + "." + attribution.original_name);
+        }
+    }
     auto name_resolution = minimal::plugins::ResolveRegistrationNames(
-        tools, plugin_config.aliases, &commands, &services, &hook_dispatcher,
-        strategy_tool_names);
+        tools, routed_aliases, &commands, &services, &hook_dispatcher, strategy_tool_names);
     tools.SetPermissionKeys(name_resolution.permission_keys);
 
     // Every config file, loaded once; what failed to load is already a
