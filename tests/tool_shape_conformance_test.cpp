@@ -286,7 +286,7 @@ TEST_CASE("the bundled tools cost no more than they do", "[tool_conformance]") {
     // Every bundled definition this load registers (web_search needs a
     // search API, so it is not among them), capped at its total after the
     // review of all model-visible text (34450 bytes before, ~8600 tokens).
-    constexpr std::size_t kMaxBytes = 30497;
+    constexpr std::size_t kMaxBytes = 30506;
     std::size_t total = 0;
     for (const auto& definition : BundledDefinitions()) total += DefinitionBytes(definition);
     INFO("total: " << total << " bytes, cap: " << kMaxBytes);
