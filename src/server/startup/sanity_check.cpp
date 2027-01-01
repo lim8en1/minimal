@@ -81,6 +81,7 @@ std::vector<CheckResult> StartupSanityCheck::RunAll() {
     append(check_compaction_strategy());
     append(check_compaction_keep_recent());
     append(check_compaction_model());
+    append(check_fallback_models());
     return results;
 }
 
@@ -938,6 +939,32 @@ std::vector<CheckResult> StartupSanityCheck::check_compaction_model() {
                                                     ref_text + "'",
                                           "compaction behaves as if it were unset")) {
         results.push_back(Warning("compaction_model", std::move(*problem)));
+    }
+    return results;
+}
+
+// Warned, never refused: a discovered model may resolve only once its catalog
+// answers, and a turn skips an entry that does not resolve when it falls back
+// (the parser already refused a malformed one).
+std::vector<CheckResult> StartupSanityCheck::check_fallback_models() {
+    std::vector<CheckResult> results;
+    if (!bundle_.settings_loaded || !bundle_.providers_loaded) return results;
+    const auto default_ref = common::SplitModelRef(bundle_.settings.default_model);
+    for (const auto& text : bundle_.settings.fallback_models) {
+        const auto ref = common::SplitModelRef(text);
+        if (!ref) continue;
+        if (default_ref && ref->str() == default_ref->str()) {
+            results.push_back(Warning(
+                "fallback_models",
+                "settings.json fallback_models lists the default model '" + text +
+                    "'; a turn on it never falls back to itself, so the entry is skipped then"));
+            continue;
+        }
+        if (auto problem = UnresolvedModelRef(*ref, "settings.json fallback_models entry '" +
+                                                        text + "'",
+                                              "a turn that falls back skips it")) {
+            results.push_back(Warning("fallback_models", std::move(*problem)));
+        }
     }
     return results;
 }

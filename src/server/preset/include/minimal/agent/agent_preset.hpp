@@ -78,6 +78,11 @@ struct AgentPreset {
     // declaration rather than a settings.json default (only ever on the child
     // path: a preset's model applies to it only as a child).
     bool model_declared = false;
+    // The preset's own `fallback_models:` (AgentPresetFrontmatter): the models
+    // a turn falls back to when its model is unavailable. nullopt: the
+    // settings.json list applies; empty: no fallback for this preset.
+    // ApplyModel leaves it alone -- it belongs to the preset, not the model.
+    std::optional<std::vector<common::ModelRef>> fallback_models;
     // The window the compaction trigger's window-relative strategies (percent /
     // buffer) resolve against, and the status bar's used/max (track E). It rides
     // on the PRESET rather than on LoopConfig because /agent and /model can both

@@ -15,6 +15,7 @@
 #include "minimal/config/permission_codec.hpp"
 #include "minimal/config/policy.hpp"
 #include "minimal/common/units.hpp"
+#include "minimal/common/model_ref.hpp"
 
 namespace minimal::config {
 
@@ -333,6 +334,27 @@ SettingsConfig ParseSettingsConfig(const nlohmann::json& doc) {
                    .format = FieldFormat::kModelRef,
                    .empty_label = "the only model there is; else you pick"});
     config.default_model = root.String("default_model", config.default_model);
+    // Live: sessions read the list when a turn falls back (AgentPresetRegistry::
+    // SetFallbackModels), so a running one takes an edit at its next fallback.
+    root.Describe("fallback_models",
+                  {.doc = "Models a turn moves to, in order, when its model is unavailable "
+                          "(down, rate limited or overloaded past its retries, gone, or out of "
+                          "quota). Only that turn: the next one tries its own model again. An "
+                          "agent's own fallback_models replace this list.",
+                   .apply = ApplyPolicy::kLive,
+                   .empty_label = "no fallback: the turn fails"});
+    config.fallback_models = root.StringList("fallback_models");
+    if (config.fallback_models.size() > kMaxFallbackModels) {
+        root.Fail("fallback_models", "has " + std::to_string(config.fallback_models.size()) +
+                                         " entries; at most " +
+                                         std::to_string(kMaxFallbackModels));
+    }
+    for (const auto& entry : config.fallback_models) {
+        if (!common::SplitModelRef(entry)) {
+            root.Fail("fallback_models",
+                      "'" + entry + "' must be <provider>/<model>, e.g. local/qwen4");
+        }
+    }
     // Renamed, not dropped: the error names the new key and the migration
     // that moves it.
     if (root.Has("small_model")) {

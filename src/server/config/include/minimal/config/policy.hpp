@@ -136,6 +136,11 @@ inline constexpr std::chrono::milliseconds kDefaultProviderRetryMaxDelay =
 // makes it hours of waiting.
 inline constexpr int kMaxProviderMaxRetries = 100;
 
+// settings.json `fallback_models` and a preset's `fallback_models:`: each
+// entry can take a full retry cycle (minutes at the defaults) before the next
+// is tried, so a list past this is a misconfiguration, not a policy.
+inline constexpr std::size_t kMaxFallbackModels = 8;
+
 // --- `minimal plugin` CLI ---------------------------------------------------------------
 
 // The value column in `minimal plugin show`: a typical value fits; a long one

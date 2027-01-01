@@ -60,6 +60,12 @@ struct AgentPresetFrontmatter {
     // said `provider: local` + `model: qwen4` while /model and --model said
     // `local/qwen4`. Empty means "use settings.default_model".
     std::string model;
+    // `fallback_models: [<provider>/<model>, ...]`: the models a turn falls
+    // back to when its model is unavailable, REPLACING settings.json's
+    // `fallback_models` for this preset; `[]` turns fallback off. Unlike
+    // `model:` it applies wherever the preset runs, a primary session too.
+    // nullopt = absent: the settings list applies. Shapes checked here.
+    std::optional<std::vector<std::string>> fallback_models;
     // plugins: {<plugin>: {enabled_tools, permissions, options}} -- the
     // plugins this preset uses, each with the tools it offers, its permission
     // slice and its options (config/preset_plugins.hpp). Default empty: no

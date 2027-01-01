@@ -212,6 +212,12 @@ struct SettingsConfig {
     // "<provider>/<model>". Was default_provider, which named a connection back
     // when a connection implied exactly one model.
     std::string default_model;
+    // "<provider>/<model>" entries, in order: what a turn falls back to when
+    // its model is unavailable (the agent loop's fallback). Independent of
+    // default_model -- it covers whatever the turn runs on, a /model pick
+    // included. A preset's `fallback_models:` replaces it. Shapes checked
+    // here; resolution by the startup sanity check (warned, not refused).
+    std::vector<std::string> fallback_models;
     // When an out-of-band message (a background task's result, a non-blocking
     // subagent's completion) lands on an IDLE session, run a turn for it
     // immediately instead of waiting for the next user turn. On by default:

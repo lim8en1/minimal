@@ -2114,3 +2114,39 @@ TEST_CASE("AgentPresetRegistry: SetDefaults changes what a new session starts wi
     CHECK_FALSE(registry.DefaultAgentPreset().has_value());
     CHECK_FALSE(registry.DefaultModel().has_value());
 }
+
+TEST_CASE("AgentPresetRegistry: fallback lists -- the preset's own, else the live settings list",
+          "[agent_preset_registry][fallback]") {
+    TempConfigDir config;
+    config.WriteDefaults();
+    config.WriteJson("settings.json", {{"default_model", "openai-main/gpt-4o-mini"},
+                                       {"fallback_models", {"openai-main/gpt-4.1"}}});
+    config.Write("agents/own.md",
+                 "---\nname: own\nfallback_models: [openai-main/gpt-4.1, local/qwen4]\n---\nx\n");
+    config.Write("agents/none.md", "---\nname: none\nfallback_models: []\n---\nx\n");
+    AgentPresetRegistry registry(config.dir,
+                                  config::LoadSettingsConfig(config.dir / "settings.json"));
+
+    // A preset naming none leaves the settings list to apply.
+    CHECK_FALSE(registry.Resolve("build").fallback_models.has_value());
+    const auto own = registry.Resolve("own").fallback_models;
+    REQUIRE(own.has_value());
+    REQUIRE(own->size() == 2);
+    CHECK((*own)[0].str() == "openai-main/gpt-4.1");
+    CHECK((*own)[1].str() == "local/qwen4");  // resolved when a turn falls back, not here
+    const auto none = registry.Resolve("none").fallback_models;
+    REQUIRE(none.has_value());
+    CHECK(none->empty());
+    // A model applied later (--model, /model) keeps the preset's list.
+    CHECK(registry.Resolve("own", {}, false, config::ModelRef{"openai-main", "gpt-4.1"})
+              .fallback_models->size() == 2);
+
+    // The settings list, as /config saves it.
+    REQUIRE(registry.FallbackModels().size() == 1);
+    CHECK(registry.FallbackModels()[0].str() == "openai-main/gpt-4.1");
+    registry.SetFallbackModels({"openai-main/gpt-4o-mini", "local/qwen4"});
+    REQUIRE(registry.FallbackModels().size() == 2);
+    CHECK(registry.FallbackModels()[1].str() == "local/qwen4");
+    registry.SetFallbackModels({});
+    CHECK(registry.FallbackModels().empty());
+}
