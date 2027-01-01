@@ -39,6 +39,9 @@ UiConfig LoadUiConfig(const std::filesystem::path& config_dir) {
         return config;
     }
     const std::string contents = std::move(read.contents);
+    // An empty file is no settings, as a missing one (the save path writes it
+    // the same way): defaults, nothing to warn about.
+    if (contents.empty()) return config;
 
     const auto parsed = nlohmann::json::parse(contents, nullptr, /*allow_exceptions=*/false);
     if (parsed.is_discarded() || !parsed.is_object()) {

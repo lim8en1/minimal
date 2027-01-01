@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <map>
 #include <string>
+#include <vector>
 
 #include <ftxui/screen/terminal.hpp>
 #include <nlohmann/json.hpp>
@@ -55,10 +56,12 @@ std::string Line(const std::vector<StatusBarPart>& parts, int width) {
         }
         (split ? right : left) += part.text;
     }
+    if (width <= 0) return {};   // under three columns: nothing fits
     const std::size_t used = Utf8ColumnWidth(left) + Utf8ColumnWidth(right);
-    const std::size_t gap = static_cast<std::size_t>(width) > used
+    // One column between the groups only when both are there and overflow.
+    const std::size_t gap = static_cast<std::size_t>(width) >= used
                                 ? static_cast<std::size_t>(width) - used
-                                : (right.empty() ? 0 : 1);
+                                : (left.empty() || right.empty() ? 0 : 1);
     return left + std::string(gap, ' ') + right;
 }
 
@@ -143,7 +146,11 @@ int RunStatusBarCommand(const std::vector<std::string>& args) {
     std::printf("layout   %s\n", ids.empty() ? "(no segment is placed)" : ids.c_str());
 
     for (const int width : widths) {
-        const auto parts = ResolveStatusBar(bar.format, values, StatusBarContentWidth(width), layout);
+        // Under three columns nothing fits (0 would be ResolveStatusBar's
+        // "no bound").
+        const int content = StatusBarContentWidth(width);
+        const auto parts = content > 0 ? ResolveStatusBar(bar.format, values, content, layout)
+                                       : std::vector<StatusBarPart>{};
         std::string dropped;
         for (const auto& id : env.status_segment_ids) {
             bool kept = false;
@@ -151,7 +158,7 @@ int RunStatusBarCommand(const std::vector<std::string>& args) {
             if (!kept) dropped += (dropped.empty() ? "" : ", ") + id;
         }
         // As the TUI draws it: a column of margin each side of the content.
-        std::printf("\n%-8d  %s\n", width, Line(parts, StatusBarContentWidth(width)).c_str());
+        std::printf("\n%-8d  %s\n", width, Line(parts, content).c_str());
         if (!dropped.empty()) std::printf("          dropped: %s\n", dropped.c_str());
     }
 

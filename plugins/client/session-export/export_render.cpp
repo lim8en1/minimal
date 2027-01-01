@@ -215,7 +215,9 @@ std::string DisplayDetail(const nlohmann::json& display) {
         } else {
             detail += "  exit ?";
         }
-        if (const auto ms = int_at("duration_ms")) detail += "  " + client::FormatDuration(*ms);
+        if (const auto ms = int_at("duration_ms"); ms && *ms >= 0) {
+            detail += "  " + client::FormatDuration(*ms);
+        }
         return detail;
     }
     return {};
