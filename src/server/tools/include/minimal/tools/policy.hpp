@@ -50,6 +50,9 @@ inline constexpr std::size_t kSpillKeepPerSession = 50;
 // archive. Far past any build log a model pages through; with
 // kSpillKeepPerSession it bounds a session's spills on disk.
 inline constexpr std::size_t kSpillMaxBytes = 64 * common::kMiB;
+// The written bytes a spill remembers to find a character the ceiling's cut
+// would tear: the longest UTF-8 sequence.
+inline constexpr std::size_t kSpillTailBytes = 4;
 
 // A background task's label (BackgroundTaskEvent::command) from the first line
 // of what started it -- a python snippet, a subagent's task: a tasks-panel row

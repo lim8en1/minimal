@@ -92,6 +92,9 @@ private:
     bool finished_ = false;
     bool truncated_ = false;
     std::size_t written_ = 0;
+    // The last (up to 4) bytes written: whether the file ends inside a
+    // character, for the cut at the ceiling.
+    std::string tail_;
     std::string error_;
 };
 

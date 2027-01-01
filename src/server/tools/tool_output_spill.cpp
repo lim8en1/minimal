@@ -145,6 +145,7 @@ ToolOutputSpill::ToolOutputSpill(ToolOutputSpill&& other) noexcept
       finished_(std::exchange(other.finished_, true)),
       truncated_(other.truncated_),
       written_(other.written_),
+      tail_(std::move(other.tail_)),
       error_(std::move(other.error_)) {}
 
 ToolOutputSpill::~ToolOutputSpill() { Finish(); }
@@ -208,20 +209,49 @@ bool ToolOutputSpill::Append(std::string_view chunk) {
             return false;
         }
         written_ += bytes.size();
+        tail_ += bytes.substr(bytes.size() - std::min(bytes.size(), kSpillTailBytes));
+        if (tail_.size() > kSpillTailBytes) tail_.erase(0, tail_.size() - kSpillTailBytes);
         return true;
     };
     const std::size_t room = kSpillMaxBytes - written_;
     if (chunk.size() <= room) return write(chunk);
     // Cut on a character boundary, so the file stays valid UTF-8 for read.
-    // A character the previous chunk began is finished first, up to 3 bytes
-    // past the ceiling, rather than left torn before the note.
     truncated_ = true;
     std::size_t cut = common::Utf8FloorToBoundary(chunk, room);
-    std::size_t carried = 0;  // the leading continuation bytes: the last character's end
-    while (carried < chunk.size() && carried < 3 && common::IsUtf8Continuation(chunk[carried])) {
-        ++carried;
+    // A character the file already began: finished from this chunk when it
+    // holds the rest (up to 3 bytes past the ceiling), else its begun bytes
+    // come off the file -- never a torn character before the marker.
+    std::size_t begun = 0;
+    std::size_t owed = 0;
+    for (std::size_t back = 1; back <= tail_.size(); ++back) {
+        const char c = tail_[tail_.size() - back];
+        if (common::IsUtf8Continuation(c)) continue;
+        const std::size_t length = common::Utf8LeadLength(c);
+        if (length > back) {
+            begun = back;
+            owed = length - back;
+        }
+        break;
     }
-    cut = std::max(cut, carried);
+    if (owed > 0) {
+        std::size_t carried = 0;
+        while (carried < owed && carried < chunk.size() &&
+               common::IsUtf8Continuation(chunk[carried])) {
+            ++carried;
+        }
+        if (carried == owed) {
+            cut = std::max(cut, owed);
+        } else {
+            if (std::fflush(file_) != 0 ||
+                ::ftruncate(::fileno(file_), static_cast<off_t>(written_ - begun)) != 0 ||
+                std::fseek(file_, 0, SEEK_END) != 0) {
+                error_ = std::string("cut failed: ") + std::strerror(errno);
+                return false;
+            }
+            written_ -= begun;
+            cut = 0;
+        }
+    }
     return write(chunk.substr(0, cut)) &&
            write("\n[... the rest of the output was not saved: the file stops at " +
                  std::to_string(kSpillMaxBytes) + " bytes ...]\n");

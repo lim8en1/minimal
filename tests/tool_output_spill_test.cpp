@@ -265,4 +265,17 @@ TEST_CASE("a spill's ceiling never tears a character the last chunk began",
     emoji.Finish();
     const std::string kept = Slurp(tools::ToolOutputDir(dir.path(), "s1") / "emoji.txt");
     CHECK(kept.substr(tools::kSpillMaxBytes - 3, 5) == "\xF0\x9F\x98\x80\n");
+
+    // The rest never arrives whole before the ceiling's cut: the begun bytes
+    // come off instead, and the file ends on a whole character.
+    tools::ToolOutputSpill split(dir.path(), "s1", "split.txt");
+    std::string lead(tools::kSpillMaxBytes - 1, 'a');
+    lead += '\xF0';
+    REQUIRE(split.Append(lead));
+    REQUIRE(split.Append("\x9F\x98"));  // past the ceiling, still not whole
+    REQUIRE(split.Append("\x80 rest"));
+    split.Finish();
+    REQUIRE(split.ok());
+    const std::string cut = Slurp(tools::ToolOutputDir(dir.path(), "s1") / "split.txt");
+    CHECK(cut.substr(tools::kSpillMaxBytes - 2, 2) == "a\n");
 }

@@ -266,7 +266,7 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                     execution->set_duration_ms(value.duration.count());
                 }
                 execution->set_started_at_unix_ms(value.started_at_unix_ms);
-                execution->set_command_request_id(value.command_request_id);
+                execution->set_command_request_id(Clean(value.command_request_id));
             } else if constexpr (std::is_same_v<T, tools::BackgroundTaskEvent>) {
                 auto* message = out.mutable_background_task();
                 message->set_tool_use_id(Clean(value.tool_use_id));
@@ -384,13 +384,13 @@ v1::ServerEvent ToProto(const std::string& session_id, const agent::SessionEvent
                 error->set_is_retryable(false);
                 error->set_plugin(Clean(value.stop_plugin));
                 error->set_code(value.stop_code);
-                error->set_request_id(value.request_id);
+                error->set_request_id(Clean(value.request_id));
             } else if constexpr (std::is_same_v<T, agent::TurnQueued>) {
                 auto* queued = out.mutable_turn_queued();
                 queued->set_turn_id(value.turn_id);
                 queued->set_text(Clean(value.text));
                 queued->set_steered(value.steered);
-                queued->set_request_id(value.request_id);
+                queued->set_request_id(Clean(value.request_id));
             } else if constexpr (std::is_same_v<T, agent::TurnStarted>) {
                 out.mutable_turn_started()->set_turn_id(value.turn_id);
             } else if constexpr (std::is_same_v<T, agent::TurnCanceled>) {
@@ -496,7 +496,7 @@ v1::SessionSummary ToProto(const session::SessionSummary& summary) {
     out.set_launched_by_session_id(summary.launched_by_session_id.value_or(""));
     out.set_origin(summary.origin);
     out.set_retention_class(Clean(summary.retention_class.value_or("")));
-    out.set_retention_source(summary.retention_source);
+    out.set_retention_source(Clean(summary.retention_source));
     out.set_pruned_at_unix_ms(summary.pruned_at_unix_ms.value_or(0));
     out.set_child_count(summary.child_count);
     out.set_launched_count(summary.launched_count);

@@ -259,8 +259,10 @@ DrainOutcome DrainAndReap(Launched proc, std::vector<PipeSink> sinks,
                             static_cast<int>(kDrainSlice.count()));
         if (rc < 0) {
             if (errno == EINTR) continue;
-            outcome.io_error = true;
-            outcome.io_error_message = std::string("poll: ") + std::strerror(errno);
+            if (!outcome.io_error) {  // the first loss names it
+                outcome.io_error = true;
+                outcome.io_error_message = std::string("poll: ") + std::strerror(errno);
+            }
             break;
         }
 
