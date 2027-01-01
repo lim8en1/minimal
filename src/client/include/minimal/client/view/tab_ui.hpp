@@ -349,6 +349,11 @@ public:
     void NoteKeystroke(std::chrono::steady_clock::time_point at = std::chrono::steady_clock::now()) {
         reveal_gate_.NoteKeystroke(at);
     }
+    // The last one NoteKeystroke noted (none yet: nullopt) -- HostUi::LastKeyAt.
+    // Loop thread.
+    std::optional<std::chrono::steady_clock::time_point> LastKeyAt() const {
+        return reveal_gate_.last_key();
+    }
     // True once a batch reply asked for another pass (an item opened in its
     // own prompt, a refused send): the pump wakes a frame for it, as for
     // RefreshRetryDue. Safe from the pump thread.

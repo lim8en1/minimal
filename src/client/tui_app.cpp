@@ -314,6 +314,11 @@ void TuiApp::BuildState() {
              [feed = model_catalog_] {
                  const std::lock_guard lock(feed->mutex);
                  return feed->status;
+             },
+         .last_key =
+             [this] {
+                 return tab_maintenance_ ? tab_maintenance_->LastKeyAt()
+                                         : std::optional<std::chrono::steady_clock::time_point>{};
              }});
     // The server-wide state its presence stream reports: what the status
     // bar's model-metadata indicator and an open model picker read. A change

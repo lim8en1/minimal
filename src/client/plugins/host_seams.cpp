@@ -392,6 +392,11 @@ std::vector<ClientPluginInfo> HostFocusProvider::ClientPlugins() const {
     return reads_.client_plugins ? reads_.client_plugins() : std::vector<ClientPluginInfo>{};
 }
 
+std::optional<std::chrono::steady_clock::time_point> HostFocusProvider::LastKeyAt() const {
+    std::shared_lock lk(mtx_);
+    return reads_.last_key ? reads_.last_key() : std::nullopt;
+}
+
 std::vector<std::string> HostFocusProvider::ThemeNames() const {
     std::shared_lock lk(mtx_);
     return reads_.theme_names ? reads_.theme_names() : std::vector<std::string>{};
@@ -559,6 +564,9 @@ public:
     }
     int PanelRows() const override { return host_.PanelRows(); }
     int MainColumns() const override { return host_.MainColumns(); }
+    std::optional<std::chrono::steady_clock::time_point> LastKeyAt() const override {
+        return host_.LastKeyAt();
+    }
     nlohmann::json LoadState() const override {
         if (host_.state_dir_.empty() || !StateNameUsable()) return nullptr;
         std::string text;

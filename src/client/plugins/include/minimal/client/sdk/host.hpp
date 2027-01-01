@@ -231,6 +231,14 @@ public:
     // that sizes text itself (the editor's wrap, a start view's art) fits
     // to. 0 = unknown (no frame yet; the default): the terminal's width.
     virtual int MainColumns() const { return 0; }
+    // When the TUI last took a key (a mouse event or a frame wake-up is
+    // none), wherever it went -- the prompt editor, a panel, a modal. What a
+    // modal that must not take a sentence's next key as its answer reads
+    // when it appears: the keys typed before it went elsewhere, unseen by
+    // it. Steady clock. (The default: none known.)
+    virtual std::optional<std::chrono::steady_clock::time_point> LastKeyAt() const {
+        return std::nullopt;
+    }
     // Every tab and its tool calls. Never null. (The default: no tabs.)
     virtual std::shared_ptr<const TabActivitySnapshot> Activity() const {
         static const auto kNone = std::make_shared<const TabActivitySnapshot>();

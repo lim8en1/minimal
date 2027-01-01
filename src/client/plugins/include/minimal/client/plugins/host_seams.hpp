@@ -151,6 +151,7 @@ public:
     // the panels about to render get, 0 once they have.
     void SetPanelRows(int rows) { panel_rows_.store(rows, std::memory_order_relaxed); }
     int MainColumns() const override { return main_columns_.load(std::memory_order_relaxed); }
+    std::optional<std::chrono::steady_clock::time_point> LastKeyAt() const override;
     // The frame's half (FrameRenderer::Dependencies::main_columns), per frame.
     void SetMainColumns(int columns) {
         main_columns_.store(columns, std::memory_order_relaxed);
@@ -166,6 +167,7 @@ public:
         std::function<std::shared_ptr<const TabActivitySnapshot>()> activity{};
         std::function<std::vector<ClientPluginInfo>()> client_plugins{};
         std::function<ModelCatalogStatus()> model_catalog{};
+        std::function<std::optional<std::chrono::steady_clock::time_point>()> last_key{};
     };
     void AttachReads(UiReads reads);
 
