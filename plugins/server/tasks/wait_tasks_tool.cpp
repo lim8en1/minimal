@@ -36,7 +36,7 @@ std::string Seconds(std::chrono::milliseconds ms) {
 // maximum is cut to it rather than rejected.
 nlohmann::json WaitField() {
     return {{"type", "number"},
-            {"description", "Seconds to wait at most (default " + Seconds(kDefaultWaitTimeout) +
+            {"description", "Seconds to wait (default " + Seconds(kDefaultWaitTimeout) +
                                 ", at most " + Seconds(kMaxWaitTimeout) +
                                 "; 0 returns quickly). It never stops a task."}};
 }
@@ -57,8 +57,7 @@ tools::ToolSpec MakeAllSpec() {
         kResultsInline +
         " When wait_s runs out you get what finished and the ids still running. With until=all, "
         "a task that never ends by itself (a server, a watcher) holds the wait for all of "
-        "wait_s: pass a short one, or wait for one task with {tool:wait_task} if you have it. "
-        "With nothing pending it returns quickly.";
+        "wait_s: pass a short one, or wait for one task with {tool:wait_task} if you have it.";
     nlohmann::json schema = nlohmann::json::object();
     schema["type"] = "object";
     schema["properties"]["until"] = {
@@ -81,15 +80,14 @@ tools::ToolSpec MakeOneSpec() {
                     "result in this call's result. ") +
         kResultsInline +
         " A task that already finished returns at once: its result, or a note saying where "
-        "its result went. When wait_s runs out, the task keeps running.";
+        "its result went.";
     nlohmann::json schema = nlohmann::json::object();
     schema["type"] = "object";
     schema["properties"]["task_id"] = {
         {"type", "string"},
         {"description", "The task's id, as its start or its move to the background reported: "
                         "bg-<n> ({tool:bash}), py-<n> ({tool:python_exec}), or a subagent's "
-                        "session id (<session id>@<call id> for a continued one). An unknown id "
-                        "is an error listing the running ones."}};
+                        "session id (<session id>@<call id> for a continued one)."}};
     schema["properties"]["wait_s"] = WaitField();
     schema["required"] = nlohmann::json::array({"task_id"});
     schema["additionalProperties"] = false;
