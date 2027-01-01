@@ -29,8 +29,6 @@ void EmitEscaped(std::string& out, char c) {
     out += c;
 }
 
-// Translates one brace-free stretch of pattern. `out` accumulates. Returns
-// false on an unterminated `[`.
 // The `]` ending a POSIX class (`[:alpha:]`) opening at glob[j] == '[', or
 // npos when none opens there. git's wildmatch has them, and so does RE2. The
 // name is letters only: a `[:` that starts no class is literal, and must not
@@ -75,6 +73,8 @@ std::size_t FindClassClose(std::string_view glob, std::size_t i) {
     return std::string_view::npos;
 }
 
+// Translates one brace-free stretch of pattern. `out` accumulates. Returns
+// false on an unterminated `[`.
 // `at_start` / `at_end`: whether `glob` begins / ends the pattern (or a
 // brace alternative). A stretch cut off by an escape or a brace is not: the
 // `**` placements below are judged against the whole pattern, and `a\}**`
