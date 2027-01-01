@@ -1118,7 +1118,8 @@ private:
     }
 
     // Returns the newly adopted cwd on success, so the caller can tell the
-    // model when a command actually moved the shell (nullopt: nothing was
+    // model when a command actually moved the shell, or the store's cwd when
+    // a reset while it ran refused the adoption (nullopt: nothing was
     // adopted -- the command exited before the trailer ran, or the payload
     // was malformed).
     std::optional<std::filesystem::path> AdoptShellState(ToolContext& ctx,
@@ -1133,9 +1134,10 @@ private:
             return std::nullopt;
         }
         // Not adopted: the state was reset while the command ran, and the
-        // reset stands.
+        // reset stands -- so the cwd note names where the next command
+        // starts, not where this one did.
         if (!store_.SetState(ctx.session_id, generation, reported.cwd, reported.env)) {
-            return std::nullopt;
+            return store_.Cwd(ctx.session_id).value_or(ctx.project_root);
         }
         return reported.cwd;
     }

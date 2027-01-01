@@ -1696,7 +1696,7 @@ and `glob` tools.
 
 A word the shell brace-expands (`{a,b}`) or an **incomplete** parse
 (`$X args`, `eval "$CMD"`, also after a wrapper: `command eval …`; `trap
-'…' EXIT`; `env -S '…'`) also makes allow rules inert for the whole command,
+'…' EXIT`; `alias x='…'`; `env -S '…'`) also makes allow rules inert for the whole command,
 while ask/deny rules still match the line and every stage. `time`/`coproc` in
 the command slot are demoted (their real program is the stage, `time`'s
 `-p` goes with it -- `time -p rm x` stages `rm x` -- and a

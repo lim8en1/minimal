@@ -54,9 +54,9 @@ struct ReaderCall {
     // paths).
     std::vector<ReaderArg> writes;
     // A reader that can write (sort, uniq, find) was given a word this scan
-    // cannot read (an unquoted expansion): it may be a write option, an
-    // output operand or a find action, so the call may write somewhere
-    // unknown.
+    // cannot read (an unquoted expansion, an option's value included): it
+    // may be a write option, an output operand or a find action, so the call
+    // may write somewhere unknown.
     bool writes_unknown = false;
     // It is given a long option (`--x`). The rare options that read a file
     // list, run a program or take a file of their own are all long ones

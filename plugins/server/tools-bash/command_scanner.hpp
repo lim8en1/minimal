@@ -108,8 +108,9 @@ struct ScanResult {
     // written (quotes removed, relative to the shell's cwd as the command
     // starts -- a `cd` in it is not followed); `write_targets_known` is false
     // when any target is computed or expanded (`> $OUT`, `> ~/x`, `> *.log`),
-    // when a reader that can write is given a word the scan cannot read
-    // (`sort $OPTS f`, `find . $ACTIONS`: a write it may hide), or the parse
+    // when a reader that can write is given an unquoted expansion anywhere
+    // (`sort $OPTS f`, `sort -k $K f`, `find . $ACTIONS`: a write it may
+    // hide; a quoted one, `"$F"`, is taken as the one word it is), or the parse
     // is not complete. A redirect this scan cannot read
     // (`1<>f`, which the grammar does not know) is a write with an unknown
     // target.
