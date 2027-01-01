@@ -1622,6 +1622,7 @@ TEST_CASE("approvals: prose that starts with an action key answers nothing",
 
 TEST_CASE("approvals: the typing guard -- idle, typing, a click, Enter, no guard",
           "[consent_prompts][unit][batch][type_ahead]") {
+    const Theme theme = TestTheme();   // outlives the lists (the contract)
     SECTION("nobody typing as it appears: a digit answers at once") {
         BatchHarness h;
         CHECK(RenderFrame(h.modal, 100, 40).find("typing went here") == std::string::npos);
@@ -1637,7 +1638,7 @@ TEST_CASE("approvals: the typing guard -- idle, typing, a click, Enter, no guard
         items[0].request.request_id = "i1";
         items[1].request.request_id = "i2";
         auto modal = MakePermissionBatchModal(
-            std::move(items), nullptr, Kit(), TestTheme(),
+            std::move(items), nullptr, Kit(), theme,
             [&](BatchReply reply) { replies.push_back(std::move(reply)); }, nullptr, nullptr,
             keys.timing);
         RenderFrame(modal, 100, 40);
@@ -1678,7 +1679,7 @@ TEST_CASE("approvals: the typing guard -- idle, typing, a click, Enter, no guard
         std::vector<BatchItem> items(1);
         items[0].request.request_id = "i1";
         auto modal = MakePermissionBatchModal(
-            std::move(items), nullptr, Kit(), TestTheme(),
+            std::move(items), nullptr, Kit(), theme,
             [&](BatchReply reply) { replies.push_back(std::move(reply)); }, nullptr, nullptr,
             keys.timing);
         RenderFrame(modal, 100, 40);
