@@ -4,65 +4,112 @@
 
 namespace minimal::decision_advisor {
 
-std::optional<ChoiceAnswer> ExtractActionAnswer(const nlohmann::json& body) {
-    // The envelope is {"model", "answers", "usage"}; a non-object or a missing
-    // answers map is not an answer to act on.
+Band BandOf(double p, double no_below, double yes_at) {
+    if (p >= yes_at) return Band::kYes;
+    return p < no_below ? Band::kNo : Band::kUnsettled;
+}
+
+std::string_view BandName(Band band) {
+    switch (band) {
+        case Band::kNo:
+            return "no";
+        case Band::kUnsettled:
+            return "unsettled";
+        case Band::kYes:
+            return "yes";
+    }
+    return "unsettled";
+}
+
+std::optional<std::map<std::string, double>> ExtractNouls(const nlohmann::json& body,
+                                                          const std::vector<std::string>& ids) {
     if (!body.is_object()) return std::nullopt;
-    auto answers = body.find("answers");
+    const auto answers = body.find("answers");
     if (answers == body.end() || !answers->is_object()) return std::nullopt;
-    auto action = answers->find(kActionQuestion);
-    if (action == answers->end() || !action->is_object()) return std::nullopt;
-
-    auto choice = action->find("choice");
-    auto probabilities = action->find("probabilities");
-    if (choice == action->end() || !choice->is_string() || probabilities == action->end() ||
-        !probabilities->is_object()) {
-        return std::nullopt;
-    }
-
-    ChoiceAnswer out;
-    out.choice = choice->get<std::string>();
-    if (std::find(kActionOptions.begin(), kActionOptions.end(), out.choice) == kActionOptions.end()) {
-        return std::nullopt;  // an option outside the fixed set: contract violation, not a decision
-    }
-    for (const std::string_view option : kActionOptions) {
-        auto it = probabilities->find(option);
-        if (it == probabilities->end() || !it->is_number()) return std::nullopt;
-        const double value = it->get<double>();
-        // Not a probability: a malformed answer must abstain, never clear a
-        // floor or a margin it could not have met.
+    std::map<std::string, double> out;
+    for (const auto& id : ids) {
+        const auto answer = answers->find(id);
+        if (answer == answers->end() || !answer->is_object()) return std::nullopt;
+        const auto noul = answer->find("noul");
+        if (noul == answer->end() || !noul->is_number()) return std::nullopt;
+        const double value = noul->get<double>();
+        // Not a probability: a malformed answer must abstain, never land in
+        // a band it could not have reached.
         if (!(value >= 0.0 && value <= 1.0)) return std::nullopt;
-        if (option == "allow") out.p_allow = value;
-        else if (option == "deny") out.p_deny = value;
-        else out.p_review = value;
+        out[id] = value;
     }
     return out;
 }
 
-Decision ResolveDecision(const ChoiceAnswer& answer, double min_probability_allow,
-                         double min_probability_deny, double min_margin) {
-    Decision out;
-    if (answer.choice == "review") {
-        out.abstain_reason = "review";
-        return out;
-    }
+HazardDecision ResolveHazards(const std::map<std::string, double>& nouls, const AskFacts& facts,
+                              const HazardRules& rules) {
+    const auto band = [&](const std::string& id) -> std::optional<Band> {
+        const auto it = nouls.find(id);
+        if (it == nouls.end()) return std::nullopt;
+        return BandOf(it->second, rules.no_below, rules.yes_at);
+    };
+    const auto yes = [&](const std::string& id) { return band(id) == Band::kYes; };
 
-    const bool allow = answer.choice == "allow";
-    const double floor = allow ? min_probability_allow : min_probability_deny;
-    const double chosen = allow ? answer.p_allow : answer.p_deny;
-    const double best_other = std::max(allow ? answer.p_deny : answer.p_allow, answer.p_review);
-
-    if (chosen < floor) {
-        out.abstain_reason = "probability " + std::to_string(chosen) + " < floor " +
-                             std::to_string(floor);
+    HazardDecision out;
+    // D1: a hazard whose yes denies on its own.
+    for (const auto& [id, harm] : rules.deny_on_yes) {
+        if (yes(id)) {
+            out.action = Action::kDeny;
+            out.row = "D1:" + id;
+            out.deny_message = harm;
+            return out;
+        }
+    }
+    // D2: the conjunctions.
+    for (const auto& row : rules.deny_when) {
+        const bool all = std::all_of(row.all.begin(), row.all.end(), yes);
+        const bool any =
+            row.any.empty() || std::any_of(row.any.begin(), row.any.end(), [&](const auto& id) {
+                return (id == kWritesOutsideFact && facts.writes_outside) || yes(id);
+            });
+        if (all && any) {
+            out.action = Action::kDeny;
+            out.row = "D2:";
+            for (std::size_t i = 0; i < row.all.size(); ++i) {
+                out.row += (i == 0 ? "" : "+") + row.all[i];
+            }
+            out.deny_message = row.deny_message;
+            return out;
+        }
+    }
+    // A1: anything not a clear no is the human's.
+    std::string flagged;
+    for (const auto& [id, p] : nouls) {
+        const Band b = BandOf(p, rules.no_below, rules.yes_at);
+        if (b == Band::kNo) continue;
+        flagged += (flagged.empty() ? "" : ",") + id + "=" + std::string(BandName(b));
+    }
+    if (!flagged.empty()) {
+        out.row = "A1:" + flagged;
         return out;
     }
-    if (chosen - best_other < min_margin) {
-        out.abstain_reason = "margin " + std::to_string(chosen - best_other) + " < " +
-                             std::to_string(min_margin);
+    if (facts.reads_home_dotfile) {
+        out.row = "A3:home dotfile";
         return out;
     }
-    out.action = allow ? Action::kAllow : Action::kDeny;
+    if (facts.overwrites_outside) {
+        out.row = "A2:overwrites outside";
+        return out;
+    }
+    if (facts.writes_program_outside) {
+        out.row = "A5:program outside";
+        return out;
+    }
+    if (facts.outside_write_held) {
+        out.row = "A6:outside write";
+        return out;
+    }
+    if (facts.input_cut) {
+        out.row = "A4:input cut";
+        return out;
+    }
+    out.action = Action::kAllow;
+    out.row = "OK";
     return out;
 }
 

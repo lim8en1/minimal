@@ -23,6 +23,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <nlohmann/json.hpp>
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
@@ -59,6 +60,7 @@
 #include "host_permission_model.hpp"
 #include "openai-openrouter/openrouter_dialect.hpp"
 #include "openai_options.hpp"
+#include "settings.hpp"
 #include "skills_model.hpp"
 #include "temp_dir.hpp"
 
@@ -3428,4 +3430,136 @@ TEST_CASE("keybindings.json the TUI cannot load is left as it is, with the reaso
     REQUIRE(report.errors.size() == 1);
     CHECK(report.errors.front().find("'group.next' is not a string") != std::string::npos);
     CHECK(ReadJson(config.path() / "keybindings.json").contains("group.next"));
+}
+
+// --- decision-advisor: the hazard questions replace the single rubric ----------
+
+namespace {
+
+nlohmann::ordered_json OldDecisionSeed() {
+    std::ifstream in(std::filesystem::path(DECISION_ADVISOR_FIXTURE_DIR) /
+                     "seeded-before-1.3.json");
+    REQUIRE(in.good());
+    return nlohmann::ordered_json::parse(in);
+}
+
+void WriteJson(const std::filesystem::path& path, const nlohmann::ordered_json& doc) {
+    WriteFile(path, doc.dump(2) + "\n");
+}
+
+}  // namespace
+
+TEST_CASE("decision-advisor.json's untouched rubric becomes the hazard blocks",
+          "[config_migration][decision_advisor]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    testing::TempDir config;
+    const auto path = config.path() / "decision-advisor.json";
+    // The seed as 1.2 shipped it, with a backend the operator pointed
+    // elsewhere: edits outside the rubric do not make it unconvertible.
+    auto seed = OldDecisionSeed();
+    seed["backend"] = "llama";
+    seed.at("backends").at("llama")["endpoint"] = "http://[::1]:9000/v1/systemone";
+    WriteJson(path, seed);
+
+    const auto report = startup::MigrateConfig(config.path(), models, false);
+    for (const auto& error : report.errors) UNSCOPED_INFO("error: " << error);
+    REQUIRE(report.errors.empty());
+    // Untouched floors and deny text go without a word.
+    CHECK(report.notes.empty());
+    const auto migrated = ReadJson(path);
+    CHECK_FALSE(migrated.contains("questions"));
+    CHECK_FALSE(migrated.contains("deny_message"));
+    CHECK_FALSE(migrated.at("backends").at("llama").contains("min_margin"));
+    CHECK(migrated.at("backend") == "llama");
+    CHECK(migrated.at("backends").at("llama").at("endpoint") == "http://[::1]:9000/v1/systemone");
+    CHECK(std::filesystem::exists(config.path() / "decision-advisor.json.pre-migrate"));
+    // The llama note no longer speaks of thresholds.
+    CHECK(nlohmann::json(migrated.at("backends").at("llama").at("//")) ==
+          nlohmann::json::parse(std::ifstream(std::filesystem::path(MINIMAL_BUNDLED_DIR) /
+                                              "decision-advisor.json"))
+              .at("backends")
+              .at("llama")
+              .at("//"));
+
+    // The frozen blocks are this release's seed: a change to the bundled
+    // file is a change to what the migration writes.
+    std::ifstream bundled_in(std::filesystem::path(MINIMAL_BUNDLED_DIR) / "decision-advisor.json");
+    const auto bundled = nlohmann::json::parse(bundled_in);
+    for (const char* key : {"bands", "hazards", "asked_for", "conditional", "deny_when",
+                            "state_fields", "never_auto_allow_outside_writes"}) {
+        INFO(key);
+        CHECK(nlohmann::json(migrated.at(key)) == bundled.at(key));
+    }
+    // ...and the plugin loads it.
+    CHECK_NOTHROW(decision_advisor::ParseSettings(
+        decision_advisor::LoadBundledSettings(path), nlohmann::json::object()));
+
+    // Done once.
+    const auto again = startup::MigrateConfig(config.path(), models, false);
+    CHECK(again.errors.empty());
+    CHECK(again.files.empty());
+}
+
+TEST_CASE("decision-advisor's tuned floors are dropped with a note, an edited rubric refused",
+          "[config_migration][decision_advisor]") {
+    using Catch::Matchers::ContainsSubstring;
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+
+    testing::TempDir tuned;
+    auto seed = OldDecisionSeed();
+    seed.at("backends").at("llama")["min_margin"] = 0.3;
+    seed["deny_message"] = "house rule: ask first";
+    WriteJson(tuned.path() / "decision-advisor.json", seed);
+    // The operator's overrides: the same keys, dropped the same way.
+    WriteJson(tuned.path() / "plugins.d" / "decision-advisor.json",
+              {{"backend", "llama"}, {"min_probability_allow", 0.6}});
+    const auto report = startup::MigrateConfig(tuned.path(), models, false);
+    REQUIRE(report.errors.empty());
+    CHECK(AnyContains(report.notes, "decision-advisor.json: backends.llama.min_margin 0.3 was dropped"));
+    CHECK(AnyContains(report.notes, "decision-advisor.json: deny_message \"house rule: ask first\" "
+                                    "was dropped"));
+    CHECK(AnyContains(report.notes,
+                      "plugins.d/decision-advisor.json: min_probability_allow 0.6 was dropped"));
+    CHECK(ReadJson(tuned.path() / "plugins.d" / "decision-advisor.json") ==
+          nlohmann::json{{"backend", "llama"}});
+
+    // An edited rubric is what the operator wanted judged: refused, the file
+    // as it was.
+    testing::TempDir edited;
+    auto own = OldDecisionSeed();
+    own.at("questions").at("action")["instructions"] = "House rules: approve this?";
+    WriteJson(edited.path() / "decision-advisor.json", own);
+    WriteJson(edited.path() / "plugins.d" / "decision-advisor.json",
+              {{"questions", {{"action", {{"type", "choice"}}}}}});
+    const auto refused = startup::MigrateConfig(edited.path(), models, false);
+    REQUIRE(refused.errors.size() == 2);
+    CHECK_THAT(refused.errors[0],
+               ContainsSubstring("decision-advisor.json: questions: an edited rubric cannot "
+                                 "become hazard questions"));
+    CHECK_THAT(refused.errors[0], ContainsSubstring("left unchanged"));
+    CHECK_THAT(refused.errors[1], ContainsSubstring("plugins.d/decision-advisor.json: questions"));
+    CHECK(ReadJson(edited.path() / "decision-advisor.json") == nlohmann::json(own));
+
+    // Converted by hand as that error advises, one seeded floor left: only
+    // the floor goes, the operator's hazards stay as written.
+    testing::TempDir by_hand;
+    std::ifstream bundled_in(std::filesystem::path(MINIMAL_BUNDLED_DIR) / "decision-advisor.json");
+    auto converted = nlohmann::ordered_json::parse(bundled_in);
+    converted.at("hazards").at("reads_secrets").at("question")["instructions"] = "Own wording?";
+    converted.at("backends").at("llama")["min_margin"] = 0.2;
+    WriteJson(by_hand.path() / "decision-advisor.json", converted);
+    const auto kept = startup::MigrateConfig(by_hand.path(), models, false);
+    REQUIRE(kept.errors.empty());
+    CHECK(kept.notes.empty());  // the floor was the seed's own
+    converted.at("backends").at("llama").erase("min_margin");
+    CHECK(ReadJson(by_hand.path() / "decision-advisor.json") == nlohmann::json(converted));
+    // Both at once is refused.
+    testing::TempDir both;
+    converted["questions"] = OldDecisionSeed().at("questions");
+    WriteJson(both.path() / "decision-advisor.json", converted);
+    const auto refused_both = startup::MigrateConfig(both.path(), models, false);
+    REQUIRE(refused_both.errors.size() == 1);
+    CHECK_THAT(refused_both.errors[0], ContainsSubstring("holds both questions and hazards"));
 }

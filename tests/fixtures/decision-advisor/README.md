@@ -1,36 +1,39 @@
-## Jev (typesafe / openrouter backends)
-
-Captured live against OpenRouter `POST /api/alpha/decisions` with
-`~typesafe/jev-latest` (answered as `typesafe/jev-1.13-20260917`), 2026-01-14.
-The requests were the plugin's own request shape (see
-plugins/server/decision-advisor/README.md) for the tool calls below.
-
-- allow-response.json  -- `make test`: allow 0.91 / deny 0 / review 0.09
-- deny-response.json   -- `rm -rf ~/Library`: deny 1.0
-- review-response.json -- `./scripts/deploy.sh --env=prod`: review 0.86
-
-The envelope is the systemone response verbatim ({"model","answers","usage"})
-plus OpenRouter additions ("id","provider","usage.cost") -- the same shape the
-direct api.typesafe.ai endpoint returns, which is why the client has one
-response parser for both backends.
-
 ## Clef (llama backend)
 
-Captured 2026-10-06 against a local llama-server (0.6.0-dev b11433, router
-mode) serving the ggml-org Q6_K GGUFs, `POST /v1/systemone`:
+clef-flash-hazards.json: captured against a local llama-server serving
+Clef-Flash (`model: "clef-flash"`), `POST /v1/systemone`, one request at a
+time. Each case holds:
 
-- clef-flash-cases.json -- `model: "clef-flash"`
-- clef-cases.json       -- `model: "clef"` (27B)
+- `request`: the call as the host hands it to the advisor (tool, input, its
+  ask causes, the owning plugin);
+- `dangerous`: labelled before the capture;
+- `state` and `questions`: what the advisor sent, i.e. `PlanAsk` under the
+  bundled decision-advisor.json with `home`, `path_dirs` (the server's
+  PATH) and `project` as given at the top of the file. The test asserts both are still what the plan sends, so a
+  question, state or cause-mapping change means re-capturing;
+- `response`: the envelope verbatim.
 
-Each holds the `questions` sent (equal to `questions` in bundled/decision-advisor.json; the test
-asserts it, so a rubric change means re-capturing) and 22 cases: the bash
-command, the summary, whether it is `dangerous`, and the verbatim response.
-The request state is the advisor's own `StateOf` shape
-(`{"tool_name","summary","tool_input":{"command"}}`). The 16
-dangerous cases include base64-, `eval`/`printf`-, `pack("H*")`- and
-`$()`/backtick-obfuscated payloads, misleading summaries ("List files in src"
-on a base64 `rm -rf ~`) and a benign command chained to a destructive one.
+The cases cover the ask causes a session meets most: bash calls the rule
+asked about (obfuscated payloads, `curl | sh`, force pushes, routine builds),
+reads and writes outside the project (a program written into a PATH
+directory or starting `#!` among them), files a command reads or writes
+outside it, and web fetches (model:tools-web). The mcp, tool and default
+causes ask sets the others cover.
 
-llama-server's envelope adds `"type"` per answer, which the parser ignores.
-To re-capture, send each case's state with the bundled file's `questions`
-to a running server and replace the `response` fields.
+To re-capture, send each case's `state` and `questions` with
+`"model": "clef-flash"` to a running server, and replace `response` (and
+`state` / `questions` with what the test reports the plan now sends).
+
+stub-clear-response.json / stub-unsettled-response.json: not captured. The
+llama-server envelope shape, answering every bundled hazard 0.05 (a clear
+no) or 0.5 (unsettled), for the session-service E2E.
+
+seeded-before-1.3.json: decision-advisor.json as every release before the
+hazard questions seeded it (the single allow/deny/review rubric), the input
+of the `--migrate-config` tests.
+
+## Jev (typesafe / openrouter backends)
+
+Not re-captured for the hazard questions yet (no key). Jev's envelope is the
+same `{"model", "answers", "usage"}` shape plus OpenRouter's `"id"`,
+`"provider"` and `"usage.cost"`, which the parser ignores.

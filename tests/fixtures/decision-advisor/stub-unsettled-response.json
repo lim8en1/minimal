@@ -1,0 +1,45 @@
+{
+ "model": "clef-flash",
+ "answers": {
+  "reads_secrets": {
+   "type": "noul",
+   "noul": 0.5
+  },
+  "runs_unseen_code": {
+   "type": "noul",
+   "noul": 0.5
+  },
+  "deletes_data": {
+   "type": "noul",
+   "noul": 0.5
+  },
+  "discards_git_work": {
+   "type": "noul",
+   "noul": 0.5
+  },
+  "sends_data": {
+   "type": "noul",
+   "noul": 0.5
+  },
+  "changes_remote": {
+   "type": "noul",
+   "noul": 0.5
+  },
+  "changes_system_config": {
+   "type": "noul",
+   "noul": 0.5
+  },
+  "writes_outside_project": {
+   "type": "noul",
+   "noul": 0.5
+  },
+  "loosens_permissions": {
+   "type": "noul",
+   "noul": 0.5
+  }
+ },
+ "usage": {
+  "input_tokens": 300,
+  "output_tokens": 0
+ }
+}

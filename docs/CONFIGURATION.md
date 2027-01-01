@@ -92,6 +92,14 @@ A config from before 1.1 (a `permissions.json`, presets with
 `allowed_tools` / `permission_mode`) converts in the same run: see
 [Upgrading from `permissions.json`](#upgrading-from-permissionsjson).
 
+After 1.2, the same run replaces `decision-advisor.json`'s single
+allow/deny/review rubric (`questions`, the `min_probability_*` floors,
+`min_margin`, `deny_message`) with the hazard questions, when the rubric is
+as shipped; a floor or deny text you changed is dropped with a note. An
+edited rubric, or a `questions` in `plugins.d/decision-advisor.json`, is
+reported and left as it is: move what it asks into `hazards` and
+`asked_for` by hand ([its README](../plugins/server/decision-advisor/README.md#configuration)).
+
 **What to change by hand:**
 
 - **The command line: `minimal run` replaces `-p`.** Scripts and launch rules
@@ -358,7 +366,7 @@ too, or that is word motion, is reported for you to rebind.
 | `prompts/<name>.md` | server | optional | missing `prompts/compression.md` → warning |
 | `skills/<name>/SKILL.md` | server (`skills` plugin) | optional | a skill that fails to load is listed with its reason and refused by the `skill` tool; the others load. Bundled: `prompt-writing-and-qa`; `minimal-headless` and `minimal-headless-node` (running other minimal agents with `minimal run`; granted to `build`, `helper`, `general` and `review-lead`) |
 | `cost-rates.json` | server | optional | cost-tracker's fallback price table; each entry names the `platform` whose own API it prices (cost-tracker README, "Pricing"); an entry without one -- a copy seeded before entries had one -- prices no new turn: add it, or take the new file with `update-config` |
-| `decision-advisor.json` | server (`decision-advisor` plugin) | required when the plugin is enabled | every advisor default: backend profiles, retry, thresholds, questions; missing, unknown key or bad value → the plugin does not load (named field) |
+| `decision-advisor.json` | server (`decision-advisor` plugin) | required when the plugin is enabled | every advisor default: backend profiles, retry, bands, the hazard questions and which ask cause asks which, `never_auto_allow_outside_writes` (opt-in: no write outside the project is auto-allowed); missing, unknown key or bad value → the plugin does not load (named field) |
 | `plugins/` (dir) | server | optional | user plugins scanned here (docs/PLUGINS.md) |
 | `client-plugins.json` | client | optional | malformed or an invalid entry → warning; the file is not rewritten, and a plugin whose entry is invalid stays as the entry said (`enabled`, when that much reads) or off -- never back on by default. `retire_missing_bundled` as in `plugins.json` |
 | `client-plugins.d/<name>.json` | client | optional | one per client plugin, the same rules as `plugins.d/` (a bad file → that plugin does not load, with a warning), except that a client plugin declares no schema, so the file of one that takes no settings is not checked |

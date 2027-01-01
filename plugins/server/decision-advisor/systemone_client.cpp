@@ -7,6 +7,7 @@
 #include <random>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "decision.hpp"
 #include "minimal/common/logger.hpp"
@@ -84,10 +85,10 @@ std::chrono::milliseconds ApplyJitter(std::chrono::milliseconds delay, double ji
     return std::chrono::milliseconds(static_cast<int64_t>(std::max(0.0, scaled)));
 }
 
-nlohmann::json BuildBody(const Settings& settings, const nlohmann::json& state) {
+nlohmann::json BuildBody(const Settings& settings, const nlohmann::json& state,
+                         nlohmann::json questions) {
     // Identical shape for every backend (verified live): {"state", "model",
     // "questions"} with the model id VALUE carrying the backend namespace.
-    nlohmann::json questions = settings.questions;
     for (auto it = settings.extra_questions.begin(); it != settings.extra_questions.end(); ++it) {
         questions[it.key()] = it.value();  // fan-out: same request, logged only
     }
@@ -153,9 +154,14 @@ std::chrono::milliseconds BackoffFor(int attempt, const Settings& settings) {
 
 SystemOneOutcome AskSystemOne(const net::HttpClient& http, const Settings& settings,
                               const std::string& api_key, const nlohmann::json& state,
+                              const nlohmann::json& questions,
                               std::function<bool()> is_cancelled) {
     SystemOneOutcome outcome;
     if (!is_cancelled) is_cancelled = [] { return false; };
+    // The answers the caller acts on: every question it asked, never the
+    // extra_questions merged in beside them (logged only).
+    std::vector<std::string> ids;
+    for (const auto& item : questions.items()) ids.push_back(item.key());
 
     const auto started = std::chrono::steady_clock::now();
     const auto deadline = started + std::chrono::milliseconds(settings.budget_ms);
@@ -164,7 +170,7 @@ SystemOneOutcome AskSystemOne(const net::HttpClient& http, const Settings& setti
     request.url = settings.endpoint;
     // Replace, not throw, on invalid UTF-8 (a summary cut mid-character):
     // a throw here would skip the call and its decision-log line alike.
-    request.body = BuildBody(settings, state)
+    request.body = BuildBody(settings, state, questions)
                        .dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
     // An empty key sends no header at all -- a local llama-server started
     // without --api-key -- rather than a "Bearer " with nothing after it.
@@ -243,13 +249,13 @@ SystemOneOutcome AskSystemOne(const net::HttpClient& http, const Settings& setti
             }
             // A 2xx body that is not the expected envelope is a contract
             // violation: never retried (it would recur), never guessed at.
-            auto choice = ExtractActionAnswer(parsed);
-            if (choice == std::nullopt) {
-                outcome.abstain_reason = "response carries no 'action' choice answer";
+            auto nouls = ExtractNouls(parsed, ids);
+            if (nouls == std::nullopt) {
+                outcome.abstain_reason = std::string(kNoNoulAnswers);
                 break;
             }
             outcome.ok = true;
-            outcome.choice = std::move(choice);
+            outcome.nouls = std::move(nouls);
             outcome.answer = parsed.at("answers");
             if (auto model = parsed.find("model"); model != parsed.end() && model->is_string()) {
                 outcome.answered_model = model->get<std::string>();

@@ -2,8 +2,10 @@
 
 #include <chrono>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include <nlohmann/json.hpp>
 
@@ -14,7 +16,7 @@
 
 namespace minimal::decision_advisor {
 
-// The outcome of one AskSystemOne call, after retries. `answer`/`choice` are set
+// The outcome of one AskSystemOne call, after retries. `answer`/`nouls` are set
 // exactly when the endpoint answered 2xx with a parseable envelope; every
 // other terminal condition -- budget exhausted, retries spent, cancel,
 // non-retryable status, unparseable body -- is `abstain` with a reason for
@@ -24,19 +26,21 @@ namespace minimal::decision_advisor {
 struct SystemOneOutcome {
     bool ok = false;
     nlohmann::json answer;      // the verbatim answers map (present when ok)
-    // The SAME ExtractActionAnswer call that validates the envelope already
-    // produces this; carrying it here means the caller (DecisionAdvisor::
-    // Advise) doesn't have to wrap `answer` back into a fake envelope and
-    // parse it a second time just to get what this struct already computed.
-    std::optional<ChoiceAnswer> choice;
+    // p(yes) of every question asked, from the same ExtractNouls call that
+    // validated the envelope (set exactly when ok).
+    std::optional<std::map<std::string, double>> nouls;
     std::string answered_model;  // the response's model field, when present
     std::string abstain_reason;  // when !ok
     int attempts = 0;
     std::chrono::milliseconds total{0};
 };
 
-// Asks Jev one systemone question set about `state` and returns the raw
-// envelope (answers["action"] is what ResolveDecision reads).
+// Why a 2xx answer was refused: not every question came back as a Noul.
+inline constexpr std::string_view kNoNoulAnswers = "response lacks a noul answer to a question";
+
+// Asks one systemone question set -- `questions`, each a Noul, plus
+// settings.extra_questions -- about `state`, and returns the envelope with
+// p(yes) of every one of `questions` (what ResolveHazards reads).
 //
 // Retry/budget loop, shaped after TypeSafe's own SDK RetryPolicy (their
 // defaults: max_retries 2, backoff 500ms doubling to 5s, jitter 0.25, retry
@@ -53,8 +57,9 @@ struct SystemOneOutcome {
 // to the budget remaining, so no server header can stretch one call past the
 // budget. `jitter` 0 makes the delays deterministic (tests).
 SystemOneOutcome AskSystemOne(const net::HttpClient& http, const Settings& settings,
-                  const std::string& api_key, const nlohmann::json& state,
-                  std::function<bool()> is_cancelled);
+                              const std::string& api_key, const nlohmann::json& state,
+                              const nlohmann::json& questions,
+                              std::function<bool()> is_cancelled);
 
 // The policy delay before retry `attempt + 1`, before jitter: backoff_initial_ms
 // doubled per attempt, saturating at backoff_max_ms.
