@@ -7,11 +7,31 @@
 #include <ftxui/component/event.hpp>
 #include <nlohmann/json.hpp>
 
+#include "minimal/client/sdk/key_event_parser.hpp"
+#include "minimal/client/sdk/list_model.hpp"
 #include "policy.hpp"
 
 namespace minimal::client::cost_view {
 
 namespace {
+
+constexpr std::string_view kPeriodAction = "cost.panel.period";
+constexpr std::string_view kScopeAction = "cost.panel.scope";
+
+// The panel's own keys, and the list widget's scroll keys as every list view
+// declares them (one rebinding moves them everywhere).
+std::vector<plugins::DeclaredAction> PanelActions() {
+    std::vector<plugins::DeclaredAction> actions{
+        {std::string(kPeriodAction), "tab", "spend: the next period (hour, day, week, month)"},
+        {std::string(kScopeAction), "p", "spend: every session / this project"}};
+    for (auto& action : ListActions()) {
+        if (action.id == kListUp || action.id == kListDown || action.id == kListPageUp ||
+            action.id == kListPageDown || action.id == kListFirst || action.id == kListLast) {
+            actions.push_back(std::move(action));
+        }
+    }
+    return actions;
+}
 
 constexpr char kStatePeriodKey[] = "period";
 constexpr char kStateScopeKey[] = "scope";
@@ -20,24 +40,66 @@ constexpr char kScopeAll[] = "all";
 
 }  // namespace
 
-SpendPanelView::SpendPanelView(std::shared_ptr<SpendFeed> feed, plugins::HostUi* ui)
-    : feed_(std::move(feed)), ui_(ui),
-      spec_{"cost.panel", "spend", plugins::ViewPlacement::Panel, "alt+u"} {
+SpendPanelView::SpendPanelView(std::shared_ptr<SpendFeed> feed, plugins::HostUi* ui,
+                               const plugins::ActionKeys* keys)
+    : feed_(std::move(feed)), ui_(ui), keys_(keys),
+      spec_{"cost.panel", "spend", plugins::ViewPlacement::Panel, "alt+u", "", PanelActions()} {
     auto body = ftxui::Renderer([this] { return RenderBody(); });
-    // Tab cycles hour -> day -> week -> month and `p` flips the scope; they
-    // reach here only while the panel holds focus. Every other event falls
-    // through -- `p` too when there is no project to scope to.
-    component_ = ftxui::CatchEvent(std::move(body), [this](const ftxui::Event& event) {
-        if (event == ftxui::Event::Tab) {
-            *period_ = NextSpendPeriod(*period_);
-        } else if (event == ftxui::Event::Character('p') && !feed_->project().empty()) {
-            *scope_ = *scope_ == SpendScope::kAll ? SpendScope::kProject : SpendScope::kAll;
+    // They reach here only while the panel holds focus.
+    component_ = ftxui::CatchEvent(std::move(body),
+                                   [this](const ftxui::Event& event) { return OnEvent(event); });
+}
+
+bool SpendPanelView::Is(std::string_view action, const ftxui::Event& event) const {
+    if (keys_ != nullptr) return keys_->Matches(action, event);
+    for (const auto& declared : spec_.actions) {
+        if (declared.id != action) continue;
+        for (const auto& key : ParseKeySpec(declared.default_key)) {
+            if (key == event) return true;
+        }
+    }
+    return false;
+}
+
+std::string SpendPanelView::KeyName(std::string_view action) const {
+    if (keys_ != nullptr) return keys_->KeyFor(action);
+    for (const auto& declared : spec_.actions) {
+        if (declared.id == action) return declared.default_key;
+    }
+    return {};
+}
+
+bool SpendPanelView::OnEvent(const ftxui::Event& event) {
+    // The period cycles hour -> day -> week -> month and the scope flips,
+    // each from the newest bucket. Every other event falls through -- the
+    // scope's key too when there is no project to scope to.
+    if (Is(kPeriodAction, event)) {
+        *period_ = NextSpendPeriod(*period_);
+    } else if (Is(kScopeAction, event) && !feed_->project().empty()) {
+        *scope_ = *scope_ == SpendScope::kAll ? SpendScope::kProject : SpendScope::kAll;
+    } else {
+        // The bucket list scrolls, by a row or a page, toward older buckets.
+        const int last = std::max(0, bucket_count_ - 1);
+        if (Is(kListFirst, event)) {
+            scroll_ = 0;
+        } else if (Is(kListLast, event)) {
+            scroll_ = last;
+        } else if (Is(kListUp, event)) {
+            scroll_ = std::max(0, scroll_ - 1);
+        } else if (Is(kListDown, event)) {
+            scroll_ = std::min(last, scroll_ + 1);
+        } else if (Is(kListPageUp, event)) {
+            scroll_ = std::max(0, scroll_ - kSpendPageRows);
+        } else if (Is(kListPageDown, event)) {
+            scroll_ = std::min(last, scroll_ + kSpendPageRows);
         } else {
             return false;
         }
-        SaveChoices();
         return true;
-    });
+    }
+    scroll_ = 0;
+    SaveChoices();
+    return true;
 }
 
 const plugins::ViewSpec& SpendPanelView::spec() const { return spec_; }
@@ -84,8 +146,9 @@ ftxui::Element SpendPanelView::RenderBody() const {
         text(std::string(" spend · ") + (project ? "project · " : "") + "by " +
              SpendPeriodName(period)) |
             color(ColorFor("syntax_function")),
-        text(std::string(" (tab: period") + (can_scope ? (project ? " · p: all" : " · p: project")
-                                                       : "") +
+        text(" (" + KeyName(kPeriodAction) + ": period" +
+             (can_scope ? " · " + KeyName(kScopeAction) + (project ? ": all" : ": project")
+                        : std::string()) +
              ")") |
             color(ColorFor("system_message")),
     });
@@ -137,10 +200,10 @@ ftxui::Element SpendPanelView::RenderBody() const {
         total += " (" + std::to_string(snapshot.total.unpriced_turns) + " unpriced)";
     }
     if (snapshot.skipped_sessions > 0) {
-        total += " · " + std::to_string(snapshot.skipped_sessions) + " unreadable session(s)";
+        total += " · " + std::to_string(snapshot.skipped_sessions) + " unreadable session(s) not counted";
     }
     if (snapshot.unplaced_sessions > 0) {
-        total += " · " + std::to_string(snapshot.unplaced_sessions) + " unplaced session(s)";
+        total += " · " + std::to_string(snapshot.unplaced_sessions) + " unplaced session(s) not counted";
     }
     rows.push_back(text(total) | color(ColorFor("system_message")));
 
@@ -154,9 +217,17 @@ ftxui::Element SpendPanelView::RenderBody() const {
         label_width = std::max(label_width, bucket.label.size());
         cost_width = std::max(cost_width, FormatSpendCost(bucket).size());
     }
-    // Newest first: the current bucket stays in view however short the panel.
+    // Newest first: the current bucket stays in view however short the panel,
+    // until the list keys scroll toward older ones (the count above says how
+    // many are newer than the first shown).
+    bucket_count_ = static_cast<int>(count);
+    scroll_ = std::clamp(scroll_, 0, std::max(0, bucket_count_ - 1));
     Elements buckets;
-    for (auto it = snapshot.buckets.rbegin(); it != snapshot.buckets.rend(); ++it) {
+    if (scroll_ > 0) {
+        buckets.push_back(text(" ↑ " + std::to_string(scroll_) + " newer") |
+                          color(ColorFor("system_message")));
+    }
+    for (auto it = snapshot.buckets.rbegin() + scroll_; it != snapshot.buckets.rend(); ++it) {
         const bool empty = it->turns <= 0;
         const Decorator dim = color(ColorFor(empty ? "muted" : "system_message"));
         const Decorator cost_style = empty ? dim : Decorator(nothing);

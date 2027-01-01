@@ -77,12 +77,20 @@ void TotalsFeed::RunLoop() {
             fresh_stream_ = true;
         }
         bool delivered = false;
-        const SubscribeOutcome outcome =
-            api_->PluginSubscribe(kPluginName, kMethod, "{}",
-                                  [this, &delivered](const std::string& payload) {
-                                      delivered = true;
-                                      return OnPayload(payload);
-                                  });
+        // A throw from the seam ends this thread and, uncaught, the client:
+        // contained as a failed stream, the polls carry on (SessionFeed's rule).
+        SubscribeOutcome outcome = SubscribeOutcome::kError;
+        try {
+            outcome = api_->PluginSubscribe(kPluginName, kMethod, "{}",
+                                            [this, &delivered](const std::string& payload) {
+                                                delivered = true;
+                                                return OnPayload(payload);
+                                            });
+        } catch (const std::exception& error) {
+            common::DefaultLogger().warn("cost-view: totals stream threw: {}", error.what());
+        } catch (...) {
+            common::DefaultLogger().warn("cost-view: totals stream threw");
+        }
         {
             std::lock_guard<std::mutex> lock(mtx_);
             if (stop_) return;
@@ -251,11 +259,17 @@ bool TotalsFeed::ApplyLocked(const std::string& session_id, const nlohmann::json
 
 std::optional<nlohmann::json> TotalsFeed::Fetch(const std::string& session_id) const {
     const nlohmann::json payload{{"session_id", session_id}};
-    const auto response = api_->PluginCall(kPluginName, kMethod, payload.dump());
-    if (!response.has_value()) return std::nullopt;   // refused, unknown session, or transport
+    // Contained: the worker thread is the caller (see RunLoop).
     try {
+        const auto response = api_->PluginCall(kPluginName, kMethod, payload.dump());
+        if (!response.has_value()) return std::nullopt;   // refused, unknown session, or transport
         return nlohmann::json::parse(*response);
-    } catch (const std::exception&) {
+    } catch (const nlohmann::json::parse_error&) {
+        return std::nullopt;   // a malformed answer: no figures, as before
+    } catch (const std::exception& error) {
+        common::DefaultLogger().warn("cost-view: totals call failed: {}", error.what());
+        return std::nullopt;
+    } catch (...) {
         return std::nullopt;
     }
 }

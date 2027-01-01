@@ -39,4 +39,8 @@ inline constexpr std::chrono::milliseconds kSpendRefreshInterval = std::chrono::
 // cost on one line of a side panel.
 inline constexpr int kSpendBarWidth = 20;
 
+// A page key scrolls the bucket list this many rows: about the panel's
+// height, less a row to keep the reader's place.
+inline constexpr int kSpendPageRows = 6;
+
 }  // namespace minimal::client::cost_view
