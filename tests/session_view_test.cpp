@@ -325,6 +325,26 @@ TEST_CASE("the sessions view: a next_cursor that does not move on ends the listi
     CHECK(host.queries.size() == 2);
 }
 
+TEST_CASE("the sessions view: Escape with a typed filter clears it, the picker stays",
+          "[session_view][regression]") {
+    FakeHost host;
+    session_view::SessionsView view(host.seams());
+    view.OnTheme(TestTheme());
+    auto component = view.component();
+    const auto* aware = dynamic_cast<const client::EscapeAware*>(component.get());
+    REQUIRE(aware != nullptr);
+    view.OnShow();
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 100, 40); };
+    REQUIRE(Eventually([&] { return frame().find("session 0") != std::string::npos; }));
+    CHECK_FALSE(aware->WantsEscape());   // nothing typed: the host's Escape closes
+    minimal::testing::SendEvent(component, ftxui::Event::Character('1'));
+    (void)frame();
+    CHECK(aware->WantsEscape());         // the view's: the menu clears the filter
+    minimal::testing::SendEvent(component, ftxui::Event::Escape);
+    (void)frame();
+    CHECK_FALSE(aware->WantsEscape());
+}
+
 TEST_CASE("the sessions view: ctrl+d asks first; Escape or n cancels, y deletes and refetches",
           "[session_view]") {
     FakeHost host;

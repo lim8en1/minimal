@@ -70,7 +70,12 @@ public:
         if (event.is_mouse()) {
             // A click may move the cursor off the run a question is about:
             // the question goes (a wheel or a move changes nothing).
-            if (event.mouse().motion == ftxui::Mouse::Pressed) Settle();
+            // A wheel tick reports Pressed too: only a button is a click.
+            const auto button = event.mouse().button;
+            const bool wheel = button == ftxui::Mouse::WheelUp || button == ftxui::Mouse::WheelDown ||
+                               button == ftxui::Mouse::WheelLeft ||
+                               button == ftxui::Mouse::WheelRight;
+            if (event.mouse().motion == ftxui::Mouse::Pressed && !wheel) Settle();
             return inner_->OnEvent(std::move(event));
         }
         // The verbs need a host to ask; without one their keys are the
