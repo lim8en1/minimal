@@ -35,6 +35,7 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
     std::vector<ObserverEvent> events;
     std::set<std::string> present;
     TabInfo focused;
+    ++pass_;
 
     for (const auto& snap : tabs) {
         TabInfo info;
@@ -87,7 +88,7 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
                 break;
             }
         }
-        replay = {snap.turns_started, snap.turns_ended, info.session_id};
+        replay = {snap.turns_started, snap.turns_ended, info.session_id, pass_};
         seen.turns_started = snap.turns_started;
         seen.turns_ended = snap.turns_ended;
 
@@ -114,13 +115,21 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
         seen.sessions = sessions;
     }
 
-    // A view no tab shows any more is forgotten: shown again, it is a slot
-    // made anew.
-    for (auto it = views_.begin(); it != views_.end();) {
-        const bool shown = std::any_of(tabs.begin(), tabs.end(), [&](const auto& snap) {
-            return snap.view_id == it->first;
-        });
-        it = shown ? std::next(it) : views_.erase(it);
+    // A view no tab shows any more is kept (its slot may be shown again, its
+    // turns where they stood), the least recently shown forgotten past the
+    // bound.
+    for (;;) {
+        std::size_t unshown = 0;
+        auto oldest = views_.end();
+        for (auto it = views_.begin(); it != views_.end(); ++it) {
+            if (it->second.last_shown == pass_) continue;
+            ++unshown;
+            if (oldest == views_.end() || it->second.last_shown < oldest->second.last_shown) {
+                oldest = it;
+            }
+        }
+        if (unshown <= kObserverUnshownViews) break;
+        views_.erase(oldest);
     }
 
     for (auto it = seen_.begin(); it != seen_.end();) {
@@ -141,7 +150,12 @@ std::vector<ObserverEvent> ObserverEventDeriver::Derive(
 
 void ObserverDispatcher::Deliver(const std::vector<ObserverEvent>& events) {
     using Kind = ObserverEvent::Kind;
-    for (const auto& observer : registry_.All()) {
+    const auto& observers = registry_.All();
+    for (std::size_t i = 0; i < observers.size(); ++i) {
+        const auto& observer = observers[i];
+        // Whose it is, for the warnings: the plugin to disable or report.
+        const std::string& owner = registry_.owners()[i];
+        const std::string_view who = owner.empty() ? std::string_view("<core>") : owner;
         int& throws = throws_[observer.get()];
         for (const auto& event : events) {
             if (throws >= kMaxPluginThrows) break;
@@ -164,12 +178,14 @@ void ObserverDispatcher::Deliver(const std::vector<ObserverEvent>& events) {
                 throws = 0;   // CONSECUTIVE throws disable (kMaxPluginThrows), like every guard
             } catch (const std::exception& error) {
                 ++throws;
-                common::DefaultLogger().warn("plugin observer threw: {}{}", error.what(),
+                common::DefaultLogger().warn("client plugin '{}': observer threw: {}{}", who,
+                                             error.what(),
                                              throws >= kMaxPluginThrows ? " -- disabled" : "");
             } catch (...) {
                 ++throws;
-                common::DefaultLogger().warn("plugin observer threw a non-standard exception{}",
-                                             throws >= kMaxPluginThrows ? " -- disabled" : "");
+                common::DefaultLogger().warn(
+                    "client plugin '{}': observer threw a non-standard exception{}", who,
+                    throws >= kMaxPluginThrows ? " -- disabled" : "");
             }
         }
     }

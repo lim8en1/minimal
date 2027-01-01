@@ -120,7 +120,8 @@ public:
     // not offered.
     // `only_hook`, when set, is the one RegistryHook::label whose hook runs
     // (`minimal plugin call` loads for "methods" alone: no other plugin code
-    // starts -- no view, no segment's subscription).
+    // starts -- no view, no segment's subscription). A label no hook has
+    // throws std::invalid_argument.
     ClientPluginLoader(ClientRegistries& registries, PluginHostSeams seams = {},
                        std::string_view only_hook = {});
     ~ClientPluginLoader();

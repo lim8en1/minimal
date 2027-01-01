@@ -127,4 +127,10 @@ inline constexpr std::size_t kStatusGroupGap = 2;
 // log an error per repaint, and one transient failure is forgiven.
 inline constexpr int kMaxPluginThrows = 3;
 
+// The turn counters the observer pump keeps for views no tab shows now (their
+// slot may still be alive, within its detach grace, and shown again): the
+// oldest forgotten past this many. A view id is never reused, so one kept
+// too long is only memory.
+inline constexpr std::size_t kObserverUnshownViews = 64;
+
 }  // namespace minimal::client

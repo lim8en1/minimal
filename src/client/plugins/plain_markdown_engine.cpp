@@ -24,7 +24,9 @@ private:
     static Element Lines(std::string_view text) {
         ftxui::Elements lines;
         std::size_t start = 0;
-        while (start <= text.size()) {
+        // Not `<=`: a text ending in a newline (as a persisted block
+        // usually does) drew a blank paragraph after its last line.
+        while (start < text.size()) {
             const std::size_t end = text.find('\n', start);
             const std::string_view line =
                 text.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start);
@@ -48,7 +50,11 @@ private:
 
 void RegisterPlainMarkdownEngine(MarkdownEngineRegistry& registry) {
     if (registry.held()) return;  // a markdown plugin owns the slot
-    registry.Register(std::make_unique<PlainMarkdownEngine>());  // outside any window: core's
+    registry.Register(MakePlainMarkdownEngine());  // outside any window: core's
+}
+
+std::unique_ptr<MarkdownEngine> MakePlainMarkdownEngine() {
+    return std::make_unique<PlainMarkdownEngine>();
 }
 
 }  // namespace minimal::client::plugins

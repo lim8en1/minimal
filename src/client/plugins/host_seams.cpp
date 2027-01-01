@@ -1,6 +1,7 @@
 #include "minimal/client/plugins/host_seams.hpp"
 
 #include "minimal/client/config_file_io.hpp"
+#include "minimal/client/plugins/core_registrations.hpp"
 
 #include <poll.h>
 #include <unistd.h>
@@ -54,12 +55,15 @@ class HostAttentionSink final : public AttentionSink {
 public:
     HostAttentionSink(AttentionState* state, HostUi* ui) : state_(state), ui_(ui) {}
 
+    // No state (a host without a tab bar): ignored, no frame asked for.
     void RaiseTab(const std::string& session_id) override {
-        if (state_ != nullptr) state_->RaiseTab(session_id);
+        if (state_ == nullptr) return;
+        state_->RaiseTab(session_id);
         Redraw();
     }
     void ClearTab(const std::string& session_id) override {
-        if (state_ != nullptr) state_->ClearTab(session_id);
+        if (state_ == nullptr) return;
+        state_->ClearTab(session_id);
         Redraw();
     }
 
@@ -671,33 +675,32 @@ private:
     const WidgetKitRegistry& registry_;
 };
 
-class HostMarkdownEngine final : public MarkdownEngine {
-public:
-    explicit HostMarkdownEngine(const MarkdownEngineRegistry& registry) : registry_(registry) {}
-    ftxui::Element Render(std::string_view markdown_text, const Theme& theme) const override {
-        return Engine().Render(markdown_text, theme);
-    }
-    ftxui::Element RenderWith(std::string_view markdown_text, const Theme& theme,
-                              const MarkdownOptions& options) const override {
-        return Engine().RenderWith(markdown_text, theme, options);
-    }
-    std::unique_ptr<Stream> MakeStream() const override { return Engine().MakeStream(); }
-
-private:
-    // Throws while the slot is empty -- only during registration.
-    const MarkdownEngine& Engine() const {
-        const MarkdownEngine* engine = registry_.get();
-        if (engine == nullptr) throw std::logic_error("no markdown engine during registration");
-        return *engine;
-    }
-
-    const MarkdownEngineRegistry& registry_;
-};
-
 }  // namespace
 
-std::unique_ptr<MarkdownEngine> MakeHostMarkdownEngine(const MarkdownEngineRegistry& registry) {
-    return std::make_unique<HostMarkdownEngine>(registry);
+HostMarkdownEngine::HostMarkdownEngine(const MarkdownEngineRegistry& registry)
+    : registry_(&registry), plain_(MakePlainMarkdownEngine()) {}
+
+ftxui::Element HostMarkdownEngine::Render(std::string_view markdown_text,
+                                          const Theme& theme) const {
+    return Engine().Render(markdown_text, theme);
+}
+
+ftxui::Element HostMarkdownEngine::RenderWith(std::string_view markdown_text, const Theme& theme,
+                                              const MarkdownOptions& options) const {
+    return Engine().RenderWith(markdown_text, theme, options);
+}
+
+std::unique_ptr<MarkdownEngine::Stream> HostMarkdownEngine::MakeStream() const {
+    return Engine().MakeStream();
+}
+
+const MarkdownEngine& HostMarkdownEngine::Engine() const {
+    const MarkdownEngineRegistry* registry = registry_.load();
+    if (registry == nullptr) return *plain_;   // detached: its registry is going
+    const MarkdownEngine* engine = registry->get();
+    // Throws while the slot is empty -- only during registration.
+    if (engine == nullptr) throw std::logic_error("no markdown engine during registration");
+    return *engine;
 }
 
 std::unique_ptr<WidgetKit> MakeHostWidgetKit(const WidgetKitRegistry& registry) {

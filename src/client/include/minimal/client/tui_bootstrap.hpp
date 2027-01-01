@@ -107,8 +107,12 @@ struct TuiEnvironment {
     // The CodeHighlighter plugins get; attached to `highlighter` once built.
     std::unique_ptr<plugins::HostCodeHighlighter> host_highlighter;
     // The MarkdownEngine plugins get (forwarding to registries.markdown_engine).
-    std::unique_ptr<plugins::MarkdownEngine> host_markdown;
-    // The ActionKeys plugins get: attached to `keymap` once it is built.
+    // Declared before the registries, so every plugin object is gone before
+    // it is -- but it forwards into them: TuiApp::Shutdown detaches it first.
+    std::unique_ptr<plugins::HostMarkdownEngine> host_markdown;
+    // The ActionKeys plugins get: attached to `keymap` once it is built. It
+    // outlives `keymap` and `keybindings` the same way, and is detached in
+    // TuiApp::Shutdown the same way.
     std::unique_ptr<plugins::HostActionKeys> host_action_keys;
 
     plugins::ClientRegistries registries;

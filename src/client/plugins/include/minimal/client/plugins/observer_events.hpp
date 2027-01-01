@@ -65,8 +65,13 @@ private:
         // Whose counters these are: a view id shown again for another
         // session starts over, not from the last one's count.
         std::string session_id;
+        std::uint64_t last_shown = 0;   // the Derive pass that last saw it shown
     };
+    // Kept while no tab shows them too (kObserverUnshownViews): a slot
+    // outlives being unshown for its detach grace, and a tab opening on it
+    // again replayed its past turns as new ones.
     std::map<std::string, ViewTurns> views_;
+    std::uint64_t pass_ = 0;
     TabInfo focused_;
 };
 
