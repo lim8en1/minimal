@@ -1,5 +1,6 @@
 #include "streaming_markdown_view.hpp"
 
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -275,6 +276,55 @@ TEST_CASE("the md4c stream repaints a finalized block in a swapped theme", "[mar
     CHECK(color_of_code() == theme.ColorFor("syntax_string"));
 }
 
+TEST_CASE("an empty first render does not hold the first text for a debounce", "[markdown]") {
+    Fixture f;
+    f.view.Render();   // the row drawn before any token arrived
+    REQUIRE(f.renderer->calls == 1);
+    f.view.AppendDelta("hello");
+    f.view.Render();   // no time advance
+    CHECK(f.renderer->calls == 2);
+    CHECK(f.renderer->last_text == "hello");
+}
+
+TEST_CASE("a Finalize whose render throws is not final", "[markdown]") {
+    bool fail = false;
+    int calls = 0;
+    std::chrono::steady_clock::time_point now{};
+    StreamingMarkdownView view(
+        [&](std::string_view text) {
+            ++calls;
+            if (fail) throw std::runtime_error("render failed");
+            return ftxui::text(std::string(text));
+        },
+        [&] { return now; }, {});
+    view.AppendDelta("a");
+    view.Render();
+    view.AppendDelta("b");
+    fail = true;
+    CHECK_THROWS(view.Finalize());
+    fail = false;
+    now += kMaxMarkdownReparseDebounce;
+    view.Render();   // not the frozen "a": the text is reparsed
+    CHECK(calls == 3);
+}
+
+TEST_CASE("the md4c stream keeps a Finalize a delta overtook", "[markdown]") {
+    // A delta between Finalize and the next Render cancelled the
+    // authoritative reparse: the frame showed the debounced element.
+    const Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    plugins::MarkdownEngineRegistry engines;
+    RegisterEngine(engines, nullptr, nullptr);
+    auto stream = engines.get()->MakeStream();
+    stream->AppendDelta("one");
+    (void)stream->Render(theme);
+    stream->AppendDelta(" two");
+    stream->Finalize();
+    stream->AppendDelta(" three");
+    ftxui::Screen screen(30, 1);
+    ftxui::Render(screen, stream->Render(theme));   // within the debounce
+    CHECK(screen.ToString().find("one two three") != std::string::npos);
+}
+
 TEST_CASE("the md4c renderer keeps a control-character entity literal", "[markdown]") {
     // &#10; decoded to a newline inside a cell, which breaks the drawn row.
     const Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
@@ -283,6 +333,34 @@ TEST_CASE("the md4c renderer keeps a control-character entity literal", "[markdo
     CHECK(rows[0].find("&#10;") != std::string::npos);
     CHECK(rows[0].find("&#27;") != std::string::npos);
     CHECK(rows[1].find('b') == std::string::npos);   // nothing moved to a row of its own
+}
+
+TEST_CASE("the md4c renderer breaks words at a tab or an inline HTML newline", "[markdown]") {
+    const Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    const MarkdownRenderer renderer(&theme, nullptr);
+    CHECK(Rows(renderer.Render("alpha\tbeta"), 40, 1)[0] == "alpha beta");
+    CHECK(Rows(renderer.Render("x <span\nclass=\"k\"> y"), 40, 1)[0].find("<span class") !=
+          std::string::npos);
+}
+
+TEST_CASE("the md4c renderer prints a link target only when it adds one", "[markdown]") {
+    const Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    const MarkdownRenderer renderer(&theme, nullptr);
+    CHECK(Rows(renderer.Render("[x]() end"), 40, 1)[0] == "x end");
+    CHECK(Rows(renderer.Render("<a@b.io> end"), 40, 1)[0] == "a@b.io end");
+    // Its entities decoded, as the link text's are.
+    CHECK(Rows(renderer.Render("[q](https://h/?a=1&amp;b=2)"), 60, 1)[0] ==
+          "q <https://h/?a=1&b=2>");
+}
+
+TEST_CASE("a typed message keeps the indent of a line opening with markup", "[markdown]") {
+    const Theme theme = Theme::Parse(R"({"name":"t","colors":{}})", ColorDepth::Truecolor);
+    const MarkdownRenderer renderer(&theme, nullptr);
+    plugins::MarkdownOptions options;
+    options.keep_indent = true;
+    const auto rows = Rows(renderer.Render("top\n   **bold** rest\n  `code` rest", options), 40, 3);
+    CHECK(rows[1] == "   bold rest");
+    CHECK(rows[2] == "  code rest");
 }
 
 TEST_CASE("the md4c renderer keeps a fence's trailing blank line", "[markdown]") {
