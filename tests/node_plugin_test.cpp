@@ -176,6 +176,22 @@ TEST_CASE("node: strict compatibility needs every object closed and fully requir
     CHECK_FALSE(node::IsStrictCompatible(nlohmann::json::object()));
     CHECK_FALSE(node::IsStrictCompatible(nlohmann::json{{"type", "string"}}));
     CHECK_FALSE(node::IsStrictCompatible(true));
+    // oneOf/allOf are outside strict mode's subset at any depth; anyOf is in.
+    for (const char* combinator : {"oneOf", "allOf"}) {
+        CAPTURE(combinator);
+        auto combined = nested;
+        combined["properties"]["lines"]["items"]["properties"]["a"] =
+            nlohmann::json{{combinator, nlohmann::json::array({{{"type", "string"}}})}};
+        CHECK_FALSE(node::IsStrictCompatible(combined));
+    }
+    auto any_of = nested;
+    any_of["properties"]["lines"]["items"]["properties"]["a"] = nlohmann::json::parse(
+        R"({"anyOf": [{"type": "string"}, {"type": "null"}]})");
+    CHECK(node::IsStrictCompatible(any_of));
+    // A boolean subschema constrains nothing.
+    auto boolean = nested;
+    boolean["properties"]["lines"]["items"]["properties"]["a"] = true;
+    CHECK_FALSE(node::IsStrictCompatible(boolean));
 }
 
 TEST_CASE("node: the schema cache stays bounded and still answers", "[node]") {
@@ -196,6 +212,13 @@ TEST_CASE("node: its options reject unknown keys and non-object schemas", "[node
     CHECK_THROWS_AS(node::ParseNodeConfig(nlohmann::json{{"output_schema", "object"}}),
                     std::invalid_argument);
     CHECK_THROWS_AS(node::ParseNodeConfig(nlohmann::json::array()), std::invalid_argument);
+    // The output schema becomes a tool's parameters: an object root only.
+    CHECK_THROWS_AS(node::ParseNodeConfig(nlohmann::json{{"output_schema", {{"type", "string"}}}}),
+                    std::invalid_argument);
+    CHECK_THROWS_AS(
+        node::ParseNodeConfig(nlohmann::json{{"output_schema", nlohmann::json::object()}}),
+        std::invalid_argument);
+    CHECK_NOTHROW(node::ParseNodeConfig(nlohmann::json{{"input_schema", {{"type", "string"}}}}));
 }
 
 // --- submit_result: the per-preset definition ------------------------------
@@ -460,7 +483,7 @@ TEST_CASE("node: report_failure ends the turn as failed with its reason", "[node
 
     // A failure with no reason tells whoever ran the node nothing.
     for (const auto& bad : {nlohmann::json::object(), nlohmann::json{{"reason", "  "}},
-                            nlohmann::json{{"reason", 3}}}) {
+                            nlohmann::json{{"reason", " \f\v"}}, nlohmann::json{{"reason", 3}}}) {
         const auto refused = tool->execute(bad, ctx);
         CHECK(refused.is_error);
         CHECK_FALSE(refused.turn_failure.has_value());
@@ -574,6 +597,7 @@ TEST_CASE("node: the input gate checks a node's prompt against its input schema"
     const auto not_json = Gate(*gate, preset, "please extract the invoice");
     REQUIRE(not_json.has_value());
     CHECK(not_json->find("not JSON") != std::string::npos);
+    CHECK(not_json->find("at byte 1") != std::string::npos);
 
     const auto wrong = Gate(*gate, preset, R"({"text": 12})");
     REQUIRE(wrong.has_value());

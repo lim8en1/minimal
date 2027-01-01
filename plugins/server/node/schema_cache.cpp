@@ -95,14 +95,18 @@ namespace {
 bool StrictObject(const nlohmann::json& schema);
 
 bool StrictNode(const nlohmann::json& schema) {
-    if (schema.is_boolean()) return true;
+    // A boolean subschema (`true`: anything) is not closed, and not a shape
+    // strict mode can constrain.
     if (!schema.is_object()) return false;
     // Keywords a provider's strict mode does not take, and this check does
     // not walk: a schema using one is not known to be strict-compatible.
+    // oneOf/allOf are not in strict mode's subset at any level (anyOf is).
+    // A $ref needs no walk: refs are internal (CompiledSchema refuses the
+    // rest), and $defs, the root and properties are all walked here.
     for (const char* unsupported :
          {"not", "if", "then", "else", "dependentSchemas", "dependencies", "patternProperties",
           "propertyNames", "contains", "additionalItems", "prefixItems",
-          "unevaluatedProperties", "unevaluatedItems"}) {
+          "unevaluatedProperties", "unevaluatedItems", "oneOf", "allOf"}) {
         if (schema.contains(unsupported)) return false;
     }
     // An object node by any of its object keywords: a subschema in
@@ -117,10 +121,9 @@ bool StrictNode(const nlohmann::json& schema) {
                schema["type"].end())));
     if (is_object_type && !StrictObject(schema)) return false;
     if (schema.contains("items") && !StrictNode(schema["items"])) return false;
-    for (const char* combinator : {"anyOf", "oneOf", "allOf"}) {
-        if (!schema.contains(combinator)) continue;
-        if (!schema[combinator].is_array()) return false;
-        for (const auto& branch : schema[combinator]) {
+    if (schema.contains("anyOf")) {
+        if (!schema["anyOf"].is_array()) return false;
+        for (const auto& branch : schema["anyOf"]) {
             if (!StrictNode(branch)) return false;
         }
     }
@@ -158,7 +161,7 @@ bool IsStrictCompatible(const nlohmann::json& schema) {
     // The schema IS the tool's parameters, which strict mode takes only as a
     // closed object: `{}`, a string root or a root anyOf is refused there.
     return schema.is_object() && schema.contains("type") && schema["type"] == "object" &&
-           !schema.contains("anyOf") && !schema.contains("oneOf") && StrictNode(schema);
+           !schema.contains("anyOf") && StrictNode(schema);
 }
 
 }  // namespace minimal::node

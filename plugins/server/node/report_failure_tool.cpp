@@ -51,7 +51,7 @@ public:
         tools::ToolResult result;
         const auto reason = input.is_object() ? input.find("reason") : input.end();
         if (!input.is_object() || reason == input.end() || !reason->is_string() ||
-            reason->get<std::string>().find_first_not_of(" \t\r\n") == std::string::npos) {
+            reason->get<std::string>().find_first_not_of(" \t\r\n\f\v") == std::string::npos) {
             result.is_error = true;
             result.content_text =
                 "report_failure needs a \"reason\" string with text, not only whitespace.";
