@@ -17,7 +17,7 @@ namespace {
 
 class FakeSource : public ToolSource {
 public:
-    enum class Mode { kOk, kFail, kThrow, kHang };
+    enum class Mode { kOk, kFail, kSilent, kThrow, kHang };
     explicit FakeSource(Mode mode, std::string hint = {}) : mode_(mode), hint_(std::move(hint)) {}
     std::vector<std::string> Members() const override { return {}; }
     std::vector<std::string> MembersFor(const nlohmann::json&) const override { return {}; }
@@ -27,6 +27,7 @@ public:
         switch (mode_) {
             case Mode::kOk: return true;
             case Mode::kFail: error = "refused " + member; return false;
+            case Mode::kSilent: return false;
             case Mode::kThrow: throw std::runtime_error("boom");
             case Mode::kHang: std::this_thread::sleep_for(400ms); return true;
         }
@@ -64,6 +65,15 @@ TEST_CASE("ActivateToolSources reports groups and failures per member", "[sessio
     CHECK(activation.failures[1].source_name == "missing");
     CHECK(activation.failures[1].message.find("not available") != std::string::npos);
     CHECK(activation.failures[2].message == "boom");
+}
+
+TEST_CASE("a member refused without a reason is still reported with one",
+          "[session][tool_sources][regression]") {
+    ToolSourceRegistry registry;
+    Add(registry, "quiet", FakeSource::Mode::kSilent);
+    const auto activation = ActivateToolSources({{"quiet", {"q"}}}, &registry, 2s);
+    REQUIRE(activation.failures.size() == 1);
+    CHECK(activation.failures[0].message.find("no reason") != std::string::npos);
 }
 
 TEST_CASE("ActivateToolSources reports a member that misses the deadline, keeping its group",

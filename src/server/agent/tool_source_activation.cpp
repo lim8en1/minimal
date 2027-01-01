@@ -26,6 +26,9 @@ struct Pending {
 ToolSourceActivation ActivateToolSources(
     const std::map<std::string, std::vector<std::string>>& tool_sources,
     const tools::ToolSourceRegistry* sources, std::chrono::steady_clock::duration budget) {
+    // Taken first: the budget is shared by the whole activation, the plugin
+    // calls and thread starts of the launch below included.
+    const auto deadline = std::chrono::steady_clock::now() + budget;
     ToolSourceActivation activation;
     std::vector<Pending> pending;
     for (const auto& [source_name, members] : tool_sources) {
@@ -92,13 +95,15 @@ ToolSourceActivation ActivateToolSources(
         }
     }
 
-    const auto deadline = std::chrono::steady_clock::now() + budget;
     for (auto& entry : pending) {
         std::string error;
         if (entry.result.wait_until(deadline) == std::future_status::ready) {
             const Outcome& outcome = entry.result.get();
             if (outcome.up) continue;
-            error = outcome.error;
+            // A source that refuses without a reason still gets a message:
+            // a bare member name tells the user nothing.
+            error = outcome.error.empty() ? "did not come up (its source gave no reason)"
+                                          : outcome.error;
         } else {
             // In ms under a second: whole seconds would say "within 0s".
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(budget);
