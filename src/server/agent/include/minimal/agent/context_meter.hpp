@@ -76,8 +76,9 @@ public:
                  Clock clock = {});
 
     // What a request carried, taken as it is sent: the report for it anchors
-    // the figure. nullopt when the request is not the builder's (a round
-    // offering fewer tools) -- its report would not describe the next one.
+    // the figure. The caller takes one only for the builder's own request (a
+    // round offering fewer tools is not: its report would not describe the
+    // next one).
     struct Sent {
         std::size_t messages = 0;
         std::uint64_t generation = 0;
@@ -97,10 +98,23 @@ public:
     // anchor goes, and the request is counted whole again.
     void DropAnchor() { anchor_.reset(); }
 
+    // A figure for the whole request, and whether it is the anchored one
+    // (the last report plus a count of what was added since) rather than a
+    // count of the whole.
+    struct Measured {
+        std::int64_t tokens = 0;
+        bool calibrated = false;
+    };
+    std::optional<Measured> Measure(const FixedPart& fixed,
+                                    std::optional<std::int64_t> limit = std::nullopt) const;
+    // The whole request counted whole, the anchor left out: for two figures
+    // that must compare across a rewrite (a compaction's before and after).
+    std::optional<std::int64_t> CountWhole(const FixedPart& fixed) const;
+
     // The whole request: the fixed part and every message of the working set.
     // `limit`: the figure a decision compares against (the compaction
     // trigger, the window); a whole-request counter is asked when the
-    // anchored figure comes near it.
+    // anchored figure comes near it. Measure's tokens.
     std::optional<std::int64_t> RequestTokens(const FixedPart& fixed,
                                               std::optional<std::int64_t> limit = std::nullopt) const;
     // The fixed part alone, by an additive counter.
@@ -177,6 +191,9 @@ private:
     };
     std::optional<Calibrated> Calibrate(const std::vector<Link>& chain,
                                         const FixedPart& fixed) const;
+    // Measure, with the anchor left out when `anchored` is false.
+    std::optional<Measured> MeasureWith(const FixedPart& fixed, std::optional<std::int64_t> limit,
+                                        bool anchored) const;
 
     const std::string* backend_;
     const llm::ProviderConfig* connection_;

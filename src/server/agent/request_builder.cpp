@@ -193,8 +193,8 @@ std::optional<std::int64_t> RequestBuilder::ContextTokens(std::optional<std::int
 std::optional<std::int64_t> RequestBuilder::NextRequestInputTokens(
     std::optional<std::int64_t> limit) const {
     const std::int64_t reported = tokens_.last_occupancy();
-    if (const auto counted = ContextTokens(limit)) {
-        return meter_.Anchored() ? *counted : std::max(*counted, reported);
+    if (const auto measured = meter_.Measure(Fixed(), limit)) {
+        return measured->calibrated ? measured->tokens : std::max(measured->tokens, reported);
     }
     if (reported > 0) return reported;
     return std::nullopt;

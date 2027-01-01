@@ -126,10 +126,10 @@ public:
         std::optional<std::int64_t> limit = std::nullopt) const;
     // What the next request is sized as, and the output cap it will carry --
     // the figures BuildChatRequest uses, for a caller that must judge the
-    // request before building it (a round gate). Calibrated against the last
-    // report, the count alone; otherwise the count or the last reported
-    // occupancy, whichever is larger; the report alone with no count; nullopt
-    // with neither.
+    // request before building it (a round gate). The anchored figure alone
+    // (ContextMeter::Measured::calibrated); otherwise the count or the last
+    // reported occupancy, whichever is larger; the report alone with no
+    // count; nullopt with neither.
     std::optional<std::int64_t> NextRequestInputTokens(
         std::optional<std::int64_t> limit = std::nullopt) const;
     std::optional<int> NextRequestOutputCap() const;

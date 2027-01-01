@@ -495,3 +495,28 @@ TEST_CASE("with only a whole-request counter, an anchor cannot be carried forwar
     CHECK(rig.Request() == 21);
     CHECK(exact->calls == 1);
 }
+
+TEST_CASE("Measure says whether a figure is the anchored one", "[context_meter][tokens][calibration]") {
+    Rig rig;
+    auto exact = rig.Add("exact", llm::CountBasis::WholeRequest);
+    rig.Add("default", llm::CountBasis::Additive);
+    rig.model_counter = "exact";
+    rig.Append("hello");
+    const agent::FixedPart fixed{rig.system, rig.tools, 1};
+
+    auto measured = rig.Meter().Measure(fixed);
+    REQUIRE(measured);
+    CHECK_FALSE(measured->calibrated);
+    CHECK(measured->tokens == 18);  // the exact count, cached
+
+    // A report of that very request supersedes the cached count of it.
+    rig.Meter().Anchor(rig.Meter().Snapshot(fixed), 100);
+    measured = rig.Meter().Measure(fixed);
+    REQUIRE(measured);
+    CHECK(measured->calibrated);
+    CHECK(measured->tokens == 100);
+
+    // Counted whole, the anchor left out (a compaction's before and after).
+    CHECK(rig.Meter().CountWhole(fixed) == 18);
+    CHECK(exact->calls == 2);
+}
