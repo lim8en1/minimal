@@ -38,7 +38,7 @@ nlohmann::json WaitField() {
     return {{"type", "number"},
             {"description", "Seconds to wait at most (default " + Seconds(kDefaultWaitTimeout) +
                                 ", at most " + Seconds(kMaxWaitTimeout) +
-                                "; 0 returns at once). It never stops a task."}};
+                                "; 0 returns quickly). It never stops a task."}};
 }
 
 // What both descriptions say about a task's result.
@@ -58,7 +58,7 @@ tools::ToolSpec MakeAllSpec() {
         " When wait_s runs out you get what finished and the ids still running. With until=all, "
         "a task that never ends by itself (a server, a watcher) holds the wait for all of "
         "wait_s: pass a short one, or wait for one task with {tool:wait_task} if you have it. "
-        "With nothing pending it returns at once.";
+        "With nothing pending it returns quickly.";
     nlohmann::json schema = nlohmann::json::object();
     schema["type"] = "object";
     schema["properties"]["until"] = {

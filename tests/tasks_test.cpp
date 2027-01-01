@@ -563,10 +563,12 @@ TEST_CASE("wait_tasks sees a task the index learns of during its settle window",
 
 TEST_CASE("wait_tasks: another session's task events do not answer the wait",
           "[tasks][wait][regression]") {
-    // Waiters are woken per session now: the caller's own task still wakes
-    // its wait (the fixture's token has no poll backstop, so a wrong filter
-    // would run out the 10 s), and s2's start, end and session end neither
-    // answer it nor reach its result.
+    // Waiters are woken per session now. What this pins: the filter still
+    // wakes the caller for its own task (the fixture's token has no poll
+    // backstop, so a filter that dropped it would run out the 10 s), and s2's
+    // start, end and session end neither answer the wait nor reach its
+    // result. That s2's events no longer wake s1 at all is a wakeup count,
+    // which nothing outside TaskWaiters can observe.
     WaitFixture fixture;
     fixture.Start("bg-1");
     tools::ToolResult result;
