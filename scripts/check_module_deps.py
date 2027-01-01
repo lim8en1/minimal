@@ -174,10 +174,19 @@ def check_test_sdk(root, sdks):
     listed = set(read_list(os.path.join(root, "scripts", TEST_SDK_MANIFEST)))
     base = os.path.join(root, TEST_SDK_INCLUDE)
     present = {}
-    for dirpath, _, files in os.walk(base):
+    for dirpath, dirnames, files in os.walk(base):
+        for name in dirnames + files:
+            path = os.path.join(dirpath, name)
+            if os.path.islink(path):
+                # os.walk does not descend a linked directory, and a linked
+                # header is another file's content under a test SDK path:
+                # either would walk around the list and the closure rule.
+                failed = True
+                print(f"test SDK holds a symlink: {os.path.relpath(path, root)}")
         for name in files:
             path = os.path.join(dirpath, name)
-            present[os.path.relpath(path, base).replace(os.sep, "/")] = path
+            if not os.path.islink(path):
+                present[os.path.relpath(path, base).replace(os.sep, "/")] = path
     for header in sorted(set(present) - listed):
         failed = True
         print(f"test SDK header not listed in {TEST_SDK_MANIFEST}: "

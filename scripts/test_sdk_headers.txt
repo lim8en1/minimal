@@ -13,7 +13,7 @@
 # plugin_conformance). A fake changes in the same change as the interface it
 # fakes.
 #
-# Common: the standard library only.
+# Common: the standard library and POSIX.
 minimal/testing/temp_dir.hpp          # TempDir: a unique directory, removed on scope exit
 minimal/testing/env_guard.hpp         # ScopedEnv, ProxyEnv: an environment variable for a scope
 

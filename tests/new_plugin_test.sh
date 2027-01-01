@@ -40,5 +40,12 @@ for kind in server client; do
         fail "$kind: CMakeLists.txt does not register the test"
 done
 
+# --help prints the header comment and stops there.
+sh "$work/scripts/new-plugin.sh" --help > "$work/help.out" ||
+    fail "--help exited non-zero"
+grep -q '^Either way, next steps:' "$work/help.out" || fail "--help lost the header comment"
+grep -q 'make test' "$work/help.out" || fail "--help does not name make test"
+! grep -q 'set -eu' "$work/help.out" || fail "--help prints code past the header comment"
+
 rm -rf "$work"
 printf '%s\n' "new_plugin_test: ok"

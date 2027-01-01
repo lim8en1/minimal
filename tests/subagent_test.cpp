@@ -89,7 +89,7 @@ std::string AnswerOf(const std::string& text) {
 
 constexpr const char* kSubagentPrefix = "SUBAGENT MODE. Report back one final summary.";
 
-// ScriptedProvider (tests/support/fakes.hpp) consumes a SHARED script per
+// ScriptedProvider (minimal/testing/server/fake_provider.hpp) consumes a SHARED script per
 // model key: a blocking child reusing its parent's preset pulls from the
 // parent's queue in real time, which is what makes interleaved parent/child
 // scripting deterministic.

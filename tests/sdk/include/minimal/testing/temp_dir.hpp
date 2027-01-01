@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <mutex>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -40,12 +41,18 @@ public:
             std::random_device{}() ^
             static_cast<uint64_t>(
                 std::chrono::steady_clock::now().time_since_epoch().count()));
+        // A plugin test may build TempDirs on several threads at once.
+        static std::mutex rng_mutex;
         constexpr int kMaxAttempts = 64;
         std::error_code last_error;
         for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
+            uint32_t draw = 0;
+            {
+                const std::lock_guard<std::mutex> lock(rng_mutex);
+                draw = static_cast<uint32_t>(rng());
+            }
             char suffix[9];
-            std::snprintf(suffix, sizeof(suffix), "%08x",
-                          static_cast<uint32_t>(rng()));
+            std::snprintf(suffix, sizeof(suffix), "%08x", draw);
             path_ = std::filesystem::temp_directory_path() /
                     ("mt-" + std::to_string(::getpid()) + "-" +
                      std::to_string(counter.fetch_add(1)) + "-" + suffix);
