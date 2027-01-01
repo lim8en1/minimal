@@ -4,6 +4,7 @@
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <fstream>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 
@@ -145,6 +146,21 @@ TEST_CASE("Reader: a string map's CR/LF key never reaches the message", "[config
     CHECK(error.find('\n') == std::string::npos);
 }
 
+TEST_CASE("Reader: a key with a CR/LF never splits the error line", "[config_reader][regression]") {
+    // Finish, ObjectMap and Entries put the file's own keys into the path
+    // unscreened.
+    const auto doc = nlohmann::json::parse(R"({"evil\ninjected": 1, "m": {"a\rb": 2}})");
+    Reader reader(doc, "f.json");
+    const std::string unknown = ErrorOf([&] { reader.Finish(); });
+    CHECK_THAT(unknown, ContainsSubstring("evil injected: unknown field"));
+    CHECK(unknown.find('\n') == std::string::npos);
+    Reader maps(doc, "f.json");
+    const std::string entry =
+        ErrorOf([&] { maps.ObjectMap("m", nlohmann::json::object(), {}, [](auto&, auto&) {}); });
+    CHECK_THAT(entry, ContainsSubstring("m.a b: must be an object"));
+    CHECK(entry.find('\r') == std::string::npos);
+}
+
 TEST_CASE("Reader: a string map's type error names the type, never the value",
           "[config_reader][regression]") {
     // env/headers maps hold credentials; the error quoted them into the
@@ -185,6 +201,40 @@ TEST_CASE("LoadJsonConfig: any exception from the parser is a labelled ConfigErr
                                   });
     };
     CHECK_THAT(ErrorOf(load), Equals("f.json: hook refused"));
+}
+
+TEST_CASE("LoadJsonConfig: an unlabelled or non-standard throw still names the file",
+          "[config_reader][regression]") {
+    // A parser passing a nested ConfigError through unlabelled, or a hook
+    // throwing a non-std type, escaped without the "<label>: " prefix.
+    const minimal::testing::TempDir dir;
+    const auto path = dir.path() / "f.json";
+    std::ofstream(path) << "{}";
+    const auto load = [&](const std::function<int(const nlohmann::json&)>& parse) {
+        return ErrorOf([&] {
+            (void)LoadJsonConfig<int>(path, "f.json", AbsencePolicy::kThrow,
+                                      EmptyFilePolicy::kTreatAsMalformed, parse);
+        });
+    };
+    CHECK_THAT(load([](const nlohmann::json&) -> int { throw ConfigError("entry 'x': bad"); }),
+               Equals("f.json: entry 'x': bad"));
+    CHECK_THAT(load([](const nlohmann::json&) -> int { throw ConfigError("f.json: own label"); }),
+               Equals("f.json: own label"));
+    CHECK_THAT(load([](const nlohmann::json&) -> int { throw 7; }),
+               ContainsSubstring("f.json: "));
+}
+
+TEST_CASE("LoadJsonConfig: a required file that is empty is refused, not defaulted",
+          "[config_reader][regression]") {
+    const minimal::testing::TempDir dir;
+    const auto path = dir.path() / "f.json";
+    std::ofstream(path).flush();
+    const std::string error = ErrorOf([&] {
+        (void)LoadJsonConfig<int>(path, "f.json", AbsencePolicy::kThrow,
+                                  EmptyFilePolicy::kTreatAsAbsent,
+                                  [](const nlohmann::json&) { return 1; });
+    });
+    CHECK_THAT(error, Equals("f.json: the file is empty"));
 }
 
 TEST_CASE("LoadJsonConfig: a document past the config file cap is refused unparsed",

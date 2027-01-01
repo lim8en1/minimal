@@ -179,7 +179,9 @@ std::string Reader::Join(std::string_view key) const {
 }
 
 std::string Reader::Where(std::string_view key) const {
-    const std::string joined = Join(key);
+    // Folded: the path holds the file's own keys (an unknown one, a map
+    // entry's name), and a CR/LF in one would split the one-line error.
+    const std::string joined = common::FoldControls(Join(key));
     return file_ + ": " + (joined.empty() ? "the top level" : joined);
 }
 

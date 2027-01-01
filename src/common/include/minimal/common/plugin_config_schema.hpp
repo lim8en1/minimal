@@ -23,6 +23,9 @@
 namespace minimal::config {
 
 // `parse` run against {} in describe mode: SchemaRecording::Schema()'s shape.
+// Not guarded, unlike ValidateConfig: the hosts catch a throw and show the
+// plugin as not configurable -- so a parser must accept {} (no
+// RequireString at the top level).
 template <typename Parse>
 nlohmann::json DescribeConfig(const std::string& file_label, Parse&& parse) {
     SchemaRecording recording(file_label);
