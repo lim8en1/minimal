@@ -78,7 +78,11 @@ nlohmann::json TaskJson(const std::string& id, const std::string& state,
             {"pid", 7},       {"state", state},              {"elapsed_ms", elapsed_ms}};
 }
 
-std::string TasksPush(const std::string& session_id, nlohmann::json tasks) {
+// The tasks as a vector, not a json: `{TaskJson(...)}` with ONE element is a
+// copy of the task under some compilers (AppleClang 17) and a one-element
+// array under others -- a malformed push or list answer on macOS CI, where
+// the single-task cases never filled.
+std::string TasksPush(const std::string& session_id, const std::vector<nlohmann::json>& tasks) {
     return nlohmann::json{{"type", "tasks"}, {"session_id", session_id}, {"tasks", tasks}}.dump();
 }
 
@@ -152,9 +156,9 @@ public:
         }
         cv_.notify_all();
     }
-    void SetList(const std::string& session_id, nlohmann::json tasks) {
+    void SetList(const std::string& session_id, const std::vector<nlohmann::json>& tasks) {
         std::lock_guard<std::mutex> lock(mtx_);
-        lists_[session_id] = std::move(tasks);
+        lists_[session_id] = tasks;   // TasksPush says why a vector
     }
     std::string LastPlugin() {
         std::lock_guard<std::mutex> lock(mtx_);
@@ -281,7 +285,7 @@ TEST_CASE("the feed caches pushes and advances a running task's elapsed time", "
     CHECK(snapshot.tasks[1].elapsed_ms == 900);   // finished: frozen
 
     // An empty push is authoritative: no tasks left.
-    api.Push(TasksPush("s1", nlohmann::json::array()));
+    api.Push(TasksPush("s1", {}));
     REQUIRE(WaitFor([&] { return feed.Session("s1").tasks.empty(); }));
     CHECK(feed.SegmentText("s1").empty());
 }
@@ -520,7 +524,7 @@ TEST_CASE("the panel says when the tab has no background tasks", "[tasks_view]")
     auto feed = std::make_shared<TasksFeed>(&api, &focus, FastTiming());
     Views views(feed, focus, ui);
 
-    api.Push(TasksPush("s1", nlohmann::json::array()));
+    api.Push(TasksPush("s1", {}));
     REQUIRE(WaitFor([&] { return feed->Session("s1").known; }));
     const auto text = ToText(views.panel->component()->Render());
     CHECK(text.find("(no background tasks)") != std::string::npos);
