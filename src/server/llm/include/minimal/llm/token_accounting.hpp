@@ -45,9 +45,10 @@ public:
     void SeedOccupancy(std::int64_t estimated_input_tokens);
     CumulativeTotals cumulative() const { return cumulative_; }
     std::int64_t last_occupancy() const { return context_occupancy(last_turn_); }
-    // The backend's own count of what the last request contained -- ground truth
-    // for "how big is the context right now", as opposed to any estimate. 0 when
-    // no turn has been recorded yet or the backend reports usage: 0.
+    // The last turn's raw input_tokens field, unclamped: the backend's
+    // uncached portion for a reported turn, the estimate after SeedOccupancy,
+    // 0 before either. Not "how big is the context": that is
+    // last_reported_context() (the backend's count only) or last_occupancy().
     std::int64_t last_input_tokens() const { return last_turn_.input_tokens; }
     // request_context_tokens of the last REPORTED request; 0 when the last
     // figure is a seeded estimate or nothing was reported, so a caller never

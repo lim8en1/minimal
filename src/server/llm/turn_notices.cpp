@@ -7,13 +7,46 @@
 namespace minimal::llm {
 
 std::string TaskResultOpening(const std::string& tool_use_id) {
-    return std::string(common::kTaskResultTag) + " tool_use_id=\"" + tool_use_id + "\"";
+    // The id is the provider's: escaped, so a quote in it can neither end the
+    // attribute early nor let one id's opening prefix-match another's
+    // (`x` and `x"`). Escaped, not dropped: two ids never fold into one.
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out(common::kTaskResultTag);
+    out += " tool_use_id=\"";
+    for (const char c : tool_use_id) {
+        const auto byte = static_cast<unsigned char>(c);
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '"': out += "&quot;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            default:
+                // NOLINTNEXTLINE(readability-magic-numbers) -- C0 and DEL
+                if (byte < 0x20 || byte == 0x7f) {
+                    out += "&#x";
+                    out += kHex[byte >> 4];   // NOLINT(readability-magic-numbers) -- a nibble
+                    out += kHex[byte & 0xf];  // NOLINT(readability-magic-numbers) -- a nibble
+                    out += ';';
+                } else {
+                    out += c;
+                }
+        }
+    }
+    out += '"';
+    return out;
 }
 
 llm::Message MakeTaskResultMessage(const std::string& tool_use_id, bool is_error,
                                    const std::string& text) {
-    std::string body = TaskResultOpening(tool_use_id) + " status=\"" +
-                       (is_error ? "error" : "ok") + "\">\n" + text + "\n</task-result>";
+    // Appended into one reserved buffer: a result can be a megabyte, and an
+    // operator+ chain copied it into a temporary per step.
+    constexpr std::string_view kClosing = "\n</task-result>";
+    std::string body = TaskResultOpening(tool_use_id);
+    const std::string_view status = is_error ? " status=\"error\">\n" : " status=\"ok\">\n";
+    body.reserve(body.size() + status.size() + text.size() + kClosing.size());
+    body += status;
+    body += text;
+    body += kClosing;
     return llm::Message{llm::Role::User, {llm::TextBlock{std::move(body)}}};
 }
 

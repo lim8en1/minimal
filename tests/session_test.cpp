@@ -2539,6 +2539,21 @@ TEST_CASE("the injection queue gives up its oldest steered turns whole, and no m
     CHECK(queue.SteeredTurns() == std::vector<std::pair<std::uint64_t, std::string>>{{2, "two"}});
 }
 
+TEST_CASE("a task result's id is escaped, so a quote in one cannot claim another's",
+          "[session][background]") {
+    // The provider's id went into the attribute raw: `x` prefix-matched the
+    // opening of `x"`'s result and claimed it.
+    agent::InjectionQueue queue;
+    const std::string quoted = "x\"";
+    REQUIRE(queue.Push(llm::MakeTaskResultMessage(quoted, false, "quoted")));
+    CHECK(llm::TaskResultOpening(quoted).find("tool_use_id=\"x&quot;\"") != std::string::npos);
+    CHECK(llm::TaskResultOpening("a\nb").find('\n') == std::string::npos);
+    CHECK_FALSE(queue.ClaimTaskResult("x").has_value());
+    const auto claimed = queue.ClaimTaskResult(quoted);
+    REQUIRE(claimed.has_value());
+    CHECK(llm::TextOf(*claimed).find("\nquoted\n</task-result>") != std::string::npos);
+}
+
 TEST_CASE("the injection queue gives back exactly the claimed task result",
           "[session][background]") {
     agent::InjectionQueue queue;
