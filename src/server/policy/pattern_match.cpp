@@ -1,5 +1,7 @@
 #include "minimal/tools/pattern_match.hpp"
 
+#include <functional>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -189,13 +191,26 @@ bool CompiledGlob::Match(std::string_view text, bool slash_terminates) const {
     return next[0] != 0;
 }
 
+namespace {
+
+// Lets the cache be searched by string_view: a lookup per rule per subject
+// must not allocate a key for every pattern longer than the SSO buffer.
+struct PatternHash {
+    using is_transparent = void;
+    std::size_t operator()(std::string_view text) const noexcept {
+        return std::hash<std::string_view>{}(text);
+    }
+};
+
+}  // namespace
+
 bool GlobMatch(std::string_view pattern, std::string_view text, bool slash_terminates) {
     // Per-thread cache of compiled patterns, keyed by the pattern text: no lock on
     // the hot path, and a changed rule is simply a different key. Bounded -- a
     // process that matches an unbounded stream of distinct patterns starts over
     // rather than growing.
-    thread_local std::unordered_map<std::string, CompiledGlob> cache;
-    auto it = cache.find(std::string(pattern));
+    thread_local std::unordered_map<std::string, CompiledGlob, PatternHash, std::equal_to<>> cache;
+    auto it = cache.find(pattern);
     if (it == cache.end()) {
         if (cache.size() >= kMaxCachedGlobs) cache.clear();
         it = cache.emplace(std::string(pattern), CompiledGlob(pattern)).first;

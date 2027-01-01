@@ -163,6 +163,9 @@ const PermissionPatternRule* Winner(const std::vector<PermissionPatternRule>& ru
                                     const std::string& subject, bool slash_terminates,
                                     bool fold_ask, bool allow_competes) {
     const PermissionPatternRule* best = nullptr;
+    // best's score, computed once it is first compared: rescoring the
+    // incumbent for every later match made the walk quadratic in globs.
+    std::optional<std::size_t> best_score;
     for (const auto& rule : rules) {
         if (!allow_competes && rule.mode == PermissionMode::AlwaysAllow) continue;
         if (!RuleMatches(rule, subject, slash_terminates, fold_ask)) continue;
@@ -173,13 +176,17 @@ const PermissionPatternRule* Winner(const std::vector<PermissionPatternRule>& ru
         const bool best_denies = best->mode == PermissionMode::AlwaysDeny;
         const bool rule_denies = rule.mode == PermissionMode::AlwaysDeny;
         if (best_denies != rule_denies) {
-            if (rule_denies) best = &rule;
+            if (rule_denies) {
+                best = &rule;
+                best_score.reset();
+            }
             continue;
         }
         const auto rule_score = MatchSpecificity(rule.glob, subject, slash_terminates);
-        const auto best_score = MatchSpecificity(best->glob, subject, slash_terminates);
-        if (rule_score > best_score || (rule_score == best_score && rule.mode < best->mode)) {
+        if (!best_score) best_score = MatchSpecificity(best->glob, subject, slash_terminates);
+        if (rule_score > *best_score || (rule_score == *best_score && rule.mode < best->mode)) {
             best = &rule;
+            best_score = rule_score;
         }
     }
     return best;
