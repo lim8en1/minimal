@@ -318,7 +318,8 @@ invariant. It also cost the "no daemon" guarantee its unconditional form: the
 server no longer exits the instant the last client detaches, since a
 detached session may still be mid-turn. The exit condition is now **no
 call in flight, no attached client, no live session still holding the
-process up AND no pending task**, held for `server.idle_grace_ms` (default
+process up AND no pending task** (a model-metadata fetch aside: see "Pending
+tasks" below), held for `server.idle_grace_ms` (default
 1 s; 0 = never — a true daemon deployment). A
 session holds the process up until it is detached *and* quiescent (the
 reaper's own definition: no turn in flight, no live background tasks, no

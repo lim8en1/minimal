@@ -1044,21 +1044,20 @@ static int RunServer(int argc, char** argv) {
                 outcome.not_modified = listing.not_modified;
                 outcome.validators = std::move(listing.validators);
                 outcome.ok = true;
+                return outcome;
             } catch (const std::exception& error) {
                 outcome.error = error.what();
-                // Cut short by the exit -- the idle one, too, does not wait
-                // for a refresh: no failure to warn about.
-                if (pending_tasks.cancelled()) {
-                    logger.info("model discovery for backend kind '{}' stopped: the server is "
-                                "exiting",
-                                kind);
-                } else {
-                    logger.warn("model discovery for backend kind '{}' failed: {}", kind,
-                                outcome.error);
-                }
             } catch (...) {
                 outcome.error = "unknown error";
-                logger.warn("model discovery for backend kind '{}' failed: {}", kind, outcome.error);
+            }
+            // Cut short by the exit -- the idle one, too, does not wait for a
+            // refresh: no failure to warn about.
+            if (pending_tasks.cancelled()) {
+                logger.info("model discovery for backend kind '{}' stopped: the server is exiting",
+                            kind);
+            } else {
+                logger.warn("model discovery for backend kind '{}' failed: {}", kind,
+                            outcome.error);
             }
             return outcome;
         }));
@@ -1327,11 +1326,19 @@ static int RunServer(int argc, char** argv) {
                     // watch, in the sessions already running on them.
                     catalog.EnrichStaticModels([&task] { return task->cancel_requested(); });
                 } catch (const std::exception& error) {
-                    logger.warn("model discovery refresh failed: {}", error.what());
+                    if (task->cancel_requested()) {
+                        logger.info("model discovery refresh stopped: the server is exiting");
+                    } else {
+                        logger.warn("model discovery refresh failed: {}", error.what());
+                    }
                 } catch (...) {
-                    logger.warn("model discovery refresh failed: unknown error");
+                    if (task->cancel_requested()) {
+                        logger.info("model discovery refresh stopped: the server is exiting");
+                    } else {
+                        logger.warn("model discovery refresh failed: unknown error");
+                    }
                 }
-                task.reset();  // nothing holds the server for it from here
+                task.reset();  // the indicator's fetch is over
                 promise.set_value();
             });
         }

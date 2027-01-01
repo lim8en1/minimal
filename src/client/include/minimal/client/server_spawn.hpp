@@ -71,7 +71,8 @@ std::string LocateServerBinary();
 // spawned over at once (the new server replaces the file).
 //
 // `liveness`, when given, receives the read end of a spawned server's
-// liveness pipe (-1 when none was spawned) for the caller to close once it
+// liveness pipe (-1 when none was spawned, or the one spawned did not come
+// up) for the caller to close once it
 // holds the server or gives up; otherwise it is closed here. The server reads
 // it closed before any call as its spawner gone, and stops waiting for its
 // first client (common/server_handover.hpp).
