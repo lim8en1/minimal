@@ -370,14 +370,13 @@ public:
             "rather than returning a huge log. To read, search or edit files, prefer dedicated "
             "file tools when you have them over cat/grep/find/sed/echo-redirects; use "
             "{tool:bash} to run programs. The working directory and environment PERSIST across "
-            "calls (except the cd/export of a command that ran on in the background): use `cd` "
-            "and `export` normally; restart=true resets both. "
+            "calls (except the cd/export of a command that ran on in the background). "
             "While the shell is anywhere but the project root (and on the call that moves it "
             "back), the result ends with `[cwd: ...; project_root: ...]`; no such line means you "
             "are at the project root, unless the call was denied or cancelled before it ran. "
             "A command still running after a while continues in the background as a task: the "
-            "result says so and gives its id, and the rest of its output and its exit status come "
-            "later. To start "
+            "result gives its id, and the rest of its output and its exit status come later. "
+            "To start "
             "one there at once (a server, a watcher), pass detach=true -- never nohup/&: a "
             "backgrounded child left holding the output is killed with the whole process group "
             "shortly after the shell exits.";
@@ -385,7 +384,7 @@ public:
             {"type", "object"},
             {"properties",
              {{"command",
-               {{"type", "string"}, {"description", "The command line, in POSIX sh syntax"}}},
+               {{"type", "string"}, {"description", "The command line"}}},
               {"timeout",
                {{"type", "integer"},
                 {"minimum", 1},
@@ -395,7 +394,7 @@ public:
                 {"description",
                  "Kill deadline in seconds, only when you know one is right (a probe that "
                  "must answer within seconds): at it the command's process group is killed, "
-                 "in the foreground or the background. Omitted (the usual case): only the "
+                 "in the background too. Omitted (the usual case): only the "
                  "operator's safety limit applies."}}},
               {"restart",
                {{"type", "boolean"},
@@ -403,8 +402,7 @@ public:
               {"detach",
                {{"type", "boolean"},
                 {"description",
-                 "Start in the background now: returns a task id and pid at once. It starts in "
-                 "the shell's current directory and environment. " +
+                 "Start in the background now: returns a task id and pid at once. " +
                      ResultDelivery("") + " " + kNoPolling +
                      " For mid-run output, redirect it to a file in the command and read that "
                      "file. The task is killed when the session ends; stop it sooner with "
