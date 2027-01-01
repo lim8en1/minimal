@@ -3761,7 +3761,7 @@ TEST_CASE("headless --model with an id no cache lists is sent as-is; a refusal i
     HeadlessFixture fixture;
     UseDiscoveringProvider(fixture, "");
     fixture.steps.clear();
-    fixture.ScriptError(llm::LlmError(llm::LlmErrorCategory::RequestError,
+    fixture.ScriptError(llm::LlmError(llm::LlmErrorCategory::ModelUnavailable,
                                       "the model 'nope' does not exist", 404));
     fixture.Start();
 

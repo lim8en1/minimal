@@ -86,8 +86,10 @@ std::optional<llm::LlmErrorCategory> CategoryForErrorType(const std::string& typ
         return llm::LlmErrorCategory::AuthError;
     }
     if (type == "overloaded_error" || type == "api_error") return llm::LlmErrorCategory::ServerError;
-    if (type == "invalid_request_error" || type == "not_found_error" ||
-        type == "request_too_large") {
+    // The model (or the endpoint) is not there: no retry brings it, but
+    // another model can serve the turn.
+    if (type == "not_found_error") return llm::LlmErrorCategory::ModelUnavailable;
+    if (type == "invalid_request_error" || type == "request_too_large") {
         return llm::LlmErrorCategory::RequestError;
     }
     return std::nullopt;
@@ -97,6 +99,8 @@ llm::LlmErrorCategory CategoryForStatus(int status) {
     if (status == common::kHttpTooManyRequests) return llm::LlmErrorCategory::RateLimit;
     if (status == common::kHttpUnauthorized || status == common::kHttpForbidden) return llm::LlmErrorCategory::AuthError;
     if (status == common::kHttpRequestTimeout) return llm::LlmErrorCategory::Transport;   // gateway timeout analogue
+    // The model is not served here (a retired or mistyped id).
+    if (status == common::kHttpNotFound) return llm::LlmErrorCategory::ModelUnavailable;
     // 501: the endpoint or feature does not exist there; no retry brings it
     // (provider-openai's rule).
     if (status == common::kHttpNotImplemented) return llm::LlmErrorCategory::RequestError;

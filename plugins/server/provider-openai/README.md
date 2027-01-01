@@ -103,7 +103,11 @@ A failure is classified from what the backend says: the HTTP status, and a
 recognized `error.code` / `error.type` — OpenAI's words, the Anthropic-style
 names gateways forward, llama.cpp's `exceed_context_size_error` and vLLM's
 `BadRequestError` / `InternalServerError`. An exhausted quota
-(`insufficient_quota`) is not retried though sent as a 429, a
+(`insufficient_quota`, `billing_hard_limit_reached`) is not retried though
+sent as a 429, and neither is a model the backend does not serve (a 404,
+`model_not_found`, `not_found_error`, vLLM's `NotFoundError`; a code naming
+it refines a 4xx, never a retryable status); both are a model-unavailable
+error. A
 `rate_limit_exceeded` is a rate limit wherever it arrives, and a context
 overflow (`context_length_exceeded`, `exceed_context_size_error`) is a
 request error, not retried; the loop's compaction recovery acts on it when

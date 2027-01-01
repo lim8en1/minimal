@@ -68,6 +68,8 @@ v1::LlmErrorCategory ToProto(llm::LlmErrorCategory value) {
         case llm::LlmErrorCategory::AuthError:   return v1::LLM_ERROR_CATEGORY_AUTH_ERROR;
         case llm::LlmErrorCategory::RequestError: return v1::LLM_ERROR_CATEGORY_REQUEST_ERROR;
         case llm::LlmErrorCategory::ParseError:  return v1::LLM_ERROR_CATEGORY_PARSE_ERROR;
+        case llm::LlmErrorCategory::ModelUnavailable:
+            return v1::LLM_ERROR_CATEGORY_MODEL_UNAVAILABLE;
     }
     return v1::LLM_ERROR_CATEGORY_UNSPECIFIED;
 }

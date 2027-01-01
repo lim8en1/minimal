@@ -1353,6 +1353,7 @@ const char* ErrorCategoryName(v1::LlmErrorCategory category) {
         case v1::LLM_ERROR_CATEGORY_AUTH_ERROR: return "auth";
         case v1::LLM_ERROR_CATEGORY_REQUEST_ERROR: return "request";
         case v1::LLM_ERROR_CATEGORY_PARSE_ERROR: return "parse";
+        case v1::LLM_ERROR_CATEGORY_MODEL_UNAVAILABLE: return "model unavailable";
         default: return nullptr;
     }
 }

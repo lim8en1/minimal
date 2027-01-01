@@ -362,7 +362,8 @@ TEST_CASE("every enum mapping is exhaustive", "[proto_convert]") {
         for (const auto value :
              {llm::LlmErrorCategory::Transport, llm::LlmErrorCategory::RateLimit,
               llm::LlmErrorCategory::ServerError, llm::LlmErrorCategory::AuthError,
-              llm::LlmErrorCategory::RequestError, llm::LlmErrorCategory::ParseError}) {
+              llm::LlmErrorCategory::RequestError, llm::LlmErrorCategory::ParseError,
+              llm::LlmErrorCategory::ModelUnavailable}) {
             CHECK(ToProto(value) != v1::LLM_ERROR_CATEGORY_UNSPECIFIED);
             CHECK(FromProto(ToProto(value)) == value);
         }

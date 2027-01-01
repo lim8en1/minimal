@@ -17,6 +17,7 @@ std::string CategoryLabel(llm::LlmErrorCategory category) {
         case llm::LlmErrorCategory::AuthError: return "auth error";
         case llm::LlmErrorCategory::RequestError: return "request error";
         case llm::LlmErrorCategory::ParseError: return "parse error";
+        case llm::LlmErrorCategory::ModelUnavailable: return "model unavailable";
     }
     return "error";
 }

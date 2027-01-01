@@ -40,7 +40,6 @@ TEST_CASE("ClassifyHttpFailure: 5xx is ServerError", "[openai_error_mapping]") {
 
 TEST_CASE("ClassifyHttpFailure: other 4xx is RequestError", "[openai_error_mapping]") {
     CHECK(ClassifyHttpFailure(400, "{}", {}).category() == llm::LlmErrorCategory::RequestError);
-    CHECK(ClassifyHttpFailure(404, "{}", {}).category() == llm::LlmErrorCategory::RequestError);
     CHECK(ClassifyHttpFailure(422, "{}", {}).category() == llm::LlmErrorCategory::RequestError);
 }
 
@@ -227,12 +226,13 @@ TEST_CASE("ClassifyHttpFailure: a recognized error code/type refines the status"
         429,
         R"({"error":{"message":"You exceeded your current quota","type":"insufficient_quota","code":"insufficient_quota"}})",
         {{"Retry-After", "20"}});
-    CHECK(quota.category() == llm::LlmErrorCategory::RequestError);
+    // Not retried, but another model can serve the turn.
+    CHECK(quota.category() == llm::LlmErrorCategory::ModelUnavailable);
     CHECK_FALSE(quota.is_retryable());
     CHECK(quota.http_status() == 429);
     CHECK_FALSE(quota.retry_after().has_value());
     CHECK(ClassifyHttpFailure(429, R"({"error":{"code":"billing_hard_limit_reached"}})", {})
-              .category() == llm::LlmErrorCategory::RequestError);
+              .category() == llm::LlmErrorCategory::ModelUnavailable);
 
     // A plain 429 rate limit stays one.
     CHECK(ClassifyHttpFailure(429, R"({"error":{"type":"requests","code":"rate_limit_exceeded"}})", {})
@@ -262,7 +262,7 @@ TEST_CASE("ClassifyErrorEventData: code/type, a numeric code and the auth needle
         R"({"error":{"message":"This model's maximum context length is 8192 tokens","type":"invalid_request_error","code":"context_length_exceeded"}})");
     CHECK(overflow.category() == llm::LlmErrorCategory::RequestError);
     CHECK(ClassifyErrorEventData(R"({"error":{"code":"insufficient_quota"}})").category() ==
-          llm::LlmErrorCategory::RequestError);
+          llm::LlmErrorCategory::ModelUnavailable);
 
     // A numeric code is the HTTP status the failure would have had (llama.cpp,
     // vLLM, OpenRouter): 429 and 5xx retry, a 400 does not.
@@ -431,4 +431,30 @@ TEST_CASE("CarriesError / ClassifyInBandError: an error member on a success-shap
     // No message: the error object itself is the best text there is.
     CHECK(std::string(ClassifyInBandError(nlohmann::json::parse(R"({"error":{"code":503}})")).what()) ==
           R"({"code":503})");
+}
+
+TEST_CASE("a model the backend does not serve is ModelUnavailable", "[openai_error_mapping]") {
+    using Category = llm::LlmErrorCategory;
+    // By status: a 404 is a retired or mistyped model, whatever the body.
+    const llm::LlmError missing = ClassifyHttpFailure(
+        404,
+        R"({"error":{"message":"The model `gpt-9` does not exist","type":"invalid_request_error","code":"model_not_found"}})",
+        {});
+    CHECK(missing.category() == Category::ModelUnavailable);
+    CHECK_FALSE(missing.is_retryable());
+    CHECK(missing.http_status() == 404);
+    CHECK(ClassifyHttpFailure(404, "{}", {}).category() == Category::ModelUnavailable);
+    // By code or type: a gateway's 400 naming the model refines the status,
+    // and so does an in-band error (OpenRouter's carry no status).
+    CHECK(ClassifyHttpFailure(400, R"({"error":{"code":"model_not_found"}})", {}).category() ==
+          Category::ModelUnavailable);
+    CHECK(ClassifyErrorEventData(R"({"error":{"type":"not_found_error","message":"gone"}})")
+              .category() == Category::ModelUnavailable);
+    CHECK(ClassifyErrorEventData(R"({"object":"error","type":"NotFoundError","message":"gone"}})")
+              .category() == Category::ModelUnavailable);
+    // Never over a retryable status: a 503 naming it may be a model loading.
+    CHECK(ClassifyHttpFailure(503, R"({"error":{"code":"model_not_found"}})", {}).category() ==
+          Category::ServerError);
+    CHECK(ClassifyErrorEventData(R"({"error":{"code":503,"type":"model_not_found"}})")
+              .category() == Category::ServerError);
 }

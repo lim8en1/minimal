@@ -15,7 +15,21 @@
 
 namespace minimal::llm {
 
-enum class LlmErrorCategory { Transport, RateLimit, ServerError, AuthError, RequestError, ParseError };
+// ModelUnavailable: the model cannot serve this request now and no retry on
+// the same connection brings it -- the backend does not have it (404,
+// not_found_error, model_not_found) or the account behind it has no quota
+// left. Not retryable, but the loop may fall back to another model for the
+// turn (settings `fallback_models`). Anything the request itself got wrong
+// stays RequestError: another model would refuse it too.
+enum class LlmErrorCategory {
+    Transport,
+    RateLimit,
+    ServerError,
+    AuthError,
+    RequestError,
+    ParseError,
+    ModelUnavailable
+};
 
 // One error type with a category enum rather than a hierarchy: it has to cross
 // two boundaries cleanly -- the agent loop's retry decision, and translation
@@ -44,6 +58,7 @@ public:
             case LlmErrorCategory::AuthError:
             case LlmErrorCategory::RequestError:
             case LlmErrorCategory::ParseError:
+            case LlmErrorCategory::ModelUnavailable:
                 return false;
         }
         return false;

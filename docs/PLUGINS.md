@@ -369,7 +369,12 @@ registry it fills, and `plugin_context.hpp` comes with it):
   whether resending can help: `TlsCertificateError` and `LocalFailure` recur
   on every attempt -- map them to `LlmErrorCategory::RequestError`, which the
   loop never retries; the other failure kinds to `Transport`, which it
-  retries. `Cancelled` is the caller's own abort (`should_abort`, or your
+  retries. A backend that says the model is not there (a 404, a not-found
+  code) or that the account's quota is spent maps to
+  `LlmErrorCategory::ModelUnavailable`: not retried, but unlike
+  `RequestError` it says another model could serve the request -- keep
+  anything the request itself got wrong (a bad shape, a context overflow) a
+  `RequestError`. `Cancelled` is the caller's own abort (`should_abort`, or your
   stream sink returning false): never classify it -- return a `ChatResponse`
   with `StopReason::Cancelled` and whatever content arrived, from `Complete`
   and `StreamComplete` alike, so the loop ends the turn instead of retrying
