@@ -180,23 +180,16 @@ public:
         spec_.definition.name = "python_exec";
         spec_.definition.description =
             "Run code in this session's persistent Python interpreter: state (globals, "
-            "imports, live connections) survives across calls and turns. Companion tools, "
-            "where you have them: {tool:python_tasks} and {tool:python_output} (check on "
-            "running work), {tool:python_interrupt} (stop it, state kept) and "
-            "{tool:python_restart} (a fresh interpreter, state lost), "
-            "{tool:python_input} (feed stdin). The environment is shared per project: "
-            "<project_root>/.venv, created on demand when this session is set up with "
-            "packages. The interpreter starts on .venv/bin/python when it exists or the session "
-            "has packages set up, on system python otherwise; its [started ...] note says which. "
-            "A ModuleNotFoundError result says how to install the package. All times are "
-            "SECONDS.";
+            "imports, live connections) survives across calls and turns. It runs on the "
+            "project's shared .venv when there is one, else on system python; its [started ...] "
+            "note says which. A ModuleNotFoundError result says how to install the package.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
             {"properties",
              {{"code",
                {{"type", "string"},
-                {"description", "Python source to execute in the persistent interpreter. A "
-                                "trailing expression's value is returned as the result."}}},
+                {"description", "Python source. A trailing expression's value is returned "
+                                "as the result."}}},
               {"timeout",
                {{"type", "integer"},
                 {"minimum", 1},
@@ -205,8 +198,8 @@ public:
                 // configured numbers: the definition must not change with
                 // the config.
                 {"description",
-                 "Kill deadline in seconds, counted from when the code starts running (queue "
-                 "time excluded), only when you know one is right. On expiry the code is "
+                 "Kill deadline in seconds, counted from when the code starts running, only "
+                 "when you know one is right. On expiry the code is "
                  "interrupted; if it ignores the interrupt, the whole interpreter is "
                  "hard-killed and its state is LOST. Omitted (the usual case): only the "
                  "operator's safety limit applies (it kills the same way); code still running "
@@ -840,8 +833,7 @@ public:
         spec_.definition.description =
             "Read a slice of one request's output (stdout) from this session's Python "
             "interpreter: a running request's live buffer, or a finished one's final capture. "
-            "Returns its state, the stream's total size, the slice and the next offset; "
-            "output a running request's buffer no longer holds shows as a '[..., N bytes lost "
+            "Output a running request's buffer no longer holds shows as a '[..., N bytes lost "
             "...]' marker. Do not poll it in a loop for a result: that arrives on its own.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
@@ -1016,14 +1008,14 @@ public:
             "Feed stdin of the code running in this session's Python interpreter. A blocking "
             "input() or sys.stdin.readline() parks the interpreter until you call this; a "
             "newline is appended when the text lacks one. stdin never reaches end of file, so "
-            "sys.stdin.read() or a `for line in sys.stdin` loop never finishes. The write is non-blocking: a full pipe (the code is not consuming) is "
-            "reported, never parked on.";
+            "sys.stdin.read() or a `for line in sys.stdin` loop never finishes. A full pipe (the "
+            "code is not reading) is reported, not waited on.";
         spec_.definition.input_schema = nlohmann::json{
             {"type", "object"},
             {"properties",
              {{"text",
                {{"type", "string"},
-                {"description", "The stdin payload (a line is appended when absent)."}}}}},
+                {"description", "The text to send"}}}}},
             {"required", {"text"}}};
         spec_.definition.input_schema["additionalProperties"] = false;
     }
