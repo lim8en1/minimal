@@ -32,7 +32,7 @@ namespace minimal::commands_md {
 enum class SourceOutput { kText, kJson };
 
 // output_cap behavior: pause and ask the operator (with a token estimate,
-// agent::kEstimatedBytesPerToken), or fail outright. Truncation is
+// policy.hpp's kBytesPerToken), or fail outright. Truncation is
 // deliberately absent -- half a prompt costs the same as a whole one and does
 // half the job.
 enum class CapAction { Confirm, Fail };

@@ -1,7 +1,6 @@
 #include "minimal/llm/token_accounting.hpp"
 
 #include <algorithm>
-#include <limits>
 
 namespace minimal::llm {
 
@@ -34,20 +33,9 @@ void TokenAccumulator::RecordTurn(const Usage& turn) {
     cumulative_.total_output_tokens += turn.output_tokens;
     cumulative_.total_input_tokens += turn.input_tokens;
     last_turn_ = turn;
-    last_turn_seeded_ = false;
 }
 
-void TokenAccumulator::SeedOccupancy(std::int64_t estimated_input_tokens) {
-    // No cumulative bookkeeping, deliberately -- see the header. Saturate,
-    // don't truncate: the comment long claimed a clamp while the bare
-    // static_cast wrapped (a >INT_MAX estimate came back as a small or
-    // negative number, mis-seeding compaction). No real context window
-    // approaches INT_MAX tokens, so saturation loses nothing.
-    last_turn_ = Usage{};
-    last_turn_seeded_ = true;
-    last_turn_.input_tokens =
-        static_cast<int>(std::min<std::int64_t>(std::max<std::int64_t>(estimated_input_tokens, 0),
-                                                std::numeric_limits<int>::max()));
-}
+// No cumulative bookkeeping, deliberately -- see the header.
+void TokenAccumulator::ForgetLast() { last_turn_ = Usage{}; }
 
 }  // namespace minimal::llm

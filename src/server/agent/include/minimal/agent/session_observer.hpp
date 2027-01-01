@@ -87,8 +87,8 @@ struct TurnSummary {
     std::string model;
     // Where the turn's requests went: the provider `model` was served by.
     RequestProvider provider;
-    // True when `usage` is the request's bytes/4 estimate rather than a
-    // backend-reported count (the zero-usage proxy gap). It describes the
+    // True when `usage` is the token counter's figure for the request rather
+    // than a backend-reported count (the zero-usage proxy gap). It describes the
     // last round only; a pricing observer keys off turn_usage and
     // turn_usage_fully_reported below, which cover every round.
     bool usage_estimated = false;
@@ -131,8 +131,8 @@ struct RoundUsage {
     RequestProvider provider;
     // This round's usage only -- one provider request, never cumulative.
     llm::Usage usage;
-    // True when `usage` is the request's bytes/4 estimate rather than a
-    // backend-reported count (the zero-usage proxy gap). Same rule as
+    // True when `usage` is the token counter's figure for the request rather
+    // than a backend-reported count (the zero-usage proxy gap). Same rule as
     // TurnSummary::usage_estimated: an estimated count is not a reported one,
     // so a pricing consumer must record the round's EXISTENCE but not its
     // tokens.

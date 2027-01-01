@@ -7,77 +7,8 @@
 
 #include "minimal/common/logger.hpp"
 #include "minimal/llm/chat.hpp"
-#include "minimal/agent/policy.hpp"
 
 namespace minimal::agent {
-
-// Serialized size of a JSON value, without serializing it. Structural
-// characters are counted the way dump() would emit them; the point is a stable
-// approximation, not byte equality with a string nobody keeps.
-std::int64_t JsonSizeEstimate(const nlohmann::json& value) {
-    switch (value.type()) {
-        case nlohmann::json::value_t::string:
-            return static_cast<std::int64_t>(value.get_ref<const std::string&>().size()) + 2;
-        case nlohmann::json::value_t::object: {
-            std::int64_t total = 2;  // {}
-            for (const auto& [key, child] : value.items()) {
-                total += static_cast<std::int64_t>(key.size()) + 4;  // "key":,
-                total += JsonSizeEstimate(child);
-            }
-            return total;
-        }
-        case nlohmann::json::value_t::array: {
-            std::int64_t total = 2;  // []
-            for (const auto& child : value) total += JsonSizeEstimate(child) + 1;
-            return total;
-        }
-        case nlohmann::json::value_t::null:
-            return static_cast<std::int64_t>(std::string_view("null").size());
-        case nlohmann::json::value_t::boolean:
-            return static_cast<std::int64_t>(
-                std::string_view(value.get<bool>() ? "true" : "false").size());
-        default:
-            return kEstimatedJsonNumberBytes;  // numbers, binary
-    }
-}
-
-std::int64_t estimate_tokens(std::span<const llm::Message> messages) {
-    return EstimatedTokensFromBytes(estimate_bytes(messages));
-}
-
-std::int64_t estimate_bytes(std::span<const llm::Message> messages) {
-    std::int64_t bytes = 0;
-    for (const auto& message : messages) {
-        for (const auto& block : message.content) {
-            if (const auto* text = std::get_if<llm::TextBlock>(&block)) {
-                bytes += static_cast<std::int64_t>(text->text.size());
-            } else if (const auto* thinking = std::get_if<llm::ThinkingBlock>(&block)) {
-                // provider_data rides the request back beside the text
-                // (OpenRouter's reasoning_details; encrypted reasoning has no
-                // text at all), so it fills the window too.
-                bytes += static_cast<std::int64_t>(thinking->text.size());
-                if (thinking->provider_data) {
-                    bytes += static_cast<std::int64_t>(thinking->provider_data->size());
-                }
-            } else if (const auto* use = std::get_if<llm::ToolUseBlock>(&block)) {
-                // Sized, not serialized. dump() built the entire tool input as a
-                // heap string purely to read .size() and throw it away -- over
-                // the WHOLE transcript, on the resume path, where this runs to
-                // seed the compaction trigger. The estimate is bytes/4 either
-                // way, so an approximation of the serialized size is exactly as
-                // good as the real thing.
-                bytes += static_cast<std::int64_t>(use->name.size()) + JsonSizeEstimate(use->input);
-            } else if (const auto* result = std::get_if<llm::ToolResultBlock>(&block)) {
-                for (const auto& item : result->content) {
-                    if (const auto* text = std::get_if<llm::TextBlock>(&item)) {
-                        bytes += static_cast<std::int64_t>(text->text.size());
-                    }
-                }
-            }
-        }
-    }
-    return bytes;
-}
 
 llm::ChatRequest BuildSummarizerRequest(std::span<const llm::Message> history,
                                         const CompactionRequest& params,
@@ -203,13 +134,8 @@ std::optional<CompactionResult> compact_messages(
     // the head of a history.
     result.summary_message =
         llm::Message{llm::Role::User, {llm::TextBlock{std::string(kSummaryFraming) + text}}};
-    // Both branches measure the WHOLE context, so the number means one thing.
-    // Estimating only `messages_to_compact` here -- as this used to -- made the
-    // fallback and the ground truth incomparable.
-    result.context_tokens_before =
-        params.last_reported_input_tokens > 0 ? params.last_reported_input_tokens
-        : params.full_history                 ? estimate_tokens(*params.full_history)
-                                              : estimate_tokens(messages_to_compact);
+    // The WHOLE context, as the caller counted it (0: unknown).
+    result.context_tokens_before = params.context_tokens.value_or(0);
     return result;
 }
 

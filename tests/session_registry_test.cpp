@@ -42,6 +42,7 @@
 #include "permissions_brief.hpp"
 #include "tools-bash/permission.hpp"
 #include "tools-fs/permission.hpp"
+#include "token_counters.hpp"
 
 using namespace minimal;
 using namespace std::chrono_literals;
@@ -137,7 +138,7 @@ struct RegistryFixture {
     }
 
     // Optional; set before Build().
-    agent::LoopConfig loop_config;
+    agent::LoopConfig loop_config{.token_counters = &minimal::testing::EstimateTokenCounters()};
     agent::CompactionStrategyRegistry* compaction_strategies = nullptr;
     agent::ContextContributorRegistry* context_contributors = nullptr;
     tools::ToolSourceRegistry* tool_sources = nullptr;

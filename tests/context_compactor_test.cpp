@@ -30,11 +30,11 @@ std::vector<llm::Message> MixedHistory() {
 }
 
 // The defaults every case shares; each test overrides only what it is about.
-agent::CompactionRequest Params(std::int64_t last_reported = 0) {
+agent::CompactionRequest Params(std::optional<std::int64_t> context_tokens = std::nullopt) {
     agent::CompactionRequest params;
     params.model_name = "model-x";
     params.compression_prompt = "THE PROMPT";
-    params.last_reported_input_tokens = last_reported;
+    params.context_tokens = context_tokens;
     return params;
 }
 
@@ -132,47 +132,21 @@ TEST_CASE("compact_messages forwards the session id onto the summarizer's reques
     CHECK(bare.requests().front().session_id.empty());
 }
 
-TEST_CASE("context_tokens_before falls back to a bytes/4 estimate when no usage was reported",
-          "[compactor]") {
+TEST_CASE("context_tokens_before is the caller's figure, 0 when it has none", "[compactor]") {
+    // The loop counts the whole context (its token counter, or the backend's
+    // last report); the compactor only hands that on. No figure: 0.
     FakeLlmProvider provider;
     provider.PushResponse(TextResponse("ok"));
-
     const std::vector<llm::Message> messages = {UserText(std::string(4000, 'x'))};
-    auto params = Params(0);
-    params.full_history = &messages;
-    const auto result = agent::compact_messages(messages, provider, params);
+    const auto unknown = agent::compact_messages(messages, provider, Params());
+    REQUIRE(unknown.has_value());
+    CHECK(unknown->context_tokens_before == 0);
 
-    REQUIRE(result.has_value());
-    CHECK(result->context_tokens_before == 1000);  // 4000 bytes / 4
-}
-
-TEST_CASE("both branches of context_tokens_before measure the same span", "[compactor][invariant]") {
-    // They did not. The ground-truth branch reported the backend's count for the
-    // WHOLE request; the fallback estimated only the range being compacted. So
-    // the same session produced numbers differing by roughly the size of
-    // everything compaction kept, depending on whether the backend happened to
-    // report usage -- and the log printed either as "what was replaced".
-    const std::vector<llm::Message> full = {UserText(std::string(4000, 'x')),
-                                            UserText(std::string(4000, 'y'))};
-    const std::vector<llm::Message> cut(full.begin(), full.begin() + 1);
-
-    FakeLlmProvider provider;
-    provider.PushResponse(TextResponse("ok"));
-    auto estimated = Params(0);
-    estimated.full_history = &full;
-    const auto without_usage = agent::compact_messages(cut, provider, estimated);
-
-    FakeLlmProvider reporting;
-    reporting.PushResponse(TextResponse("ok"));
-    auto ground_truth = Params(2000);  // what the backend says the whole request cost
-    ground_truth.full_history = &full;
-    const auto with_usage = agent::compact_messages(cut, reporting, ground_truth);
-
-    REQUIRE(without_usage.has_value());
-    REQUIRE(with_usage.has_value());
-    // 8000 bytes of history / 4 == 2000, the same span the backend counted.
-    CHECK(without_usage->context_tokens_before == 2000);
-    CHECK(with_usage->context_tokens_before == 2000);
+    FakeLlmProvider counted;
+    counted.PushResponse(TextResponse("ok"));
+    const auto known = agent::compact_messages(messages, counted, Params(2000));
+    REQUIRE(known.has_value());
+    CHECK(known->context_tokens_before == 2000);
 }
 
 TEST_CASE("a truncated summary is refused", "[compactor][invariant]") {
@@ -292,15 +266,3 @@ TEST_CASE("cancellation aborts the summarization call and yields no compaction",
     CHECK_FALSE(agent::compact_messages(MixedHistory(), provider, params).has_value());
 }
 
-TEST_CASE("the estimate counts a thinking block's provider data", "[compactor]") {
-    // It goes back to the model beside the text (OpenRouter's
-    // reasoning_details), and encrypted reasoning has no text at all: left
-    // out, a long tool loop could miss the compaction trigger.
-    llm::ThinkingBlock sealed{""};
-    sealed.provider_data = std::string(4000, 'd');
-    llm::Message message;
-    message.role = llm::Role::Assistant;
-    message.content.push_back(sealed);
-    const std::vector<llm::Message> messages{message};
-    CHECK(agent::estimate_bytes(messages) == 4000);
-}

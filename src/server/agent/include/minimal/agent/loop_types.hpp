@@ -33,6 +33,7 @@
 #include "minimal/llm/provider.hpp"
 #include "minimal/llm/stream_event.hpp"
 #include "minimal/llm/token_accounting.hpp"
+#include "minimal/llm/token_counter.hpp"
 #include "minimal/session/history_store.hpp"
 #include "minimal/session/history_window.hpp"
 #include "minimal/tools/tool.hpp"
@@ -180,15 +181,21 @@ struct LoopConfig {
         std::optional<std::int64_t> context_window_tokens = std::nullopt;
         // Who serves the summarizer call, for its BilledCall.
         RequestProvider billed_provider = {};
+        // What its token counter is asked about (ContextMeter): its window
+        // and tokenizer are its own, so the summarizer's fit is counted for
+        // it, not for the session's model.
+        std::string backend = {};
+        llm::ProviderConfig connection = {};
+        std::optional<std::string> token_counter = std::nullopt;
     };
     std::optional<CompactionModel> compaction_model{};
 
-    // compaction.estimate_zero_usage: when a turn's backend usage is all-zero
-    // (the OpenAI-compatible proxy gap), seed occupancy from the request's
-    // bytes/4 estimate so the compaction trigger arms, and flag the turn's
-    // wire usage as estimated. Estimates never reach cumulative totals and
-    // never feed cost pricing.
-    bool estimate_zero_usage = true;
+    // The token counters (token_counter.hpp) and settings.json
+    // tokens.counter, the counter for a model that names none ("" none).
+    // Borrowed, process-wide; null = no counters, the context is known only
+    // from what the backend reports (ContextMeter).
+    const llm::TokenCounterRegistry* token_counters = nullptr;
+    std::string token_counter = "estimate";
 
     // Per-provider-round usage signal, fired the moment each response lands
     // (NOT at turn end) -- the seam a cost tracker uses to keep a RUNNING
@@ -293,7 +300,8 @@ struct ToolLifecycleEvent {
 // persisted beside the checkpoint so scrollback can render it after resume.
 // boundary_seq is the last transcript seq the summary replaced (-1 when the
 // loop has no persisted mapping -- direct-API loops). tokens_before/after are
-// whole-context bytes/4 estimates (one basis, so they compare);
+// the token counter's whole-context figures (one basis, so they compare; 0
+// when no counter can count);
 // reported_tokens_before is the backend's own count of the last request's
 // context (llm::request_context_tokens), the status bar's basis, 0 when it
 // reported none.
@@ -509,8 +517,8 @@ struct TurnResult {
     // when the session's own model served it (wire:
     // TurnCompletedEvent.fallback_model).
     std::string fallback_model;
-    // True when last_usage is the request's bytes/4 estimate rather than a
-    // backend-reported count (the zero-usage proxy gap). The wire mirrors it
+    // True when last_usage is the token counter's figure for the request
+    // rather than a backend-reported count (the zero-usage proxy gap). The wire mirrors it
     // on TurnCompletedEvent and TurnSummary carries it to observers. Cost
     // pricing does not read it: turn_usage_fully_reported covers every round.
     bool usage_estimated = false;
@@ -556,10 +564,12 @@ struct TurnResult {
 // convention across two call sites.
 struct ResumeSeed {
     // Construction-time seeding (rather than a later setter) means a turn can
-    // never run against a half-initialized history. Seeded history also seeds
-    // the occupancy estimate, so auto-compaction can fire BEFORE the first
+    // never run against a half-initialized history. The token counter sizes
+    // the seeded history, so auto-compaction can fire BEFORE the first
     // post-resume provider call -- without that, a resumed session whose
-    // stored context exceeds the window would fail the call outright.
+    // stored context exceeds the window would fail the call outright. With
+    // no counter it waits for the first report; the overflow rescue is the
+    // backstop.
     std::vector<llm::Message> history{};
     // Where the seed's PERSISTED portion begins in the store's seq space --
     // what the compaction checkpoint's boundary_seq derives from. nullopt for

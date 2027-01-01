@@ -47,11 +47,11 @@ std::shared_ptr<const common::LiveValue<std::string>> Live(std::string text) {
     return std::make_shared<common::LiveValue<std::string>>(std::move(text));
 }
 
-agent::CompactionRequest Params(std::int64_t last_reported = 0) {
+agent::CompactionRequest Params(std::optional<std::int64_t> context_tokens = std::nullopt) {
     agent::CompactionRequest params;
     params.model_name = "model-x";
     params.compression_prompt = "THE PROMPT";
-    params.last_reported_input_tokens = last_reported;
+    params.context_tokens = context_tokens;
     return params;
 }
 
@@ -537,30 +537,24 @@ TEST_CASE("compact_messages_structured carries the preset's sampling settings", 
     CHECK(*request.max_tokens == 2048);
 }
 
-TEST_CASE("both branches of context_tokens_before measure the same span under the structured "
-          "compactor",
-          "[structured][invariant]") {
-    const std::vector<llm::Message> full = {LocalUserText(std::string(4000, 'x')),
-                                            LocalUserText(std::string(4000, 'y'))};
-    const std::vector<llm::Message> cut(full.begin(), full.begin() + 1);
+TEST_CASE("context_tokens_before under the structured compactor is the caller's figure",
+          "[structured]") {
+    const std::vector<llm::Message> history = {LocalUserText(std::string(4000, 'x'))};
 
-    FakeLlmProvider estimated_provider;
-    estimated_provider.PushResponse(SummaryResponse(nlohmann::json{{"current_task", "t"}}));
-    auto estimated = Params(0);
-    estimated.full_history = &full;
-    const auto without_usage =
-        compact_messages_structured(cut, estimated_provider, estimated, kInstruction);
+    FakeLlmProvider unknown_provider;
+    unknown_provider.PushResponse(SummaryResponse(nlohmann::json{{"current_task", "t"}}));
+    const auto unknown =
+        compact_messages_structured(history, unknown_provider, Params(), kInstruction);
 
-    FakeLlmProvider reporting_provider;
-    reporting_provider.PushResponse(SummaryResponse(nlohmann::json{{"current_task", "t"}}));
-    auto ground_truth = Params(2000);
-    ground_truth.full_history = &full;
-    const auto with_usage = compact_messages_structured(cut, reporting_provider, ground_truth, kInstruction);
+    FakeLlmProvider counted_provider;
+    counted_provider.PushResponse(SummaryResponse(nlohmann::json{{"current_task", "t"}}));
+    const auto counted =
+        compact_messages_structured(history, counted_provider, Params(2000), kInstruction);
 
-    REQUIRE(without_usage.has_value());
-    REQUIRE(with_usage.has_value());
-    CHECK(without_usage->context_tokens_before == 2000);
-    CHECK(with_usage->context_tokens_before == 2000);
+    REQUIRE(unknown.has_value());
+    REQUIRE(counted.has_value());
+    CHECK(unknown->context_tokens_before == 0);
+    CHECK(counted->context_tokens_before == 2000);
 }
 
 TEST_CASE("MakeStructuredCompactionStrategy: same cut selection as summarize, structured "
@@ -576,8 +570,10 @@ TEST_CASE("MakeStructuredCompactionStrategy: same cut selection as summarize, st
     // agree on the cut, and differ in (only) the summarizer.
     std::vector<llm::Message> history;
     for (int i = 0; i < 10; ++i) history.push_back(LocalUserText("msg"));
-    CHECK(structured.cut_selector(history, 0) == summarize.cut_selector(history, 0));
-    CHECK(structured.cut_selector(history, 0) == 5);
+    const agent::MessageTokenCount none;
+    CHECK(structured.cut_selector(history, 0, none) == summarize.cut_selector(history, 0, none));
+    CHECK(structured.cut_selector(history, 0, none) == 5);
+    CHECK(structured.cut_selector(history, 100, none) == summarize.cut_selector(history, 100, none));
     CHECK(structured.request_tools.size() == 1);
     CHECK_FALSE(structured.stray_call_reply.empty());
 

@@ -81,10 +81,30 @@ CompactionSettings ParseCompaction(Reader& root) {
     result.compaction_strategy = compaction.String("compaction_strategy",
                                                    result.compaction_strategy,
                                                    /*allow_empty=*/false);
-    result.estimate_zero_usage =
-        compaction.Bool("estimate_zero_usage", result.estimate_zero_usage);
+    // Removed: a zero-usage round is counted by the token counter now, and
+    // tokens.counter "" is the opt-out.
+    if (compaction.Has("estimate_zero_usage")) {
+        compaction.Fail("estimate_zero_usage",
+                        "was removed: a round the backend reports no usage for is counted by the "
+                        "token counter (settings.json tokens.counter; \"\" counts nothing) (run "
+                        "`minimal-server --migrate-config`)");
+    }
     result.compaction_model = compaction.String("compaction_model", result.compaction_model);
     compaction.Finish();
+    return result;
+}
+
+TokensSettings ParseTokens(Reader& root) {
+    TokensSettings result;
+    Reader tokens = root.Object("tokens");
+    tokens.Describe("counter",
+                    {.doc = "The token counter for every model whose providers.json entry names "
+                            "none: \"estimate\" (the tokens-estimate plugin's bytes-per-token "
+                            "guess), a counter a plugin registers, or \"\" to count nothing "
+                            "(the context is then known only from what the backend reports).",
+                     .empty_label = "count nothing"});
+    result.counter = tokens.String("counter", result.counter);
+    tokens.Finish();
     return result;
 }
 
@@ -387,6 +407,7 @@ SettingsConfig ParseSettingsConfig(const nlohmann::json& doc) {
     config.pause_auto_resume_on_submit =
         root.Bool("pause_auto_resume_on_submit", config.pause_auto_resume_on_submit);
     config.compaction = ParseCompaction(root);
+    config.tokens = ParseTokens(root);
     config.tools = ParseTools(root);
     config.tools_view = ParseToolsView(root);
     config.permissions = ParsePermissions(root);

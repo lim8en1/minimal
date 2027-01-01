@@ -156,8 +156,12 @@ CommandResult FormatReload(const minimal::commands::PromptReload& reload) {
         if (!reload.tools_changed.empty()) {
             out += "\n  tool definitions changed: " + JoinNames(reload.tools_changed);
         }
-        out += "\nthe next request re-sends about " + std::to_string(reload.next_request_tokens) +
-               " tokens without the prompt cache";
+        if (reload.next_request_tokens) {
+            out += "\nthe next request re-sends about " +
+                   std::to_string(*reload.next_request_tokens) + " tokens without the prompt cache";
+        } else {
+            out += "\nthe next request re-sends it all without the prompt cache";
+        }
     }
     // Not part of the request -- the summarizer's own -- so it never costs
     // the cache, but it is news.

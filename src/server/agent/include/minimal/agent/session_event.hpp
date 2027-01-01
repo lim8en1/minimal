@@ -130,8 +130,8 @@ struct TurnCompleted {
     llm::StopReason stop_reason = llm::StopReason::Unknown;
     llm::Usage usage;
     bool hit_max_turns = false;
-    // True when `usage` is the request's bytes/4 estimate rather than a
-    // backend-reported count (the zero-usage proxy gap). Clients render it;
+    // True when `usage` is the token counter's figure for the request rather
+    // than a backend-reported count (the zero-usage proxy gap). Clients render it;
     // nobody prices it.
     bool usage_estimated = false;
     // A tool's structured turn result (tools::ToolResult::turn_result),

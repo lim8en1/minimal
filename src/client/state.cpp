@@ -1132,12 +1132,14 @@ void SessionState::OnCompaction(const v1::CompactionEvent& evt) {
     std::lock_guard lk(mtx_);
     window_.MergeCompaction(evt);
     // The status bar reads the last request's context; the compaction just
-    // replaced it. The server's after-figure is an estimate, but so is any
-    // number the bar could show before the next response reports real usage.
-    // A skipped compaction (a notice) folded nothing: the bar keeps its figure.
-    if (!evt.skipped() && evt.tokens_after() > 0) {
-        context_tokens_ = evt.tokens_after();
-        tokens_estimated_ = true;   // the server's estimate until the next report
+    // replaced it. The server's after-figure is its token counter's, but so is
+    // any number the bar could show before the next response reports real
+    // usage. 0 is unknown (the server has no counter): the pre-fold figure
+    // would be wrong, so the segment goes blank until the next report. A
+    // skipped compaction (a notice) folded nothing: the bar keeps its figure.
+    if (!evt.skipped()) {
+        context_tokens_ = std::max<int64_t>(evt.tokens_after(), 0);
+        tokens_estimated_ = true;   // the server's count until the next report
     }
     ++transcript_version_;
     ++fetch_generation_;

@@ -101,9 +101,12 @@ AgentLoop::AgentLoop(llm::LlmProvider& provider, tools::ToolExecutor& executor,
       is_paused_(std::move(is_paused)),
       event_sink_(std::move(event_sink)),
       working_(store, std::move(seed.history), seed.first_persisted_seq, seed.head_is_summary),
+      meter_(CountedModel{preset_.provider_kind, preset_.provider, preset_.token_counter}, config_,
+             session_, working_, is_cancelled_),
       request_(preset_, std::move(project_context), registry_, config_, working_,
-               working_.tokens(), is_cancelled_, session_.session_id, compaction_strategies),
-      compaction_(preset_, config_, session_, store, working_, request_, provider_,
+               working_.tokens(), meter_, is_cancelled_, session_.session_id,
+               compaction_strategies),
+      compaction_(preset_, config_, session_, store, working_, request_, meter_, provider_,
                   std::move(compactor), compaction_strategies, is_cancelled_),
       retry_(config_.retry_base_delay, config_.retry_max_delay, is_cancelled_),
       tool_round_(executor, registry, preset_, config_, session_, request_, is_cancelled_,
@@ -114,18 +117,9 @@ AgentLoop::AgentLoop(llm::LlmProvider& provider, tools::ToolExecutor& executor,
     // gets a private one, which nothing else can observe anyway.
     injections_ =
         session_.injections ? session_.injections : std::make_shared<InjectionQueue>();
-    if (!working_.messages().empty()) {
-        // A resumed context has no backend usage behind it yet, so give the
-        // compaction trigger an estimate to work with. Deliberately the same
-        // bytes/4 roughness the compactor's fallback uses -- there is no
-        // tokenizer in this codebase, and the first real response replaces the
-        // estimate with ground truth anyway. Covers the whole request context
-        // (system prompt, project context, tools array), not just the history:
-        // those ride every request and backend ground truth counts them, so
-        // excluding them under-triggered compaction on exactly the sessions
-        // this seed exists for.
-        working_.tokens().SeedOccupancy(EstimateContextTokens());
-    }
+    // A resumed context has no backend usage behind it yet: the compaction
+    // trigger reads the token counter's figure for it (ContextMeter) until
+    // the first response reports one.
     // A checkpoint resume reproduces the live post-fold working set, which
     // had the kept messages' thinking dropped (see Compact()).
     if (working_.head_is_summary() && working_.first_persisted_seq().has_value() && seed.kept_through_seq >= 0) {
@@ -217,9 +211,9 @@ void AgentLoop::FlushInjectedMessages(FlushedArrivals& flushed) {
 }
 
 // Request building lives in RequestBuilder; these keep the loop's own call sites
-// (and the public BuildChatRequest / EstimateContextTokens) unchanged.
+// (and the public BuildChatRequest / ContextTokens) unchanged.
 llm::ChatRequest AgentLoop::BuildChatRequest() const { return request_.BuildChatRequest(); }
-std::int64_t AgentLoop::EstimateContextTokens() const { return request_.EstimateContextTokens(); }
+std::optional<std::int64_t> AgentLoop::ContextTokens() const { return request_.ContextTokens(); }
 std::int64_t AgentLoop::ToolResultByteCap() const { return request_.ToolResultByteCap(); }
 
 // Compaction lives in CompactionController; these keep the loop's call sites and
@@ -256,15 +250,13 @@ void AgentLoop::ClearHistory() {
     }
 }
 
-// What a working-set replacement owes afterwards: the token estimate described
-// the old contents, and -- when a tail was DISCARDED (rewind, reseed) -- queued
-// completions answered turns that no longer happened. A redo discards nothing,
-// so it keeps them.
+// What a working-set replacement owes afterwards: the token report described
+// the old contents (the counter's figure stands in until the next one), and
+// -- when a tail was DISCARDED (rewind, reseed) -- queued completions
+// answered turns that no longer happened. A redo discards nothing, so it
+// keeps them.
 void AgentLoop::AfterWorkingSetReplaced(bool discarded_tail) {
     working_.tokens() = llm::TokenAccumulator{};
-    if (!working_.messages().empty()) {
-        working_.tokens().SeedOccupancy(EstimateContextTokens());
-    }
     if (discarded_tail) {
         // Same queue ClearHistory clears (its own mutex, so no lock needed here):
         // a background subagent's worker can be queueing a completion while the
@@ -1032,13 +1024,13 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
 
         ++result.provider_calls;
         result.last_usage = response.usage;
-        result.usage_estimated = config_.estimate_zero_usage && !llm::ReportedUsage(response.usage);
-        // An estimated (zero-usage) round records nothing here; the
-        // occupancy seed below replaces last_turn_ once the assistant
-        // message is actually in working_.messages() and the estimate can
-        // cover it. With estimate_zero_usage off an all-zero round IS
-        // recorded: the operator opted out of estimates, so occupancy reads
-        // what the backend reported, zeros included.
+        // A round the backend reported nothing for is counted instead, when
+        // a token counter can: flagged estimated, and it records nothing
+        // here -- the count below, taken once the assistant message is in
+        // hand, stands in for the report. With no counter an all-zero round
+        // IS recorded: occupancy reads what the backend reported, zeros
+        // included.
+        result.usage_estimated = !llm::ReportedUsage(response.usage) && meter_.HasCounter();
         if (!result.usage_estimated) {
             working_.tokens().RecordTurn(response.usage);
             // Turn-cost accounting sums ACROSS rounds -- each round is a
@@ -1053,9 +1045,9 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
             result.turn_usage.cache_creation_input_tokens +=
                 response.usage.cache_creation_input_tokens;
         }
-        // Keyed on what the backend reported, not on whether an estimate
-        // replaced it: with estimate_zero_usage off an all-zero round still
-        // billed something unknown, and the turn's sum is a lower bound.
+        // Keyed on what the backend reported, not on whether a count
+        // replaced it: with no counter an all-zero round still billed
+        // something unknown, and the turn's sum is a lower bound.
         if (result.usage_estimated || !llm::ReportedUsage(response.usage)) {
             result.turn_usage_fully_reported = false;
         }
@@ -1152,24 +1144,28 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
 
         if (result.usage_estimated) {
             // Zero-usage proxy gap: the request is fully assembled now
-            // (working_.messages() plus this round's assistant message), so the same
-            // bytes/4 estimate resume and the compactor use describes the
-            // context honestly enough to arm the trigger. SeedOccupancy
-            // deliberately touches no cumulative totals, and the estimate is
-            // mirrored into last_usage so the status bar renders -- the wire
-            // flag and cost-tracker's unpriced rule keep it honest.
-            //
-            // The zero-arg form reads the same cached system/tools this
-            // round's BuildChatRequest was built from (O(1), no tools-array
-            // walk) -- this runs on every round against any
-            // OpenAI-compatible proxy that does not report usage.
-            std::int64_t estimate = EstimateContextTokens();
+            // (working_.messages() plus this round's assistant message), so
+            // the counter's figure for it describes the context honestly
+            // enough to arm the trigger. The stale report goes -- the trigger
+            // reads the count from here until the next report -- and the
+            // figure is mirrored into last_usage so the status bar renders;
+            // the wire flag and cost-tracker's unpriced rule keep it honest.
+            working_.tokens().ForgetLast();
+            std::optional<std::int64_t> counted = ContextTokens();
             // A tool round's assistant message is not in working_.messages() yet.
-            if (tool_round) estimate += estimate_tokens(std::span(&assistant, 1));
-            working_.tokens().SeedOccupancy(estimate);
-            result.last_usage.input_tokens =
-                static_cast<int>(std::min<std::int64_t>(std::max<std::int64_t>(estimate, 0),
-                                                        std::numeric_limits<int>::max()));
+            if (counted && tool_round) {
+                const auto assistant_tokens = meter_.CountMessages(std::span(&assistant, 1));
+                counted = assistant_tokens ? std::optional(*counted + *assistant_tokens)
+                                           : std::nullopt;
+            }
+            if (counted) {
+                result.last_usage.input_tokens = static_cast<int>(std::min<std::int64_t>(
+                    std::max<std::int64_t>(*counted, 0), std::numeric_limits<int>::max()));
+            } else {
+                // The counter could not count it after all: nothing stands in.
+                result.usage_estimated = false;
+                working_.tokens().RecordTurn(response.usage);
+            }
         }
 
         // A turn that must end through a tool call (tool_choice final or

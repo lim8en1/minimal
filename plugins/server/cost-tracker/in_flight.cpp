@@ -19,14 +19,14 @@ void InFlightUsage::RecordRound(const std::string& session_id,
     auto& model_usage = sessions_[session_id][round.turn][std::move(key)];
     model_usage.provider = std::move(provider);
     if (round.usage_estimated) {
-        // The bytes/4 fallback's tokens are fabricated: record that the round
+        // A counted figure's tokens are not billed ones: record that the round
         // HAPPENED (the flag), never its counts -- the same rule
         // cost_observer.cpp applies to a turn whose only round was estimated.
         model_usage.fully_reported = false;
         return;
     }
-    // An all-zero round NOT replaced by an estimate (estimate_zero_usage
-    // off) billed something unknown all the same: the sum is a lower bound.
+    // An all-zero round NOT replaced by a count (no token counter) billed
+    // something unknown all the same: the sum is a lower bound.
     if (round.usage.input_tokens == 0 && round.usage.output_tokens == 0 &&
         round.usage.cache_read_input_tokens == 0 && round.usage.cache_creation_input_tokens == 0) {
         model_usage.fully_reported = false;

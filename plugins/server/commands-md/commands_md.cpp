@@ -19,7 +19,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "minimal/agent/policy.hpp"
 #include "minimal/commands/command_context.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/commands/confirmation_broker.hpp"
@@ -952,7 +951,7 @@ public:
                 }
 
                 const std::size_t cap_bytes =
-                    source.cap_tokens * static_cast<std::size_t>(agent::kEstimatedBytesPerToken);
+                    source.cap_tokens * kBytesPerToken;
                 // Shown live while it runs (a source can take minutes): the
                 // row names the command and source, and what actually runs --
                 // the argv after substitution, or the substituted script.

@@ -64,6 +64,26 @@ TEST_CASE("ParseSettingsConfig: compaction settings overridable", "[settings_con
     CHECK_THROWS(ParseSettingsConfig({{"sessions", {{"scrollback_page_size", -1}}}}));
 }
 
+TEST_CASE("ParseSettingsConfig: tokens.counter defaults to the estimate, \"\" counts nothing",
+          "[settings_config][tokens]") {
+    CHECK(ParseSettingsConfig(nlohmann::json::object()).tokens.counter == "estimate");
+    CHECK(ParseSettingsConfig({{"tokens", {{"counter", "anthropic"}}}}).tokens.counter ==
+          "anthropic");
+    CHECK(ParseSettingsConfig({{"tokens", {{"counter", ""}}}}).tokens.counter.empty());
+    CHECK_THROWS_WITH(ParseSettingsConfig({{"tokens", {{"count", "x"}}}}),
+                      Catch::Matchers::ContainsSubstring("tokens.count") &&
+                          Catch::Matchers::ContainsSubstring("unknown field"));
+}
+
+TEST_CASE("ParseSettingsConfig: compaction.estimate_zero_usage is refused, naming the migration",
+          "[settings_config][tokens]") {
+    CHECK_THROWS_WITH(
+        ParseSettingsConfig({{"compaction", {{"estimate_zero_usage", false}}}}),
+        Catch::Matchers::ContainsSubstring("compaction.estimate_zero_usage") &&
+            Catch::Matchers::ContainsSubstring("tokens.counter") &&
+            Catch::Matchers::ContainsSubstring("--migrate-config"));
+}
+
 TEST_CASE("ParseSettingsConfig: the memory section is refused, naming the migration",
           "[settings_config]") {
     CHECK_THROWS_WITH(ParseSettingsConfig({{"memory", {{"auto_compact", false}}}}),

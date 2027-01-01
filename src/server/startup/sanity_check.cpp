@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_set>
@@ -21,6 +22,7 @@
 #include "minimal/llm/metadata_catalog.hpp"
 #include "minimal/llm/model_catalog.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
+#include "minimal/llm/token_counter.hpp"
 #include "minimal/llm/variant_params.hpp"
 #include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/pattern_match.hpp"
@@ -83,6 +85,7 @@ std::vector<CheckResult> StartupSanityCheck::RunAll() {
     append(check_compaction_keep_recent());
     append(check_compaction_model());
     append(check_fallback_models());
+    append(check_token_counters());
     return results;
 }
 
@@ -641,6 +644,9 @@ std::vector<CheckResult> StartupSanityCheck::check_name_collisions() {
     if (inputs_.registries.variant_params != nullptr) {
         report("variant params kind", inputs_.registries.variant_params->collisions());
     }
+    if (inputs_.registries.token_counters != nullptr) {
+        report("token counter", inputs_.registries.token_counters->collisions());
+    }
     if (inputs_.registries.compaction_strategies != nullptr) {
         report("compaction strategy", inputs_.registries.compaction_strategies->collisions());
     }
@@ -1002,6 +1008,77 @@ std::vector<CheckResult> StartupSanityCheck::check_fallback_models() {
                                               "a turn that falls back skips it")) {
             results.push_back(Warning("fallback_models", std::move(*problem)));
         }
+    }
+    return results;
+}
+
+// Token counters are advisory: a session is correct without one, so a name no
+// plugin registers, or a counter that cannot serve an entry's backend, warns
+// and never refuses startup. Without the registry (a test harness) there is
+// nothing to check against.
+std::vector<CheckResult> StartupSanityCheck::check_token_counters() {
+    std::vector<CheckResult> results;
+    const llm::TokenCounterRegistry* counters = inputs_.registries.token_counters;
+    if (counters == nullptr) return results;
+    const auto loaded = [counters] {
+        std::string out;
+        for (const auto& name : counters->kinds()) out += (out.empty() ? "" : ", ") + name;
+        return out.empty() ? std::string("none") : out;
+    };
+    const std::string default_counter =
+        bundle_.settings_loaded ? bundle_.settings.tokens.counter : std::string();
+    if (!default_counter.empty() && !counters->Has(default_counter)) {
+        results.push_back(Warning(
+            "token_counter", "settings.json tokens.counter names '" + default_counter +
+                                 "' but no loaded plugin registered it (loaded: " + loaded() +
+                                 "); a model that names no counter of its own is then known "
+                                 "only from what its backend reports"));
+    }
+    if (!bundle_.providers_loaded) return results;
+
+    // One line per (where, counter): the entry's, and a model's own where it
+    // names another.
+    std::set<std::string> said;
+    const auto check = [&](const std::string& where, const std::string& name,
+                           const config::ResolvedModel* model, const config::ProviderEntry& entry) {
+        if (name.empty() || !said.insert(where + "\n" + name).second) return;
+        const auto counter = counters->Find(name);
+        if (counter == nullptr) {
+            // The default's own line above covers an inherited default.
+            if (name == default_counter) return;
+            results.push_back(Warning("token_counter",
+                                      where + ": token_counter '" + name +
+                                          "' is not registered by any loaded plugin (loaded: " +
+                                          loaded() + "); counting falls back to tokens.counter"));
+            return;
+        }
+        const std::string& backend = model != nullptr ? model->backend : entry.backend;
+        const llm::ProviderConfig& connection =
+            model != nullptr ? model->provider : entry.connection;
+        try {
+            if (auto problem = counter->CheckModel(backend, connection)) {
+                results.push_back(Warning("token_counter", where + ": token counter '" + name +
+                                                               "': " + *problem));
+            }
+        } catch (const std::exception& error) {
+            results.push_back(Warning("token_counter", where + ": token counter '" + name +
+                                                           "' check failed: " + error.what()));
+        }
+    };
+    for (const auto& [name, entry] : bundle_.providers.provider_entries()) {
+        check("providers.json provider '" + name + "'", entry.token_counter.value_or(default_counter),
+              nullptr, entry);
+    }
+    for (const auto& ref_text : bundle_.providers.DeclaredModelRefs()) {
+        const auto ref = common::SplitModelRef(ref_text);
+        if (!ref) continue;
+        const auto model = bundle_.providers.Resolve(*ref);
+        const auto entry = bundle_.providers.provider_entries().find(ref->provider);
+        if (model == nullptr || entry == bundle_.providers.provider_entries().end()) continue;
+        // Only a model that names a counter other than its entry's.
+        if (!model->token_counter || model->token_counter == entry->second.token_counter) continue;
+        check("providers.json provider '" + ref->provider + "' model '" + ref->model + "'",
+              *model->token_counter, model.get(), entry->second);
     }
     return results;
 }

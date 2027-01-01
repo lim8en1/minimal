@@ -15,7 +15,6 @@
 #include "minimal/llm/chat.hpp"
 #include "minimal/llm/message.hpp"
 #include "minimal/llm/provider.hpp"
-#include "minimal/agent/policy.hpp"
 
 namespace minimal::agent {
 
@@ -47,13 +46,12 @@ inline bool IsBlank(std::string_view text) {
 // log printed as "what compaction replaced" silently overstated by roughly the
 // size of everything it kept.
 //
-// Ground truth when the backend reported a count, else a bytes/4 estimate over
-// the same whole context -- there is no tokenizer in this codebase, and an
-// estimate that says so on its sleeve beats a precise number computed from
-// nothing.
+// CompactionRequest::context_tokens, as the compactor was handed it: the
+// token counter's figure for the whole context or the backend's last report,
+// whichever is larger; 0 when neither is known.
 //
 // The loop does not report this figure: CompactionEvent::tokens_before is its
-// own estimate (one basis with tokens_after), and the backend's count rides
+// own count (one basis with tokens_after), and the backend's count rides
 // beside it as reported_tokens_before.
 struct CompactionResult {
     llm::Message summary_message;
@@ -102,17 +100,14 @@ struct CompactionRequest {
     // compaction.compaction_model's) actually serves the call.
     std::string session_id;
 
-    // The whole-context size going into this compaction: the backend-reported
-    // occupancy of the last request (input + cache read/creation + output),
-    // or 0 if none was reported. NOT the uncached input_tokens alone -- with
-    // prompt caching that is a small fraction of the context. The trigger's
-    // basis (TokenAccumulator::last_occupancy), not CompactionEvent's
-    // reported_tokens_before, which leaves the output out.
-    std::int64_t last_reported_input_tokens = 0;
-    // Everything currently in context, used only for the fallback estimate when
-    // the backend reported nothing. Measured over the same span as the ground
-    // truth so the two branches are comparable.
-    const std::vector<llm::Message>* full_history = nullptr;
+    // The whole-context size going into this compaction: the token
+    // counter's figure for the summarizer's model (system, tools and the
+    // whole history) or the backend-reported occupancy of the last request
+    // (input + cache read/creation + output), whichever is larger; nullopt
+    // when neither is known (no counter, nothing reported). NOT the uncached
+    // input_tokens alone -- with prompt caching that is a small fraction of
+    // the context.
+    std::optional<std::int64_t> context_tokens;
 
     // Where the compactor's own diagnostics go. Null means DefaultLogger --
     // which is what every call used to get, so its lines carried no session id
@@ -149,34 +144,6 @@ std::optional<CompactionResult> compact_messages(
     std::span<const llm::Message> messages_to_compact, llm::LlmProvider& provider,
     const CompactionRequest& request);
 
-// THE estimate seam: serialized bytes to estimated tokens. Every token
-// ESTIMATE in the tree (the request's context size, the working history's,
-// the compactor's fallback, the trigger) converts through this one function
-// -- a heuristic, never a measurement (the UI marks it "~"), and the single
-// place a real tokenizer would replace.
-inline std::int64_t EstimatedTokensFromBytes(std::int64_t bytes) {
-    return bytes / kEstimatedBytesPerToken;
-}
-
-// Rough size of a message range in tokens: EstimatedTokensFromBytes of its
-// serialized bytes. The fallback
-// for context_tokens_before when the backend reported no usage -- an estimate
-// that says so on its sleeve beats a precise number computed from nothing.
-// Exposed beyond the compactor because resume has the same problem: it seeds
-// the compaction trigger with a loaded transcript and no backend count either.
-std::int64_t estimate_tokens(std::span<const llm::Message> messages);
-// The byte count behind estimate_tokens (estimate_tokens == this /
-// kEstimatedBytesPerToken). Sums
-// across ranges, so WorkingHistory can keep a running total and divide once.
-std::int64_t estimate_bytes(std::span<const llm::Message> messages);
-
-// Serialized size of a JSON value, without serializing it. Structural
-// characters are counted the way dump() would emit them; the point is a stable
-// approximation, not byte equality with a string nobody keeps. Exposed because
-// the occupancy estimate has the same shape as the compactor's fallback --
-// sized, not serialized -- over the tools array's input schemas.
-std::int64_t JsonSizeEstimate(const nlohmann::json& value);
-
 // The shared request builder behind both compactors: `params`' system/tools,
 // the history copied, `instruction` appended as a user message. `storage`
 // owns the messages the returned request's span points into, and must
@@ -197,12 +164,20 @@ using Compactor = std::function<std::optional<CompactionResult>(
     std::span<const llm::Message> messages_to_compact, llm::LlmProvider& provider,
     const CompactionRequest& request)>;
 
+// One message's input tokens, by index into the history a cut selector is
+// handed: the session's additive token counter, cached (ContextMeter).
+// nullopt when no additive counter can count it.
+using MessageTokenCount = std::function<std::optional<std::int64_t>(std::size_t index)>;
+
 // Proposes a candidate cut index into `history` (messages before it would be
 // summarized; messages at/after it stay verbatim) -- the OTHER half of the
 // compaction seam (S4), independent of Compactor above. `keep_recent_tokens`
-// is settings.json's compaction.compaction_keep_recent_tokens, handed through so a
-// strategy can honor it (W11: walk from the tail accumulating per-message
-// estimates until the budget is met) without needing its own config plumbing.
+// is settings.json's compaction.compaction_keep_recent_tokens (or the share
+// compaction_replace_percent leaves), handed through so a strategy can honor
+// it (W11: walk from the tail accumulating per-message counts from `count`
+// until the budget is met) without needing its own config plumbing. With no
+// count for a message the budget cannot be measured; the built-in selector
+// then keeps the trailing turn.
 //
 // Core ALWAYS snaps whatever this returns backward to the nearest safe
 // tool-call boundary (agent::snap_compaction_boundary) before using it -- a
@@ -212,8 +187,8 @@ using Compactor = std::function<std::optional<CompactionResult>(
 // least the last message stays verbatim (folding it would summarize the
 // turn's own tail), so core takes the no-safe-boundary fallback and elides
 // the largest tool result instead.
-using CutSelector =
-    std::function<std::size_t(const std::vector<llm::Message>& history,
-                              std::int64_t keep_recent_tokens)>;
+using CutSelector = std::function<std::size_t(const std::vector<llm::Message>& history,
+                                              std::int64_t keep_recent_tokens,
+                                              const MessageTokenCount& count)>;
 
 }  // namespace minimal::agent

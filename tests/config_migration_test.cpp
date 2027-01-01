@@ -1844,6 +1844,46 @@ TEST_CASE("settings.json's memory section becomes compaction, its page size goes
     }
 }
 
+TEST_CASE("compaction.estimate_zero_usage is dropped and reported", "[config_migration][tokens]") {
+    tools::PermissionModelRegistry models;
+    RegisterAll(models);
+    const auto migrate = [&models](const std::string& text) {
+        testing::TempDir config;
+        const auto path = config.path() / "settings.json";
+        WriteFile(path, text);
+        const auto report = startup::MigrateConfig(config.path(), models, false);
+        REQUIRE(report.errors.empty());
+        const auto migrated = ReadJson(path);
+        CHECK_NOTHROW(config::ParseSettingsConfig(migrated));
+        CHECK(startup::MigrateConfig(config.path(), models, false).files.empty());
+        return std::make_pair(migrated, report.notes);
+    };
+
+    SECTION("on: the counter does it now") {
+        const auto [doc, notes] =
+            migrate(R"({"compaction": {"auto_compact": true, "estimate_zero_usage": true}})");
+        CHECK(doc == nlohmann::json::parse(R"({"compaction": {"auto_compact": true}})"));
+        REQUIRE(notes.size() == 1);
+        CHECK(notes.front().find("compaction.estimate_zero_usage dropped (it held true)") !=
+              std::string::npos);
+        CHECK(notes.front().find("count nothing") == std::string::npos);
+    }
+    SECTION("off: reported, never turned into a counter setting") {
+        const auto [doc, notes] = migrate(R"({"compaction": {"estimate_zero_usage": false}})");
+        CHECK(doc == nlohmann::json::object());
+        CHECK_FALSE(doc.contains("tokens"));
+        REQUIRE(notes.size() == 1);
+        CHECK(notes.front().find("set tokens.counter to \"\" (the migration did not)") !=
+              std::string::npos);
+    }
+    SECTION("under the old memory section, with its rename") {
+        const auto [doc, notes] = migrate(R"({"memory": {"estimate_zero_usage": true}})");
+        CHECK(doc == nlohmann::json::object());
+        CHECK(AnyContains(notes, "compaction.estimate_zero_usage dropped"));
+        CHECK(AnyContains(notes, "memory is compaction now"));
+    }
+}
+
 TEST_CASE("context_contributors.disabled is dropped and what it named is reported",
           "[config_migration]") {
     tools::PermissionModelRegistry models;

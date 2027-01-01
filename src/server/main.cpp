@@ -60,6 +60,7 @@
 #include "minimal/rpc/catalog_watch.hpp"
 #include "minimal/agent/hook_observer_bridge.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
+#include "minimal/llm/token_counter.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/commands/replaceable_commands.hpp"
 #include "minimal/plugins/name_resolution.hpp"
@@ -520,6 +521,10 @@ static int RunServer(int argc, char** argv) {
     // kind is not degraded state -- it is the ordinary case for every backend
     // that needs no per-kind table of its own (see variant_params.hpp).
     minimal::llm::VariantParamsRegistry variant_params;
+    // Input-token counters by name (token_counter.hpp): every one a plugin's,
+    // the bytes-per-token guess included; settings.json tokens.counter and
+    // providers.json token_counter pick among them.
+    minimal::llm::TokenCounterRegistry token_counters;
     // S4: additive across plugins, keyed by name -- compaction.compaction_strategy
     // selects one, with agent-preset frontmatter overriding per preset. Core's
     // own "summarize" is registered directly here, BEFORE plugin load, so the
@@ -627,6 +632,7 @@ static int RunServer(int argc, char** argv) {
         .model_catalogs = &model_catalogs,
         .metadata_catalogs = &metadata_catalogs,
         .variant_params = &variant_params,
+        .token_counters = &token_counters,
         .compaction_strategies = &compaction_strategies,
         .context_contributors = &context_contributors,
         .mention_resolvers = &mention_resolvers,
@@ -1102,7 +1108,8 @@ static int RunServer(int argc, char** argv) {
     loop_config.max_tool_display_bytes = settings.tools.max_display_bytes;
     loop_config.tool_auto_detach = settings.tools.auto_detach;
     loop_config.tool_max_runtime = settings.tools.max_runtime;
-    loop_config.estimate_zero_usage = settings.compaction.estimate_zero_usage;
+    loop_config.token_counters = &token_counters;
+    loop_config.token_counter = settings.tokens.counter;
     loop_config.max_retries = settings.provider_retry.max_retries;
     loop_config.retry_base_delay = std::chrono::milliseconds(settings.provider_retry.base_delay_ms);
     loop_config.retry_max_delay = std::chrono::milliseconds(settings.provider_retry.max_delay_ms);

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "fakes.hpp"
+#include "minimal/llm/token_counter.hpp"
 #include "minimal/agent/preset_extensions.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "commands_core_fixture.hpp"
@@ -100,6 +101,8 @@ struct Fixture {
     llm::ProviderFactoryRegistry provider_factories;
     llm::ModelCatalogRegistry model_catalogs;
     agent::CompactionStrategyRegistry compaction_strategies;
+    // Wired only by the tests about token counters (null: not offered).
+    llm::TokenCounterRegistry* token_counters = nullptr;
     plugins::ServiceRegistry service_registry;
     tools::ToolSourceRegistry tool_sources;
     tools::PermissionModelRegistry permission_models;
@@ -210,6 +213,7 @@ struct Fixture {
         registries.services = services;
         registries.model_catalogs = &model_catalogs;
         registries.compaction_strategies = &compaction_strategies;
+        registries.token_counters = token_counters;
         registries.hooks = &hook_dispatcher;
         registries.tool_sources = &tool_sources;
         registries.permission_models = &permission_models;
@@ -1689,7 +1693,7 @@ TEST_CASE("a compaction_strategy a plugin registered produces no finding",
             R"({"default_agent_preset":"build","compaction":{"compaction_strategy":"drop-oldest"}})");
 
     agent::CompactionStrategy strategy;
-    strategy.cut_selector = [](const std::vector<llm::Message>& h, std::int64_t) {
+    strategy.cut_selector = [](const std::vector<llm::Message>& h, std::int64_t, const agent::MessageTokenCount&) {
         return h.size();
     };
     strategy.summarize = [](std::span<const llm::Message>, llm::LlmProvider&,
@@ -1700,6 +1704,82 @@ TEST_CASE("a compaction_strategy a plugin registered produces no finding",
 
     const auto results = RunChecks(f);
     CHECK(ByCheck(results, "compaction_strategy").empty());
+}
+
+// --- Token counters ----------------------------------------------------------
+
+namespace {
+
+// Serves only the "anthropic" backend, as provider-anthropic's counter does.
+class BackendBoundCounter final : public llm::TokenCounter {
+public:
+    llm::CountBasis Basis() const override { return llm::CountBasis::WholeRequest; }
+    std::optional<std::int64_t> Count(const llm::TokenCountInput&) const override { return 1; }
+    std::optional<std::string> CheckModel(std::string_view backend,
+                                          const llm::ProviderConfig&) const override {
+        if (backend == "anthropic") return std::nullopt;
+        return "counts only for the anthropic backend, not '" + std::string(backend) + "'";
+    }
+};
+
+class AnyCounter final : public llm::TokenCounter {
+public:
+    llm::CountBasis Basis() const override { return llm::CountBasis::Additive; }
+    std::optional<std::int64_t> Count(const llm::TokenCountInput&) const override { return 1; }
+};
+
+}  // namespace
+
+TEST_CASE("token counters: names nothing registers warn, never refuse",
+          "[sanity_check][tokens]") {
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.RegisterTool("tools-bash", "bash");
+    llm::TokenCounterRegistry counters;
+    counters.Register("estimate", std::make_shared<AnyCounter>());
+    f.token_counters = &counters;
+
+    SECTION("the shipped default, registered: nothing to say") {
+        CHECK(ByCheck(RunChecks(f), "token_counter").empty());
+    }
+    SECTION("an unregistered default, entry and model: one line each") {
+        f.Write("settings.json",
+                R"({"default_agent_preset":"build","default_model":"fixture-main/test-model",)"
+                R"("tokens":{"counter":"gone"}})");
+        f.Write("providers.json",
+                R"({"providers":{"fixture-main":{"backend":"fixture","token_counter":"typo",)"
+                R"("url":"http://localhost:1/v1","models":{"test-model":{},)"
+                R"("other":{"token_counter":"also-typo"}}}}})");
+        const auto results = RunChecks(f);
+        CHECK_FALSE(HasFatal(results));
+        const auto found = ByCheck(results, "token_counter");
+        REQUIRE(found.size() == 3);
+        CHECK(found[0]->severity == CheckSeverity::Warning);
+        CHECK(found[0]->message.find("tokens.counter names 'gone'") != std::string::npos);
+        CHECK(found[0]->message.find("loaded: estimate") != std::string::npos);
+        CHECK(found[1]->message.find("provider 'fixture-main': token_counter 'typo'") !=
+              std::string::npos);
+        CHECK(found[2]->message.find("model 'other': token_counter 'also-typo'") !=
+              std::string::npos);
+    }
+    SECTION("a counter that cannot serve the entry's backend says why") {
+        counters.Register("anthropic", std::make_shared<BackendBoundCounter>());
+        f.Write("providers.json",
+                R"({"providers":{"fixture-main":{"backend":"fixture","token_counter":"anthropic",)"
+                R"("url":"http://localhost:1/v1","models":{"test-model":{}}}}})");
+        const auto results = RunChecks(f);
+        const auto found = ByCheck(results, "token_counter");
+        REQUIRE(found.size() == 1);
+        CHECK(found[0]->message.find("token counter 'anthropic': counts only for the anthropic "
+                                     "backend, not 'fixture'") != std::string::npos);
+    }
+    SECTION("\"\" counts nothing, which is not a problem") {
+        f.Write("settings.json",
+                R"({"default_agent_preset":"build","default_model":"fixture-main/test-model",)"
+                R"("tokens":{"counter":""}})");
+        CHECK(ByCheck(RunChecks(f), "token_counter").empty());
+    }
 }
 
 // --- Hooks (track O) -------------------------------------------------------------

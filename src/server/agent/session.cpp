@@ -716,7 +716,7 @@ std::optional<AgentPreset> Session::RefreshedPreset(const AgentPreset& current) 
          *next.model_listing == *current.model_listing);
     if (next.context_window_tokens == current.context_window_tokens &&
         next.max_tokens == current.max_tokens && next.parameters == current.parameters &&
-        same_listing) {
+        next.token_counter == current.token_counter && same_listing) {
         return std::nullopt;
     }
     return next;

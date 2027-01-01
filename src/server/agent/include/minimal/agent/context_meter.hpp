@@ -1,0 +1,154 @@
+#pragma once
+
+// How big the loop's context is, in tokens, between the backend's reports:
+// the one place core asks the token counters (llm/token_counter.hpp). The
+// compaction trigger, the output-cap clamp, the room a tool round may fill,
+// the round gates' figure and the status figures all read it.
+//
+// The counters are config's: the model's providers.json "token_counter",
+// then settings.json tokens.counter, then nothing. A counter that cannot
+// count (nullopt), throws or overruns kTokenCountBudget hands the count to
+// the next one; failing kTokenCountFailureLimit times in a row, it is skipped
+// for kTokenCountBackoff. With no counter left a figure is unknown (nullopt),
+// and each consumer falls back to what the backend reported.
+//
+// An additive counter counts each message once: the per-message counts are
+// cached and extended over appends, and start over when the working set is
+// rewritten (WorkingHistory::generation) or the model changes. A
+// whole-request count is cached for the working set, model and fixed part it
+// was taken over, so the figures one round reads share one count.
+//
+// Worker-thread only, like the loop that owns it.
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "minimal/agent/loop_types.hpp"
+#include "minimal/agent/working_history.hpp"
+#include "minimal/llm/message.hpp"
+#include "minimal/llm/provider_config.hpp"
+#include "minimal/llm/token_counter.hpp"
+
+namespace minimal::agent {
+
+// The model a meter counts for, by reference to fields its owner updates in
+// place (a preset's, which /model and /agent reassign), so the meter always
+// counts for the model in use.
+struct CountedModel {
+    const std::string& backend;
+    const llm::ProviderConfig& connection;
+    const std::optional<std::string>& token_counter;
+};
+
+// The part of a request no compaction removes: the system prompt and the
+// tools. `version` names this content (RequestBuilder's cache version): a
+// count of it is kept until the version moves.
+struct FixedPart {
+    const std::optional<std::string>& system;
+    const std::vector<llm::ToolDefinition>& tools;
+    std::uint64_t version = 0;
+};
+
+class ContextMeter {
+public:
+    using Clock = std::function<std::chrono::steady_clock::time_point()>;
+
+    ContextMeter(CountedModel model, const LoopConfig& config, const SessionContext& session,
+                 const WorkingHistory& working, std::function<bool()> is_cancelled,
+                 Clock clock = {});
+
+    // The whole request: the fixed part and every message of the working set.
+    std::optional<std::int64_t> RequestTokens(const FixedPart& fixed) const;
+    // The fixed part alone, by an additive counter.
+    std::optional<std::int64_t> FixedTokens(const FixedPart& fixed) const;
+    // Every message of the working set, by an additive counter.
+    std::optional<std::int64_t> HistoryTokens() const;
+    // The working set's message at `index`, by an additive counter.
+    std::optional<std::int64_t> MessageTokens(std::size_t index) const;
+    // Messages outside the working set (a round's assistant message before
+    // it is committed), by an additive counter.
+    std::optional<std::int64_t> CountMessages(std::span<const llm::Message> messages) const;
+
+    // True when this meter can count at all: some counter in its chain is
+    // registered. False is the "unknown" state every consumer handles.
+    bool HasCounter() const { return !Chain().empty(); }
+
+private:
+    struct Link {
+        std::string name;
+        std::shared_ptr<llm::TokenCounter> counter;
+    };
+    struct CounterState {
+        int failures = 0;  // in a row
+        bool warned = false;
+        std::chrono::steady_clock::time_point skip_until{};
+    };
+    // The per-message counts of the working set by one additive counter.
+    struct HistoryCache {
+        bool valid = false;
+        std::string counter;
+        std::string model;
+        std::uint64_t generation = 0;
+        std::vector<std::int64_t> counts;
+        std::int64_t sum = 0;
+    };
+    struct FixedCache {
+        bool valid = false;
+        std::string counter;
+        std::string model;
+        std::uint64_t version = 0;
+        std::int64_t value = 0;
+    };
+    struct WholeCache {
+        bool valid = false;
+        std::string counter;
+        std::string model;
+        std::uint64_t generation = 0;
+        std::size_t size = 0;
+        std::uint64_t version = 0;
+        std::int64_t value = 0;
+    };
+
+    std::chrono::steady_clock::time_point Now() const;
+    bool Cancelled() const;
+    // The counters to ask, in order; unregistered names are warned once and
+    // left out.
+    std::vector<Link> Chain() const;
+    // What a cached count is tied to besides the content: the model.
+    std::string ModelKey() const;
+    // One count through `link`, with the budget, the failure log and the
+    // backoff applied. nullopt for "cannot", a failure, or a skipped counter.
+    std::optional<std::int64_t> Ask(const Link& link, const std::optional<std::string>& system,
+                                     std::span<const llm::ToolDefinition> tools,
+                                     std::span<const llm::Message> messages) const;
+    void Failed(const Link& link, CounterState& state, const std::string& reason) const;
+    std::optional<std::int64_t> HistoryWith(const std::vector<Link>& chain) const;
+    std::optional<std::int64_t> FixedWith(const std::vector<Link>& chain,
+                                          const FixedPart& fixed) const;
+
+    const std::string* backend_;
+    const llm::ProviderConfig* connection_;
+    const std::optional<std::string>* token_counter_;
+    const LoopConfig& config_;
+    const SessionContext& session_;
+    const WorkingHistory& working_;
+    std::function<bool()> is_cancelled_;
+    Clock clock_;
+
+    mutable std::map<std::string, CounterState, std::less<>> states_;
+    mutable std::set<std::string, std::less<>> missing_warned_;
+    mutable HistoryCache history_;
+    mutable FixedCache fixed_;
+    mutable WholeCache whole_;
+};
+
+}  // namespace minimal::agent

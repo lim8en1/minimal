@@ -36,28 +36,29 @@ public:
                    std::optional<std::int64_t> first_persisted_seq, bool head_is_summary);
 
     // READ-ONLY on purpose: every write goes through a method below, so the
-    // running byte count (estimated_tokens) can never drift from the contents.
-    // The reference stays valid for the object's life.
+    // generation can never miss a rewrite. The reference stays valid for the
+    // object's life.
     const std::vector<llm::Message>& messages() const { return messages_; }
 
-    // bytes/4 over the working set (estimate_tokens(messages()), kept as a
-    // running total). O(1): the per-round request build and the compaction
-    // check used to re-walk the whole history -- every tool input's JSON
-    // included -- two or three times per provider round.
-    std::int64_t estimated_tokens() const;
+    // Moves on every write that is not an append -- a rewrite in place, a
+    // truncation, a reseed, /clear, dropped thinking: what a count cached per
+    // message (ContextMeter) must start over after. Appends keep it, so a
+    // cache extends over the new messages alone.
+    std::uint64_t generation() const { return generation_; }
 
     // A tool round's [assistant, results] pair, ALREADY persisted by the
     // caller's AppendRound transaction: memory only.
     void CommitRound(llm::Message assistant, llm::Message results);
 
     // In-place rewrite (compaction's [summary + tail] rebuild, the
-    // oversized-result elision). The running count is recomputed afterwards.
+    // oversized-result elision). The generation moves afterwards, a throw
+    // included: the rewrite may have got part of the way.
     template <typename Fn>
     decltype(auto) MutateInPlace(Fn&& fn) {
-        struct Recounter {
+        struct Bump {
             WorkingHistory& self;
-            ~Recounter() { self.Recount(); }
-        } recount{*this};
+            ~Bump() { ++self.generation_; }
+        } bump{*this};
         return std::forward<Fn>(fn)(messages_);
     }
 
@@ -125,11 +126,9 @@ public:
     bool Restore(std::vector<llm::Message> rows, std::int64_t first_seq);
 
 private:
-    void Recount();
-
     session::HistoryStore& store_;
     std::vector<llm::Message> messages_;
-    std::int64_t history_bytes_ = 0;  // estimate_bytes(messages_), maintained
+    std::uint64_t generation_ = 0;
     std::optional<std::int64_t> first_persisted_seq_;
     bool head_is_summary_ = false;
     llm::TokenAccumulator tokens_;

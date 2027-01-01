@@ -19,26 +19,35 @@ namespace minimal::agent {
 // room to spare; past it, a "code" is prose in disguise.
 inline constexpr std::size_t kMaxStopCodeChars = 48;
 
-// --- estimates ---------------------------------------------------------------
+// --- token counts ------------------------------------------------------------
 
-// The bytes-per-token ratio behind every token ESTIMATE in the tree (the
-// compactor's fallback, plugins sizing a cap in tokens). A convenience
-// heuristic, not a tokenizer: real counts vary by model and content, and
-// anything with a backend-reported count uses that instead.
-inline constexpr std::int64_t kEstimatedBytesPerToken = 4;
 // The ratio for SIZING a cap that must hold in tokens (a tool result's share
 // of the window), deliberately pessimistic: dense output -- paths, hex, JSON,
 // escaped control bytes -- tokenizes at 1-2 bytes per token, so a cap sized
-// at 4 would let through two to four times the tokens it was meant to allow.
+// at the usual 4 would let through two to four times the tokens it was
+// meant to allow. A bound on a core mechanism, not a count: counting is the
+// token counters' (token_counter.hpp).
 inline constexpr std::int64_t kConservativeBytesPerToken = 2;
 
 // The floor under a window-derived tool-result cap: a tiny or misreported
 // window must still leave room for an error message and a spill note.
 inline constexpr std::int64_t kMinToolResultCapBytes = 4096;
 
-// JsonSizeEstimate's size for a number (or binary): sized without printing
-// it. A fixed guess is within the noise of kEstimatedBytesPerToken.
-inline constexpr std::int64_t kEstimatedJsonNumberBytes = 8;
+// After the provider refused a request as too large, the counted context is
+// known to be short of the real one -- dense output undercounts at a
+// bytes-per-token guess by about what kConservativeBytesPerToken says (4 vs
+// 2) -- so the elision that makes it fit counts it at this percent.
+inline constexpr std::int64_t kOverflowCountPercent = 200;
+
+// How long one token count may take before the session stops waiting and
+// asks the next counter: a local count answers in milliseconds and a remote
+// one in well under a second, and a turn must not stall on a dead counter.
+inline constexpr std::chrono::milliseconds kTokenCountBudget{2000};
+// Failures in a row (a throw, the budget run out) before a session skips a
+// counter for kTokenCountBackoff: a rate limit or a counting server that is
+// down, asked again every round, would cost the budget each time.
+inline constexpr int kTokenCountFailureLimit = 3;
+inline constexpr std::chrono::seconds kTokenCountBackoff{60};
 
 // --- session traversal ----------------------------------------------------------
 

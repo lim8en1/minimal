@@ -50,4 +50,9 @@ inline constexpr std::size_t kOverBudgetListed = 15;
 // loaded.
 inline constexpr std::size_t kMaxEntriesScanned = 512;
 
+// The bytes-per-token ratio the memory budget is sized in: a convenience
+// heuristic for a budget the operator sets in tokens, not a count of what any
+// model sees (that is the session's token counter's).
+inline constexpr std::size_t kBytesPerToken = 4;
+
 }  // namespace minimal::memory

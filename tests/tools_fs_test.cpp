@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "estimate_counter.hpp"
 #include "minimal/tools/arguments.hpp"
 #include "file_editor.hpp"
 #include "fs_settings.hpp"
@@ -542,8 +543,8 @@ TEST_CASE("an integer argument past int64 saturates, never wraps", "[tools_fs][a
 TEST_CASE("the fs tool definitions cost no more tokens than the overloaded edit did",
           "[tools_fs][budget]") {
     // What the model receives per request: name, description and input
-    // schema, with {tool:...} references rendered -- RequestBuilder's own
-    // byte measure, at its bytes/4 estimate. Before the split (read, write,
+    // schema, with {tool:...} references rendered -- the estimate token
+    // counter's byte measure, at its default 4 bytes a token. Before the split (read, write,
     // and edit with view/create/str_replace/insert) it was 3356 bytes, 839
     // tokens. The split must not cost more than the tool it replaced.
     constexpr std::int64_t kBeforeSplitTokens = 839;
@@ -555,14 +556,12 @@ TEST_CASE("the fs tool definitions cost no more tokens than the overloaded edit 
     auto definitions = registry.DefinitionsFor({"read", "write", "edit"});
     REQUIRE(definitions.size() == 3);
     registry.ResolveToolReferences(definitions);
-    std::int64_t bytes = 0;
     for (const auto& definition : definitions) {
         INFO(definition.description);
         CHECK(definition.description.find("{tool:") == std::string::npos);
-        bytes += static_cast<std::int64_t>(definition.name.size() + definition.description.size()) +
-                 agent::JsonSizeEstimate(definition.input_schema);
     }
-    const std::int64_t tokens = agent::EstimatedTokensFromBytes(bytes);
+    const std::int64_t bytes = tokens_estimate::EstimateBytes(std::nullopt, definitions, {});
+    const std::int64_t tokens = bytes / tokens_estimate::kDefaultBytesPerToken;
     INFO("bytes " << bytes << ", tokens " << tokens);
     CHECK(tokens <= kBeforeSplitTokens);
 }

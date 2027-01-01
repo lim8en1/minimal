@@ -1351,6 +1351,18 @@ TEST_CASE("/reload answers what changed, what it costs, and what it left alone",
               "compaction strategy: drop-oldest -> built-in");
     }
 
+    SECTION("with no token count the re-send is said without a size") {
+        fixture.reload.system_changed = true;
+        fixture.reload.system_bytes_before = 1000;
+        fixture.reload.system_bytes_after = 1200;
+        const auto result = fixture.Run("reload");
+        CHECK(result.status == Status::kOk);
+        CHECK(result.message ==
+              "reloaded:\n"
+              "  system prompt: 1000 -> 1200 bytes\n"
+              "the next request re-sends it all without the prompt cache");
+    }
+
     SECTION("a failure keeps the session, and says why") {
         fixture.reload.error = "agent preset 'build': tools must be a list";
         const auto result = fixture.Run("reload");

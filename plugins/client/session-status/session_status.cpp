@@ -86,7 +86,7 @@ std::string Staged(const plugins::TabStatus& tab, const std::string& effective,
 
 std::string FormatTokenUsage(std::int64_t used, std::int64_t max, bool estimated) {
     if (used < 0) used = 0;
-    // An estimate says so: it is bytes/4, which dense output undercounts.
+    // An estimate says so: a counted figure is not the backend's report.
     const std::string count = (estimated ? "~" : "") + common::CompactCount(used);
     if (max <= 0) return count + " tok";
     return count + "/" + common::CompactCount(max) + " · " +

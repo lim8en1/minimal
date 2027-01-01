@@ -36,6 +36,7 @@
 #include "minimal/plugins/service_registry.hpp"
 #include "mcp_command.hpp"
 #include "minimal/testing/temp_dir.hpp"
+#include "token_counters.hpp"
 
 namespace minimal::testing {
 
@@ -92,7 +93,7 @@ public:
         agent::SessionContext context{common::DefaultLogger()};
         context.session_id = "s1";
         loop_ = std::make_unique<agent::AgentLoop>(
-            provider_, *executor_, tools_, store_, preset_, agent::LoopConfig{}, std::move(context),
+            provider_, *executor_, tools_, store_, preset_, agent::LoopConfig{.token_counters = &minimal::testing::EstimateTokenCounters()}, std::move(context),
             [] { return false; }, [] { return false; }, [](const llm::StreamEvent&) { return true; },
             // A real-shaped compactor: /compact must actually fold history, not
             // just be dispatched. Returns a summary without a provider call, and

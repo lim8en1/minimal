@@ -3,7 +3,6 @@
 #include <algorithm>
 
 #include "minimal/agent/agent_preset.hpp"
-#include "minimal/agent/context_compactor.hpp"
 #include "minimal/agent/policy.hpp"
 #include "minimal/common/units.hpp"
 #include "tool_result_caps.hpp"
@@ -65,8 +64,8 @@ const RequestBuilder::Cache& RequestBuilder::EnsureCache() const {
     if (!cache_ || cache_->registry_generation != generation) {
         Cache fresh;
         fresh.value = ComputeSystemAndTools();
-        fresh.fixed_bytes = FixedBytes(fresh.value.system, fresh.value.tools);
         fresh.registry_generation = generation;
+        fresh.version = ++cache_builds_;
         cache_ = std::move(fresh);
     }
     return *cache_;
@@ -131,14 +130,17 @@ RequestBuilder::SystemAndTools RequestBuilder::ComputeSystemAndTools() const {
 llm::ChatRequest RequestBuilder::BuildChatRequest() const {
     llm::ChatRequest request;
     const Cache& cache = EnsureCache();
-    const std::int64_t input_tokens = NextRequestInputTokens();
+    const std::optional<std::int64_t> input_tokens = NextRequestInputTokens();
     request.system = cache.value.system;
     request.tools = cache.value.tools;
     request.messages = working_.messages();
     request.should_abort = is_cancelled_;
     request.model = preset_.provider.model_name;
     request.parameters = preset_.parameters;
-    request.max_tokens = FitOutputCap(preset_.max_tokens, preset_.context_window_tokens, input_tokens);
+    // An unknown size clamps nothing, like an unknown window.
+    request.max_tokens =
+        input_tokens ? FitOutputCap(preset_.max_tokens, preset_.context_window_tokens, *input_tokens)
+                     : preset_.max_tokens;
     // The harness session id, riding every request this loop builds -- the
     // opt-out (parameters "session_id": false) is the provider builder's
     // decision, made per request from the parameters riding alongside.
@@ -155,46 +157,38 @@ llm::ChatRequest RequestBuilder::BuildChatRequest() const {
     return request;
 }
 
-// The estimate is built FROM the same cached system/tools BuildChatRequest
-// uses -- system prompt, project context and tools array included -- rather
-// than alongside it, so the two cannot drift: a /agent switch, a
-// project-context load or an allowed-tools change invalidate the one cache
-// both read. The history half is WorkingHistory's running count, so neither
-// half walks anything per call. The bytes/4 roughness matches
-// estimate_tokens, which is deliberate: the first real response replaces the
-// estimate with the backend's ground truth anyway.
-std::int64_t RequestBuilder::EstimateContextTokens() const {
-    return EstimatedTokensFromBytes(EnsureCache().fixed_bytes) + working_.estimated_tokens();
+FixedPart RequestBuilder::Fixed() const {
+    const Cache& cache = EnsureCache();
+    return FixedPart{cache.value.system, cache.value.tools, cache.version};
 }
 
-// The larger of the fresh estimate and the last backend-reported occupancy:
-// the estimate can undercount, the occupancy lags a round.
-std::int64_t RequestBuilder::NextRequestInputTokens() const {
-    return std::max(EstimateContextTokens(), tokens_.last_occupancy());
+// Counted FROM the same cached system/tools BuildChatRequest uses -- system
+// prompt, project context and tools array included -- rather than alongside
+// it, so the two cannot drift: a /agent switch, a project-context load or an
+// allowed-tools change invalidate the one cache both read, and its version
+// tells the meter its count of the old one is stale.
+std::optional<std::int64_t> RequestBuilder::ContextTokens() const {
+    return meter_.RequestTokens(Fixed());
+}
+
+// The larger of the count and the last backend-reported occupancy: the count
+// can undercount, the occupancy lags a round. With no count the report alone;
+// with neither, unknown.
+std::optional<std::int64_t> RequestBuilder::NextRequestInputTokens() const {
+    const std::int64_t reported = tokens_.last_occupancy();
+    if (const auto counted = ContextTokens()) return std::max(*counted, reported);
+    if (reported > 0) return reported;
+    return std::nullopt;
 }
 
 std::optional<int> RequestBuilder::NextRequestOutputCap() const {
-    return FitOutputCap(preset_.max_tokens, preset_.context_window_tokens,
-                        NextRequestInputTokens());
+    const auto input_tokens = NextRequestInputTokens();
+    if (!input_tokens) return preset_.max_tokens;
+    return FitOutputCap(preset_.max_tokens, preset_.context_window_tokens, *input_tokens);
 }
 
-std::int64_t RequestBuilder::FixedContextTokens() const {
-    return EstimatedTokensFromBytes(EnsureCache().fixed_bytes);
-}
-
-std::int64_t RequestBuilder::EstimateContextTokens(const std::optional<std::string>& system,
-                                              const std::vector<llm::ToolDefinition>& tools) const {
-    return EstimatedTokensFromBytes(FixedBytes(system, tools)) + working_.estimated_tokens();
-}
-
-std::int64_t RequestBuilder::FixedBytes(const std::optional<std::string>& system,
-                                        const std::vector<llm::ToolDefinition>& tools) {
-    std::int64_t bytes = system ? static_cast<std::int64_t>(system->size()) : 0;
-    for (const auto& def : tools) {
-        bytes += static_cast<std::int64_t>(def.name.size() + def.description.size());
-        bytes += JsonSizeEstimate(def.input_schema);
-    }
-    return bytes;
+std::optional<std::int64_t> RequestBuilder::FixedContextTokens() const {
+    return meter_.FixedTokens(Fixed());
 }
 
 std::int64_t RequestBuilder::CompactionHeadroomTokens(std::int64_t window) {
@@ -205,8 +199,9 @@ std::int64_t RequestBuilder::CompactionHeadroomTokens(std::int64_t window) {
 std::optional<std::int64_t> RequestBuilder::ToolRoundRoomBytes() const {
     if (!preset_.context_window_tokens || *preset_.context_window_tokens <= 0) return std::nullopt;
     const std::int64_t window = *preset_.context_window_tokens;
-    const std::int64_t occupancy = std::max(EstimateContextTokens(), tokens_.last_occupancy());
-    const std::int64_t room = window - occupancy - CompactionHeadroomTokens(window);
+    const auto occupancy = NextRequestInputTokens();
+    if (!occupancy) return std::nullopt;
+    const std::int64_t room = window - *occupancy - CompactionHeadroomTokens(window);
     return std::max<std::int64_t>(room, 0) * kConservativeBytesPerToken;
 }
 

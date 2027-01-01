@@ -17,6 +17,7 @@
 
 #include "deadline.hpp"
 #include "fakes.hpp"
+#include "log_capture.hpp"
 #include "minimal/agent/agent_loop.hpp"
 #include "minimal/agent/injection_queue.hpp"
 #include "minimal/agent/request_builder.hpp"
@@ -32,6 +33,7 @@
 #include "minimal/llm/turn_notices.hpp"
 #include "minimal/tools/tool_output_spill.hpp"
 #include "structured_compaction.hpp"
+#include "token_counters.hpp"
 #include "skill_registry.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
 #include "skill_tool.hpp"
@@ -328,6 +330,9 @@ struct Harness {
             retries.push_back(retry);
         };
 
+        // A session counts with the estimate counter out of the box; a test
+        // about the unknown state says token_counter "".
+        if (config.token_counters == nullptr) config.token_counters = &testing::EstimateTokenCounters();
         loop = std::make_unique<agent::AgentLoop>(
             provider, *executor, registry, store, std::move(preset), config, std::move(session),
             [this] { return cancel_flag.load(); },
@@ -1768,7 +1773,7 @@ public:
     std::vector<std::string> models;
     std::vector<std::string> providers;
     std::vector<nlohmann::json> options;
-    std::vector<std::int64_t> estimates;
+    std::vector<std::optional<std::int64_t>> estimates;
     std::vector<std::optional<int>> caps;
 
 private:
@@ -1816,8 +1821,10 @@ TEST_CASE("a round gate is asked before every request and sees the turn so far",
     CHECK(gate->options[0] == nlohmann::json{{"max_usd", 5}});
     // The request as the builder sizes it: the next request carries what
     // round 1 added.
-    CHECK(gate->estimates[0] > 0);
-    CHECK(gate->estimates[1] > gate->estimates[0]);
+    REQUIRE(gate->estimates[0].has_value());
+    REQUIRE(gate->estimates[1].has_value());
+    CHECK(*gate->estimates[0] > 0);
+    CHECK(*gate->estimates[1] > *gate->estimates[0]);
 
     // A new turn starts its rounds afresh.
     h.provider.PushResponse(TextResponse("again"));
@@ -2356,12 +2363,12 @@ TEST_CASE("the cached system/tools follow registry changes and SetPreset",
     CHECK(*request.system == "narrowed");
 }
 
-TEST_CASE("the running history estimate matches a full walk through every rewrite",
-          "[agent_loop][invariant]") {
-    // WorkingHistory keeps estimate_tokens(history) as a running total; it
-    // must agree with a full walk after appends, a committed tool round, a
-    // compaction fold and a rewind. The empty system/tools overload isolates
-    // the history half.
+TEST_CASE("the cached per-message counts match a full walk through every rewrite",
+          "[agent_loop][invariant][tokens]") {
+    // The meter counts each message once and extends over appends; a rewrite
+    // (a fold, a rewind) starts it over. Its figure must agree with a count
+    // of the request from scratch after appends, a committed tool round, a
+    // compaction fold and a rewind.
     Harness h;
     h.AddTool("starter");
     h.provider.PushResponse(ToolUseResponse("tu1", "starter", {{"what", "build"}}));
@@ -2373,16 +2380,14 @@ TEST_CASE("the running history estimate matches a full walk through every rewrit
     };
     h.Build({}, agent::LoopConfig{}, compactor);
     const auto check_running = [&] {
-        // EstimateContextTokens() = fixed + running; recompute both halves
-        // independently and compare.
+        // The fixed part and each message on their own, as the meter counts.
         const auto request = h.loop->BuildChatRequest();
-        std::int64_t fixed = request.system ? static_cast<std::int64_t>(request.system->size()) : 0;
-        for (const auto& def : request.tools) {
-            fixed += static_cast<std::int64_t>(def.name.size() + def.description.size()) +
-                     agent::JsonSizeEstimate(def.input_schema);
+        std::int64_t expected =
+            tokens_estimate::EstimateBytes(request.system, request.tools, {}) / 4;
+        for (const auto& message : h.loop->history()) {
+            expected += tokens_estimate::EstimateBytes(std::nullopt, {}, std::span(&message, 1)) / 4;
         }
-        CHECK(h.loop->EstimateContextTokens() ==
-              fixed / 4 + agent::estimate_tokens(h.loop->history()));
+        CHECK(h.loop->ContextTokens() == expected);
     };
 
     check_running();  // empty
@@ -3131,8 +3136,8 @@ TEST_CASE("a zero-usage turn seeds occupancy from the request estimate",
           "[agent_loop][compaction]") {
     // The OpenAI-compatible proxy gap: the backend reports usage 0, which
     // used to zero the occupancy and silently disarm the compaction trigger
-    // for the whole session. With the fallback on, the turn is flagged and
-    // the request's bytes/4 estimate arms the trigger instead.
+    // for the whole session. With a token counter, the turn is flagged and
+    // the counter's figure for the request arms the trigger instead.
     Harness h;
     h.AddTool("read");
 
@@ -3152,8 +3157,7 @@ TEST_CASE("a zero-usage turn seeds occupancy from the request estimate",
     // estimate crosses it, the all-zero report does not -- the test fails if
     // the estimate never lands.
     h.Build({}, agent::LoopConfig{.auto_compact = true,
-                                  .compaction_trigger = FixedTrigger(50),
-                                  .estimate_zero_usage = true},
+                                  .compaction_trigger = FixedTrigger(50)},
             compactor);
     h.provider.PushResponse(zero_tool);
     h.provider.PushResponse(zero_text);
@@ -3167,7 +3171,7 @@ TEST_CASE("a zero-usage turn seeds occupancy from the request estimate",
     CHECK(compactions >= 1);
 }
 
-TEST_CASE("estimate_zero_usage = false keeps the old zeroing behavior",
+TEST_CASE("with no token counter an all-zero round is recorded as reported",
           "[agent_loop][compaction]") {
     Harness h;
     h.AddTool("read");
@@ -3185,7 +3189,7 @@ TEST_CASE("estimate_zero_usage = false keeps the old zeroing behavior",
     };
     h.Build({}, agent::LoopConfig{.auto_compact = true,
                                   .compaction_trigger = FixedTrigger(2),
-                                  .estimate_zero_usage = false},
+                                  .token_counter = ""},
             compactor);
     h.provider.PushResponse(zero_tool);
     h.provider.PushResponse(zero_text);
@@ -3199,18 +3203,18 @@ TEST_CASE("estimate_zero_usage = false keeps the old zeroing behavior",
     CHECK_FALSE(result.turn_usage_fully_reported);
 }
 
-TEST_CASE("an all-zero round makes the turn's sum a lower bound with estimation off",
+TEST_CASE("an all-zero round makes the turn's sum a lower bound with no token counter",
           "[agent_loop][usage][invariant]") {
     // The flag keys on what the backend reported, not on whether an estimate
     // replaced it: otherwise one reported round plus one all-zero round
-    // priced as an exact figure whenever estimate_zero_usage was off.
+    // priced as an exact figure whenever nothing counted the zero round.
     Harness h;
     h.AddTool("read");
     llm::ChatResponse reported = ToolUseResponse("tu1", "read");
     reported.usage = llm::Usage{1000, 10, 0, 0};
     llm::ChatResponse zero = TextResponse("done");
     zero.usage = llm::Usage{};
-    h.Build({}, agent::LoopConfig{.estimate_zero_usage = false});
+    h.Build({}, agent::LoopConfig{.token_counter = ""});
     h.provider.PushResponse(reported);
     h.provider.PushResponse(zero);
 
@@ -3313,7 +3317,7 @@ TEST_CASE("every billed request names the provider that served it", "[agent_loop
 
 TEST_CASE("an estimated round contributes no tokens and clears the fully-reported flag",
           "[agent_loop][usage][invariant]") {
-    // The zero-usage proxy gap: the bytes/4 estimate is mirrored into the
+    // The zero-usage proxy gap: the token counter's figure is mirrored into the
     // round's usage fields so the status bar can render, but a cost consumer
     // must see the FLAG and keep the fabricated count out of the bill.
     Harness h;
@@ -3325,8 +3329,7 @@ TEST_CASE("an estimated round contributes no tokens and clears the fully-reporte
     estimated.usage = llm::Usage{};  // the backend reported nothing: the proxy gap
 
     std::vector<agent::RoundUsage> rounds;
-    h.Build({}, agent::LoopConfig{.estimate_zero_usage = true,
-                                  .on_provider_round =
+    h.Build({}, agent::LoopConfig{.on_provider_round =
                                       [&rounds](agent::RoundUsage round) {
                                           rounds.push_back(std::move(round));
                                       }});
@@ -3875,6 +3878,72 @@ TEST_CASE("CompactNow with a prompt override uses it for that call only, and a b
     CHECK(CompactionInstruction(h.provider.requests()[2]).starts_with("PRESET PROMPT"));
 }
 
+TEST_CASE("with no token counter the size is known only from a report",
+          "[agent_loop][tokens][invariant]") {
+    // token_counter "" counts nothing: every figure the loop sizes a request
+    // by is the backend's last report, and unknown before one.
+    constexpr std::int64_t kWindow = 1'048'576;
+    constexpr int kCap = 943'718;
+    const std::string big(440'000, 'x');
+
+    SECTION("the output cap passes through with nothing to clamp against") {
+        Harness h;
+        h.provider.PushResponse(SmallTextResponse("ok"));
+        agent::AgentPreset preset;
+        preset.context_window_tokens = kWindow;
+        preset.max_tokens = kCap;
+        h.Build(std::move(preset), agent::LoopConfig{.token_counter = ""});
+        CHECK(h.loop->ContextTokens() == std::nullopt);
+        (void)h.loop->RunTurn(UserText(big));
+        CHECK(h.provider.requests().front().max_tokens == kCap);
+    }
+    SECTION("auto-compaction waits for a report, said once, then triggers on it") {
+        Harness h;
+        int compactions = 0;
+        auto compactor = [&compactions](std::span<const llm::Message>, llm::LlmProvider&,
+                                        const agent::CompactionRequest& params) {
+            ++compactions;
+            // The summarizer is told the reported size.
+            CHECK(params.context_tokens == 15);
+            return agent::CompactionResult{UserText("[summary]"), 0};
+        };
+        h.provider.PushResponse(TextResponse("one"));
+        h.provider.PushResponse(TextResponse("two"));
+        h.Build({},
+                agent::LoopConfig{.auto_compact = true,
+                                  .compaction_trigger = FixedTrigger(1),
+                                  .token_counter = ""},
+                compactor,
+                agent::ResumeSeed{.history = {UserText("a"), UserText("b"), UserText("c"),
+                                              UserText("d")}});
+        testing::LogCapture capture;
+        (void)h.loop->RunTurn(UserText("e"));
+        CHECK(compactions == 0);
+        CHECK(capture.Count("the context size is unknown") == 1);
+        // TextResponse reports 10 in + 5 out: 15, past the trigger.
+        (void)h.loop->RunTurn(UserText("f"));
+        CHECK(compactions == 1);
+    }
+    SECTION("a round gate sees no estimate before the first report, the report after") {
+        Harness h;
+        h.AddTool("read");
+        h.provider.PushResponse(ToolUseResponse("tu0", "read"));
+        h.provider.PushResponse(TextResponse("done"));
+        agent::RoundGateRegistry gates(minimal::common::DefaultLogger());
+        gates.SetAttribution("budget");
+        auto gate = std::make_shared<RecordingGate>(0);
+        gates.Register(gate);
+        gates.ClearAttribution();
+        agent::LoopConfig config{.token_counter = ""};
+        config.round_gates = &gates;
+        h.Build({}, config);
+        (void)h.loop->RunTurn(UserText("go"));
+        REQUIRE(gate->estimates.size() == 2);
+        CHECK(gate->estimates[0] == std::nullopt);
+        CHECK(gate->estimates[1] == 15);
+    }
+}
+
 TEST_CASE("the output cap is clamped to the room the window has left",
           "[agent_loop][invariant]") {
     // OpenRouter reports top_provider.max_completion_tokens as 90% of a 1M
@@ -4270,17 +4339,16 @@ TEST_CASE("a seeded loop sends the stored history but never re-appends it",
 
 TEST_CASE("a seeded history can trigger compaction before the first provider call",
           "[agent_loop][resume]") {
-    // Without usage from a backend yet, the trigger works off an occupancy
-    // estimate of the loaded history. If that seed were missing, a resumed
-    // session over the window would fail its first provider call outright --
-    // removing SeedOccupancy from the loop makes this test fail.
+    // Without usage from a backend yet, the trigger works off the token
+    // counter's figure for the loaded history. Without it, a resumed session
+    // over the window would fail its first provider call outright.
     Harness h;
     std::vector<llm::Message> seeded = {
         UserText(std::string(400, 'x')),
         llm::Message{llm::Role::Assistant, {llm::TextBlock{std::string(400, 'y')}}},
         UserText(std::string(400, 'z')),
         llm::Message{llm::Role::Assistant, {llm::TextBlock{std::string(400, 'w')}}},
-    };  // estimate_tokens ~= 400 > trigger
+    };  // ~400 tokens at the estimate's 4 bytes a token > trigger
 
     int compactions = 0;
     auto compactor = [&compactions](std::span<const llm::Message>, llm::LlmProvider&,
@@ -5083,7 +5151,8 @@ TEST_CASE("LoopConfig.cut_selector is consulted instead of the default summarize
     // A cut_selector that always proposes 1, regardless of history size --
     // the opposite of history.size()/2, so the test fails if Compact() ever
     // falls back to the legacy default while a selector is set.
-    h.UseCut(config, [](const std::vector<llm::Message>&, std::int64_t) {
+    h.UseCut(config, [](const std::vector<llm::Message>&, std::int64_t,
+                             const agent::MessageTokenCount&) {
         return std::size_t{1};
     });
     h.Build({}, config, compactor,
@@ -5127,7 +5196,8 @@ TEST_CASE("a proposed cut is still snapped to a safe tool-call boundary, never t
     result.content = {llm::TextBlock{"ok"}};
 
     agent::LoopConfig config;
-    h.UseCut(config, [](const std::vector<llm::Message>&, std::int64_t) {
+    h.UseCut(config, [](const std::vector<llm::Message>&, std::int64_t,
+                             const agent::MessageTokenCount&) {
         return std::size_t{1};  // between the tool_use and its own result -- unsafe
     });
     h.Build({}, config, compactor,
@@ -5172,7 +5242,8 @@ TEST_CASE("a cut_selector declining to cut (candidate 0) is 'nothing to compact'
     agent::LoopConfig config;
     // The exact shape ProposeSummarizeCut takes when keep_recent_tokens
     // covers everything: 0, unconditionally, before any boundary reasoning.
-    h.UseCut(config, [](const std::vector<llm::Message>&, std::int64_t) {
+    h.UseCut(config, [](const std::vector<llm::Message>&, std::int64_t,
+                             const agent::MessageTokenCount&) {
         return std::size_t{0};
     });
     h.Build({}, config, compactor,
@@ -5200,7 +5271,7 @@ TEST_CASE("a preset's compaction strategy cuts where it summarizes",
     std::size_t preset_cut_calls = 0;
     agent::CompactionStrategy preset_strategy;
     preset_strategy.cut_selector = [&preset_cut_calls](const std::vector<llm::Message>&,
-                                                       std::int64_t) {
+                                                       std::int64_t, const agent::MessageTokenCount&) {
         ++preset_cut_calls;
         return std::size_t{2};
     };
@@ -5220,7 +5291,8 @@ TEST_CASE("a preset's compaction strategy cuts where it summarizes",
     std::size_t settings_cut_calls = 0;
     agent::CompactionStrategy settings_strategy;
     settings_strategy.cut_selector = [&settings_cut_calls](const std::vector<llm::Message>&,
-                                                           std::int64_t) {
+                                                           std::int64_t,
+                             const agent::MessageTokenCount&) {
         ++settings_cut_calls;
         return std::size_t{1};
     };
@@ -5255,7 +5327,8 @@ TEST_CASE("a throwing cut selector still emits post_compact", "[agent_loop][comp
     Harness h;
     agent::LoopConfig config;
     config.hooks = &dispatcher;
-    h.UseCut(config, [](const std::vector<llm::Message>&, std::int64_t) -> std::size_t {
+    h.UseCut(config, [](const std::vector<llm::Message>&, std::int64_t,
+                             const agent::MessageTokenCount&) -> std::size_t {
         throw std::runtime_error("selector bug");
     });
     h.Build({}, config, {},
@@ -5607,7 +5680,8 @@ TEST_CASE("the kept tail loses its thinking blocks when the provider binds them 
     std::size_t seen_size = 0;
     agent::LoopConfig config;
     h.UseCut(config,
-             [](const std::vector<llm::Message>&, std::int64_t) { return std::size_t{2}; });
+             [](const std::vector<llm::Message>&, std::int64_t,
+                             const agent::MessageTokenCount&) { return std::size_t{2}; });
     llm::Message thought{llm::Role::Assistant,
                          {llm::ThinkingBlock{"reasoning", "", std::string("sig")},
                           llm::TextBlock{"answer"}}};
@@ -5896,7 +5970,8 @@ TEST_CASE("a provider that does not bind thinking keeps the tail's thinking",
     std::size_t seen_size = 0;
     agent::LoopConfig config;
     h.UseCut(config,
-             [](const std::vector<llm::Message>&, std::int64_t) { return std::size_t{2}; });
+             [](const std::vector<llm::Message>&, std::int64_t,
+                             const agent::MessageTokenCount&) { return std::size_t{2}; });
     // Unsigned, with a producer: chat-completions reasoning, which the
     // provider replays to its model -- DeepSeek refuses a tool round whose
     // retained assistant turn lost it.
@@ -6041,7 +6116,8 @@ TEST_CASE("a compaction that barely shrinks the history carries a warning",
     };
     agent::LoopConfig config;
     h.UseCut(config,
-             [](const std::vector<llm::Message>&, std::int64_t) { return std::size_t{2}; });
+             [](const std::vector<llm::Message>&, std::int64_t,
+                             const agent::MessageTokenCount&) { return std::size_t{2}; });
     h.Build({}, config, compactor,
             agent::ResumeSeed{.history = {UserText(std::string(400, 'a')),
                                           AssistantText(std::string(400, 'b')),

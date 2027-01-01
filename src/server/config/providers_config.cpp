@@ -348,6 +348,7 @@ ResolvedModel BuildDiscoveredModel(const ProviderEntry& entry,
     resolved.max_tokens = entry.max_tokens ? entry.max_tokens : discovered.max_tokens;
     resolved.context_window_tokens = entry.context_window_tokens ? entry.context_window_tokens
                                                                  : discovered.context_window_tokens;
+    resolved.token_counter = entry.token_counter;
     resolved.listing = ListingOf(discovered);
     return resolved;
 }
@@ -583,6 +584,9 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
             entry.max_tokens = static_cast<int>(*cap);
         }
         entry.context_window_tokens = provider.MaybeInt("context_window_tokens", 1);
+        // Carried, not checked: the startup check names a counter no plugin
+        // registered (it is advisory, so never a refusal).
+        entry.token_counter = provider.MaybeString("token_counter");
         // The entry-level variants recipe, applied to every model under the
         // entry -- static and discovered alike.
         const auto provider_variants = MaybeVariants(provider);
@@ -672,6 +676,8 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
             const auto model_window = model.MaybeInt("context_window_tokens", 1);
             resolved.context_window_tokens = model_window ? model_window
                                                           : entry.context_window_tokens;
+            const auto model_counter = model.MaybeString("token_counter");
+            resolved.token_counter = model_counter ? model_counter : entry.token_counter;
             const auto model_variants = MaybeVariants(model);
             if (const nlohmann::json* declared = model.Raw("metadata")) {
                 if (!declared->is_object()) model.Fail("metadata", "must be an object");

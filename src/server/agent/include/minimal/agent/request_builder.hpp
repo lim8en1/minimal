@@ -3,7 +3,8 @@
 // Builds what the provider is sent: the system prompt (preset body + project
 // context), the tools array (allowed tools, live tool-source groups, the
 // summary tool, preset overrides, spawn/skill strips), the full ChatRequest,
-// and the bytes/4 context estimates the compaction trigger uses. Read-only over
+// and the context figures the compaction trigger uses (counted by the
+// ContextMeter over exactly what the request carries). Read-only over
 // the loop's state -- it writes nothing but its own tool-group list -- so it can
 // be reasoned about (and benchmarked) in isolation.
 //
@@ -27,6 +28,7 @@
 #include <vector>
 
 #include "minimal/agent/agent_preset.hpp"
+#include "minimal/agent/context_meter.hpp"
 #include "minimal/agent/loop_types.hpp"
 #include "minimal/agent/working_history.hpp"
 #include "minimal/llm/chat.hpp"
@@ -56,7 +58,8 @@ public:
     RequestBuilder(const AgentPreset& preset, std::string project_context,
                    tools::ToolRegistry& registry, const LoopConfig& config,
                    const WorkingHistory& working, const llm::TokenAccumulator& tokens,
-                   std::function<bool()> is_cancelled, const std::string& session_id,
+                   const ContextMeter& meter, std::function<bool()> is_cancelled,
+                   const std::string& session_id,
                    const CompactionStrategyRegistry* compaction_strategies = nullptr)
         : preset_(preset),
           project_context_(std::move(project_context)),
@@ -64,6 +67,7 @@ public:
           config_(config),
           working_(working),
           tokens_(tokens),
+          meter_(meter),
           is_cancelled_(std::move(is_cancelled)),
           session_id_(session_id),
           compaction_strategies_(compaction_strategies) {}
@@ -113,22 +117,25 @@ public:
     // must not outlive it.
     llm::ChatRequest BuildChatRequest() const;
 
-    // Context size estimate (system + project context + tools + history,
-    // bytes/4) built from the same construction BuildChatRequest uses, so the
-    // two cannot drift. The two-argument form reuses values the caller already
-    // built, avoiding a second tools materialisation and sort.
-    std::int64_t EstimateContextTokens() const;
+    // The context the next request carries (system + project context +
+    // tools + history), counted over the same cached construction
+    // BuildChatRequest uses, so the two cannot drift. nullopt: no counter can
+    // count it (ContextMeter).
+    std::optional<std::int64_t> ContextTokens() const;
     // What the next request is sized as, and the output cap it will carry --
-    // the figures BuildChatRequest uses (the estimate or the last reported
-    // occupancy, whichever is larger), for a caller that must judge the
-    // request before building it (a round gate).
-    std::int64_t NextRequestInputTokens() const;
+    // the figures BuildChatRequest uses (the count or the last reported
+    // occupancy, whichever is larger; the report alone with no count; nullopt
+    // with neither), for a caller that must judge the request before building
+    // it (a round gate).
+    std::optional<std::int64_t> NextRequestInputTokens() const;
     std::optional<int> NextRequestOutputCap() const;
     // The fixed part alone (system + project context + tools): what no
-    // compaction can remove.
-    std::int64_t FixedContextTokens() const;
-    std::int64_t EstimateContextTokens(const std::optional<std::string>& system,
-                                       const std::vector<llm::ToolDefinition>& tools) const;
+    // compaction can remove. nullopt: no additive counter.
+    std::optional<std::int64_t> FixedContextTokens() const;
+    // The working history alone. nullopt: no additive counter.
+    std::optional<std::int64_t> HistoryTokens() const { return meter_.HistoryTokens(); }
+    // The cached system prompt and tools as the meter counts them.
+    FixedPart Fixed() const;
 
     // The byte ceiling for one tool result: the configured cap, tightened to
     // tools.max_result_window_percent of the model's window (at
@@ -137,11 +144,11 @@ public:
     std::int64_t ToolResultByteCap() const;
 
     // The bytes a tool round's results may add, all together, and still leave
-    // the compaction headroom free: the window minus the current context (the
-    // larger of the reported occupancy and the estimate) minus
-    // kCompactionHeadroom*, converted at kConservativeBytesPerToken -- the
-    // new results are unmeasured, and dense output runs ~2 bytes a token.
-    // nullopt: no known window, nothing to fit against.
+    // the compaction headroom free: the window minus the next request's size
+    // (NextRequestInputTokens) minus kCompactionHeadroom*, converted at
+    // kConservativeBytesPerToken -- the new results are unmeasured, and dense
+    // output runs ~2 bytes a token. nullopt: no known window or no known
+    // size, nothing to fit against.
     std::optional<std::int64_t> ToolRoundRoomBytes() const;
 
     // The room a compaction keeps free on a window (kCompactionHeadroom*).
@@ -149,14 +156,13 @@ public:
 
 private:
     SystemAndTools ComputeSystemAndTools() const;
-    // system + tools in bytes, the fixed part of every estimate.
-    static std::int64_t FixedBytes(const std::optional<std::string>& system,
-                                   const std::vector<llm::ToolDefinition>& tools);
 
     struct Cache {
         SystemAndTools value;
-        std::int64_t fixed_bytes = 0;
         std::uint64_t registry_generation = 0;
+        // Names this content for the meter's cached count of it: a rebuild
+        // takes a new one.
+        std::uint64_t version = 0;
     };
     // Rebuilt on first use after an invalidation or a registry change.
     const Cache& EnsureCache() const;
@@ -168,6 +174,7 @@ private:
     const LoopConfig& config_;
     const WorkingHistory& working_;
     const llm::TokenAccumulator& tokens_;
+    const ContextMeter& meter_;
     std::function<bool()> is_cancelled_;
     const std::string& session_id_;
     // What the effective compaction strategy, whose request tools every
@@ -175,6 +182,7 @@ private:
     const CompactionStrategyRegistry* compaction_strategies_;
     std::vector<std::string> tool_groups_;
     mutable std::optional<Cache> cache_;
+    mutable std::uint64_t cache_builds_ = 0;
 };
 
 }  // namespace minimal::agent

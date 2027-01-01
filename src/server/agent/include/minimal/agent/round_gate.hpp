@@ -72,11 +72,12 @@ struct RoundGateRequest {
     std::uint64_t turn = 0;
     // This session's provider rounds so far in the running turn, oldest first.
     const std::vector<RoundUsage>& turn_rounds;
-    // The request's input size as the request builder sizes it (the bytes/4
-    // estimate or the last reported occupancy, whichever is larger) and the
+    // The request's input size as the request builder sizes it (the token
+    // counter's figure or the last reported occupancy, whichever is larger;
+    // nullopt when neither is known: no counter and no report yet) and the
     // output cap it will carry (nullopt when none) -- both estimates until the
     // response reports usage.
-    std::int64_t estimated_input_tokens = 0;
+    std::optional<std::int64_t> estimated_input_tokens;
     std::optional<int> max_output_tokens;
     // This plugin's run options (CreateSessionRequest.plugin_options): a JSON
     // object, or null when the run named none for it.

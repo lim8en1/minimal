@@ -111,7 +111,7 @@ struct ChatRow {
     std::string switch_from_model{};
     // Compaction only: what the fold did. `text` holds the summary.
     int64_t compaction_folded_messages = 0;
-    int64_t compaction_tokens_before = 0;   // bytes/4 estimates
+    int64_t compaction_tokens_before = 0;   // the server's counts; 0 = unknown
     int64_t compaction_tokens_after = 0;
     int64_t compaction_reported_tokens_before = 0;  // the backend's count; 0 = none
     std::string compaction_trigger{};               // "auto" | "manual"
@@ -182,8 +182,8 @@ std::vector<ChatRow> ChatRowsFromMessages(
 std::string CompactionHeadline(const ChatRow& row);
 
 // A compaction's token figures, said as what they are: "~712k -> ~168k tokens
-// (estimated; last reported 650k)". before/after are the server's bytes/4
-// estimates; reported_before is the backend's count of the last request's
+// (estimated; last reported 650k)". before/after are the server's token
+// counter's figures; reported_before is the backend's count of the last request's
 // context -- the status bar's basis -- and is left out when 0 (none
 // reported). Empty when there are no estimates. Every surface that shows a
 // compaction's figures (the chat row, session-export) words them through this.

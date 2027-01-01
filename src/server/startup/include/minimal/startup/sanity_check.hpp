@@ -35,7 +35,8 @@ struct SanityCheckInputs {
     // advisor can resolve, no discover-entry can resolve, hooks.json checked
     // without the registered points, compaction strategies checked against
     // core's built-ins only). All are consulted STRUCTURALLY -- which kinds
-    // and names registered -- never by calling into a plugin.
+    // and names registered -- never by calling into a plugin (a token
+    // counter's CheckModel excepted: an answer from the config alone, no call).
     plugins::HostRegistries registries;
     // plugin name -> the "permissions" member of its plugins.d file
     // (PluginLoader::OperatorPermissionSlices). Empty when none.
@@ -69,6 +70,7 @@ private:
     std::vector<CheckResult> check_compaction_keep_recent();
     std::vector<CheckResult> check_compaction_model();
     std::vector<CheckResult> check_fallback_models();
+    std::vector<CheckResult> check_token_counters();
     // Why a settings.json model reference that does not resolve matters, or
     // nullopt when it resolves (sanity_check.cpp).
     std::optional<std::string> UnresolvedModelRef(const config::ModelRef& ref,

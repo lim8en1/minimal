@@ -72,7 +72,9 @@ std::string UnregisteredStrategyError(const CompactionStrategyRegistry& registry
 // The built-in "summarize" strategy: today's production behavior.
 // ProposeCut is a keep_recent_tokens (W11) token-budget walk from the tail,
 // so a giant recent tool result is kept whole or pushes the cut before it,
-// never split; with no budget (0) it cuts at history.size()/2. Summarize is
+// never split; with no budget (0) it cuts at history.size()/2, and with no
+// count for a message (no additive token counter) it keeps the trailing
+// turn. Summarize is
 // compact_messages, calling the provider with the preset's compression
 // prompt. Registered by CORE in main.cpp, not a plugin, so the default path
 // is never plugin-dependent.
@@ -82,6 +84,6 @@ CompactionStrategy MakeSummarizeCompactionStrategy();
 // strategy shares it verbatim -- where to cut is orthogonal to how to
 // summarize, and duplicating the walk would let the two drift.
 std::size_t ProposeSummarizeCut(const std::vector<llm::Message>& history,
-                                std::int64_t keep_recent_tokens);
+                                std::int64_t keep_recent_tokens, const MessageTokenCount& count);
 
 }  // namespace minimal::agent

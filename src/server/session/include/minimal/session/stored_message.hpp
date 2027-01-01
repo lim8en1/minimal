@@ -32,7 +32,8 @@ struct StoredMessage {
 
 // What a compaction reports alongside its checkpoint, for the scrollback row
 // a client renders. tokens_before/after are whole-context sizes, both the
-// loop's bytes/4 estimate (one basis, so before/after compare);
+// loop's token counter's figure (one basis, so before/after compare; 0 =
+// unknown);
 // reported_tokens_before is the backend's count of the last request's context
 // before the fold (0 = none reported).
 struct CompactionMeta {

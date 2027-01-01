@@ -171,6 +171,25 @@ TEST_CASE("a model inherits its provider's settings and may override them", "[pr
     CHECK(overridden.parameters.at("temperature") == 0.7);       // its own
 }
 
+TEST_CASE("token_counter: the model's own, else its entry's, else unset", "[providers][tokens]") {
+    auto doc = TwoModelsOnOneProvider();
+    CHECK_FALSE(Require(ParseProvidersConfig(doc), "local/qwen4").token_counter.has_value());
+
+    doc["providers"]["local"]["token_counter"] = "openai";
+    doc["providers"]["local"]["models"]["small"]["token_counter"] = "";
+    doc["providers"]["local"]["models"]["qwen4"]["variants"] = {"high"};
+    const auto config = ParseProvidersConfig(doc);
+    CHECK(Require(config, "local/qwen4").token_counter == "openai");
+    // "" opts the model out, beside an entry that names a counter.
+    CHECK(Require(config, "local/small").token_counter == std::string());
+    // An @effort variant is the same wire model: its base's counter.
+    CHECK(Require(config, "local/qwen4@high").token_counter == "openai");
+    CHECK(config.provider_entries().at("local").token_counter == "openai");
+
+    doc["providers"]["local"]["token_counter"] = 4;
+    CHECK_THROWS_WITH(ParseProvidersConfig(doc), Catch::Matchers::ContainsSubstring("token_counter"));
+}
+
 TEST_CASE("dialect and options ride the connection unread, empty by default", "[providers]") {
     // Core carries both for the backend plugin, which validates them (its
     // translator) and reads them per request: any key, any value, here.
@@ -884,6 +903,21 @@ TEST_CASE("a discovered window falls back to the provider-level default",
     REQUIRE(model != nullptr);
     REQUIRE(model->context_window_tokens.has_value());
     CHECK(*model->context_window_tokens == 8192);
+}
+
+TEST_CASE("a discovered model takes its entry's token_counter", "[providers][discover][tokens]") {
+    CountingHook hook;
+    hook.models = {{"small", std::nullopt, nlohmann::json::object(), std::nullopt}};
+    auto config = ParseProvidersConfig(nlohmann::json::parse(R"({
+      "providers": {"p": {"backend": "openai", "url": "http://x/v1", "discover": true,
+                          "token_counter": "openai"}}
+    })"));
+    config.SetDiscoveryHook([&hook](const std::string& kind, const llm::ProviderConfig& c) {
+        return hook.AsHook(kind, c);
+    });
+    const auto model = config.Resolve(ModelRef{"p", "small"});
+    REQUIRE(model != nullptr);
+    CHECK(model->token_counter == "openai");
 }
 
 TEST_CASE("a static model's output cap is gap-filled from discovery, its own value standing",

@@ -317,7 +317,7 @@ const std::vector<Migration>& DefaultMigrationsImpl() {
              " ON compactions(session_id, at_seq);",
          }},
         // The backend-reported context size before a compaction, beside the
-        // bytes/4 estimates: the status bar's basis, so a resumed scrollback
+        // counted figures: the status bar's basis, so a resumed scrollback
         // row and an export show the same figure the live event carried.
         // Pre-v12 rows backfill 0, which reads as "none reported".
         {12,
