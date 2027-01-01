@@ -227,7 +227,8 @@ plugins:
 - Core still applies everything else: run modes, grants, the prompt.
 - `web_fetch` does not follow a redirect to a *different host* (a decision
   made for one host must not carry to another): it returns the target URL, and
-  fetching it is its own, gated call. Same-host hops still follow.
+  fetching it is its own, gated call. Same-host hops still follow, relative
+  ones (`/login`, `?page=2`) resolved against the URL that answered.
 - The tools take this shape only, not a rule per tool: `permissions:
   {web_fetch: allow}` is an error (`permissions: {default: allow}`).
 

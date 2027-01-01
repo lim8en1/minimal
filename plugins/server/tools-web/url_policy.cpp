@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include <arpa/inet.h>
@@ -173,7 +175,129 @@ std::string ToLower(std::string text) {
     return text;
 }
 
+// A URI reference split into its five RFC 3986 components (appendix B).
+// Resolution tells an absent component (no "//", '?', '#' or scheme) from an
+// empty one, hence the flags. (Plain flags, not optionals: GCC 13 at -O2
+// misreads a copied optional<string> as maybe-uninitialized.)
+struct UriParts {
+    std::string scheme, authority, path, query, fragment;
+    bool has_scheme = false, has_authority = false, has_query = false, has_fragment = false;
+};
+
+UriParts SplitUri(std::string_view text) {
+    UriParts parts;
+    if (const auto hash = text.find('#'); hash != std::string_view::npos) {
+        parts.has_fragment = true;
+        parts.fragment = text.substr(hash + 1);
+        text = text.substr(0, hash);
+    }
+    if (const auto question = text.find('?'); question != std::string_view::npos) {
+        parts.has_query = true;
+        parts.query = text.substr(question + 1);
+        text = text.substr(0, question);
+    }
+    // A scheme is ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) before the
+    // first ':' ("a/b:c" is a path: the '/' ends the candidate).
+    const auto colon = text.find(':');
+    const auto is_scheme_char = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '+' || c == '-' || c == '.';
+    };
+    if (colon != std::string_view::npos && colon > 0 &&
+        std::isalpha(static_cast<unsigned char>(text.front())) != 0 &&
+        std::all_of(text.begin(), text.begin() + static_cast<std::ptrdiff_t>(colon), is_scheme_char)) {
+        parts.has_scheme = true;
+        parts.scheme = text.substr(0, colon);
+        text = text.substr(colon + 1);
+    }
+    if (text.starts_with("//")) {
+        text = text.substr(2);
+        const auto slash = text.find('/');
+        parts.has_authority = true;
+        parts.authority = text.substr(0, slash);
+        text = slash == std::string_view::npos ? std::string_view{} : text.substr(slash);
+    }
+    parts.path = text;
+    return parts;
+}
+
+// RFC 3986 section 5.2.4: "/a/b/../c/./d" -> "/a/c/d".
+std::string RemoveDotSegments(std::string_view input) {
+    std::string output;
+    const auto drop_last_segment = [&output] {
+        const auto slash = output.rfind('/');
+        output.erase(slash == std::string::npos ? 0 : slash);
+    };
+    while (!input.empty()) {
+        if (input.starts_with("../")) {
+            input.remove_prefix(3);
+        } else if (input.starts_with("./")) {
+            input.remove_prefix(2);
+        } else if (input.starts_with("/./")) {
+            input.remove_prefix(2);
+        } else if (input == "/.") {
+            input = "/";
+        } else if (input.starts_with("/../")) {
+            input.remove_prefix(3);
+            drop_last_segment();
+        } else if (input == "/..") {
+            input = "/";
+            drop_last_segment();
+        } else if (input == "." || input == "..") {
+            input = {};
+        } else {
+            const auto next = input.find('/', 1);
+            output += input.substr(0, next);
+            input = next == std::string_view::npos ? std::string_view{} : input.substr(next);
+        }
+    }
+    return output;
+}
+
 }  // namespace
+
+std::optional<std::string> ResolveReference(const std::string& base, const std::string& reference) {
+    const UriParts from = SplitUri(base);
+    if (!from.has_scheme || !from.has_authority) return std::nullopt;
+    const UriParts ref = SplitUri(reference);
+
+    // Section 5.2.2, the strict form: a reference with a scheme is absolute.
+    // Only the base's own path keeps its dot segments.
+    UriParts target = ref;
+    target.path = RemoveDotSegments(ref.path);
+    if (!ref.has_scheme) {
+        target.has_scheme = true;
+        target.scheme = from.scheme;
+        if (!ref.has_authority) {
+            target.has_authority = true;
+            target.authority = from.authority;
+            if (ref.path.empty()) {
+                target.path = from.path;
+                if (!ref.has_query) {
+                    target.has_query = from.has_query;
+                    target.query = from.query;
+                }
+            } else if (ref.path.front() != '/') {
+                // Section 5.2.3: a relative path replaces the base's last
+                // segment; a base with an authority and no path has "/".
+                const auto slash = from.path.rfind('/');
+                target.path = RemoveDotSegments(slash == std::string::npos
+                                                    ? "/" + ref.path
+                                                    : from.path.substr(0, slash + 1) + ref.path);
+            }
+        }
+    }
+
+    // Section 5.3, recomposition. A path starting "//" with no authority
+    // ("http:/..//x") would read back as one: no target rather than a host
+    // the reference never named.
+    if (!target.has_authority && target.path.starts_with("//")) return std::nullopt;
+    std::string out = target.scheme + ":";
+    if (target.has_authority) out += "//" + target.authority;
+    out += target.path;
+    if (target.has_query) out += "?" + target.query;
+    if (target.has_fragment) out += "#" + target.fragment;
+    return out;
+}
 
 std::optional<std::string> HostOf(const std::string& url) {
     const auto parsed = ParseUrl(url);
