@@ -51,7 +51,8 @@ public:
     void PersistModelOverride(const std::optional<std::string>& provider_model) override;
     void PersistAgentPreset(const std::string& agent_preset) override;
     void RecordOutcome(std::string_view stop_reason, std::string_view failure,
-                       std::string_view result_json) override;
+                       std::string_view result_json, PauseState pause_state) override;
+    void PersistPauseState(PauseState pause_state) override;
 
 private:
     SessionDatabase& db_;

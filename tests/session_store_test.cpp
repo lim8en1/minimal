@@ -2703,6 +2703,67 @@ TEST_CASE("migration 19 gives a v18 session no starter's prefix", "[session][mig
     CHECK(stored->system_prefix_prompt.empty());
 }
 
+TEST_CASE("migration 20 reads a v19 session as not paused", "[session][migrations][pause]") {
+    TempDir dir;
+    const auto path = dir.path() / "v19.db";
+    std::string id;
+    {
+        SessionDatabase db(path, MigrationsUpTo(19));
+        id = RawInsertOldSession(path);
+    }
+    {
+        sqlite3* raw = RawOpen(path);
+        REQUIRE(sqlite3_exec(raw, "PRAGMA user_version = 19;", nullptr, nullptr, nullptr) ==
+                SQLITE_OK);
+        sqlite3_close(raw);
+    }
+    SessionDatabase db(path);
+    CHECK(RawScalar(path, "PRAGMA user_version;") ==
+          std::to_string(SessionDatabase::kSchemaVersion));
+    const auto stored = db.GetSession(id);
+    REQUIRE(stored.has_value());
+    CHECK(stored->pause_state == PauseState::kNotPaused);
+}
+
+TEST_CASE("the SQLite store keeps each pause state, alone or with a turn's outcome",
+          "[session][store][pause]") {
+    TempDir dir;
+    SessionDatabase db(dir.path() / "sessions.db");
+    const auto row = db.CreateSession("", "/proj", "build");
+    SqliteHistoryStore store(db, row.session_id);
+    const auto stored = [&] {
+        const auto summary = db.GetSession(row.session_id);
+        REQUIRE(summary.has_value());
+        return summary->pause_state;
+    };
+    for (const auto state : {PauseState::kPaused, PauseState::kPausedWithContinuation,
+                             PauseState::kContinuationPending, PauseState::kNotPaused}) {
+        store.PersistPauseState(state);
+        CHECK(stored() == state);
+    }
+
+    // One write: the outcome and the pause the turn left.
+    store.RecordOutcome("paused", "", "", PauseState::kPausedWithContinuation);
+    const auto after = db.GetSession(row.session_id);
+    REQUIRE(after.has_value());
+    CHECK(after->last_stop_reason == "paused");
+    CHECK(after->pause_state == PauseState::kPausedWithContinuation);
+    // The database's own form without one leaves the column alone.
+    db.RecordOutcome(row.session_id, "end_turn", "", "");
+    CHECK(stored() == PauseState::kPausedWithContinuation);
+    CHECK_FALSE(db.UpdatePauseState("01NOSUCHSESSION0000000000", PauseState::kPaused));
+}
+
+TEST_CASE("a stored pause state the store never writes reads as paused",
+          "[session][store][pause]") {
+    CHECK(session::PauseStateFromColumn(0) == PauseState::kNotPaused);
+    CHECK(session::PauseStateFromColumn(1) == PauseState::kPaused);
+    CHECK(session::PauseStateFromColumn(2) == PauseState::kPausedWithContinuation);
+    CHECK(session::PauseStateFromColumn(3) == PauseState::kContinuationPending);
+    CHECK(session::PauseStateFromColumn(7) == PauseState::kPaused);
+    CHECK(session::PauseStateFromColumn(-1) == PauseState::kPaused);
+}
+
 TEST_CASE("a skipped compaction is a scrollback notice, never the checkpoint",
           "[session][checkpoint][compaction]") {
     TempDir dir;

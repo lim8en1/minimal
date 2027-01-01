@@ -72,8 +72,12 @@ void SqliteHistoryStore::PersistAgentPreset(const std::string& agent_preset) {
 }
 
 void SqliteHistoryStore::RecordOutcome(std::string_view stop_reason, std::string_view failure,
-                                       std::string_view result_json) {
-    db_.RecordOutcome(session_id_, stop_reason, failure, result_json);
+                                       std::string_view result_json, PauseState pause_state) {
+    db_.RecordOutcome(session_id_, stop_reason, failure, result_json, pause_state);
+}
+
+void SqliteHistoryStore::PersistPauseState(PauseState pause_state) {
+    db_.UpdatePauseState(session_id_, pause_state);
 }
 
 }  // namespace minimal::session

@@ -444,6 +444,10 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
             throw std::runtime_error("session " + session_id +
                                      "'s transcript was pruned; only its run record is left");
         }
+        // The pause its last session stored: a reopen after any close -- idle
+        // exit, SIGTERM, the reaper, a scheduler's reopen -- is still paused,
+        // and still owes what the pause stopped on.
+        params.stored_pause_state = row->pause_state;
     }
 
     // Every reloadable cache is brought in step with its files before the

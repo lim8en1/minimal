@@ -34,10 +34,19 @@ struct WakeInputs {
     // into the history before its provider call gave up.
     bool notice_unanswered_after_failed_turn = false;
     bool continuation_pending = false;
+    // The pause gate differs from what the store last took: the worker
+    // wakes to write it down, then waits again. A write, never work -- it
+    // runs no held turn and no wake turn.
+    bool pause_unsaved = false;
 };
 
 inline bool WorkerShouldProceed(const WakeInputs& in) {
     if (in.terminated) return true;
+    // A pause (or resume, or cancel) the store has not taken yet: the worker
+    // stores it before anything else, so a close right after a /pause --
+    // idle exit, SIGTERM, a kill -- still finds it on the row. Session's
+    // worker writes and waits again; it takes no item for this.
+    if (in.pause_unsaved) return true;
     if (!in.queue_empty) {
         // Queued work: run it unless the pause holds every item (turns only).
         // Queued-but-held work never falls through to the wake paths -- a

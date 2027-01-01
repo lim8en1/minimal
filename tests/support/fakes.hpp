@@ -182,6 +182,39 @@ public:
         checkpoint_boundary.reset();
         checkpoint_summary = llm::Message{};
     }
+    // The row's run record and pause, as SessionDatabase would take them:
+    // each write recorded, so a test can tell one write from two.
+    struct Outcome {
+        std::string stop_reason;
+        session::PauseState pause_state = session::PauseState::kNotPaused;
+    };
+    void RecordOutcome(std::string_view stop_reason, std::string_view failure,
+                       std::string_view result_json, session::PauseState pause_state) override {
+        (void)failure;
+        (void)result_json;
+        std::lock_guard<std::mutex> lock(mu_);
+        outcomes_.push_back({std::string(stop_reason), pause_state});
+        stored_pause_ = pause_state;
+    }
+    void PersistPauseState(session::PauseState pause_state) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        pause_writes_.push_back(pause_state);
+        stored_pause_ = pause_state;
+    }
+    std::vector<Outcome> Outcomes() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return outcomes_;
+    }
+    std::vector<session::PauseState> PauseWrites() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return pause_writes_;
+    }
+    // What the row holds now, by either write.
+    session::PauseState StoredPause() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return stored_pause_;
+    }
+
     // Copy-out read: iteration over the live vector races Append; tests
     // polling for a message to land must snapshot instead.
     std::vector<llm::Message> Snapshot() const {
@@ -199,6 +232,11 @@ public:
     bool checkpoint_cleared = false;
     std::int64_t checkpoint_stamp_ms = 0;   // the fake's created_at clock: strictly increasing
     mutable std::mutex mu_;
+
+private:
+    std::vector<Outcome> outcomes_;
+    std::vector<session::PauseState> pause_writes_;
+    session::PauseState stored_pause_ = session::PauseState::kNotPaused;
 };
 
 }  // namespace minimal::testing

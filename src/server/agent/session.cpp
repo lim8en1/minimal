@@ -287,6 +287,11 @@ Session::Session(SessionParams params, AgentPreset preset,
     hooks_ = loop_config.hooks;
     turn_gates_ = loop_config.turn_gates;
     last_turn_preset_ = params_.last_turn_preset;
+    // A reopen starts from the pause its row stored. The shadow is the row's
+    // own value, so a stored "owed, not paused" (restored as paused with a
+    // continuation owed) is written back as what the session now holds.
+    pause_.Restore(params_.stored_pause_state);
+    pause_saved_ = params_.stored_pause_state;
 
     observers_.NotifySessionCreated(InfoSnapshot());
     try {
@@ -1367,12 +1372,12 @@ void Session::Cancel() {
         std::lock_guard<std::mutex> lock(mutex_);
         was_paused = InterruptRunningLocked();
     }
-    if (was_paused) {
-        // Clients show "paused" from the metadata event, and the worker may be
-        // parked on a predicate that held queued turns behind the pause.
-        EmitMetadataChanged();
-        turn_cv_.notify_all();
-    }
+    // Clients show "paused" from the metadata event, and the worker may be
+    // parked on a predicate that held queued turns behind the pause.
+    if (was_paused) EmitMetadataChanged();
+    // Either way: a cleared continuation is a pause state for the worker to
+    // store (WakeInputs::pause_unsaved).
+    turn_cv_.notify_all();
 }
 
 void Session::CancelTurn(std::uint64_t turn_id, bool include_queued, TurnSender sender) {
@@ -1397,10 +1402,8 @@ void Session::CancelTurn(std::uint64_t turn_id, bool include_queued, TurnSender 
     for (const auto id : withdrawn) {
         EmitOrWarn(SessionEvent{TurnCanceled{id, true}}, "turn_canceled event");
     }
-    if (was_paused) {
-        EmitMetadataChanged();
-        turn_cv_.notify_all();
-    }
+    if (was_paused) EmitMetadataChanged();
+    turn_cv_.notify_all();   // as Cancel: the pause state may have moved
 }
 
 bool Session::InterruptRunningLocked() {
@@ -1694,6 +1697,21 @@ void Session::Terminate() {
         // may still flush as it unwinds.
         step("dropping the staged injections", [this] { channels_->injections.Clear(); });
     }
+    // The pause as the session ends it, once no turn can move it any more
+    // (joined, or this is the worker itself): a /pause that landed while a
+    // long tool ran, with the session closed before the round ended, is
+    // stored only here. Terminate never touches the gate -- only a resume
+    // or a cancel clears it -- so an idle exit, a SIGTERM, the reaper and a
+    // client's close all keep what the person chose.
+    step("storing the pause state", [this] {
+        PauseGate::State state{};
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            state = pause_.state();
+            if (state == pause_saved_) return;
+        }
+        SavePauseState(state);
+    });
 
     // The subagent completion hook fires on EVERY exit path -- including a
     // terminate that lands before the seeded turn ever ran (the initial-attach
@@ -1949,6 +1967,14 @@ void Session::WorkerMain() {
             }
             turn_cv_.wait(lock, [this] { return WorkerShouldProceed(WakeSnapshot()); });
             if (terminated_.load(std::memory_order_acquire)) return;
+            // The pause first, outside the lock (the store may block; the
+            // reader takes mutex_), then the wait again: a write is no item,
+            // so a held turn stays held and nothing wakes for it.
+            if (const PauseGate::State state = pause_.state(); state != pause_saved_) {
+                lock.unlock();
+                SavePauseState(state);
+                continue;
+            }
             // Record the cancel generation THIS turn must be measured against,
             // under the same lock as the pop. A Cancel before this point
             // belongs to the turn that already ended (the worker is between
@@ -2068,6 +2094,24 @@ void Session::WorkerMain() {
     }
 }
 
+void Session::SavePauseState(PauseGate::State state) {
+    try {
+        store_->PersistPauseState(state);
+    } catch (const std::exception& e) {
+        logger_.warn("session {}: storing the pause state failed: {}", params_.session_id,
+                     e.what());
+    } catch (...) {
+        logger_.warn("session {}: storing the pause state failed", params_.session_id);
+    }
+    {
+        // Saved even when the write failed: retrying a broken store on every
+        // wake would spin the worker. The next change tries again.
+        std::lock_guard<std::mutex> lock(mutex_);
+        pause_saved_ = state;
+    }
+    turn_cv_.notify_all();   // WaitForIdleForTesting waits for the write
+}
+
 WakeInputs Session::WakeSnapshot() const {
     // Called from the wait predicate, under mutex_. Lock order is one-way:
     // mutex_ -> the queue's own mutex; producers (subagent completion hooks,
@@ -2090,6 +2134,7 @@ WakeInputs Session::WakeSnapshot() const {
         last_turn_natural_ && tail == UnansweredTail::kNotice;
     in.notice_unanswered_after_failed_turn = rewake_owed && tail == UnansweredTail::kNotice;
     in.continuation_pending = pause_.continuation_pending();
+    in.pause_unsaved = pause_.state() != pause_saved_;
     return in;
 }
 
@@ -2418,6 +2463,28 @@ void Session::FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64
         logger_.warn("session {}: serializing the turn result failed: {}", params_.session_id,
                      e.what());
     }
+    // Record that an explicit unpause has something to continue into. Marked
+    // unconditionally on a Paused result -- including when the pause was
+    // already cleared (an unpause racing the final round: SetPaused(false)
+    // found the worker still busy and skipped enqueueing the kick), because
+    // the worker's wait predicate is what turns this into the seedless
+    // continuation in exactly that race (kContinuationPending, the
+    // not-paused-but-owed case). Staleness is handled at pop: any real turn
+    // or kick clears it, so a later unpause can never re-run a continuation
+    // for a session that has moved on.
+    // Not for a turn cancelled meanwhile: a Cancel landing between the pause
+    // check and here already cleared what it owed (InterruptRunningLocked),
+    // and the mark would bring it back.
+    // Before the run record, which stores the pause in the same write: a
+    // turn that ended paused is on the row as paused and owed, or not at all.
+    PauseGate::State pause_state{};
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (result.stop_reason == llm::StopReason::Paused && !IsCancelled()) {
+            pause_.MarkContinuationPending();
+        }
+        pause_state = pause_.state();
+    }
     try {
         // The run record, BEFORE the terminator: a headless client that
         // finishes its group the moment the turn completes must find the
@@ -2425,7 +2492,10 @@ void Session::FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64
         if (!vetoed) {
             std::string failure_text = result.turn_failure.value_or(std::string());
             if (failure_text.empty() && result.error) failure_text = result.error->message;
-            store_->RecordOutcome(StopReasonName(result.stop_reason), failure_text, result_json);
+            store_->RecordOutcome(StopReasonName(result.stop_reason), failure_text, result_json,
+                                  pause_state);
+            std::lock_guard<std::mutex> lock(mutex_);
+            pause_saved_ = pause_state;
         }
     } catch (const std::exception& e) {
         logger_.warn("session {}: recording the turn outcome failed: {}", params_.session_id,
@@ -2496,22 +2566,6 @@ void Session::FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64
     // the seed was submitted (its tab opens at the announcement) is not the
     // parent's result.
     if (seeded) FireOnTurnFinishedOnce(result, "");
-    // Record that an explicit unpause has something to continue into. Marked
-    // unconditionally on a Paused result -- including when the pause was
-    // already cleared (an unpause racing the final round: SetPaused(false)
-    // found the worker still busy and skipped enqueueing the kick), because
-    // the worker's wait predicate is what turns this into the seedless
-    // continuation in exactly that race (kContinuationPending, the
-    // not-paused-but-owed case). Staleness is handled at pop: any real turn
-    // or kick clears it, so a later unpause can never re-run a continuation
-    // for a session that has moved on.
-    // Not for a turn cancelled meanwhile: a Cancel landing between the pause
-    // check and here already cleared what it owed (InterruptRunningLocked),
-    // and the mark would bring it back.
-    if (result.stop_reason == llm::StopReason::Paused) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!IsCancelled()) pause_.MarkContinuationPending();
-    }
 }
 
 void Session::EmitTurnCompleted(llm::StopReason stop_reason, const llm::Usage& usage,
@@ -2599,7 +2653,9 @@ std::uint64_t Session::busy_generation() const {
 bool Session::WaitForIdleForTesting(std::chrono::milliseconds timeout) {
     std::unique_lock<std::mutex> lock(mutex_);
     return turn_cv_.wait_for(lock, timeout, [this] {
-        return (worker_started_ && work_.empty() && worker_activity_ == WorkerActivity::kIdle) ||
+        // The pause stored too: the worker writes it while reading idle.
+        return (worker_started_ && work_.empty() && worker_activity_ == WorkerActivity::kIdle &&
+                pause_.state() == pause_saved_) ||
                terminated_.load(std::memory_order_acquire);
     });
 }

@@ -50,6 +50,24 @@ TEST_CASE("a paused idle session wakes for nothing", "[session][wake_policy]") {
     CHECK_FALSE(WorkerShouldProceed(in));
 }
 
+TEST_CASE("an unsaved pause wakes the worker, paused or not, held work or none",
+          "[session][wake_policy][pause]") {
+    // The wake is for the store's write alone: Session's worker writes and
+    // waits again, taking no item, so what the pause holds stays held.
+    WakeInputs in;
+    in.pause_unsaved = true;
+    CHECK(WorkerShouldProceed(in));
+    in.paused = true;
+    CHECK(WorkerShouldProceed(in));
+    in.queue_empty = false;   // a held turn
+    CHECK(WorkerShouldProceed(in));
+    // Written: the held turn and every wake hold again.
+    in.pause_unsaved = false;
+    in.continuation_pending = true;
+    in.injections_have_user_text = true;
+    CHECK_FALSE(WorkerShouldProceed(in));
+}
+
 TEST_CASE("an injection wakes only when the setting is on and the worker is idle",
           "[session][wake_policy]") {
     WakeInputs in;

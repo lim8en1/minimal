@@ -17,6 +17,7 @@
 #include <nlohmann/json.hpp>
 
 #include "minimal/llm/message.hpp"
+#include "minimal/session/pause_state.hpp"
 #include "minimal/session/stored_message.hpp"
 #include "minimal/session/policy.hpp"
 
@@ -238,6 +239,9 @@ struct SessionSummary {
     // A child's system prefix prompt (v19, ChildSpec::system_prefix_prompt);
     // "" none. Read by GetSession only, like last_result_json.
     std::string system_prefix_prompt;
+    // The pause its live session last stored (v20): what a reopen restores.
+    // Read by GetSession only, like last_result_json.
+    PauseState pause_state = PauseState::kNotPaused;
     int turn_count = 0;
     // Every run this session launched, and those outside its unit -- the
     // runs its process launched, which a delete takes beyond its child
@@ -455,7 +459,7 @@ struct OpenOptions {
 // (Default naming is NOT part of the append transaction; see SetDefaultName.)
 class SessionDatabase {
 public:
-    static constexpr int kSchemaVersion = 19;  // NOLINT(readability-magic-numbers): the schema's own version
+    static constexpr int kSchemaVersion = 20;  // NOLINT(readability-magic-numbers): the schema's own version
 
     // Opens (creating if needed) and migrates. Throws std::runtime_error on any
     // failure, including a database whose user_version is newer than this
@@ -614,8 +618,17 @@ public:
     // result_json beyond kRunRecordResultCapBytes is dropped whole -- cutting
     // it would store invalid JSON. No updated_at touch: the
     // turn's own appends already moved it.
+    // `pause_state`, when given, is stored in the same UPDATE: the session's
+    // pause as the turn left it (a turn that ended paused owes its
+    // continuation); nullopt leaves the column as it is.
     void RecordOutcome(const std::string& session_id, std::string_view stop_reason,
-                       std::string_view failure, std::string_view result_json);
+                       std::string_view failure, std::string_view result_json,
+                       std::optional<PauseState> pause_state = std::nullopt);
+
+    // The live session's pause state (Session's worker, between items, and
+    // its teardown). No updated_at touch, as UpdateSessionModel. False for
+    // an unknown id.
+    bool UpdatePauseState(const std::string& session_id, PauseState pause_state);
 
     // Unpruned rows with a class other than keep, plus every unpruned member
     // of a group (a group expires as a unit, so the sweeper needs its keep

@@ -253,6 +253,13 @@ struct SessionParams {
     // Seeds the continuation test turn gates get
     // (TurnGateRequest::continues_session).
     std::string last_turn_preset;
+    // A resume: the pause its row stored (sessions.pause_state), which the
+    // session's PauseGate starts from (PauseGate::Restore: owed-but-not-paused
+    // comes back paused). Set by the registry's funnel from the row; not
+    // paused for a fresh session. The per-turn borrow a paused turn ran under
+    // is not stored: its continuation runs under the session's own preset
+    // and model.
+    session::PauseState stored_pause_state = session::PauseState::kNotPaused;
 
     // When an out-of-band message (a non-blocking subagent completion, a
     // background task's result) lands on an IDLE session, run a turn for it
@@ -1118,6 +1125,16 @@ private:
     // (paused() from any thread, AgentLoop's mid-turn probe on the worker);
     // every WRITE happens under mutex_.
     PauseGate pause_;
+    // The gate state the store last took (sessions.pause_state): the worker
+    // writes the gate down whenever it differs -- with a turn's outcome, or
+    // on its own between items (WakeInputs::pause_unsaved) -- and Terminate
+    // writes what is left. Never the reader, which must not block on the
+    // store. Guarded by mutex_.
+    PauseGate::State pause_saved_ = PauseGate::State::kNotPaused;
+    // Stores `state` (best effort: a failure is logged) and records it as
+    // saved. Worker thread, or Terminate once the worker is done; never
+    // under mutex_.
+    void SavePauseState(PauseGate::State state);
     // The user's runtime run-mode choice (shift+tab), mirrored from the
     // executor's atomic at every write. The executor's value IS the live one;
     // this is the sticky record PresetRestore and /agent re-resolutions need
