@@ -17,7 +17,9 @@
 //                  "deny_and_stop", "granted_keys": [...], "message"}
 //   permission_batch: {"items": [permission payload + "id" (unique in the
 //                  batch), "asker", "origin": {"session_id", "path":
-//                  [{"session_id", "title"}], "elsewhere"}]}
+//                  [{"session_id", "title"}], "elsewhere"}], "engaged"
+//                  (true: the user was working in the list this one
+//                  replaces, so its cursor, arming and typing carry)}
 //              -> {"answers": [{"id", "decision": "allow" | "deny",
 //                  "granted_keys"}]} or {"open": id}, as often as the user
 //                  answers; the host keeps the list up while items wait

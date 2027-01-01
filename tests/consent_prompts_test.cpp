@@ -1927,6 +1927,16 @@ TEST_CASE("consent prompts: a confirmation with no options is refused, not left 
     CHECK_THROWS(make(R"({"title":"t"})"));
     CHECK_THROWS(make(R"({"title":"t","options":[1,2]})"));
     CHECK(make(R"({"title":"t","options":["ok"]})") != nullptr);
+    // A mistyped array is refused, not read as the options it spells.
+    CHECK_THROWS(make(R"({"title":"t","options":"ok"})"));
+    CHECK_THROWS(make(R"({"title":"t","options":{"a":"ok"}})"));
+    const auto permission = [&](const char* payload) {
+        return Renderer(registry, "permission")
+            .Make({.kind = "permission", .payload = nlohmann::json::parse(payload)}, theme,
+                  [](plugins::PromptReply) {});
+    };
+    CHECK_THROWS(permission(R"({"tool_name":"bash","grants":{"key":"k","label":"l"}})"));
+    CHECK(permission(R"({"tool_name":"bash","grants":[]})") != nullptr);
 }
 
 // The lower-bound sentence, in both places it is drawn: an allow covers what
