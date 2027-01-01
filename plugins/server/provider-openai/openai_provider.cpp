@@ -1,6 +1,7 @@
 #include "openai_provider.hpp"
 
 #include <exception>
+#include <optional>
 
 #include "minimal/llm/json_depth.hpp"
 #include "minimal/net/sse_parser.hpp"
@@ -38,15 +39,23 @@ llm::ChatResponse ClassifiedFinish(Step&& step) {
     }
 }
 
-// A completed stream's response, after the MessageStop it owes the sink. A
-// sink refusing that stop is a cancel, as on the [DONE] path (whose refusal
-// aborts the transfer): the turn comes back Cancelled, not completed.
-llm::ChatResponse FinalizeEnded(OpenAiStreamReassembler& reassembler,
-                                const llm::StreamEventSink& sink) {
-    if (reassembler.EndMessage(sink)) return reassembler.Finalize();
+// The response of a stream the sink cancelled at its end: what arrived,
+// tolerant of a call cut mid-arguments, stopped Cancelled.
+llm::ChatResponse CancelledResponse(const OpenAiStreamReassembler& reassembler) {
     llm::ChatResponse response = reassembler.Finalize(/*tolerate_malformed_tool_calls=*/true);
     response.stop_reason = llm::StopReason::Cancelled;
     return response;
+}
+
+// A completed stream's response, after the stops and the MessageStop it owes
+// the sink. A sink refusing one is a cancel, as on the [DONE] path (whose
+// refusal aborts the transfer): the turn comes back Cancelled, not completed.
+llm::ChatResponse FinalizeEnded(OpenAiStreamReassembler& reassembler,
+                                const llm::StreamEventSink& sink) {
+    if (reassembler.CloseOpenBlocks(sink) && reassembler.EndMessage(sink)) {
+        return reassembler.Finalize();
+    }
+    return CancelledResponse(reassembler);
 }
 
 // BuildRequestBody runs OUTSIDE the transport try/catch blocks below, so an
@@ -288,10 +297,7 @@ llm::ChatResponse OpenAiProvider::StreamComplete(const llm::ChatRequest& request
         // clean-close path below would have. CloseOpenBlocks is idempotent
         // when finish_reason already closed every block.
         if (reassembler.completed()) {
-            return ClassifiedFinish([&] {
-                reassembler.CloseOpenBlocks(sink);
-                return FinalizeEnded(reassembler, sink);
-            });
+            return ClassifiedFinish([&] { return FinalizeEnded(reassembler, sink); });
         }
         // A transport failure DURING an error response: the status is the
         // classification that matters (a 401 behind a stalling proxy must not
@@ -315,18 +321,22 @@ llm::ChatResponse OpenAiProvider::StreamComplete(const llm::ChatRequest& request
     // transport failure, classified as one (retryable), the same posture as the
     // idle timeout -- the only difference is who closed the connection.
     if (!reassembler.completed()) {
+        // A sink refusing a stop here is the user's cancel, not the
+        // truncation: Cancelled, as the cancel branch answers, never a
+        // retryable Transport failure.
+        std::optional<llm::ChatResponse> cancelled;
         ClassifiedFinish([&] {
-            reassembler.CloseOpenBlocks(sink);
+            if (!reassembler.CloseOpenBlocks(sink)) cancelled = CancelledResponse(reassembler);
             return llm::ChatResponse{};
         });
+        if (cancelled) return std::move(*cancelled);
         throw llm::LlmError(llm::LlmErrorCategory::Transport,
                             "stream ended without a completion (no finish_reason, no [DONE])");
     }
 
     return ClassifiedFinish([&] {
         // A stream that stopped without a finish_reason still owes the client a
-        // stop for every block it opened.
-        reassembler.CloseOpenBlocks(sink);
+        // stop for every block it opened (FinalizeEnded closes them).
         return FinalizeEnded(reassembler, sink);
     });
 }

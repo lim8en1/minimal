@@ -369,7 +369,7 @@ bool OpenAiStreamReassembler::EndMessage(const llm::StreamEventSink& sink) {
     return !sink || sink(llm::MessageStopEvent{});
 }
 
-void OpenAiStreamReassembler::CloseOpenBlocks(const llm::StreamEventSink& sink) {
+bool OpenAiStreamReassembler::CloseOpenBlocks(const llm::StreamEventSink& sink) {
     // A stream that ended without a finish_reason -- an idle timeout, a dropped
     // connection, a sink that cancelled -- left every block it had announced
     // permanently open: the client saw MessageStart and TextDelta/ToolUseStart
@@ -381,7 +381,7 @@ void OpenAiStreamReassembler::CloseOpenBlocks(const llm::StreamEventSink& sink) 
     // a sink that cancelled partway through the finish_reason path's closes
     // still gets the rest here.
     finished_ = true;
-    CloseBlocks(sink);
+    return CloseBlocks(sink);
 }
 
 llm::ChatResponse OpenAiStreamReassembler::Finalize(bool tolerate_malformed_tool_calls) const {

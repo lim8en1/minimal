@@ -41,8 +41,8 @@ public:
     // Emits ContentBlockStop for every announced block not yet closed, for a
     // stream that ended without a finish_reason (idle timeout, dropped
     // connection, cancelled sink). Idempotent per block with the
-    // finish_reason path.
-    void CloseOpenBlocks(const llm::StreamEventSink& sink);
+    // finish_reason path. False when the sink refused a stop: its cancel.
+    bool CloseOpenBlocks(const llm::StreamEventSink& sink);
 
     // Emits MessageStopEvent once for a completed stream: [DONE] sends it,
     // and a stream that gave its finish_reason but closed without [DONE]
