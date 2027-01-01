@@ -69,7 +69,9 @@ std::string OneLine(const json& value) {
 
 // What an error code or type means for the retry decision. Quota and Request
 // are final, RateLimit and Server retry, Auth is final and named as such.
-enum class ErrorKind { Quota, RateLimit, Auth, Request, Server };
+// Missing (the model is not served there) is final too; it and Quota are what
+// a fallback model can fix (ModelUnavailable).
+enum class ErrorKind { Quota, Missing, RateLimit, Auth, Request, Server };
 
 // What an error document says, in whichever of the shapes it uses (see the
 // header). Fields absent from the body stay empty.
@@ -199,9 +201,13 @@ std::optional<ErrorKind> KindOfToken(const std::string& token) {
         lowered == "permission_error") {
         return ErrorKind::Auth;
     }
+    // The model is not served there (OpenAI's model_not_found, the
+    // Anthropic-style not_found_error a gateway forwards, vLLM's class).
+    if (lowered == "model_not_found" || lowered == "not_found_error" || lowered == "notfounderror") {
+        return ErrorKind::Missing;
+    }
     if (lowered == "context_length_exceeded" || lowered == "exceed_context_size_error" ||
-        lowered == "invalid_request_error" || lowered == "not_found_error" ||
-        lowered == "model_not_found" || lowered == "badrequesterror") {
+        lowered == "invalid_request_error" || lowered == "badrequesterror") {
         return ErrorKind::Request;
     }
     if (lowered == "server_error" || lowered == "api_error" || lowered == "overloaded_error" ||
@@ -220,7 +226,11 @@ std::optional<ErrorKind> KindOf(const ParsedError& parsed) {
 
 llm::LlmErrorCategory CategoryOf(ErrorKind kind) {
     switch (kind) {
+        // No retry on this connection brings either back; another model can
+        // still serve the turn (the loop's fallback).
         case ErrorKind::Quota:
+        case ErrorKind::Missing:
+            return llm::LlmErrorCategory::ModelUnavailable;
         case ErrorKind::Request:
             return llm::LlmErrorCategory::RequestError;
         case ErrorKind::RateLimit:
@@ -243,11 +253,28 @@ llm::LlmErrorCategory CategoryForStatus(int status) {
     // to RequestError, non-retryable, failing a whole turn on one transient
     // gateway timeout.
     if (status == common::kHttpRequestTimeout) return llm::LlmErrorCategory::Transport;
+    // Not Found: the model is not served here (a retired or mistyped id).
+    if (status == common::kHttpNotFound) return llm::LlmErrorCategory::ModelUnavailable;
     // Not Implemented is the server saying it does not do this (llama-server
     // for an endpoint or feature it lacks): no retry changes it.
     if (status == common::kHttpNotImplemented) return llm::LlmErrorCategory::RequestError;
     if (status >= common::kHttpInternalServerError) return llm::LlmErrorCategory::ServerError;
     return llm::LlmErrorCategory::RequestError;
+}
+
+// The status's category, refined by what the body's code or type says where
+// it says more: a quota, rate-limit or auth code over any status, a missing
+// model over a status that was final anyway -- a 503 naming model_not_found
+// may be a model still loading, and stays retried.
+llm::LlmErrorCategory RefinedByKind(llm::LlmErrorCategory by_status, std::optional<ErrorKind> kind) {
+    if (!kind) return by_status;
+    if (*kind == ErrorKind::Quota || *kind == ErrorKind::RateLimit || *kind == ErrorKind::Auth) {
+        return CategoryOf(*kind);
+    }
+    if (*kind == ErrorKind::Missing && by_status == llm::LlmErrorCategory::RequestError) {
+        return CategoryOf(*kind);
+    }
+    return by_status;
 }
 
 // An in-band error has no status of its own to fall back on; a message that
@@ -277,12 +304,9 @@ llm::LlmError ClassifyInBand(const ParsedError& parsed, std::string fallback) {
     if (parsed.status) {
         // The status the failure would have had, as the body names it: 429
         // and 5xx retry, a 400 does not. As in ClassifyHttpFailure, only a
-        // quota, rate-limit or auth code says more than it does.
-        category = CategoryForStatus(*parsed.status);
-        if (kind && (*kind == ErrorKind::Quota || *kind == ErrorKind::RateLimit ||
-                     *kind == ErrorKind::Auth)) {
-            category = CategoryOf(*kind);
-        }
+        // quota, rate-limit or auth code says more than it does, and a
+        // missing model more than a request-class status.
+        category = RefinedByKind(CategoryForStatus(*parsed.status), kind);
     } else if (kind) {
         category = CategoryOf(*kind);
     }
@@ -348,13 +372,10 @@ llm::LlmError ClassifyHttpFailure(int status, const std::string& body, const std
     // cannot: an exhausted quota is final though sent as a 429, and a
     // rate-limit or auth code is the more specific reading of any status. A
     // request/server code never overrides it -- a 5xx calling itself
-    // invalid_request_error is too ambiguous to stop retrying.
-    llm::LlmErrorCategory category = CategoryForStatus(status);
-    if (const auto kind = KindOf(parsed)) {
-        if (*kind == ErrorKind::Quota || *kind == ErrorKind::RateLimit || *kind == ErrorKind::Auth) {
-            category = CategoryOf(*kind);
-        }
-    }
+    // invalid_request_error is too ambiguous to stop retrying. A missing model
+    // refines only a status that was final anyway (a 400 naming
+    // model_not_found): never a retryable one (RefinedByKind).
+    const llm::LlmErrorCategory category = RefinedByKind(CategoryForStatus(status), KindOf(parsed));
     const std::string message = ComposeMessage(parsed, "HTTP " + std::to_string(status));
     const bool retryable = category == llm::LlmErrorCategory::RateLimit ||
                            category == llm::LlmErrorCategory::ServerError ||

@@ -181,3 +181,21 @@ TEST_CASE("ClassifyHttpFailure: 501 is not retried", "[anthropic_error]") {
     CHECK(ClassifyHttpFailure(502, "bad gateway", {}).category() ==
           llm::LlmErrorCategory::ServerError);
 }
+
+TEST_CASE("a model the backend does not serve is ModelUnavailable", "[anthropic_error]") {
+    const auto missing = ClassifyHttpFailure(
+        404, R"({"type":"error","error":{"type":"not_found_error","message":"model: claude-x"}})",
+        {});
+    CHECK(missing.category() == llm::LlmErrorCategory::ModelUnavailable);
+    CHECK_FALSE(missing.is_retryable());
+    CHECK(missing.http_status() == 404);
+    // The status alone says it; a streamed frame says it by its type.
+    CHECK(ClassifyHttpFailure(404, "not found", {}).category() ==
+          llm::LlmErrorCategory::ModelUnavailable);
+    CHECK(ClassifyErrorEventData(R"({"type":"error","error":{"type":"not_found_error","message":"gone"}})")
+              .category() == llm::LlmErrorCategory::ModelUnavailable);
+    // The type never overrides a retryable status.
+    CHECK(ClassifyHttpFailure(
+              529, R"({"type":"error","error":{"type":"not_found_error","message":"odd"}})", {})
+              .category() == llm::LlmErrorCategory::ServerError);
+}

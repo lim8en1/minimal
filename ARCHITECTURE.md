@@ -532,7 +532,8 @@ struct ProviderConfig {
     std::chrono::milliseconds connect_timeout{5000}, request_timeout{120000}, stream_idle_timeout{60000};
 };
 
-enum class LlmErrorCategory { Transport, RateLimit, ServerError, AuthError, RequestError, ParseError };
+enum class LlmErrorCategory { Transport, RateLimit, ServerError, AuthError, RequestError, ParseError,
+                              ModelUnavailable };  // gone (404) or out of quota: not retried
 class LlmError : public std::runtime_error {
 public:
     LlmErrorCategory category() const;

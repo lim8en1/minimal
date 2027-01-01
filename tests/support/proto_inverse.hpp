@@ -45,6 +45,8 @@ inline llm::LlmErrorCategory FromProto(v1::LlmErrorCategory value) {
         case v1::LLM_ERROR_CATEGORY_SERVER_ERROR: return llm::LlmErrorCategory::ServerError;
         case v1::LLM_ERROR_CATEGORY_AUTH_ERROR:   return llm::LlmErrorCategory::AuthError;
         case v1::LLM_ERROR_CATEGORY_PARSE_ERROR:  return llm::LlmErrorCategory::ParseError;
+        case v1::LLM_ERROR_CATEGORY_MODEL_UNAVAILABLE:
+            return llm::LlmErrorCategory::ModelUnavailable;
         // RequestError is the non-retryable default: an error we cannot classify
         // must not be retried on the assumption that it might succeed.
         default:                                  return llm::LlmErrorCategory::RequestError;
