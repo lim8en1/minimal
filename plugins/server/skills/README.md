@@ -10,7 +10,8 @@ preset's system prompt.
   a tool that reads files, it opens sibling files by absolute path. A skill
   saved during the session (the memory plugin's `memory_save`) is not listed
   until the next session, but loads by name. The `name` parameter says so
-  only when the preset's `@learned` (or `*`) access lets such a skill load.
+  only when the preset's `@learned` (or `*`) access lets such a skill load,
+  and the preset sees learned skills at all (memory leaves it some scope).
 - **Read roots** — the directories skills load from (`<config dir>/skills`,
   and a trusted project's overlay directories) are registered with core as
   read roots: a rule that only reads (`read`, `grep`, `grep_files`, `glob`,
@@ -65,8 +66,12 @@ A preset that turns a memory scope `off` (the memory plugin's
 `scopes` option) gets no learned skill of that scope in its
 listing or preloads, and named directly it is refused exactly as a name no
 skill has: the gate rules on it as on such a name (a deny, unless a `*`
-rule lets the call through), and the tool answers "unknown skill":
-memory answers which learned skills a preset sees
+rule lets the call through), and the tool answers "unknown skill". A skill
+that fails to load in the global `skills/` or a project's `.minimal/skills/`
+is judged the same way, since its frontmatter cannot say it is not learned:
+in an `off` scope its load error is not shown. Memory's `memory_save` asks
+this plugin's `skills.names` the same way, so a hidden skill does not take a
+name. Memory answers which learned skills a preset sees
 (`minimal/ext/skills/learned_visibility.hpp`, from the state memory bound
 for the preset). To refuse learned skills in every scope, deny `@learned`.
 

@@ -152,7 +152,19 @@ Some things stay per project, not per preset:
 A learned skill in an `off` scope is no skill of the session's at all: the
 skill tool's list leaves it out, and a call naming it directly is refused
 exactly as a name no skill has (the skills plugin asks memory, through
-`memory.learned_visibility`).
+`memory.learned_visibility`). So is a skill there that fails to load: its
+frontmatter cannot say it is not a learned one, so its load error is not
+shown either. With both scopes `off`, the skill tool says nothing of skills
+saved during a session.
+
+`memory_save` checks a name against what the session sees. A learned skill
+in an `off` scope does not take its name, and saving one of that name in the
+other scope succeeds; a curated skill anywhere the skills plugin reads still
+does. When the two scopes' directories are one (a config directory inside
+the project), a project file is the global one too: a save that would
+overwrite a file of a scope the session may not write is refused as a taken
+name ("a fact named ... already exists"), in words that name neither scope
+nor file.
 
 The options are parsed once per preset, when it resolves: malformed ones (an
 unknown key or scope, a value other than the three) fail that preset's
