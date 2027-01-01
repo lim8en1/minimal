@@ -19,8 +19,9 @@ namespace minimal::llm {
 // the same connection brings it -- the backend does not have it (404,
 // not_found_error, model_not_found) or the account behind it has no quota
 // left. Not retryable, but unlike RequestError another model could serve the
-// request. Anything the request itself got wrong stays RequestError: another
-// model would refuse it too.
+// request: the loop falls back to one for the turn (settings
+// `fallback_models`). Anything the request itself got wrong stays
+// RequestError: another model would refuse it too.
 enum class LlmErrorCategory {
     Transport,
     RateLimit,

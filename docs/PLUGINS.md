@@ -372,7 +372,9 @@ registry it fills, and `plugin_context.hpp` comes with it):
   retries. A backend that says the model is not there (a 404, a not-found
   code) or that the account's quota is spent maps to
   `LlmErrorCategory::ModelUnavailable`: not retried, but unlike
-  `RequestError` it says another model could serve the request -- keep
+  `RequestError` the turn falls back to another model on it (settings
+  `fallback_models`), as it does once a retryable error outlasts its
+  retries -- keep
   anything the request itself got wrong (a bad shape, a context overflow) a
   `RequestError`. `Cancelled` is the caller's own abort (`should_abort`, or your
   stream sink returning false): never classify it -- return a `ChatResponse`
@@ -382,7 +384,10 @@ registry it fills, and `plugin_context.hpp` comes with it):
 - `minimal_plugin_register_session_observer` — fire-and-forget session events;
   `OnSessionDeleted(id)` is where state a plugin persisted under a session id
   goes (the session was deleted or purged; an ended one is resumed, so
-  `OnSessionEnded` is too early)
+  `OnSessionEnded` is too early). An observer that prices turns reads
+  `TurnSummary::usage_by_model`: a turn a fallback model took over mid-turn
+  (settings `fallback_models`) was served by more than one model, and
+  `model`/`provider` name only the last
 - `minimal_plugin_register_commands` — `/`-commands. A command that runs
   something slow before it answers (commands-md's source scripts) reports it
   through `CommandContext::runs()` (`minimal/commands/command_context.hpp`):

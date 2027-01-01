@@ -151,6 +151,13 @@ std::optional<int> FitOutputCap(std::optional<int> cap, std::optional<std::int64
     return static_cast<int>(std::min<std::int64_t>(*cap, room));
 }
 
+bool FitsWindow(std::optional<std::int64_t> window, std::int64_t input_tokens) {
+    if (!window || *window <= 0) return true;
+    const std::int64_t margin =
+        std::max(kOutputCapMinMarginTokens, common::PercentOf(*window, kOutputCapMarginPercent));
+    return input_tokens + margin + kOutputCapFloorTokens <= *window;
+}
+
 bool ElideLargestToolResult(std::vector<llm::Message>& history) {
     llm::ToolResultBlock* largest = nullptr;
     std::size_t largest_size = 0;

@@ -317,6 +317,32 @@ struct ProviderRetry {
     std::chrono::milliseconds delay{0};
 };
 
+// A turn moving to a fallback model (SessionContext::fallback_sink),
+// announced before the fallback's first request: why the turn's model failed,
+// and that whatever its last attempt streamed is superseded.
+struct ProviderFallback {
+    // The failure that ended the model the turn was on.
+    llm::LlmErrorCategory category = llm::LlmErrorCategory::Transport;
+    std::string message;
+    std::optional<int> http_status;
+    // "<provider>/<model>": the model that failed, the one taking the turn,
+    // and the session's own model, which the next turn tries again.
+    std::string from_model;
+    std::string to_model;
+    std::string session_model;
+    int index = 0;  // 1-based: fallback `index` of `count`
+    int count = 0;
+};
+
+// A fallback model, resolved against the preset the turn runs under
+// (SessionContext::resolve_fallback): that preset with the model applied, and
+// the shared instance serving it. The loop holds `provider` until the turn
+// ends.
+struct FallbackTarget {
+    AgentPreset preset;
+    std::shared_ptr<llm::LlmProvider> provider;
+};
+
 // Session-scoped, as distinct from the preset (which is switchable via /agent)
 // and the config (which is tuning). project_root in particular is per-session,
 // not server-global: it is the boundary for path confinement, @-mentions, and
@@ -352,6 +378,20 @@ struct SessionContext {
     // Fired before each provider retry's backoff wait. Optional: unset in
     // tests that only count attempts.
     std::function<void(const ProviderRetry&)> retry_sink;
+
+    // PER-TURN MODEL FALLBACK (AgentLoop::StreamWithFallback). The settings
+    // list, read when a turn falls back -- so a live edit reaches a running
+    // session -- and used only when the turn's preset names none of its own
+    // (AgentPreset::fallback_models). Null: no settings list.
+    std::function<std::vector<common::ModelRef>()> fallback_models;
+    // Resolves one entry against `base`, the preset the turn runs under, so
+    // a borrowed --agent keeps its prompt and policies. Throws
+    // std::exception naming why it cannot serve (unknown model, no plugin
+    // for its backend); the loop skips it. Null: no fallback at all.
+    std::function<FallbackTarget(const AgentPreset& base, const common::ModelRef& model)>
+        resolve_fallback;
+    // Fired before the fallback's first request. Optional.
+    std::function<void(const ProviderFallback&)> fallback_sink;
 
     // Handed to every ToolContext this session builds. Session-scoped rather than
     // a free function so a later per-session sink (session-id prefix) is an
@@ -453,6 +493,13 @@ struct TurnResult {
     std::string model;
     // The provider `model` was served by (TurnSummary::provider), set with it.
     RequestProvider provider;
+    // turn_usage by the model that served it (TurnSummary::usage_by_model),
+    // in first-answer order; one entry unless a fallback took over.
+    std::vector<ModelUsage> usage_by_model;
+    // "<provider>/<model>" of the fallback that took over the turn; empty
+    // when the session's own model served it (wire:
+    // TurnCompletedEvent.fallback_model).
+    std::string fallback_model;
     // True when last_usage is the request's bytes/4 estimate rather than a
     // backend-reported count (the zero-usage proxy gap). The wire mirrors it
     // on TurnCompletedEvent and TurnSummary carries it to observers. Cost

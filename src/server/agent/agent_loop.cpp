@@ -23,6 +23,7 @@
 #include "minimal/agent/stream_guard.hpp"
 #include "minimal/agent/round_gate.hpp"
 #include "minimal/agent/policy.hpp"
+#include "minimal/agent/provider_resolver.hpp"
 #include "minimal/common/policy.hpp"
 #include "minimal/llm/turn_notices.hpp"
 #include "tool_result_caps.hpp"
@@ -420,6 +421,17 @@ void AgentLoop::RunTurnLoopKeepingBilling(TurnResult& result, bool flush_first) 
     static std::atomic<std::uint64_t> next_turn{0};
     turn_ = next_turn.fetch_add(1, std::memory_order_relaxed) + 1;
     result.turn = turn_;
+    // Every exit, the throwing ones too: a fallback lasts for its turn only.
+    // Never throws out of the destructor.
+    struct FallbackEnd {
+        AgentLoop& loop;
+        ~FallbackEnd() {
+            try {
+                loop.EndFallback();
+            } catch (...) {
+            }
+        }
+    } fallback_end{*this};
     try {
         RunTurnLoop(result, flush_first);
     } catch (...) {
@@ -430,6 +442,10 @@ void AgentLoop::RunTurnLoopKeepingBilling(TurnResult& result, bool flush_first) 
         billed.provider_calls = result.provider_calls;
         billed.turn_usage = result.turn_usage;
         billed.turn_usage_fully_reported = false;
+        // Each model's sum is a lower bound too: the request that failed may
+        // have billed.
+        billed.usage_by_model = result.usage_by_model;
+        for (auto& slice : billed.usage_by_model) slice.fully_reported = false;
         billed.tool_names_invoked = std::move(result.tool_names_invoked);
         failed_turn_ = std::move(billed);
         throw;
@@ -443,13 +459,208 @@ TurnResult AgentLoop::TakeFailedTurn() {
     return taken;
 }
 
+namespace {
+
+// What "the same model" is to the fallback: the same providers.json entry,
+// url and wire model. An effort variant of the failed model is the same
+// backend, and the same outage.
+std::string ModelIdentity(const AgentPreset& preset) {
+    return preset.model_ref.provider + '\n' + preset.provider.base_url + '\n' +
+           preset.provider.model_name;
+}
+
+// A failure another model can get past: the backend stayed down, overloaded
+// or rate limited through every retry, or the model is not there to serve
+// (gone, out of quota). Never a request any model would refuse, a response
+// that did not parse, or an auth failure: those are this request's or this
+// configuration's to fix.
+bool FallsBack(const llm::LlmError& error) {
+    return error.is_retryable() || error.category() == llm::LlmErrorCategory::ModelUnavailable;
+}
+
+std::string Joined(const std::vector<std::string>& items) {
+    std::string joined;
+    for (const auto& item : items) {
+        if (!joined.empty()) joined += ", ";
+        joined += item;
+    }
+    return joined;
+}
+
+}  // namespace
+
+std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(
+    llm::ChatRequest& chat_request, TurnResult& result, int round,
+    const std::vector<RoundUsage>& turn_rounds) {
+    try {
+        return StreamOnModel(chat_request, result);
+    } catch (const llm::LlmError& error) {
+        if (!FallsBack(error) || !session_.resolve_fallback) throw;
+        return StreamWithFallback(chat_request, result, round, turn_rounds, error);
+    }
+}
+
+// The request as sent again after the preset or the history changed: rebuilt
+// from the registry and the preset as they are now, but keeping the round's
+// own shape -- its tool_choice (a tool-less yank stays tool-less) and the
+// subset of tools it offered (a narrowed yank stays narrowed; RunTurnLoop).
+llm::ChatRequest AgentLoop::RebuiltLike(const llm::ChatRequest& sent) const {
+    llm::ChatRequest rebuilt = BuildChatRequest();
+    std::erase_if(rebuilt.tools, [&](const llm::ToolDefinition& fresh) {
+        return std::none_of(sent.tools.begin(), sent.tools.end(),
+                            [&](const llm::ToolDefinition& offered) {
+                                return offered.name == fresh.name;
+                            });
+    });
+    rebuilt.tool_choice = sent.tool_choice;
+    return rebuilt;
+}
+
+std::optional<llm::ChatResponse> AgentLoop::StreamWithFallback(
+    llm::ChatRequest& chat_request, TurnResult& result, int round,
+    const std::vector<RoundUsage>& turn_rounds, const llm::LlmError& failure) {
+    if (!fallback_candidates_) {
+        // Read once per turn, at its first fallback: the preset the turn
+        // runs under (a borrowed --agent's included) names its own list or
+        // none ([]), else the settings list as it is now.
+        const AgentPreset& base = fallback_base_preset_ ? *fallback_base_preset_ : preset_;
+        fallback_candidates_ = base.fallback_models  ? *base.fallback_models
+                               : session_.fallback_models ? session_.fallback_models()
+                                                          : std::vector<common::ModelRef>{};
+        fallback_tried_.push_back(ModelIdentity(preset_));
+    }
+    const std::vector<common::ModelRef>& candidates = *fallback_candidates_;
+    if (fallback_next_ >= candidates.size()) throw failure;  // none (left) to try
+
+    // What ended the model the turn is on, for the notice: `failure` first,
+    // then each fallback's own.
+    std::string failed_model = preset_.model_ref.str();
+    llm::LlmError why = failure;
+    std::vector<std::string> tried;
+    while (fallback_next_ < candidates.size()) {
+        const std::size_t index = fallback_next_++;
+        const common::ModelRef& ref = candidates[index];
+        if (Cancelled()) {
+            result.stop_reason = llm::StopReason::Cancelled;
+            return std::nullopt;
+        }
+        const auto skip = [&](const std::string& reason) {
+            session_.logger.warn("session {}: skipping fallback {}: {}", session_.session_id,
+                                 ref.str(), reason);
+        };
+        // Resolved against the preset the turn started on, so the fallback
+        // keeps its prompt, tools and policies and changes only the model.
+        const AgentPreset& base = fallback_base_preset_ ? *fallback_base_preset_ : preset_;
+        FallbackTarget target;
+        try {
+            target = session_.resolve_fallback(base, ref);
+        } catch (const std::exception& error) {
+            skip(error.what());
+            continue;
+        }
+        if (target.provider == nullptr) {
+            skip("no provider instance serves it");
+            continue;
+        }
+        const std::string identity = ModelIdentity(target.preset);
+        if (std::find(fallback_tried_.begin(), fallback_tried_.end(), identity) !=
+            fallback_tried_.end()) {
+            skip("the same model as one this turn already ran on");
+            continue;
+        }
+        // Not compacted first: the summarizer request is the whole context
+        // plus an instruction, so what does not fit the fallback cannot be
+        // summarized by it either -- and the turn's own model is down.
+        const std::int64_t input_tokens = request_.NextRequestInputTokens();
+        if (!FitsWindow(target.preset.context_window_tokens, input_tokens)) {
+            skip("the context (about " + std::to_string(input_tokens) +
+                 " tokens) does not fit its window of " +
+                 std::to_string(target.preset.context_window_tokens.value_or(0)));
+            continue;
+        }
+        // The round gates judge the request the fallback would send: a
+        // budget prices it at the fallback's rate, and a dearer model must
+        // not slip past it.
+        AgentPreset previous = std::exchange(preset_, std::move(target.preset));
+        if (const auto refusal = CheckRoundGates(round, turn_rounds)) {
+            preset_ = std::move(previous);
+            skip("refused by round gate '" + refusal->plugin + "': " + refusal->reason);
+            continue;
+        }
+        if (!fallback_base_preset_) {
+            fallback_base_preset_ = std::move(previous);
+            fallback_base_provider_ = &provider_.get();
+            compaction_.SetFallbackBase(fallback_base_provider_);
+        }
+        fallback_tried_.push_back(identity);
+        fallback_provider_ = std::move(target.provider);
+        provider_ = *fallback_provider_;
+        request_.InvalidateSystemAndTools();
+        result.model = preset_.provider.model_name;
+        result.provider = RequestProviderOf(preset_);
+        result.fallback_model = ref.str();
+        tried.push_back(ref.str());
+        session_.logger.warn("session {}: {} failed ({}); falling back to {} for this turn ({}/{})",
+                             session_.session_id, failed_model, why.what(), ref.str(), index + 1,
+                             candidates.size());
+        // Before the request: whatever the failed attempt streamed is
+        // superseded by this one.
+        if (session_.fallback_sink) {
+            session_.fallback_sink(ProviderFallback{
+                why.category(), why.what(), why.http_status(), failed_model, ref.str(),
+                fallback_base_preset_->model_ref.str(), static_cast<int>(index + 1),
+                static_cast<int>(candidates.size())});
+        }
+        chat_request = RebuiltLike(chat_request);
+        try {
+            return StreamOnModel(chat_request, result);
+        } catch (const llm::LlmError& error) {
+            // Any failure on a fallback -- its key refused, a request it
+            // rejects -- makes it unusable for the turn: the next one.
+            session_.logger.warn("session {}: fallback {} failed: {}", session_.session_id,
+                                 ref.str(), error.what());
+            failed_model = ref.str();
+            why = error;
+        }
+    }
+    // The failure the turn started this fallback with, not the last
+    // fallback's: its category decides the turn error's transience, as if
+    // no fallback had run.
+    std::string message = failure.what();
+    if (!tried.empty()) {
+        session_.logger.warn("session {}: all {} fallbacks failed; turn fails with {}'s error",
+                             session_.session_id, tried.size(),
+                             fallback_base_preset_ ? fallback_base_preset_->model_ref.str()
+                                                   : preset_.model_ref.str());
+        message += " (fallback models tried: " + Joined(tried) + ")";
+    }
+    throw llm::LlmError(failure.category(), message, failure.http_status(), failure.retry_after());
+}
+
+void AgentLoop::EndFallback() {
+    if (fallback_base_preset_) {
+        session_.logger.info("session {}: turn {} ran on fallback {}", session_.session_id, turn_,
+                             preset_.model_ref.str());
+        preset_ = std::move(*fallback_base_preset_);
+        provider_ = *fallback_base_provider_;
+        request_.InvalidateSystemAndTools();
+        compaction_.SetFallbackBase(nullptr);
+    }
+    fallback_base_preset_.reset();
+    fallback_base_provider_ = nullptr;
+    fallback_provider_.reset();
+    fallback_candidates_.reset();
+    fallback_next_ = 0;
+    fallback_tried_.clear();
+}
+
 // One provider request with the loop's retry policy: a context-overflow refusal
 // compacts and resends once (without spending a retry); other retryable errors back
 // off and retry up to max_retries; anything else rethrows. nullopt means the turn
 // must stop WITHOUT a response -- today only a cancel landing inside the backoff
 // sleep, which is reported as Cancelled rather than as a model failure.
-std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& chat_request,
-                                                            TurnResult& result) {
+std::optional<llm::ChatResponse> AgentLoop::StreamOnModel(llm::ChatRequest& chat_request,
+                                                          TurnResult& result) {
     llm::ChatResponse response;
     bool got_response = false;
     bool cancelled_in_backoff = false;
@@ -506,19 +717,7 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithRetry(llm::ChatRequest& ch
                     session_.session_id, error.what());
                 // An elision in place of a fold shrank the request too.
                 if (Compact("overflow").has_value() || compaction_.elided_instead()) {
-                    // Rebuilt from the registry as it is now, but the round
-                    // keeps its own shape: its tool_choice (a tool-less yank
-                    // stays tool-less) and the subset of tools it offered (a
-                    // narrowed yank stays narrowed; RunTurnLoop).
-                    llm::ChatRequest rebuilt = BuildChatRequest();
-                    std::erase_if(rebuilt.tools, [&](const llm::ToolDefinition& fresh) {
-                        return std::none_of(chat_request.tools.begin(), chat_request.tools.end(),
-                                            [&](const llm::ToolDefinition& sent) {
-                                                return sent.name == fresh.name;
-                                            });
-                    });
-                    rebuilt.tool_choice = chat_request.tool_choice;
-                    chat_request = std::move(rebuilt);
+                    chat_request = RebuiltLike(chat_request);
                     --attempt;  // the recovery does not spend a retry
                     continue;
                 }
@@ -801,7 +1000,8 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // at, and TurnSummary::model is populated on every exit path.
         result.model = chat_request.model;
         result.provider = RequestProviderOf(preset_);
-        std::optional<llm::ChatResponse> streamed = StreamWithRetry(chat_request, result);
+        std::optional<llm::ChatResponse> streamed =
+            StreamWithRetry(chat_request, result, turns, turn_rounds);
         if (!streamed) break;
         llm::ChatResponse response = std::move(*streamed);
         // Flagged once the last round has answered: a last round that was
@@ -844,6 +1044,30 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         // billed something unknown, and the turn's sum is a lower bound.
         if (result.usage_estimated || !llm::ReportedUsage(response.usage)) {
             result.turn_usage_fully_reported = false;
+        }
+        // The same sum per model: a turn a fallback took over is billed at
+        // each model's own rate (TurnSummary::usage_by_model).
+        {
+            auto slice = std::find_if(result.usage_by_model.begin(), result.usage_by_model.end(),
+                                      [&](const ModelUsage& entry) {
+                                          return entry.model == result.model &&
+                                                 entry.provider.name == result.provider.name &&
+                                                 entry.provider.url == result.provider.url;
+                                      });
+            if (slice == result.usage_by_model.end()) {
+                result.usage_by_model.push_back(ModelUsage{result.model, result.provider, {}, true});
+                slice = std::prev(result.usage_by_model.end());
+            }
+            if (!result.usage_estimated) {
+                slice->usage.input_tokens += response.usage.input_tokens;
+                slice->usage.output_tokens += response.usage.output_tokens;
+                slice->usage.cache_read_input_tokens += response.usage.cache_read_input_tokens;
+                slice->usage.cache_creation_input_tokens +=
+                    response.usage.cache_creation_input_tokens;
+            }
+            if (result.usage_estimated || !llm::ReportedUsage(response.usage)) {
+                slice->fully_reported = false;
+            }
         }
         // Mid-turn usage signal: fire per round, not per turn, so a live cost
         // readout moves while the turn (and any subagent it spawned) is still

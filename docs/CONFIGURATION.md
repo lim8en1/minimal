@@ -517,6 +517,7 @@ The seeded file (`bundled/settings.json`); every other key is at its default:
 |---|---|---|---|
 | `default_agent_preset` | string | `""` | file stem of an `agents/<name>.md` preset a new session starts with when none is chosen. Unset or unresolvable (a warning): the only preset there is, else the TUI asks on the first message (picker; remembered per project) and headless needs `--agent`. **Live** from `/config` (below) |
 | `default_model` | string | `""` | `"<provider>/<model>"` (see providers.json) — the model a session runs on when none is chosen. Unset or unresolvable (a warning): the only configured model (static or discovered; its effort variants count once), else the TUI asks on the first message (picker; remembered per project) and headless needs `--model`. A model under a `discover: true` entry warns as unverifiable. **Live** from `/config` (below) |
+| `fallback_models` | string list | `[]` | `"<provider>/<model>"` entries, at most 8: the models a turn moves to, in order, when its model is unavailable -- see [Model fallback](#model-fallback). An agent preset's own `fallback_models:` replaces the list for that agent. An entry that does not resolve, or names `default_model`, warns at startup. **Live** from `/config` (below) |
 | `background_wake` | bool | `true` | when a background result (detached bash, async python, a non-blocking subagent) lands on an idle session, run a turn for it at once; `false` holds it for the next user turn. If that turn fails on a transient provider error (retries exhausted), the session wakes again for the results it left unanswered, at most twice in a row. A result the model took with `wait_tasks` or `wait_task` is not delivered again and wakes nothing |
 | `pause_auto_resume_on_submit` | bool | `true` | a user turn submitted while the session is paused clears the pause instead of waiting for an explicit resume |
 | `session_db_path` | string | `""` | empty → resolved under the data dir |
@@ -528,7 +529,10 @@ settings.json default_model <provider>/<model>`. The running server takes
 them at once and writes them to `settings.json`, even while another change
 to the file waits for a restart. Every session started from then on -- a new
 tab, a headless `minimal run`, `/model default` -- uses the new default;
-sessions already running keep theirs. A pick you made in the TUI is
+sessions already running keep theirs. `fallback_models` is live the same way,
+and reaches running sessions too: a session reads the list when a turn falls
+back, so a long-lived one (a scheduled session) takes the edit at its next
+fallback. A pick you made in the TUI is
 remembered (`last_selection.json`: per project, and as the last pick for a
 project with none of its own) and still comes first for a new tab: picking
 **default** in the `/model` picker (or `/model default`) returns to
@@ -1008,6 +1012,60 @@ Each wait is drawn from the upper half of its step (jitter), and a provider's
 one to three minutes of outage. Each retry is announced as a notice (the TUI's
 notice line; `notice: …` on a headless run's stderr; a `notice` line with a
 `retry` object in jsonl) and can be cancelled during its wait.
+
+### Model fallback
+
+When a turn's model cannot serve it, the turn can move to another model
+instead of failing: `settings.json` `fallback_models` lists them in order, and
+an agent preset's own `fallback_models:` frontmatter replaces that list for
+the agent (`fallback_models: []` turns fallback off for it). The list covers
+whatever the turn runs on -- `default_model`, a `/model` pick, a `--model`.
+
+| The turn's model failed with | Falls back |
+|---|---|
+| a transient network failure, HTTP 408, 429, 5xx (except 501), Anthropic's `overloaded_error`, a backend's in-stream error | yes, once `provider_retry` is spent |
+| a model the backend does not serve (HTTP 404, `model_not_found`, `not_found_error`) or an exhausted quota (`insufficient_quota`, `billing_hard_limit_reached`) | yes, at once: no retry brings it back |
+| 400/413/422, a context overflow, 501, a TLS certificate refused, a failure on this side | no: another model would refuse the request too |
+| 401/403, an auth error | no: the key or configuration is what to fix |
+| a response that did not parse, a cancel, a plugin stop | no |
+
+- **One turn only.** The fallback serves the rest of the turn, every later
+  round of it too; the next turn tries the turn's own model again. The
+  status bar and `/model` keep showing the session's model; the replies the
+  fallback wrote name it in the transcript.
+- **In order, each with the full retry policy.** A fallback that fails in
+  any way moves on to the next. One is skipped, with a warning in the
+  server log, when it does not resolve, is the failing model itself (an
+  effort variant of it too: same backend, same outage), already served this
+  turn, cannot hold the conversation in its `context_window_tokens` (the
+  conversation is not compacted for it: the summarizer would need the same
+  room), or a round gate (a cost-tracker budget, at the fallback's price)
+  refuses it. When every one fails, the turn fails with its own model's
+  error, naming the fallbacks tried.
+- **What carries across.** The agent's prompt, tools and permissions, and
+  its `parameters:`; the fallback's own providers.json parameters, window
+  and output cap. Reasoning (thinking) from another model is never replayed
+  to it. An Anthropic fallback with thinking on that takes over in the middle
+  of a tool loop is refused by the API (the loop's thinking is not its own)
+  and the turn moves on to the next. The fallback's first request pays for
+  the whole context uncached. A fallback with a smaller window may
+  auto-compact during its turn, as a `--model` turn would; the summary stays.
+- **Subagents.** A child resolves its own list: its preset's, else the
+  settings list. One started during a fallback turn starts on the fallback
+  model and keeps it.
+- **What you see.** A notice before the fallback's first request, in the
+  TUI's notice line, as `notice: model A unavailable (server error, HTTP
+  529): Overloaded -- this turn continues on B (fallback 1/2); the next turn
+  tries A again` on a headless run's stderr, and as a `notice` line with a
+  `fallback` object (`from_model`, `to_model`, `index`, `count`,
+  `category`, `error`, `http_status`) in jsonl. A turn a fallback served
+  still succeeds (exit 0); its `turn_completed` line carries
+  `fallback_model`, so a script or a scheduled run can spot a degraded run.
+  Each model's share of the turn is priced at its own rate (cost-tracker).
+  The model never sees any of it.
+
+Worst case, with the default retry policy each model takes about three
+minutes before the next is tried; cancel ends the wait.
 
 ### `permissions.*` (run mode and advisor)
 
@@ -2604,7 +2662,13 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   switching agents (`/agent`, the agent picker) never switches models. An
   unresolvable preset `model:` (a project preset written on another machine)
   warns at startup and its spawns fall back to the `subagents` plugin's
-  `default_model`, then the parent's model. A preset may also name its own `compaction_strategy: <name>`
+  `default_model`, then the parent's model. A preset may name its own
+  `fallback_models: [<provider>/<model>, ...]` (at most 8) — unlike `model:`
+  it applies wherever the preset runs, a primary session or a scheduled one
+  too: it replaces `settings.json` `fallback_models` for the agent, and
+  `fallback_models: []` turns fallback off for it ([Model
+  fallback](#model-fallback)). It takes effect at the preset's next resolve
+  (`/agent`, a resume, a new session). A preset may also name its own `compaction_strategy: <name>`
   — the strategy kind its compaction summaries use (`summarize`, or a
   plugin's: `structured`; see `compaction.compaction_strategy`). Absent = the
   settings-level strategy stands; a name nothing registered warns once per

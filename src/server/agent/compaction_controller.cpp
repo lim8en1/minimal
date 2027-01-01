@@ -36,7 +36,9 @@ std::string WindowKey(const AgentPreset& preset) {
 }  // namespace
 
 void CompactionController::DropStaleThinking(std::size_t first, std::size_t last) {
-    if (!provider_.get().BindsThinkingToPrefix()) return;
+    const bool binds = provider_.get().BindsThinkingToPrefix() ||
+                       (fallback_base_ != nullptr && fallback_base_->BindsThinkingToPrefix());
+    if (!binds) return;
     working_.DropThinking(first, last);
 }
 

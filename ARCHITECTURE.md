@@ -1219,6 +1219,9 @@ struct TurnSummary {
     RequestProvider provider;           // who served it: the providers.json entry's
                                         //   name, url and listing row (its price) --
                                         //   a local server may serve a cloud model's id
+    std::vector<ModelUsage> usage_by_model;  // the turn's usage per model that
+                                        //   served it: more than one when a fallback
+                                        //   model took over mid-turn
 };
 struct ToolInvocation {
     std::string tool_use_id, tool_name, summary;

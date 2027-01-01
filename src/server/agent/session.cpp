@@ -243,6 +243,23 @@ Session::Session(SessionParams params, AgentPreset preset,
     loop_config.on_provider_round = [this](agent::RoundUsage round) {
         observers_.NotifyProviderRound(InfoSnapshot(), std::move(round));
     };
+    // THE PER-TURN MODEL FALLBACK (AgentLoop::StreamWithFallback). The
+    // settings list is the registry's, read when a turn falls back so a
+    // /config edit reaches this session; a fallback model resolves the way a
+    // per-turn --model does (TurnBorrow), against the preset the turn runs
+    // under, and its instance comes from the shared cache.
+    context.fallback_models = [this]() -> std::vector<common::ModelRef> {
+        return presets_ != nullptr ? presets_->FallbackModels() : std::vector<common::ModelRef>{};
+    };
+    context.resolve_fallback = [this](const AgentPreset& base, const common::ModelRef& model) {
+        if (provider_resolver_ == nullptr) {
+            throw std::runtime_error("no provider resolver wired");
+        }
+        FallbackTarget target;
+        target.preset = provider_resolver_->ResolveModel(base, model);
+        target.provider = provider_resolver_->Acquire(target.preset);
+        return target;
+    };
     loop_config.on_billed_call = [this](agent::BilledCall call) {
         observers_.NotifyBilledCall(InfoSnapshot(), std::move(call));
     };
@@ -2425,7 +2442,8 @@ void Session::FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64
                           result.stop_reason == llm::StopReason::Guarded ? result.guard_plugin
                                                                          : std::string(),
                           result.stop_reason == llm::StopReason::Guarded ? result.guard_code
-                                                                         : std::string());
+                                                                         : std::string(),
+                          result.fallback_model);
     } catch (...) {
         logger_.warn("session {}: emitting TurnCompletedEvent failed", params_.session_id);
     }
@@ -2455,6 +2473,7 @@ void Session::FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64
         summary.tool_names_invoked = result.tool_names_invoked;
         summary.model = result.model;
         summary.provider = result.provider;
+        summary.usage_by_model = result.usage_by_model;
         summary.turn_result = result.turn_result;
         summary.turn = result.turn;
         summary.duration = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2498,7 +2517,8 @@ void Session::FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64
 void Session::EmitTurnCompleted(llm::StopReason stop_reason, const llm::Usage& usage,
                                 bool hit_max_turns, bool usage_estimated,
                                 std::string result_json, std::string result_failure,
-                                std::string stop_plugin, std::string stop_code) {
+                                std::string stop_plugin, std::string stop_code,
+                                std::string fallback_model) {
     // This is the turn's exit signal, and a headless client detects the end
     // of a turn by it alone. The sink never blocks and never refuses for
     // capacity -- a full subscriber drops its oldest to make room -- so the
@@ -2515,7 +2535,8 @@ void Session::EmitTurnCompleted(llm::StopReason stop_reason, const llm::Usage& u
     MarkItemEndTold();
     EmitEvent(SessionEvent{TurnCompleted{stop_reason, usage, hit_max_turns, usage_estimated,
                                          std::move(result_json), std::move(result_failure),
-                                         std::move(stop_plugin), std::move(stop_code)}});
+                                         std::move(stop_plugin), std::move(stop_code),
+                                         std::move(fallback_model)}});
 }
 
 void Session::EmitDefaultNameIfComputed(const std::string& candidate) {

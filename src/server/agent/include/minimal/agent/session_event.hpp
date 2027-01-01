@@ -145,6 +145,9 @@ struct TurnCompleted {
     // code ("" when it gave none; stop_code.hpp). Empty otherwise.
     std::string stop_plugin;
     std::string stop_code;
+    // "<provider>/<model>" of the fallback that served the turn; empty when
+    // the session's own model did (TurnResult::fallback_model).
+    std::string fallback_model;
 };
 
 // The ad-hoc refusal/error sites (backlog full, malformed rewind, hook veto,
@@ -175,6 +178,10 @@ struct SessionNotice {
     // NoticeEvent.retry), so a client can drop the failed attempt's partial
     // output instead of printing the retried response after it.
     std::optional<ProviderRetry> retry{};
+    // Set when it announces a per-turn model fallback (wire:
+    // NoticeEvent.fallback); supersedes the failed attempt's output the same
+    // way.
+    std::optional<ProviderFallback> fallback{};
 };
 
 // A user turn was ACCEPTED (not yet running -- the seed user row persists

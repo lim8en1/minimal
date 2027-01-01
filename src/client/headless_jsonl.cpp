@@ -85,6 +85,8 @@ void TurnCompletedFields(const v1::TurnCompletedEvent& done, nlohmann::json& lin
     if (!done.stop_plugin().empty()) {
         line["stop_code"] = QualifiedStopCode(done.stop_plugin(), done.stop_code());
     }
+    // A fallback model served the turn: it succeeded, degraded.
+    if (!done.fallback_model().empty()) line["fallback_model"] = done.fallback_model();
 }
 
 }  // namespace
@@ -207,6 +209,20 @@ nlohmann::json ServerEventToJsonLine(const v1::ServerEvent& event) {
                     fields["http_status"] = retry.error().http_status();
                 }
                 line["retry"] = std::move(fields);
+            }
+            if (notice.has_fallback()) {
+                const auto& fallback = notice.fallback();
+                nlohmann::json fields;
+                fields["from_model"] = fallback.from_model();
+                fields["to_model"] = fallback.to_model();
+                fields["index"] = fallback.index();
+                fields["count"] = fallback.count();
+                fields["category"] = v1::LlmErrorCategory_Name(fallback.error().category());
+                fields["error"] = fallback.error().message();
+                if (fallback.error().has_http_status()) {
+                    fields["http_status"] = fallback.error().http_status();
+                }
+                line["fallback"] = std::move(fields);
             }
             break;
         }

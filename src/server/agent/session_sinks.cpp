@@ -151,6 +151,19 @@ SessionSinks BuildSessionSinks(const SessionSinkDeps& deps) {
         sink(SessionEvent{SessionNotice{std::move(message), retry}});
     };
 
+    // A notice too: the turn goes on, on another model, and succeeds or fails
+    // as it would have.
+    context.fallback_sink = [sink = event_sink](const ProviderFallback& fallback) {
+        std::string tag = CategoryLabel(fallback.category);
+        if (fallback.http_status) tag += ", HTTP " + std::to_string(*fallback.http_status);
+        std::string message = "model " + fallback.from_model + " unavailable (" + tag +
+                              "): " + fallback.message + " -- this turn continues on " +
+                              fallback.to_model + " (fallback " + std::to_string(fallback.index) +
+                              "/" + std::to_string(fallback.count) + "); the next turn tries " +
+                              fallback.session_model + " again";
+        sink(SessionEvent{SessionNotice{std::move(message), std::nullopt, fallback}});
+    };
+
     context.tool_lifecycle_sink = [sink = event_sink, observers = &deps.observers,
                                    info_snapshot = deps.info_snapshot,
                                    hook_labels = deps.hook_labels](

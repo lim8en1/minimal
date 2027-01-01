@@ -71,6 +71,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     read_roots_test.cpp
     permission_model_test.cpp
     agent_loop_test.cpp
+    agent_loop_fallback_test.cpp
     repetition_guard_test.cpp
     http_client_test.cpp
     body_pipe_test.cpp

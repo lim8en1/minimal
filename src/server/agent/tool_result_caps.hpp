@@ -75,6 +75,12 @@ std::size_t CapToolDisplay(llm::ToolResultBlock& block, std::int64_t max_bytes);
 std::optional<int> FitOutputCap(std::optional<int> cap, std::optional<std::int64_t> window,
                                 std::int64_t input_tokens);
 
+// Whether a request of `input_tokens` leaves `window` the room FitOutputCap
+// keeps: its margin and the smallest reply. An unknown window fits -- the
+// backend has the last word. What a fallback model is checked against before
+// the turn moves to it.
+bool FitsWindow(std::optional<std::int64_t> window, std::int64_t input_tokens);
+
 // S4's no-boundary fallback: when snap_compaction_boundary finds no safe cut
 // anywhere (every candidate lands inside an open tool-call cycle), context would
 // otherwise grow forever -- but the harm that trips the trigger is usually SIZE,

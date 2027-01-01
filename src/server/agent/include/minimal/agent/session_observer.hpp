@@ -57,6 +57,21 @@ struct RequestProvider {
     std::shared_ptr<const nlohmann::json> listing;
 };
 
+// One model's share of a turn (TurnSummary::usage_by_model): a turn that
+// fell back to another model mid-turn (settings `fallback_models`) was served
+// by more than one, each billed at its own rate.
+struct ModelUsage {
+    // The request's model and where it went, as TurnSummary::model/provider.
+    std::string model;
+    RequestProvider provider;
+    // The sum over this model's rounds of the turn; estimated rounds
+    // contribute nothing.
+    llm::Usage usage;
+    // False when the sum is a lower bound: one of this model's rounds went
+    // unreported, or the turn failed (TurnSummary::turn_usage_fully_reported).
+    bool fully_reported = true;
+};
+
 struct TurnSummary {
     std::int64_t first_seq = 0;
     std::int64_t last_seq = 0;
@@ -64,10 +79,11 @@ struct TurnSummary {
     llm::Usage usage;
     std::chrono::milliseconds duration{0};
     std::vector<std::string> tool_names_invoked;
-    // The model the turn's provider calls were made with (the request's model).
-    // A usage-tracking observer cannot price a turn without it: /model can
-    // switch mid-session, so the preset or provider entry alone underdetermines
-    // the rate.
+    // The model the turn's provider calls were made with (the request's model):
+    // its last round's, when a fallback switched models mid-turn (see
+    // usage_by_model). A usage-tracking observer cannot price a turn without
+    // it: /model can switch mid-session, so the preset or provider entry alone
+    // underdetermines the rate.
     std::string model;
     // Where the turn's requests went: the provider `model` was served by.
     RequestProvider provider;
@@ -87,6 +103,13 @@ struct TurnSummary {
     // still summed, but the request that failed may have billed as well. A
     // pricing observer may price the sum, but must not present it as whole.
     bool turn_usage_fully_reported = true;
+    // turn_usage split by the model that served it, in the order the models
+    // first answered: one entry for a turn on one model, one per model when a
+    // fallback took over mid-turn. The entries sum to turn_usage. Empty for a
+    // turn no model answered (it failed or was refused before its first
+    // response): turn_usage and `model` describe it then. A pricing observer
+    // prices each entry at its own model's rate.
+    std::vector<ModelUsage> usage_by_model;
     // The structured result a tool finished the turn with
     // (tools::ToolResult::turn_result); nullopt when none did.
     std::optional<nlohmann::json> turn_result;

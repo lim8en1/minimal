@@ -80,6 +80,13 @@ public:
     // RESUME reproduces the same post-fold state and calls it from the loop.
     void DropStaleThinking(std::size_t first, std::size_t last);
 
+    // The provider the turn started on while a fallback model serves it
+    // (AgentLoop::StreamWithFallback), null otherwise. DropStaleThinking asks
+    // it too: the history returns to it next turn, and thinking it binds to
+    // the prefix would be refused after a fold the fallback's provider kept
+    // it through.
+    void SetFallbackBase(const llm::LlmProvider* base) { fallback_base_ = base; }
+
     // /compact: the TRIGGER is skipped -- the user asked, so occupancy,
     // auto_compact and the configured strategy are all beside the point.
     std::optional<std::size_t> CompactNow(std::string_view prompt_override = {});
@@ -109,6 +116,7 @@ private:
     WorkingHistory& working_;
     RequestBuilder& request_;
     const std::reference_wrapper<llm::LlmProvider>& provider_;
+    const llm::LlmProvider* fallback_base_ = nullptr;
     // The test/direct-API injection seam, and the registry presets resolve their
     // `compaction_strategy` name against at COMPACTION TIME (not construction time
     // -- a mid-session /agent switch must change the format the way it already
