@@ -32,7 +32,8 @@ std::optional<common::ModelRef> RequestedModel(const std::string& raw) {
     auto model = common::SplitModelRef(raw);
     if (!model) {
         throw LaunchError(Code::kInvalidArgument,
-                          "model '" + raw + "' must be <provider>/<model>, e.g. local/qwen4");
+                          "model '" + raw + "' must be <provider>/<model>, e.g. local/qwen4",
+                          /*of_selection=*/true);
     }
     return model;
 }
@@ -256,10 +257,12 @@ void ResolveRetention(const LaunchContext& context, const LaunchRequest& request
                      declared.retention_class +
                      "', which is ignored: only your own presets decide how long sessions are kept";
         } else if (!retention.Defines(declared.retention_class)) {
+            // The preset's own flaw: a remembered one falls back (of_selection).
             throw LaunchError(Code::kFailedPrecondition,
                               "agent preset '" + agent_preset + "' names unknown retention class '" +
                                   declared.retention_class + "'; settings.json defines " +
-                                  retention.Describe());
+                                  retention.Describe(),
+                              /*of_selection=*/true);
         } else {
             links.retention_class = declared.retention_class;
             links.retention_source = "preset";
@@ -440,7 +443,7 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
         context.logger.warn("CreateSession failed: {}", e.what());
         throw LaunchError(
             ResolutionFailure(e, !request.agent_preset.empty(), !request.model.empty()), e.what(),
-            /*from_construction=*/true);
+            /*of_selection=*/true);
     } catch (...) {
         rollback("construction failure");
         context.logger.warn("CreateSession failed: a non-standard exception");
@@ -608,12 +611,13 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
         // Not a refusal -- the transcript must stay openable -- but never a
         // silent switch to the preset's model either.
         if (!params.model_override) {
-            // A child falls back to its preset's model, a top-level session
-            // to the default (Resolve's for_child).
+            // A child falls back to its preset's model when it names one, a
+            // top-level session to the default (Resolve's for_child).
             context.logger.warn("resume of session {}: stored model '{}' is not a model "
                                 "reference; running on {}",
                                 stored->session_id, *stored->model,
-                                stored->depth > 0 ? "the preset's model" : "the default model");
+                                stored->depth > 0 ? "the preset's model (else the default)"
+                                                  : "the default model");
         }
     }
     // Signals on resume follow the creation rules; never persisted from the

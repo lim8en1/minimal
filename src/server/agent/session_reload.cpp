@@ -104,6 +104,11 @@ commands::PromptReload Session::ReloadPrompt() {
         result.error = "agent preset '" + preset_.key + "' failed part-way through applying (" +
                        std::string(error.what()) + ")";
         return result;
+    } catch (...) {
+        result.partial = true;
+        result.error = "agent preset '" + preset_.key +
+                       "' failed part-way through applying (a non-standard exception)";
+        return result;
     }
     // A session started without a prefix prompt keeps whatever prefix it has.
     if (!params_.system_prefix_prompt.empty()) loop_->SetSystemPrefix(std::move(prefix));

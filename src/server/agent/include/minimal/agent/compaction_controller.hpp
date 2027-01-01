@@ -67,8 +67,8 @@ public:
     std::optional<std::size_t> Compact(std::string_view trigger,
                                        std::string_view prompt_override = {});
     // Whether the last Compact elided tool results in place -- finding no
-    // safe boundary, or eliding to fit before its summarizer ran (or, after a
-    // failure earlier in the turn, instead of running it). Read when Compact
+    // safe boundary, or eliding to fit before its summarizer ran (or, for an
+    // overflow after a failure earlier in the turn, instead of running it). Read when Compact
     // returned nullopt: nothing folded, but the context shrank, so a request
     // refused for size is worth sending again. Also set beside a fold that
     // elided first, where it adds nothing.

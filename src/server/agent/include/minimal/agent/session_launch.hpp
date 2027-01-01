@@ -43,17 +43,18 @@ public:
         kAlreadyExists,       // the session is already open
         kInternal,            // the store failed
     };
-    LaunchError(Code code, const std::string& message, bool from_construction = false)
-        : std::runtime_error(message), code_(code), from_construction_(from_construction) {}
+    LaunchError(Code code, const std::string& message, bool of_selection = false)
+        : std::runtime_error(message), code_(code), of_selection_(of_selection) {}
     Code code() const { return code_; }
-    // The session's construction refused it -- where the preset and model
-    // resolve -- not a check of the request before it. What a remembered
-    // selection's fallback (CreateSession) may retry without it.
-    bool from_construction() const { return from_construction_; }
+    // The request's agent/model selection was refused -- malformed, or the
+    // session's construction (where they resolve) refused it -- not another
+    // check of the request. What a remembered selection's fallback
+    // (CreateSession) may retry without it.
+    bool of_selection() const { return of_selection_; }
 
 private:
     Code code_;
-    bool from_construction_ = false;
+    bool of_selection_ = false;
 };
 
 struct LaunchContext {
