@@ -1269,6 +1269,8 @@ public:
     enum class PauseToggle {
         SentPause,        // SetPaused(true) went out; the turn stops at its
                           // next tool-call return
+        SentPauseIdle,    // SetPaused(true) went out with no turn running:
+                          // nothing to wait for, paused at once
         SentResume,       // SetPaused(false) went out; the server enqueues the
                           // seedless continuation iff the last turn ended
                           // Paused (Session::SetPaused's resume kick)
