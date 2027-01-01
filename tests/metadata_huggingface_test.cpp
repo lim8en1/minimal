@@ -194,6 +194,21 @@ TEST_CASE("huggingface: what is not the variable's code says nothing", "[metadat
     CHECK(AnalyzeChatTemplate("{% for enable_thinking in [1] %}{{ enable_thinking }}{% endfor %}"
                               "{% if enable_thinking %}x{% endif %}")
               .thinking_toggle);
+    // An import binds what it names: the alias, when there is one.
+    CHECK_FALSE(AnalyzeChatTemplate("{% from 'm' import enable_thinking %}{% if enable_thinking %}x"
+                                    "{% endif %}")
+                    .thinking_toggle);
+    CHECK(AnalyzeChatTemplate("{% from 'm' import enable_thinking as other %}"
+                              "{% if enable_thinking %}x{% endif %}")
+              .thinking_toggle);
+    CHECK_FALSE(AnalyzeChatTemplate("{% from 'm' import enable_thinking as other %}").thinking_toggle);
+    // A set inside a block or filter section ends with it.
+    CHECK(AnalyzeChatTemplate("{% block b %}{% set enable_thinking = 1 %}{% endblock %}"
+                              "{% if enable_thinking %}x{% endif %}")
+              .thinking_toggle);
+    CHECK(AnalyzeChatTemplate("{% filter upper %}{% set enable_thinking = 1 %}{% endfilter %}"
+                              "{% if enable_thinking %}x{% endif %}")
+              .thinking_toggle);
     // A list with anything but literals is no list of values.
     CHECK(AnalyzeChatTemplate("{% if reasoning_effort in ['low', level] %}x{% endif %}")
               .efforts.empty());

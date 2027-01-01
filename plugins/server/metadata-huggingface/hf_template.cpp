@@ -434,7 +434,11 @@ std::vector<bool> BindingPositions(const std::vector<Token>& tokens) {
             if (depth == 0 && IsAnyVariable(tokens, j) && Is(tokens, j + 1, "=")) bound[j] = true;
         }
     } else if (Is(tokens, 0, "import") || Is(tokens, 0, "from")) {
-        variables(1, tokens.size());
+        // Each name it brings, under its alias when it has one: `from 'm'
+        // import enable_thinking as x` binds x, not the switch.
+        for (std::size_t j = 1; j < tokens.size(); ++j) {
+            if (IsAnyVariable(tokens, j) && !Is(tokens, j + 1, "as")) bound[j] = true;
+        }
     }
     return bound;
 }
@@ -442,10 +446,10 @@ std::vector<bool> BindingPositions(const std::vector<Token>& tokens) {
 // Whether a block tag opens (1) or closes (-1) a scope its names live in,
 // or neither (0).
 int ScopeStep(const std::vector<Token>& tokens) {
-    for (const char* opener : {"for", "macro", "call", "with"}) {
+    for (const char* opener : {"for", "macro", "call", "with", "block", "filter"}) {
         if (Is(tokens, 0, opener)) return 1;
     }
-    for (const char* closer : {"endfor", "endmacro", "endcall", "endwith"}) {
+    for (const char* closer : {"endfor", "endmacro", "endcall", "endwith", "endblock", "endfilter"}) {
         if (Is(tokens, 0, closer)) return -1;
     }
     return 0;
@@ -544,7 +548,7 @@ TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
     std::vector<std::string> compared;
     std::vector<std::string> defaults;
     // Where `enable_thinking` no longer names the caller's switch: each open
-    // for, macro, call or with block, true when it (or a set inside it)
+    // for, macro, call, with, block or filter block, true when it (or a set inside it)
     // binds the name; `thinking_set` for a set outside them all. Jinja
     // scopes a set to its loop or macro; an if is no scope.
     std::vector<bool> scopes;
@@ -565,7 +569,10 @@ TemplateFacts AnalyzeChatTemplate(std::string_view chat_template) {
         // A scope's own header reads in the enclosing scope ({% for x in
         // y if enable_thinking %}, a macro parameter's default), so the
         // reads below see the scopes as they were; the new one opens after.
-        const bool shadowed = thinking_shadowed();
+        // An import names the module's members, never the caller's
+        // variables: nothing in it is a read.
+        const bool shadowed = thinking_shadowed() ||
+                              (block.statement && (Is(tokens, 0, "import") || Is(tokens, 0, "from")));
         for (std::size_t i = 0; i < tokens.size(); ++i) {
             // 'low' == reasoning_effort
             if (tokens[i].kind == Token::Kind::kString) {
