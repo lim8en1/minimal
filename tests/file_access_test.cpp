@@ -145,6 +145,26 @@ TEST_CASE("an over-long line a NUL cut short is not padded with NULs", "[file_ac
     CHECK(window.lines[0] == "ab" + tools::LineTruncatedMarker() + tools::NulTruncatedMarker());
 }
 
+TEST_CASE("a NUL as the file's last byte still marks its line", "[file_access]") {
+    // Past the sniff and with no newline after it, the NUL's line read back
+    // one byte short of getline's count -- the same shortfall a consumed
+    // delimiter leaves -- so it lost the NUL silently, with no marker.
+    TempDir dir;
+    std::string content(9000, 'a');
+    content += "\n";
+    content += "tail";
+    content += '\0';
+    const auto path = WriteFile(dir, "nul_at_eof.txt", content);
+
+    const auto window = tools::read_window(path, 2, 1, 100);
+
+    REQUIRE(window.ok);
+    REQUIRE(window.lines.size() == 1);
+    std::string expected = "tail";
+    expected += tools::NulTruncatedMarker();
+    CHECK(window.lines[0] == expected);
+}
+
 TEST_CASE("a CRLF line exactly the maximum long is not marked truncated", "[file_access]") {
     // Its '\r' fills the line buffer, which reads like an overlong line; it
     // is not one once the '\r' is dropped.

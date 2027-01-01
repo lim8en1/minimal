@@ -91,6 +91,9 @@ FileWindow read_window(const std::filesystem::path& confined_abs_path, int offse
         const auto extracted = in.gcount();
         if (extracted == 0 && in.eof()) break;
         ++line_number;
+        // Read before the overlong branch clears the state: neither EOF nor a
+        // full buffer consumes a delimiter, and only then is it counted.
+        const bool delimiter_consumed = !in.eof() && !in.fail();
 
         bool overlong = false;
         if (in.fail() && !in.eof()) {
@@ -123,10 +126,13 @@ FileWindow read_window(const std::filesystem::path& confined_abs_path, int offse
         // its own terminator, which a scan cannot distinguish from content):
         // a NUL-free line's visible length is exactly `gcount()` when the
         // delimiter was not consumed (EOF-terminated or buffer-full line) or
-        // one less when it was. Anything shorter means a NUL cut the string.
+        // one less when it was. Anything shorter means a NUL cut the string --
+        // judged against the case that happened, not either one: a NUL as the
+        // file's last byte is one short of an EOF-terminated line's count,
+        // which would pass for a consumed delimiter.
         const std::size_t visible = line.size();
         const std::size_t extracted_count = static_cast<std::size_t>(extracted);
-        const bool has_nul = visible != extracted_count && visible + 1 != extracted_count;
+        const bool has_nul = visible + (delimiter_consumed ? 1 : 0) != extracted_count;
         // A trailing "\r" survives getline on CRLF files and would otherwise be
         // rendered into the model's context as a stray control character.
         if (!line.empty() && line.back() == '\r') line.pop_back();

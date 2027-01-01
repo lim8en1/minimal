@@ -55,7 +55,7 @@ struct ToolResult {
     // turn_result: a contract-bound tool (the node plugin's report_failure)
     // reports "the task cannot be done" as a failure, never as a value shaped
     // to pass the contract. Ignored on an error result; a call sets one of
-    // the two at most.
+    // the two at most -- with both set, the executor keeps only this one.
     std::optional<std::string> turn_failure{};
 };
 

@@ -196,7 +196,8 @@ public:
 
     // Binds every registered model to one preset's slices. Both objects map
     // a plugin's name to its slice (absent -> null). Throws what a model's
-    // BuildLayer throws, prefixed with the model's name.
+    // BuildLayer throws, prefixed with the model's name, as a
+    // std::runtime_error (a non-standard exception included).
     PermissionModels Bind(const nlohmann::json& operator_slices,
                           const nlohmann::json& preset_slices, bool preset_trusted) const;
 

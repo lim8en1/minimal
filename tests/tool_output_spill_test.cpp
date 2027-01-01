@@ -76,6 +76,36 @@ TEST_CASE("a spill that cannot be written says so instead of naming a missing fi
     CHECK(text.find(".minimal/tool-output") == std::string::npos);
 }
 
+TEST_CASE("a spill with no project root prunes nothing under the cwd", "[tool_output_spill]") {
+    // With an empty root the session dir is a RELATIVE path, and the failed
+    // spill's Finish still pruned it -- under whatever the server's cwd was.
+    TempDir dir;
+    const auto cwd_session_dir = dir.path() / tools::ToolOutputDir(std::filesystem::path(), "s1");
+    std::filesystem::create_directories(cwd_session_dir);
+    const std::size_t files = tools::kSpillKeepPerSession + 3;
+    for (std::size_t i = 0; i < files; ++i) {
+        std::string name = "f";
+        name += std::to_string(i);
+        name += ".txt";
+        std::ofstream(cwd_session_dir / name) << "x";
+    }
+    {
+        struct RestoreCwd {
+            std::filesystem::path previous = std::filesystem::current_path();
+            ~RestoreCwd() { std::filesystem::current_path(previous); }
+        } restore;
+        std::filesystem::current_path(dir.path());
+        tools::ToolOutputSpill spill(std::filesystem::path(), "s1", "x.txt");
+        (void)tools::CapWithSpill(std::string(5000, 'y'), 1000, spill);
+        CHECK_FALSE(spill.ok());
+    }
+    std::size_t count = 0;
+    for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator(cwd_session_dir)) {
+        ++count;
+    }
+    CHECK(count == files);
+}
+
 TEST_CASE("a backend-issued name cannot walk out of the session dir", "[tool_output_spill]") {
     TempDir dir;
     tools::ToolOutputSpill spill(dir.path(), "../s1", "../../escape.txt");

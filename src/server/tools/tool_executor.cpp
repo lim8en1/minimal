@@ -826,6 +826,10 @@ llm::ToolResultBlock ToolExecutor::Execute(const PreparedInvocation& prepared,
         }
         block.content.push_back(llm::TextBlock{std::move(result.content_text)});
         block.display = std::move(result.display);
+        // A call sets one of the two at most (ToolResult); one that sets both
+        // is a tool bug, and the failure wins -- a value reported beside it
+        // cannot be trusted as the turn's result.
+        if (result.turn_failure) result.turn_result.reset();
         if (turn_result != nullptr && !result.is_error && result.turn_result) {
             *turn_result = std::move(result.turn_result);
         }

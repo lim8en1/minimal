@@ -34,6 +34,9 @@ struct FileWindow {
 //
 // Memory is proportional to `limit`, not to file size -- only the requested
 // window is retained -- which is what makes reading a million-line file safe.
+// A `limit` of 0 (or below) is the exception: it reads to the end of the
+// file, so a caller passing on a model's window bounds it first (the read
+// tool refuses a negative limit and clamps the rest to its ceiling).
 // Time is still O(file), because `total_lines` requires reaching the end. That
 // cost buys the pagination hint the model needs to ask for the next page; an
 // "optimization" that stops early would have to report a total it cannot know.

@@ -110,7 +110,9 @@ public:
 
     // Runs a prepared call. Thread-safe: reads nothing mutable on *this. The
     // ctx passed here belongs to THIS invocation (parallel callers each hold
-    // their own). NEVER THROWS, for the same history-integrity reason as Run.
+    // their own) and must be the one Prepare was given: Prepare set its
+    // tool_use_id and resolve_tool_references, which Execute does not repeat.
+    // NEVER THROWS, for the same history-integrity reason as Run.
     // `turn_result` / `turn_failure`, when given, receive a successful
     // result's ToolResult::turn_result / turn_failure (left untouched
     // otherwise): the block is what the model reads, the turn's end is what

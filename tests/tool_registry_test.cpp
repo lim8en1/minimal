@@ -62,8 +62,11 @@ TEST_CASE("ReserveNamespace: the owner may register in it, overlaps are refused"
 
     std::vector<std::unique_ptr<tools::Tool>> stray;
     stray.push_back(std::make_unique<FakeTool>("free__a"));
+    const auto before = registry.generation();
     registry.ReplaceGroupTools("free__", std::move(stray));
     CHECK(registry.Find("free__a") == nullptr);
+    // Refused, so nothing changed: cached definitions stay valid.
+    CHECK(registry.generation() == before);
 }
 
 TEST_CASE("Register keeps first-wins and parks the duplicate in shadowed_",
