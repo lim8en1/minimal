@@ -23,12 +23,20 @@ namespace minimal::client::chat_view {
 
 namespace {
 
-// The sessions above the shown member, by id, as a task they sent is
-// labelled: its crumb's title, else (the unit's top) the unnamed label or a
-// short id. A task's sender is its launcher or one above it -- whoever
-// continued it -- so the breadcrumb names every one there is.
+// The sessions a row here may come from, by id, as the row is labelled.
+// Above the shown member: its crumb's title, else (the unit's top) the
+// unnamed label or a short id -- a task's sender is its launcher or one above
+// it, whoever continued it, so the breadcrumb names every one there is.
+// Another session's message may come from any session: a named one open in a
+// tab goes by its name.
 std::map<std::string, std::string> SenderNamesOf(const plugins::ChatFrame& frame) {
     std::map<std::string, std::string> names;
+    for (const auto& [id, name] : frame.session_names) {
+        // A name of control characters alone is none: the short id stands.
+        if (std::string shown = StripControlChars(name); !shown.empty()) {
+            names[id] = TruncateUtf8Columns(shown, kBreadcrumbCrumbColumns);
+        }
+    }
     for (std::size_t at = 0; at + 1 < frame.breadcrumb.size(); ++at) {
         const plugins::MemberCrumb& crumb = frame.breadcrumb[at];
         names[crumb.session_id] =
@@ -57,15 +65,30 @@ std::size_t BudgetLineAt(const std::string& text) {
     return at;
 }
 
-// Every task another session sent -- the start, and each continue: named
-// after its sender, and without the budget line the harness appended to it
-// (the model reads that line; a person reading the chat is told the task).
-void MarkSentTasks(std::vector<ChatRow>& rows, const std::map<std::string, std::string>& names) {
+// A sending session as a row names it: its name, else the start of its id.
+std::string SenderLabel(const std::string& session_id,
+                        const std::map<std::string, std::string>& names) {
+    const auto named = names.find(session_id);
+    return named != names.end() ? named->second
+                                : StripControlChars(session_id.substr(0, kBreadcrumbIdChars));
+}
+
+// Every row another session sent, named after its sender. A task -- the
+// start, and each continue -- also loses the budget line the harness
+// appended to it (the model reads that line; a person reading the chat is
+// told the task). A message arrives as a signal whose `from` is the sender's
+// id: only the router's session path writes that attribute (a channel's meta
+// cannot), so it is always a session.
+void MarkSenders(std::vector<ChatRow>& rows, const std::map<std::string, std::string>& names) {
     for (ChatRow& row : rows) {
+        if (row.kind == ChatRowKind::Signal) {
+            for (auto& [key, value] : row.signal.attributes) {
+                if (key == "from") value = SenderLabel(value, names);
+            }
+            continue;
+        }
         if (row.kind != ChatRowKind::UserText || row.sent_by.empty()) continue;
-        const auto named = names.find(row.sent_by);
-        row.from = named != names.end() ? named->second
-                                        : StripControlChars(row.sent_by.substr(0, kBreadcrumbIdChars));
+        row.from = SenderLabel(row.sent_by, names);
         if (const auto budget = BudgetLineAt(row.text); budget != std::string::npos) {
             row.text.resize(budget);
         }
@@ -119,6 +142,7 @@ bool ClickCollapsible(ChatRowKind kind) {
         case ChatRowKind::AgentMarkdown:
         case ChatRowKind::System:
         case ChatRowKind::Switch:
+        case ChatRowKind::Signal:
             return false;
     }
     return false;
@@ -134,6 +158,7 @@ ftxui::Color GutterColor(ChatRowKind kind, const Theme& theme) {
             return theme.ColorFor("user_message");
         case ChatRowKind::System:
         case ChatRowKind::Compaction:
+        case ChatRowKind::Signal:
             return theme.ColorFor("system_message");
         case ChatRowKind::AgentMarkdown:
         case ChatRowKind::Thinking:
@@ -277,7 +302,7 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
                                  ? ChatRowsFromMessages(*snapshot.scrollback_page,
                                                         snapshot.compactions.get())
                                  : std::vector<ChatRow>{};
-        MarkSentTasks(materialized_rows_, senders);
+        MarkSenders(materialized_rows_, senders);
         materialized_page_ = snapshot.scrollback_page;
         materialized_compactions_ = snapshot.compactions;
         materialized_senders_ = std::move(senders);
@@ -354,9 +379,13 @@ void ChatView::RebuildRows(const plugins::ChatFrame& snapshot) {
         // is cached under the row's key, so an empty result would erase the
         // message for the rest of the session. A row whose data is not text
         // (a tool call, a switch) reads as its kind and tool, muted, rather
-        // than vanishing.
+        // than vanishing. A signal keeps its header: the body alone would not
+        // say where it came from.
         const auto plain = [&] {
             std::string text = row.text;
+            if (row.kind == ChatRowKind::Signal) {
+                text = "↯ " + SignalHeadline(row.signal) + (text.empty() ? "" : "\n" + text);
+            }
             if (text.empty()) {
                 text = "[" + std::string(ToString(row.kind)) + "]";
                 if (!row.tool_name.empty()) {
@@ -731,7 +760,7 @@ ftxui::Element ChatView::Render(const plugins::ChatFrame& snapshot,
         ++collapse_epoch_;   // forces RebuildRows below (spans stay: heights are unchanged)
         spans_epoch_ = collapse_epoch_;
     }
-    // Sent tasks are named after their senders (MarkSentTasks): a new name
+    // Sent rows are named after their senders (MarkSenders): a new name
     // re-renders them, and a height can change (the budget line goes), so the
     // spans are re-measured before windowing resumes, as after a toggle.
     if (materialized_senders_ != SenderNamesOf(snapshot)) {
@@ -1655,6 +1684,9 @@ std::optional<ChatView::CopySource> ChatView::RowCopyText(std::size_t index) con
         case ChatRowKind::ToolActivity:   return NonEmpty(ToolCopy(row.text, row.tool_input));
         case ChatRowKind::System:         return NonEmpty({row.text, "notice"});
         case ChatRowKind::Compaction:     return NonEmpty({row.text, "compaction summary"});
+        // The body is what the signal said; a bodiless one is its header.
+        case ChatRowKind::Signal:
+            return NonEmpty({row.text.empty() ? SignalHeadline(row.signal) : row.text, "signal"});
         case ChatRowKind::Switch:         return std::nullopt;
     }
     return std::nullopt;

@@ -764,3 +764,58 @@ TEST_CASE("ChatRowsFromMessages: text the server wrote into the user role is a h
     CHECK(rows[1].kind == ChatRowKind::System);
     CHECK(rows[1].text == "the answer");
 }
+
+TEST_CASE("ChatRowsFromMessages: a delivered signal is its own row, a malformed one stays the "
+          "person's",
+          "[chat_model][signal]") {
+    std::vector<v1::StoredMessage> descending = {
+        MakeMessage(v1::ROLE_USER, {TextBlock("<signal source=\"x\">\nunclosed")}, 2),
+        MakeMessage(v1::ROLE_USER,
+                    {TextBlock("<signal source=\"scheduler\" signal=\"prompt\" "
+                               "schedule=\"sch-2\">\nrun &lt;the> tests\n</signal>")},
+                    1),
+    };
+    const auto rows = client::ChatRowsFromMessages(descending);
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].kind == ChatRowKind::Signal);
+    CHECK(rows[0].seq == 1);
+    CHECK(rows[0].text == "run <the> tests");   // the body, unescaped
+    CHECK(rows[0].signal.source == "scheduler");
+    CHECK(rows[0].signal.signal == "prompt");
+    CHECK(rows[0].signal.body.empty());         // it rides `text`, once
+    CHECK(rows[1].kind == ChatRowKind::UserText);
+    CHECK(rows[1].text == "<signal source=\"x\">\nunclosed");
+}
+
+TEST_CASE("a signal row's header: what arrived, then its attributes", "[chat_model][signal]") {
+    const minimal::common::SignalFrame prompt{
+        .source = "scheduler",
+        .signal = "prompt",
+        .attributes = {{"due", "2026-12-31 14:05"}, {"schedule", "sch-2"}}};
+    CHECK(client::SignalTitle(prompt) == "scheduler · prompt");
+    CHECK(client::SignalDetails(prompt) == "due 2026-12-31 14:05 · schedule sch-2");
+    CHECK(client::SignalHeadline(prompt) == "scheduler · prompt · due 2026-12-31 14:05 · schedule sch-2");
+    // A session message has no signal name; a bare frame no attributes.
+    const minimal::common::SignalFrame message{.source = "sessions", .attributes = {{"from", "S1"}}};
+    CHECK(client::SignalTitle(message) == "sessions");
+    CHECK(client::SignalHeadline(message) == "sessions · from S1");
+    const minimal::common::SignalFrame bare{.source = "ci", .signal = "build"};
+    CHECK(client::SignalDetails(bare).empty());
+    CHECK(client::SignalHeadline(bare) == "ci · build");
+}
+
+TEST_CASE("a signal row is a boundary, shown open, and named", "[chat_model][signal]") {
+    using client::ChatRow;
+    CHECK(client::ToString(ChatRowKind::Signal) == "signal");
+    // Nobody at this prompt typed it, and the assistant did not write it:
+    // the reply after it is labelled again, as after a notice.
+    const std::vector<ChatRow> rows = {
+        ChatRow{.kind = ChatRowKind::AgentMarkdown},   // labeled
+        ChatRow{.kind = ChatRowKind::Signal},          // boundary
+        ChatRow{.kind = ChatRowKind::AgentMarkdown},   // labeled again
+    };
+    CHECK(client::LabelContinuations(rows) == std::vector<bool>{false, false, false});
+    // Its body is why it is there: never folded away, however long.
+    CHECK_FALSE(client::CollapsedByDefault(
+        ChatRow{.kind = ChatRowKind::Signal, .text = std::string(4096, 'x')}));
+}

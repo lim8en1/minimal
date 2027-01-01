@@ -73,4 +73,17 @@ plugins::ChatFrame ChatFrameFrom(const SessionState::Snapshot& snapshot) {
     return frame;
 }
 
+std::map<std::string, std::string> SessionNamesOf(const std::vector<AppState::TabSnapshot>& tabs) {
+    std::map<std::string, std::string> names;
+    const auto name = [&names](const std::string& id, const std::string& title) {
+        if (!id.empty() && !title.empty()) names.emplace(id, title);
+    };
+    for (const auto& tab : tabs) {
+        name(tab.session_id, tab.display_name);
+        if (tab.unit_kind == UnitKind::kSession) name(tab.unit_id, tab.unit_title);
+        for (const auto& member : tab.members) name(member.session_id, member.title);
+    }
+    return names;
+}
+
 }  // namespace minimal::client

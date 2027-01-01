@@ -1613,10 +1613,13 @@ TEST_CASE("FindRewindTargetSeq skips a user row the server writes itself",
     // The client's copy of the server's rewind predicate counted every
     // text-bearing User row; the server's refuses the machine-written
     // notices (a detached task's result, a final round, a turn end), so
-    // /rewind N named a turn the server would not rewind to. Typed here as a
-    // message: the row is the same shape whoever wrote it.
+    // /rewind N named a turn the server would not rewind to. A delivered
+    // signal (a schedule firing, another session's message) is not a turn
+    // the person typed either, and "the last N turns" passes over it too.
+    // Typed here as messages: the rows are the same shape whoever wrote them.
     ClientFixture fixture;
-    fixture.ScriptSteps({testing::TextResponse("first reply"), testing::TextResponse("second reply")});
+    fixture.ScriptSteps({testing::TextResponse("first reply"), testing::TextResponse("second reply"),
+                         testing::TextResponse("third reply")});
     fixture.Start();
 
     AppState app(fixture.client);
@@ -1629,16 +1632,20 @@ TEST_CASE("FindRewindTargetSeq skips a user row the server writes itself",
     REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
         return t.state == SessionStateKind::Idle && t.turns_ended >= 2;
     }));
+    app.SubmitChatTurn(tab, "<signal source=\"scheduler\" signal=\"prompt\">\nnot typed\n</signal>");
+    REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
+        return t.state == SessionStateKind::Idle && t.turns_ended >= 3;
+    }));
     const auto sid = SessionIdOf(app, tab);
 
-    // Settle a page holding both user rows (see the case above).
+    // Settle a page holding all three user rows (see the case above).
     const auto both_rows = [](const SessionState::Snapshot& details) {
         int users = 0;
         if (!details.scrollback_page) return false;
         for (const auto& stored : *details.scrollback_page) {
             if (stored.message().role() == v1::ROLE_USER) ++users;
         }
-        return users >= 2;
+        return users >= 3;
     };
     const auto deadline = std::chrono::steady_clock::now() + kWaitTimeout;
     while (std::chrono::steady_clock::now() < deadline && !both_rows(app.GetDetails(tab))) {

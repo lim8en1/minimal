@@ -27,6 +27,7 @@
 #include "minimal/client/sdk/policy.hpp"
 #include "minimal/common/fnv.hpp"
 #include "minimal/common/notice_tags.hpp"
+#include "minimal/common/signal_frame.hpp"
 
 namespace minimal::client {
 
@@ -3668,7 +3669,11 @@ std::optional<int64_t> AppState::FindRewindTargetSeq(const std::string& session_
     // well would let /rewind N target an injected subagent completion (User
     // role, tool-result blocks only), and counting the notices a detached
     // task's result or a bounded loop's last round -- each a position the
-    // server refuses to rewind to, and one the user never typed.
+    // server refuses to rewind to, and one the user never typed. Narrower
+    // than the server's on one point: a delivered signal (a schedule firing,
+    // another session's message) is a target the server takes, but not a
+    // turn the person typed, so "the last N turns" passes over it -- the
+    // check echo retirement makes (session_components.cpp RetireEchoes).
     const auto snapshot = state->TakeSnapshot();
     // A trimmed window's front is NOT the true newest message (the sliding
     // window evicts from the newest end once scrollback_max_messages_ is
@@ -3682,7 +3687,9 @@ std::optional<int64_t> AppState::FindRewindTargetSeq(const std::string& session_
         bool typed_text = false;
         for (const auto& block : stored.message().content()) {
             if (!block.has_text() || block.text().text().empty()) continue;
-            typed_text = !common::IsServerNoticeText(block.text().text());
+            const std::string& text = block.text().text();
+            typed_text = !common::IsServerNoticeText(text) &&
+                         !common::IsSignalFrame(text);
             break;
         }
         if (!typed_text) continue;

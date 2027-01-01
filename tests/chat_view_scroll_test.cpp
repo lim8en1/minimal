@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -706,4 +707,99 @@ TEST_CASE("chat view: every task a launcher sent is labelled by it, without the 
     INFO(unnamed);
     CHECK(unnamed.find("task from root") != std::string::npos);
     CHECK(unnamed.find("(Budget: 5 rounds") == std::string::npos);
+}
+
+TEST_CASE("chat view: a delivered signal is a labelled notice, its sender named",
+          "[chat_view][signal]") {
+    // A schedule's prompt and another session's message drew as the
+    // person's own "you" row, the raw <signal ...> frame and its escaped
+    // body on show.
+    ChatViewFixture fx;
+    minimal_test::ChatViewHarness view(fx.theme, fx.messages, fx.tool_renderers, fx.display_renderers);
+    SessionState::Snapshot snap;
+    snap.session_id = "s";
+    snap.transcript_version = 1;
+    snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(
+        std::vector<v1::StoredMessage>{
+            StoredUserText(3, "<signal source=\"sessions\" from=\"01MB745FT3G5Z2JX\">\n"
+                              "from a stranger\n</signal>"),
+            StoredUserText(2, "<signal source=\"sessions\" from=\"PEER01SESSION\">\n"
+                              "reply ok &amp; nothing else\n</signal>"),
+            StoredUserText(1, "<signal source=\"scheduler\" signal=\"prompt\" "
+                              "schedule=\"sch-1\">\nsay the time is up\n</signal>")});
+    auto frame = minimal::client::ChatFrameFrom(snap);
+    // A name of control characters alone is none.
+    frame.session_names = {{"PEER01SESSION", "release-notes"}, {"01MB745FT3G5Z2JX", "\x1b\x07"}};
+
+    const auto shown = RenderElement(view.Render(frame, {}), 100, 20);
+    INFO(shown);
+    CHECK(shown.find("↯ scheduler · prompt") != std::string::npos);
+    CHECK(shown.find("schedule sch-1") != std::string::npos);
+    CHECK(shown.find("say the time is up") != std::string::npos);
+    // A named session goes by its name; one the client cannot name, by the
+    // start of its id.
+    CHECK(shown.find("from release-notes") != std::string::npos);
+    CHECK(shown.find("from 01MB745F") != std::string::npos);
+    CHECK(shown.find("01MB745FT") == std::string::npos);
+    CHECK(shown.find("reply ok & nothing else") != std::string::npos);
+    CHECK(shown.find("<signal") == std::string::npos);
+    CHECK(shown.find("you") == std::string::npos);
+
+    // Copied, a signal is its body.
+    view.MoveRowFocus(-1);
+    const auto copied = view.FocusedCopySource();
+    REQUIRE(copied.has_value());
+    CHECK(copied->text == "from a stranger");
+    CHECK(copied->what == "signal");
+}
+
+TEST_CASE("the chat frame names every named session open in a tab", "[chat_view][signal]") {
+    AppState::TabSnapshot plain;
+    plain.session_id = "A";
+    plain.display_name = "auth-refactor";
+    plain.unit_id = "A";
+    plain.unit_title = "auth-refactor";
+    AppState::TabSnapshot unit;   // shows a member; the root and another are known
+    unit.session_id = "B2";
+    unit.display_name = "explore: parser";
+    unit.unit_id = "B";
+    unit.unit_title = "release-notes";
+    const auto member = [](const std::string& id, const std::string& title) {
+        MemberRow row;
+        row.session_id = id;
+        row.title = title;
+        return row;
+    };
+    unit.members = {member("B", "release-notes"), member("B2", "explore: parser"),
+                    member("B3", "")};
+    AppState::TabSnapshot sessionless;   // no session yet: nothing to name
+    const auto names = SessionNamesOf({plain, unit, sessionless});
+    CHECK(names == std::map<std::string, std::string>{{"A", "auth-refactor"},
+                                                      {"B", "release-notes"},
+                                                      {"B2", "explore: parser"}});
+}
+
+TEST_CASE("chat view: with no signal renderer, the row still says where it came from",
+          "[chat_view][signal]") {
+    // The last resort drew a row's text: a signal's is its body alone,
+    // anonymous prose without its source, signal or details.
+    Theme theme{TestTheme()};
+    plugins::MessageRendererRegistry none;
+    plugins::ToolResultRendererRegistry tool_renderers;
+    plugins::DisplayRendererRegistry display_renderers;
+    minimal_test::ChatViewHarness view(theme, none, tool_renderers, display_renderers);
+    SessionState::Snapshot snap;
+    snap.session_id = "s";
+    snap.transcript_version = 1;
+    snap.scrollback_page = std::make_shared<const std::vector<v1::StoredMessage>>(
+        std::vector<v1::StoredMessage>{
+            StoredUserText(2, "<signal source=\"scheduler\" signal=\"cancelled\" "
+                              "schedule=\"sch-2\"></signal>"),
+            StoredUserText(1, "<signal source=\"scheduler\" signal=\"prompt\" "
+                              "schedule=\"sch-1\">\nrun the tests\n</signal>")});
+    const auto shown = RenderElement(view.Render(snap), 100, 10);
+    INFO(shown);
+    CHECK(shown.find("↯ scheduler · prompt · schedule sch-1") != std::string::npos);
+    CHECK(shown.find("run the tests") != std::string::npos);
+    CHECK(shown.find("↯ scheduler · cancelled · schedule sch-2") != std::string::npos);
 }
