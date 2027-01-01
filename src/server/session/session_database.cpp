@@ -2546,6 +2546,13 @@ std::optional<SessionSummary> SessionDatabase::GetSession(const std::string& ses
     SessionSummary summary = ReadSummaryRow(query.stmt);
     summary.last_result_json = ColumnTextOrEmpty(query.stmt, 26);
     summary.system_prefix_prompt = ColumnTextOrEmpty(query.stmt, 27);
+    sqlite3_reset(query.stmt);  // done with the row: no read held across the walks
+    // The delete sets, as DeleteSession computes them (each includes the
+    // session itself).
+    const auto whole = CollectSubtree(db_, session_id, /*include_launched=*/true).size();
+    const auto unit = CollectSubtree(db_, session_id, /*include_launched=*/false).size();
+    summary.subtree_count = whole > 0 ? static_cast<int>(whole - 1) : 0;
+    summary.subtree_launched_count = static_cast<int>(whole - std::min(whole, unit));
     return summary;
 }
 

@@ -63,9 +63,9 @@ constexpr const char* kSessionsUsage =
     "--older-than overrides the classes (DUR: 90m, 12h, 30d, 2w), --class picks\n"
     "classes (keep only when named, and then only with --yes), --records deletes\n"
     "run records instead. --dry-run lists what would go.\n"
-    "`delete` removes a session, its subagents and the runs it launched\n"
-    "(--keep-launched: not those); when runs would go it says how many and\n"
-    "wants --yes. A session a client has open, or one still working, is never\n"
+    "`delete` removes a session, its subagents and the runs launched under it\n"
+    "(--keep-launched: not the runs); when any of them would go it says how\n"
+    "many and wants --yes. A session a client has open, or one still working, is never\n"
     "deleted: the delete is refused (exit 1) until it is closed or done; one\n"
     "nobody has open (a finished run) is closed and deleted.\n"
     "\n"
@@ -636,11 +636,30 @@ int SessionsDelete(SessionClient& client, const Args& args) {
     if (!args.Has("--keep-launched") && !args.Has("--yes")) {
         const auto row = client.GetSession(args.positional[0]);
         if (!row.status.ok()) return Refused(row.status, "could not read the session");
-        if (row.summary.launched_count() > 0) {
+        // The whole tree the delete takes: child sessions, and runs launched
+        // anywhere under it (not only the session's own).
+        const int launched = std::max(row.summary.subtree_launched_count(),
+                                      row.summary.launched_count());
+        const int children = std::max(0, row.summary.subtree_count() - launched);
+        const char* id = row.summary.session_id().c_str();
+        if (launched > 0 && children > 0) {
             std::fprintf(stderr,
-                         "minimal: this deletes %s and the %d run(s) it launched; add --yes, or "
-                         "--keep-launched to keep them\n",
-                         row.summary.session_id().c_str(), row.summary.launched_count());
+                         "minimal: this deletes %s, its %d child session(s) and the %d run(s) "
+                         "launched under it; add --yes, or --keep-launched to keep the runs\n",
+                         id, children, launched);
+            return kUsage;
+        }
+        if (launched > 0) {
+            std::fprintf(stderr,
+                         "minimal: this deletes %s and the %d run(s) launched under it; add --yes, "
+                         "or --keep-launched to keep them\n",
+                         id, launched);
+            return kUsage;
+        }
+        if (children > 0) {
+            std::fprintf(stderr,
+                         "minimal: this deletes %s and its %d child session(s); add --yes\n", id,
+                         children);
             return kUsage;
         }
     }
