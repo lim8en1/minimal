@@ -12,7 +12,8 @@
 // a project that tracks other .minimal/ content is untouched. Each session
 // dir keeps only its newest kSpillKeepPerSession files, plus any a spill
 // still has open (a background task's, written for as long as it runs); a
-// file holds at most kSpillMaxBytes. The dirs under the project root and the
+// file holds at most kSpillMaxBytes of output (up to 3 bytes more to finish
+// a character the cut would tear) and the marker. The dirs under the project root and the
 // file itself are never followed through a symlink.
 
 #include <cstddef>

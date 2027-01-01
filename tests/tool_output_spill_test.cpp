@@ -255,4 +255,14 @@ TEST_CASE("a spill's ceiling never tears a character the last chunk began",
     const std::string saved = Slurp(tools::ToolOutputDir(dir.path(), "s1") / "euro.txt");
     REQUIRE(saved.size() > tools::kSpillMaxBytes + 2);
     CHECK(saved.substr(tools::kSpillMaxBytes - 1, 4) == "\xE2\x82\xAC\n");
+
+    // One byte of room, a 4-byte character half written: finished too.
+    tools::ToolOutputSpill emoji(dir.path(), "s1", "emoji.txt");
+    std::string start(tools::kSpillMaxBytes - 3, 'a');
+    start += "\xF0\x9F";  // U+1F600's first two bytes
+    REQUIRE(emoji.Append(start));
+    REQUIRE(emoji.Append("\x98\x80 and more"));
+    emoji.Finish();
+    const std::string kept = Slurp(tools::ToolOutputDir(dir.path(), "s1") / "emoji.txt");
+    CHECK(kept.substr(tools::kSpillMaxBytes - 3, 5) == "\xF0\x9F\x98\x80\n");
 }

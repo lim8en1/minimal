@@ -283,9 +283,11 @@ common::SecretHandle SecretResolver::Bind(const std::string& ref,
             const std::string shown = QuotedForMessage(name);
             // The command only when the shown name is the name: an escaped
             // or shortened one would name a different key.
+            // A space would split the name into the command's arguments.
+            const bool typeable = shown == name && name.find(' ') == std::string::npos;
             throw std::runtime_error("secret '" + shown + "' is not set (" +
-                                     (shown == name ? "/secret set " + shown + " <value>"
-                                                    : std::string("set it with /secret set")) +
+                                     (typeable ? "/secret set " + shown + " <value>"
+                                               : std::string("set it with /secret set")) +
                                      ")");
         }
         // No empty value to refuse here: ParseSecretStore refuses the store.

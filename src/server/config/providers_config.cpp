@@ -546,13 +546,14 @@ ProvidersConfig ParseProvidersConfigUnwrapped(const nlohmann::json& doc,
             try {
                 // Folded: the source and description carry the config's raw
                 // reference, and a control byte must not forge a log line.
-                common::DefaultLogger().info("providers.json: {} -- api key from {}", segment,
+                common::DefaultLogger().info("providers.json: {} -- api key from {}",
+                                             common::FoldControls(segment),
                                              common::FoldControls(api_key.Get().source));
             } catch (const std::exception& error) {
                 common::DefaultLogger().warn(
                     "providers.json: {} -- api key {} does not resolve ({}); requests fail "
                     "until it does",
-                    segment, common::FoldControls(api_key.description()),
+                    common::FoldControls(segment), common::FoldControls(api_key.description()),
                     common::FoldControls(error.what()));
             }
         }

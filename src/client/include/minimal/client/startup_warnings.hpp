@@ -44,8 +44,8 @@ private:
 };
 
 // Adds the sink to the default logger. Call once, right after
-// ConfigureLogging, while the process is still single-threaded (that
-// header's contract).
+// ConfigureLogging, before any other thread can log (that header's
+// contract).
 void HoldStartupWarnings();
 // Prints the held lines to stderr and ends the hold; a no-op without a hold,
 // and after the first call.
