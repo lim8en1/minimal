@@ -22,6 +22,8 @@
 #include <string>
 #include <string_view>
 
+#include <nlohmann/json.hpp>
+
 #include "minimal/llm/message.hpp"
 #include "minimal/llm/provider_config.hpp"
 #include "minimal/llm/types.hpp"
@@ -45,6 +47,9 @@ enum class CountBasis {
 struct TokenCountInput {
     std::string_view backend;          // providers.json "backend" of the model's entry
     const ProviderConfig& connection;  // model_name is the wire model id
+    // The request's parameters (ChatRequest::parameters): what a backend
+    // renders beside the content -- a thinking setting, template switches.
+    const nlohmann::json& parameters;
     const std::optional<std::string>& system;
     std::span<const ToolDefinition> tools;
     std::span<const Message> messages;

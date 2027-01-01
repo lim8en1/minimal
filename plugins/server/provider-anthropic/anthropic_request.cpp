@@ -165,8 +165,9 @@ nlohmann::json ToAnthropicToolChoice(const llm::ToolChoiceSpec& choice) {
     return nlohmann::json{{"type", "auto"}};
 }
 
-std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
-    if (!request.max_tokens) {
+std::string BuildRequestBody(const llm::ChatRequest& request, bool stream, BodyFor purpose) {
+    const bool count = purpose == BodyFor::kCountTokens;
+    if (!count && !request.max_tokens) {
         throw std::invalid_argument(
             "anthropic requires max_tokens; set \"discover\": true on the provider in "
             "providers.json (each model's cap comes from /v1/models), or set max_tokens on the "
@@ -201,8 +202,9 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
             if (StructuralKeys().count(key) != 0) continue;
             if (key == "session_id" && value.is_boolean()) continue;
             if (key == "thinking" && forces_call) continue;
+            if (count && key != "thinking") continue;
             std::optional<nlohmann::json> fitted;
-            if (key == "thinking") {
+            if (key == "thinking" && request.max_tokens) {
                 fitted = FitThinking(value, *request.max_tokens);
                 if (!fitted) continue;
             }
@@ -220,7 +222,7 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
     AppendKey(out, "model");
     AppendStringValue(out, request.model);
 
-    out += R"(,"max_tokens":)" + std::to_string(*request.max_tokens);
+    if (!count) out += R"(,"max_tokens":)" + std::to_string(*request.max_tokens);
 
     if (request.system) {
         // A one-element block array, not a bare string, so it can carry a
@@ -351,8 +353,10 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
     }
     out += ']';
 
-    out += R"(,"stream":)";
-    out += stream ? "true" : "false";
+    if (!count) {
+        out += R"(,"stream":)";
+        out += stream ? "true" : "false";
+    }
 
     if (!request.tools.empty()) {
         out += R"(,"tools":)";
@@ -369,12 +373,14 @@ std::string BuildRequestBody(const llm::ChatRequest& request, bool stream) {
     // nothing yet worth caching here. It carries the same ttl as the system
     // breakpoint: a "1h" setting exists for sessions with long gaps between
     // turns, and a tail left at 5m would expire across exactly those gaps.
-    out += R"(,"cache_control":{"type":"ephemeral")";
-    if (!ttl.empty()) {
-        out += R"(,"ttl":)";
-        AppendStringValue(out, ttl);
+    if (!count) {
+        out += R"(,"cache_control":{"type":"ephemeral")";
+        if (!ttl.empty()) {
+            out += R"(,"ttl":)";
+            AppendStringValue(out, ttl);
+        }
+        out += '}';
     }
-    out += '}';
 
     out += '}';
     return out;

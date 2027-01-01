@@ -70,7 +70,14 @@ namespace minimal::provider_anthropic {
 // harness: assistant messages alternate with user tool-result messages, and
 // thinking is always the first block of the model response that produced
 // it.)
-std::string BuildRequestBody(const llm::ChatRequest& request, bool stream);
+//
+// FOR A COUNT (BodyFor::kCountTokens): the same content for
+// /v1/messages/count_tokens, without what only a response needs --
+// max_tokens (not required then), stream, the top-level cache breakpoint,
+// and every parameter but `thinking`, which is sent as given.
+enum class BodyFor { kChat, kCountTokens };
+std::string BuildRequestBody(const llm::ChatRequest& request, bool stream,
+                             BodyFor purpose = BodyFor::kChat);
 
 // SESSION ROUTING (default-on): the effective `x-session-id` header value for
 // the request ("" = omit). OpenRouter accepts the header on every endpoint

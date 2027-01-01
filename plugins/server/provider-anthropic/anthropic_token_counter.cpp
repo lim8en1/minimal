@@ -1,15 +1,13 @@
 #include "anthropic_token_counter.hpp"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
 #include <stdexcept>
-#include <utility>
-#include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "minimal/common/http_status.hpp"
+#include "minimal/llm/json_depth.hpp"
 #include "minimal/llm/provider.hpp"
 
 #include "anthropic_error_mapping.hpp"
@@ -24,33 +22,14 @@ namespace {
 // The backend kind this plugin's provider factory registers.
 constexpr std::string_view kBackend = "anthropic";
 
-// The Messages API fields count_tokens takes; the rest of a chat body
-// (max_tokens, stream, sampling, the top-level cache_control) it refuses or
-// ignores.
-constexpr std::array<std::string_view, 6> kCountedFields = {
-    "model", "system", "tools", "tool_choice", "thinking", "messages",
-};
-
 }  // namespace
 
-std::string BuildCountTokensBody(const llm::ChatRequest& request) {
-    llm::ChatRequest chat = request;
-    // The chat serializer demands an output cap; count_tokens takes none.
-    if (!chat.max_tokens) chat.max_tokens = 1;
-    nlohmann::json body = nlohmann::json::parse(BuildRequestBody(chat, /*stream=*/false));
-    nlohmann::json out = nlohmann::json::object();
-    for (const std::string_view field : kCountedFields) {
-        const std::string key(field);
-        if (const auto it = body.find(key); it != body.end()) out[key] = std::move(*it);
-    }
-    return out.dump();
-}
-
 std::int64_t ParseCountTokensResponse(const std::string& body) {
-    nlohmann::json doc;
-    try {
-        doc = nlohmann::json::parse(body);
-    } catch (const nlohmann::json::exception&) {
+    // A remote's body: the depth guard first, as for every wire parse here.
+    const nlohmann::json doc = llm::JsonDepthWithinLimit(body)
+                                   ? nlohmann::json::parse(body, nullptr, /*allow_exceptions=*/false)
+                                   : nlohmann::json();
+    if (doc.is_discarded() || doc.is_null()) {
         throw std::runtime_error("count_tokens: response is not valid JSON");
     }
     const auto it = doc.is_object() ? doc.find("input_tokens") : doc.end();
@@ -62,6 +41,7 @@ std::int64_t ParseCountTokensResponse(const std::string& body) {
 
 std::optional<std::int64_t> AnthropicTokenCounter::Count(const llm::TokenCountInput& input) const {
     if (input.backend != kBackend || input.messages.empty()) return std::nullopt;
+    if (input.should_abort && input.should_abort()) return std::nullopt;
     const llm::ProviderConfig& config = input.connection;
 
     llm::ChatRequest chat;
@@ -69,6 +49,7 @@ std::optional<std::int64_t> AnthropicTokenCounter::Count(const llm::TokenCountIn
     chat.tools.assign(input.tools.begin(), input.tools.end());
     chat.messages = input.messages;
     chat.model = config.model_name;
+    chat.parameters = input.parameters;
 
     net::HttpRequest request;
     std::string base = config.base_url;
@@ -82,7 +63,7 @@ std::optional<std::int64_t> AnthropicTokenCounter::Count(const llm::TokenCountIn
     for (const auto& [name, value] : config.headers) {
         request.headers.push_back({name, value});
     }
-    request.body = BuildCountTokensBody(chat);
+    request.body = BuildRequestBody(chat, /*stream=*/false, BodyFor::kCountTokens);
     // Core stops waiting at the deadline: the transfer stops there too, so a
     // slow count does not hold a connection past its use.
     const auto left = std::max(std::chrono::duration_cast<std::chrono::milliseconds>(

@@ -57,6 +57,7 @@ namespace minimal::agent {
 struct CountedModel {
     const std::string& backend;
     const llm::ProviderConfig& connection;
+    const nlohmann::json& parameters;
     const std::optional<std::string>& token_counter;
 };
 
@@ -207,6 +208,7 @@ private:
 
     const std::string* backend_;
     const llm::ProviderConfig* connection_;
+    const nlohmann::json* parameters_;
     const std::optional<std::string>* token_counter_;
     const LoopConfig& config_;
     const SessionContext& session_;

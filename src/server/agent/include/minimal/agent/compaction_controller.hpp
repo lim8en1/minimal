@@ -57,6 +57,7 @@ public:
         if (config_.compaction_model.has_value()) {
             summarizer_meter_.emplace(
                 CountedModel{config_.compaction_model->backend, config_.compaction_model->connection,
+                             config_.compaction_model->parameters,
                              config_.compaction_model->token_counter},
                 config_, session_, working_, is_cancelled_);
         }

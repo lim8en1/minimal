@@ -92,6 +92,7 @@ struct Rig {
     agent::SessionContext session{common::DefaultLogger()};
     std::string backend = "openai";
     llm::ProviderConfig connection;
+    nlohmann::json parameters = nlohmann::json::object();
     std::optional<std::string> model_counter;
     Clock::time_point now = Clock::time_point{} + std::chrono::hours(1);
     std::optional<std::string> system = std::string("sys");
@@ -115,7 +116,7 @@ struct Rig {
     agent::ContextMeter& Meter() {
         if (!meter) {
             meter = std::make_unique<agent::ContextMeter>(
-                agent::CountedModel{backend, connection, model_counter}, config, session, working,
+                agent::CountedModel{backend, connection, parameters, model_counter}, config, session, working,
                 std::function<bool()>{}, [this] { return now; });
         }
         return *meter;
