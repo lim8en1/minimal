@@ -40,6 +40,8 @@ void TuiApp::RegisterClientCommands() {
             } else if (toggled == AppState::PauseToggle::AlreadyPaused ||
                        toggled == AppState::PauseToggle::AlreadyRunning) {
                 FocusedNotice(pause ? "already paused" : "not paused");
+            } else if (toggled == AppState::PauseToggle::SentPauseIdle) {
+                FocusedNotice("paused");
             } else {
                 FocusedNotice(pause ? "pausing -- the agent stops after its current tool call"
                                     : "resumed");

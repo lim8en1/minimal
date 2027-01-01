@@ -1547,8 +1547,10 @@ TEST_CASE("RequestPaused toggles the focused session's pause state", "[app_state
     app.SetFocusedTab(tab);
     REQUIRE(SessionIdOf(app, tab) == created.session_id);
 
-    // Nothing to continue into yet: an idle, unpaused session.
-    CHECK(app.RequestPaused(true) == AppState::PauseToggle::SentPause);
+    // Nothing to continue into yet: an idle, unpaused session. Idle, the
+    // pause has no turn to stop after (the notice says "paused", not
+    // "pausing").
+    CHECK(app.RequestPaused(true) == AppState::PauseToggle::SentPauseIdle);
     // The confirming SessionMetadataEvent rides the wire async; every
     // emission carries `paused`, so poll the tab's snapshot for it.
     REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) { return t.paused; }));
@@ -1561,14 +1563,14 @@ TEST_CASE("RequestPaused toggles the focused session's pause state", "[app_state
     // Idempotence, now that the snapshot is live on both branches: toggling
     // to the state the session is already in sends nothing.
     CHECK(app.RequestPaused(false) == AppState::PauseToggle::AlreadyRunning);
-    CHECK(app.RequestPaused(true) == AppState::PauseToggle::SentPause);
+    CHECK(app.RequestPaused(true) == AppState::PauseToggle::SentPauseIdle);
     REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) { return t.paused; }));
     CHECK(app.RequestPaused(true) == AppState::PauseToggle::AlreadyPaused);
     // Back to back, before the first is confirmed: the second reads the
     // state the first asked for. It used to read the confirmed (paused)
     // state and answer AlreadyPaused, the pause never reversed.
     CHECK(app.RequestPaused(false) == AppState::PauseToggle::SentResume);
-    CHECK(app.RequestPaused(true) == AppState::PauseToggle::SentPause);
+    CHECK(app.RequestPaused(true) == AppState::PauseToggle::SentPauseIdle);
 
     // A sessionless tab has nothing to pause -- and focus is what selects
     // the target, so a sessionless tab focused INSTEAD changes the answer.
@@ -1579,6 +1581,34 @@ TEST_CASE("RequestPaused toggles the focused session's pause state", "[app_state
     CHECK(app.RequestPaused(false) == AppState::PauseToggle::NoSession);
 }
 
+
+TEST_CASE("a tab attached to a paused session reads it paused, and /resume sends",
+          "[app_state][pause]") {
+    // What a reopened paused session looks like to a client: the attach's
+    // metadata carries the pause, so /resume passes the guard instead of
+    // answering "not paused" from a default snapshot.
+    ClientFixture fixture;
+    fixture.Script("hi");
+    fixture.Start();
+    const auto created = fixture.client->CreateSession(fixture.Options("paused-elsewhere"));
+    REQUIRE(created.status.ok());
+
+    AppState first(fixture.client);
+    const auto first_tab = first.AttachTab(created.session_id);
+    REQUIRE_FALSE(first_tab.empty());
+    first.SetFocusedTab(first_tab);
+    REQUIRE(first.RequestPaused(true) == AppState::PauseToggle::SentPauseIdle);
+    REQUIRE(WaitFor(first, first_tab, [](const AppState::TabSnapshot& t) { return t.paused; }));
+
+    AppState second(fixture.client);
+    const auto tab = second.AttachTab(created.session_id);
+    REQUIRE_FALSE(tab.empty());
+    second.SetFocusedTab(tab);
+    REQUIRE(WaitFor(second, tab, [](const AppState::TabSnapshot& t) { return t.paused; }));
+    CHECK(second.RequestPaused(true) == AppState::PauseToggle::AlreadyPaused);
+    CHECK(second.RequestPaused(false) == AppState::PauseToggle::SentResume);
+    REQUIRE(WaitFor(second, tab, [](const AppState::TabSnapshot& t) { return !t.paused; }));
+}
 
 TEST_CASE("FindRewindTargetSeq resolves the Nth user turn back", "[app_state][rewind]") {
     // Rewind has no other way to let a user target it -- raw transcript seq

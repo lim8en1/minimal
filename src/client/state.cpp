@@ -3717,7 +3717,13 @@ AppState::PauseToggle AppState::RequestPaused(bool want_paused) {
         return want_paused ? PauseToggle::AlreadyPaused : PauseToggle::AlreadyRunning;
     }
     SendSetPaused(session, want_paused);
-    return want_paused ? PauseToggle::SentPause : PauseToggle::SentResume;
+    if (!want_paused) return PauseToggle::SentResume;
+    // What the notice says: a running turn stops at its next tool-call
+    // return; with none running there is nothing to stop after.
+    const bool running = details.state == SessionStateKind::Thinking ||
+                         details.state == SessionStateKind::Working ||
+                         details.state == SessionStateKind::Waiting;
+    return running ? PauseToggle::SentPause : PauseToggle::SentPauseIdle;
 }
 
 std::optional<int64_t> AppState::FindRewindTargetSeq(const std::string& session_id, int n) {
