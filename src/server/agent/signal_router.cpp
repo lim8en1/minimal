@@ -347,6 +347,22 @@ bool SignalRouter::Subscribe(const std::string& session_id, const std::string& s
     }
     std::string channel;
     if (!CheckSelector(selector, error, &channel)) return false;
+    // A repeat is a no-op (SignalService's contract), producer up or not:
+    // only a new subscription has a channel to bring up.
+    {
+        const auto slash = selector.find('/');
+        const std::string signal =
+            slash == std::string::npos ? std::string() : selector.substr(slash + 1);
+        std::lock_guard<std::mutex> lock(mu_);
+        if (const auto it = subs_.find(session_id); it != subs_.end()) {
+            for (const auto& held : it->second) {
+                if (held.channel == channel && held.signal == signal &&
+                    held.session.lock() == session) {
+                    return true;
+                }
+            }
+        }
+    }
     if (!EnsureChannelAlive(channel, error)) return false;
     if (!Subscribe(session, selector, error)) return false;
     // The session may have left the registry meanwhile -- its Unsubscribe
@@ -393,7 +409,9 @@ bool SignalRouter::CheckSelector(const std::string& selector, std::string& error
         slash == std::string::npos ? selector : selector.substr(0, slash);
     const std::string signal_part =
         slash == std::string::npos ? std::string() : selector.substr(slash + 1);
-    if (channel_part.empty() ||
+    // A trailing '/' ("reminder/") is neither form: an empty signal part
+    // after a slash is refused, not read as the bare channel.
+    if (channel_part.empty() || (slash != std::string::npos && signal_part.empty()) ||
         (!signal_part.empty() && !common::IsValidSignalName(signal_part))) {
         error = "invalid signal selector '" + selector +
                 "' (expected 'channel' or 'channel/signal', names in [a-z0-9._-])";
