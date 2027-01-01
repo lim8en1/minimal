@@ -158,13 +158,17 @@ shown either. With both scopes `off`, the skill tool says nothing of skills
 saved during a session.
 
 `memory_save` checks a name against what the session sees. A learned skill
-in an `off` scope does not take its name, and saving one of that name in the
-other scope succeeds; a curated skill anywhere the skills plugin reads still
-does. When the two scopes' directories are one (a config directory inside
-the project), a project file is the global one too: a save that would
-overwrite a file of a scope the session may not write is refused as a taken
-name ("a fact named ... already exists"), in words that name neither scope
-nor file.
+in an `off` scope does not take its name, so a skill of that name can be
+saved in the other scope; the skills plugin then serves that one to the
+session, as if the hidden one were not there. A curated skill anywhere the
+skills plugin reads still takes its name.
+
+The two scopes' directories can be one: the config directory is the
+project's `.minimal/`, or a link to it. Then each file belongs to both
+scopes. A save that would replace such a file is refused when the session
+may not write the other scope ("a fact named ... already exists"), and so is
+a `memory_forget` of one ("... cannot be forgotten in this session"). Neither
+message names the other scope or the file. A new name saves as usual.
 
 The options are parsed once per preset, when it resolves: malformed ones (an
 unknown key or scope, a value other than the three) fail that preset's

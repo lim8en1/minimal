@@ -115,6 +115,17 @@ public:
     std::optional<std::string> LoadBodyFor(const std::filesystem::path& project_root,
                                            std::string_view name) const;
 
+    // Every declaration of `name` for `project_root`, nearest first: the
+    // overlay's, then those it shadows in walk order, then the global one.
+    // FindFor is the first. For a consumer that passes over a declaration
+    // (one a preset does not see) to the next, as if it were not there.
+    std::vector<SkillMeta> DeclarationsFor(const std::filesystem::path& project_root,
+                                           std::string_view name) const;
+
+    // The body of the skill `meta` describes (LoadBody's read), for a
+    // declaration DeclarationsFor chose rather than the nearest.
+    static std::optional<std::string> LoadBodyOf(const SkillMeta& meta);
+
     // The directories skills load from for `project_root`, for the reads a
     // loaded skill points at (its sibling files): <config dir>/skills, and
     // the overlay's directories only for a root the trust gate allows --
@@ -143,6 +154,7 @@ public:
 private:
     struct View {
         std::vector<SkillMeta> skills;  // sorted by name
+        std::vector<SkillMeta> shadowed;  // overlay only: nearer ones hide these, walk order
         std::vector<Stamp> stamps;
         std::string scan_error;         // global view only
     };

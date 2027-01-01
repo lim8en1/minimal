@@ -26,7 +26,8 @@ preset's system prompt.
 - **Preset extensions** — the tool's description lists the skills the preset
   may load (sorted). With none listed the tool is still offered when a skill
   saved during the session would load (`@learned` or `*` allows or asks: a
-  session that starts with no skill may save one), and withheld otherwise;
+  session that starts with no skill may save one), and withheld otherwise,
+  or when memory leaves the preset no scope at all;
   `preload` bodies join the preset's system prompt. A subagent's skills are
   its own preset's, never its parent's.
 - **Trust prompt** — a project's `.minimal/skills/`, `.claude/skills/` and
@@ -69,9 +70,12 @@ skill has: the gate rules on it as on such a name (a deny, unless a `*`
 rule lets the call through), and the tool answers "unknown skill". A skill
 that fails to load in the global `skills/` or a project's `.minimal/skills/`
 is judged the same way, since its frontmatter cannot say it is not learned:
-in an `off` scope its load error is not shown. Memory's `memory_save` asks
-this plugin's `skills.names` the same way, so a hidden skill does not take a
-name. Memory answers which learned skills a preset sees
+in an `off` scope its load error is not shown. A hidden skill shadows
+nothing: where it would hide another skill of its name (a global one, or one
+a project ships farther along the walk), that skill is the preset's instead,
+listed, preloaded and loaded as if the hidden one were not there. Memory's
+`memory_save` asks this plugin's `skills.names` the same way, so a hidden
+skill does not take a name. Memory answers which learned skills a preset sees
 (`minimal/ext/skills/learned_visibility.hpp`, from the state memory bound
 for the preset). To refuse learned skills in every scope, deny `@learned`.
 

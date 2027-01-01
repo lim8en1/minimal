@@ -373,11 +373,13 @@ std::filesystem::path CanonicalPath(const std::filesystem::path& path) {
 
 // Every project skill the walk finds, nearest directory winning: the first
 // occurrence of a name in walk order survives, and a shadowed duplicate is
-// logged. Runs once per root and again only when a stamp changed, so the
-// warnings are once per change, not once per call. Every candidate directory
-// is stamped, present or not: the first saved skill CREATES .minimal/skills/.
+// logged and kept, in walk order, in `shadowed` (DeclarationsFor). Runs once
+// per root and again only when a stamp changed, so the warnings are once per
+// change, not once per call. Every candidate directory is stamped, present
+// or not: the first saved skill CREATES .minimal/skills/.
 std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
-                                    std::vector<SkillRegistry::Stamp>& stamps) {
+                                    std::vector<SkillRegistry::Stamp>& stamps,
+                                    std::vector<SkillMeta>& shadowed) {
     std::vector<SkillMeta> overlay;
     std::unordered_map<std::string, std::size_t> index;
     const std::filesystem::path boundary = ProjectBoundary(dirs);
@@ -418,6 +420,7 @@ std::vector<SkillMeta> BuildOverlay(const config::ProjectDirs& dirs,
                     common::DefaultLogger().warn(
                         "project skill '{}' from {} is shadowed by a nearer directory",
                         meta.name, meta.body_path.string());
+                    shadowed.push_back(std::move(meta));
                 }
             }
         }
@@ -516,7 +519,7 @@ const SkillRegistry::View& SkillRegistry::OverlayLocked(
     auto [it, inserted] = cache_->overlays.try_emplace(key);
     if (inserted || !Fresh(it->second.stamps)) {
         View view;
-        view.skills = BuildOverlay(config::ProjectDirs(project_root), view.stamps);
+        view.skills = BuildOverlay(config::ProjectDirs(project_root), view.stamps, view.shadowed);
         it->second = std::move(view);
     }
     return it->second;
@@ -603,6 +606,25 @@ std::optional<SkillMeta> SkillRegistry::FindFor(const std::filesystem::path& pro
 std::optional<std::string> SkillRegistry::LoadBodyFor(const std::filesystem::path& project_root,
                                                       std::string_view name) const {
     return ReadSkillBody(FindFor(project_root, name));
+}
+
+std::vector<SkillMeta> SkillRegistry::DeclarationsFor(const std::filesystem::path& project_root,
+                                                      std::string_view name) const {
+    std::vector<SkillMeta> out;
+    std::lock_guard<std::mutex> lock(cache_->mu);
+    if (ProjectScoped(project_root)) {
+        const View& overlay = OverlayLocked(project_root);
+        if (auto meta = FindIn(overlay.skills, name)) out.push_back(std::move(*meta));
+        for (const auto& meta : overlay.shadowed) {
+            if (meta.name == name) out.push_back(meta);
+        }
+    }
+    if (auto meta = FindIn(GlobalLocked().skills, name)) out.push_back(std::move(*meta));
+    return out;
+}
+
+std::optional<std::string> SkillRegistry::LoadBodyOf(const SkillMeta& meta) {
+    return ReadSkillBody(meta);
 }
 
 }  // namespace minimal::skills

@@ -1,7 +1,8 @@
 #include "skills_preset.hpp"
 
-#include <algorithm>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "skill_tool.hpp"
 #include "skills_model.hpp"
@@ -33,30 +34,43 @@ bool Hidden(const LearnedVisibility& visibility, const config::PresetStates& sta
 
 }  // namespace
 
-SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry& registry,
-                        const plugins::ServiceRegistry* services) {
-    const auto merged = registry.AllFor(ctx.project_root);
-    const auto* layer = FindSkillsLayer(ctx.preset.permission_models);
-    SkillAccess resolved = ResolveLayerForRoot(layer, merged);
+std::vector<SkillMeta> SeenFor(const SkillRegistry& registry,
+                               const plugins::ServiceRegistry* services,
+                               const std::filesystem::path& project_root,
+                               const config::PresetStates& states) {
+    auto merged = registry.AllFor(project_root);
     const auto* visibility = VisibilityIn(services);
-    if (visibility == nullptr) return resolved;
-    for (const auto& meta : merged) {
-        if (Hidden(*visibility, ctx.preset.plugin_states, meta)) resolved.erase(meta.name);
+    if (visibility == nullptr) return merged;
+    std::vector<SkillMeta> seen;
+    seen.reserve(merged.size());
+    for (auto& meta : merged) {
+        if (!Hidden(*visibility, states, meta)) {
+            seen.push_back(std::move(meta));
+            continue;
+        }
+        // Rare (a name declared in two places, the nearer one hidden): the
+        // declarations again, past every hidden one.
+        for (auto& next : registry.DeclarationsFor(project_root, meta.name)) {
+            if (!Hidden(*visibility, states, next)) {
+                seen.push_back(std::move(next));
+                break;
+            }
+        }
     }
-    return resolved;
+    return seen;
 }
 
 std::optional<SkillMeta> FindSeen(const SkillRegistry& registry,
                                   const plugins::ServiceRegistry* services,
                                   const std::filesystem::path& project_root, std::string_view name,
                                   const config::PresetStates* states) {
-    auto meta = registry.FindFor(project_root, name);
-    if (!meta) return meta;
     const auto* visibility = VisibilityIn(services);
-    if (visibility == nullptr) return meta;
+    if (visibility == nullptr) return registry.FindFor(project_root, name);
     static const config::PresetStates kNone;
-    if (Hidden(*visibility, states != nullptr ? *states : kNone, *meta)) return std::nullopt;
-    return meta;
+    for (auto& meta : registry.DeclarationsFor(project_root, name)) {
+        if (!Hidden(*visibility, states != nullptr ? *states : kNone, meta)) return std::move(meta);
+    }
+    return std::nullopt;
 }
 
 namespace {
@@ -91,8 +105,10 @@ SkillMode SavedSkillMode(const agent::PresetToolContext& ctx,
 agent::PresetToolDefinitionBuilder MakeSkillDefinitionBuilder(
     const SkillRegistry& registry, const plugins::ServiceRegistry* services) {
     return [&registry, services](const agent::PresetToolContext& ctx) {
-        std::string listing = RenderListing(ResolvedFor(ctx, registry, services),
-                                            registry.AllFor(ctx.project_root));
+        const auto seen = SeenFor(registry, services, ctx.project_root, ctx.preset.plugin_states);
+        std::string listing =
+            RenderListing(ResolveLayerForRoot(FindSkillsLayer(ctx.preset.permission_models), seen),
+                          seen);
         const SkillMode saved = SavedSkillMode(ctx, services);
         llm::ToolDefinition def;
         // Nothing listed and nothing a session could save would load: withhold
@@ -110,7 +126,10 @@ agent::PresetToolDefinitionBuilder MakeSkillDefinitionBuilder(
 agent::PresetPromptAppendix MakePreloadAppendix(const SkillRegistry& registry,
                                                 const plugins::ServiceRegistry* services) {
     return [&registry, services](const agent::PresetToolContext& ctx) {
-        return RenderPreloads(ResolvedFor(ctx, registry, services), registry, ctx.project_root);
+        const auto seen = SeenFor(registry, services, ctx.project_root, ctx.preset.plugin_states);
+        return RenderPreloads(
+            ResolveLayerForRoot(FindSkillsLayer(ctx.preset.permission_models), seen), seen,
+            ctx.project_root);
     };
 }
 

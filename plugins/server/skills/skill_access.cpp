@@ -93,12 +93,15 @@ std::string RenderListing(const SkillAccess& resolved, const std::vector<SkillMe
 }
 
 std::vector<llm::ContextSection> RenderPreloads(const SkillAccess& resolved,
-                                                const SkillRegistry& registry,
+                                                const std::vector<SkillMeta>& merged,
                                                 const std::filesystem::path& project_root) {
     std::vector<llm::ContextSection> out;
     for (const auto& [name, mode] : resolved) {
         if (mode != SkillMode::Preload) continue;
-        const auto body = registry.LoadBodyFor(project_root, name);
+        const auto meta = std::find_if(merged.begin(), merged.end(),
+                                       [&](const SkillMeta& m) { return m.name == name; });
+        const auto body =
+            meta != merged.end() ? SkillRegistry::LoadBodyOf(*meta) : std::nullopt;
         if (!body) {
             common::DefaultLogger().warn(
                 "skill '{}' is marked preload but its body could not be read; skipped", name);
@@ -106,13 +109,10 @@ std::vector<llm::ContextSection> RenderPreloads(const SkillAccess& resolved,
         }
         // The project's own skill by its path in the project, like
         // AGENTS.md; a global one by its absolute path.
-        std::string source;
-        if (const auto meta = registry.FindFor(project_root, name)) {
-            const auto relative = meta->body_path.lexically_relative(project_root);
-            source = !relative.empty() && *relative.begin() != ".."
-                         ? relative.generic_string()
-                         : meta->body_path.generic_string();
-        }
+        const auto relative = meta->body_path.lexically_relative(project_root);
+        std::string source = !relative.empty() && *relative.begin() != ".."
+                                 ? relative.generic_string()
+                                 : meta->body_path.generic_string();
         out.push_back({"Preloaded skill: " + name,
                        "This skill's full instructions, already loaded: do not load it again.\n\n" +
                            *body,

@@ -230,23 +230,28 @@ std::string NameTaken(const Entry& entry) {
            " already exists and was not saved to memory: choose another name";
 }
 
-// Whether writing `entry` would overwrite a file of a scope this session may
-// not write: the two scopes' directories can be one (a config directory
-// inside the project, or linked into it), and then the project's file IS the
-// global one. Scanned as the target scope's, it would pass for the very
-// entry being replaced. Only an existing file: equivalent() compares what is
-// there.
-bool OverwritesOtherScope(const Entry& entry, const Locations& where, const ScopeRules& rules) {
+// Whether `entry`'s file is also a file of a scope this session may not
+// write: the two scopes' directories can be one (the config directory is the
+// project's .minimal/, or links to it), and then the project's file IS the
+// global one. Scanned as one scope's, it would pass for that scope's own, to
+// replace or delete. By directory, which a save's rename and a delete act
+// in: a link to another scope's file is a file of its own there.
+bool SharedWithUnwritableScope(const Entry& entry, const Locations& where,
+                               const ScopeRules& rules) {
     const Scope other = entry.scope == Scope::kGlobal ? Scope::kProject : Scope::kGlobal;
     if (other == Scope::kProject && where.project_root.empty()) return false;
     // A scope the session writes lists its entries too, and the scan's
-    // refusal below names them: nothing there is hidden.
+    // refusal names them: nothing there is hidden.
     if (rules.Writes(other) && (other == Scope::kGlobal || where.project_trusted)) return false;
     const std::filesystem::path theirs =
         entry.type == EntryType::kFact ? FactsDir(other, where) / (entry.name + ".md")
                                        : SkillsDir(other, where) / entry.name / "SKILL.md";
     std::error_code ec;
-    return std::filesystem::equivalent(entry.path, theirs, ec) && !ec;
+    if (!std::filesystem::exists(theirs, ec) || ec) return false;
+    const auto mine_dir = std::filesystem::weakly_canonical(entry.path.parent_path(), ec);
+    if (ec) return false;
+    const auto their_dir = std::filesystem::weakly_canonical(theirs.parent_path(), ec);
+    return !ec && mine_dir == their_dir;
 }
 
 // Why `entry`, a skill, may not be saved under its name: a skill already
@@ -386,9 +391,6 @@ public:
         }
 
         std::lock_guard<std::mutex> lock(rt.write_mu);
-        // First, and in words that say nothing of the other scope: one the
-        // preset does not read must not learn of its file from the refusal.
-        if (OverwritesOtherScope(entry, where, *rules)) return Error(NameTaken(entry));
         const std::vector<Entry> visible = ScanVisible(where, *rules);
         bool replaced = false;
         for (const auto& existing : visible) {
@@ -406,6 +408,9 @@ public:
                                         " ({tool:memory_forget}, if you have it)")
                               : std::string()));
         }
+        // In words that say nothing of the other scope: one the preset does
+        // not read must not learn of its file from the refusal.
+        if (SharedWithUnwritableScope(entry, where, *rules)) return Error(NameTaken(entry));
         if (entry.type == EntryType::kSkill) {
             if (auto taken =
                     SkillNameTaken(rt, entry, replaced, ctx.project_root, ctx.preset_states)) {
@@ -529,6 +534,12 @@ public:
         const Picked picked = PickNamed(visible, input, ScopesWhere(*rules, /*write=*/true));
         if (!picked.error.empty()) return Error(picked.error);
         const auto it = visible.begin() + static_cast<std::ptrdiff_t>(picked.index);
+        // A file another scope shares, one this session may not write (the
+        // save's guard): refused without a word of that scope.
+        if (SharedWithUnwritableScope(*it, where, *rules)) {
+            return Error(std::string("the ") + TypeName(it->type) + " " + name +
+                         " cannot be forgotten in this session");
+        }
         std::string error;
         if (!DeleteEntry(*it, error)) return Error("memory_forget: " + error);
         const std::string type = TypeName(it->type);

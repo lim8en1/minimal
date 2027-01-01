@@ -65,11 +65,13 @@ std::string RenderListing(const SkillAccess& resolved, const std::vector<SkillMe
 
 // One section per preloaded skill -- its body, sourced from its SKILL.md
 // (relative to the project root when it is the project's own) -- for core to
-// frame; none if no skill is preloaded. A preload whose body cannot be read
-// is skipped with a warning (it is neither in the prompt nor callable -- the
-// gate denies preload entries).
+// frame; none if no skill is preloaded. `merged` is the skills `resolved`
+// was resolved against: each body is read from the declaration there, not
+// looked up again by name. A preload whose body cannot be read is skipped
+// with a warning (it is neither in the prompt nor callable -- the gate
+// denies preload entries).
 std::vector<llm::ContextSection> RenderPreloads(const SkillAccess& resolved,
-                                                const SkillRegistry& registry,
+                                                const std::vector<SkillMeta>& merged,
                                                 const std::filesystem::path& project_root);
 
 }  // namespace minimal::skills

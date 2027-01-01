@@ -364,7 +364,7 @@ TEST_CASE("skill access resolves against the loaded skills",
     CHECK(RenderListing({}, merged).empty());
 
     const auto preloads =
-        RenderPreloads({{"alpha", SkillMode::Preload}}, fixture.registry, fixture.config.dir);
+        RenderPreloads({{"alpha", SkillMode::Preload}}, merged, fixture.config.dir);
     REQUIRE(preloads.size() == 1);
     CHECK(preloads[0].title == "Preloaded skill: alpha");
     CHECK(preloads[0].body.find("Alpha body.") != std::string::npos);
