@@ -1028,7 +1028,7 @@ static int RunServer(int argc, char** argv) {
     // catalog that can answer "unchanged" (ListIfChanged) saves the download
     // and the parse.
     model_catalog.SetDiscoveryHook(minimal::config::RevalidatingDiscoveryHook(
-        [&model_catalogs, &logger = minimal::common::DefaultLogger()](
+        [&model_catalogs, &pending_tasks, &logger = minimal::common::DefaultLogger()](
             const std::string& kind, const minimal::llm::ProviderConfig& connection,
             const minimal::llm::CatalogValidators& stored) -> minimal::config::DiscoveryOutcome {
             minimal::config::DiscoveryOutcome outcome;
@@ -1043,7 +1043,16 @@ static int RunServer(int argc, char** argv) {
                 outcome.ok = true;
             } catch (const std::exception& error) {
                 outcome.error = error.what();
-                logger.warn("model discovery for backend kind '{}' failed: {}", kind, outcome.error);
+                // Cut short by the exit -- the idle one, too, does not wait
+                // for a refresh: no failure to warn about.
+                if (pending_tasks.cancelled()) {
+                    logger.info("model discovery for backend kind '{}' stopped: the server is "
+                                "exiting",
+                                kind);
+                } else {
+                    logger.warn("model discovery for backend kind '{}' failed: {}", kind,
+                                outcome.error);
+                }
             } catch (...) {
                 outcome.error = "unknown error";
                 logger.warn("model discovery for backend kind '{}' failed: {}", kind, outcome.error);
@@ -1057,10 +1066,15 @@ static int RunServer(int argc, char** argv) {
     // the fallback chain. Every failure inside Lookup is the catalog's own
     // degraded nullopt or a caught throw: an enrichment miss must never fail
     // a resolve. A failed lookup is unavailable, never a remembered miss.
+    // Once the server is stopping, none is asked: a discovery refresh filling
+    // its listing (the exit joins it before the plugins shut down) would
+    // otherwise go on through every model's lookup -- network requests of a
+    // catalog that fetches in place -- with the process held up for them.
     model_catalog.SetMetadataHook(
-        [&metadata_catalogs, &logger = minimal::common::DefaultLogger()](
+        [&metadata_catalogs, &pending_tasks, &logger = minimal::common::DefaultLogger()](
             const minimal::llm::MetadataQuery& query, minimal::llm::MetadataMatch match)
             -> minimal::llm::MetadataResult {
+            if (pending_tasks.cancelled()) return {std::nullopt, /*unavailable=*/true};
             try {
                 return metadata_catalogs.LookupForQuery(query, match);
             } catch (const std::exception& error) {
@@ -1250,18 +1264,21 @@ static int RunServer(int argc, char** argv) {
     // The background discovery refresh an interactive client's start asks
     // for (ListModels.refresh_discovery_in_background): the stale listings
     // only (kDiscoveryRefreshMinAge), on its own thread, a pending task while
-    // it runs, so the server neither exits under the fetch nor waits past
-    // it. One at a time -- a second request while one runs is already
-    // served by it (and RefreshDiscovery coalesces concurrent callers
-    // anyway). Never started by a headless client: short runs must neither
-    // wait on catalogs nor rate-limit each other on them. Joined at exit,
-    // always: the worker uses the catalog and the plugins' catalogs, which
-    // die with this frame, so it must not outlive it. The join is short:
-    // every fetch the refresh makes -- each listing, and a metadata
-    // download a listing's fill starts -- is a pending task of its own,
-    // and stops at the cancel the exit raises before the join (within a
-    // second: the HTTP client's abort poll). Past kWarmupExitWait the wait
-    // says what it is waiting for.
+    // it runs -- a model-metadata one, which does not hold the server: a
+    // client that quits at once does not leave the server up for the
+    // refresh, which its exit cancels (the next start asks again). One at a
+    // time -- a second request while one runs is already served by it (and
+    // RefreshDiscovery coalesces concurrent callers anyway). Never started
+    // by a headless client: short runs must neither wait on catalogs nor
+    // rate-limit each other on them. Joined at exit, always: the worker uses
+    // the catalog and the plugins' catalogs, which die with this frame, so
+    // it must not outlive it. The join is short: every fetch the refresh
+    // makes -- each listing, and a metadata download a listing's fill
+    // starts -- is a pending task of its own, and stops at the cancel the
+    // exit raises before the join (within a second: the HTTP client's abort
+    // poll); the fill asks no metadata catalog from then on (the metadata
+    // hook above). Past kWarmupExitWait the wait says what it is waiting
+    // for.
     struct DiscoveryRefresher {
         std::mutex mutex;
         std::thread worker;
@@ -1292,6 +1309,10 @@ static int RunServer(int argc, char** argv) {
                         } else if (outcome.ok) {
                             logger.info("model discovery: '{}' -> {} model(s)", outcome.provider,
                                         outcome.model_count);
+                        } else if (task->cancel_requested()) {
+                            logger.info("model discovery: '{}' not refreshed: the server is "
+                                        "exiting",
+                                        outcome.provider);
                         } else {
                             logger.warn("model discovery: '{}' failed: {}", outcome.provider,
                                         outcome.error);

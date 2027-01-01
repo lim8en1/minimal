@@ -37,7 +37,7 @@ bool ServerHousekeeping::ExitEnabled() const {
 
 bool ServerHousekeeping::Holds() const {
     if (config_.holds && config_.holds()) return true;
-    return config_.tasks != nullptr && config_.tasks->Count() > 0;
+    return config_.tasks != nullptr && config_.tasks->HoldingCount() > 0;
 }
 
 void ServerHousekeeping::Tick(std::chrono::steady_clock::time_point now) {

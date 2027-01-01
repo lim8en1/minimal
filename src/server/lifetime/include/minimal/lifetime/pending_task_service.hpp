@@ -3,10 +3,11 @@
 // core.pending_tasks: background work that holds the server up while it runs.
 //
 // The server exits once nothing needs it -- no attached client, no live
-// session, no pending task -- after a short grace (ARCHITECTURE.md, "Server
-// lifetime"). Work on a thread of its own (a download at startup, a refresh,
-// a pass over a store) registers here for exactly as long as it runs, so the
-// process neither exits under it nor waits on a guess of how long it takes.
+// session, no pending task (a model-metadata fetch aside: PendingTaskKind) --
+// after a short grace (ARCHITECTURE.md, "Server lifetime"). Work on a thread
+// of its own (a download at startup, a refresh, a pass over a store)
+// registers here for exactly as long as it runs, so the process neither
+// exits under it nor waits on a guess of how long it takes.
 // Interface only, header-only: core implements it (lifetime::PendingTasks)
 // and Provides it before any plugin loads, so a registration hook can Begin
 // work straight away -- before the server listens, so no idle exit can slip
@@ -43,7 +44,10 @@ inline constexpr const char* kPendingTaskServiceName = "core.pending_tasks";
 // While one runs, an interactive client shows that model metadata is being
 // fetched; when one ends, core re-resolves what the catalog answers (the
 // model list, the live sessions' limits), since what it fetched may have
-// changed them.
+// changed them. It does NOT hold the server by itself: it refreshes a cache
+// for whoever is looking, and once no client, session or other task needs
+// the server, the idle exit goes ahead and cancels it -- the next start
+// fetches again. (A fetch a call or a session waits on is held by that.)
 enum class PendingTaskKind {
     kOther,
     kModelMetadata,

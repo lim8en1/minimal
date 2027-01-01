@@ -359,7 +359,13 @@ long something takes; each hold is the thing itself:
   model metadata (`PendingTaskKind::kModelMetadata`: a listing, a
   metadata or price download, the background list refresh) is what the
   TUI's "fetching model metadata" indicator shows, and its end is what
-  makes the catalog watch look again.
+  makes the catalog watch look again. It is the one kind that does **not**
+  hold the server: it refreshes a cache for whoever is looking, so a client
+  that quits right after asking for a refresh does not leave the server up
+  for however long the catalogs take (every stale listing, then each listed
+  model's metadata lookups); the exit cancels it, no metadata catalog is
+  asked from then on, and the next start asks again. A fetch a call or a
+  session waits on is held by that call or session.
   A wait the server was asked for is a task too: the `scheduler` plugin
   holds one while any schedule is pending, so a prompt scheduled for later
   keeps the server up until it fires, attached client or not; it lets go

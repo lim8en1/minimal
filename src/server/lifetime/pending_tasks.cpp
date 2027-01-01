@@ -117,6 +117,14 @@ std::size_t PendingTasks::Count() const {
     return shared_->entries.size();
 }
 
+std::size_t PendingTasks::HoldingCount() const {
+    const std::lock_guard lock(shared_->mutex);
+    return static_cast<std::size_t>(
+        std::count_if(shared_->entries.begin(), shared_->entries.end(), [](const auto& entry) {
+            return entry.second.kind != PendingTaskKind::kModelMetadata;
+        }));
+}
+
 void PendingTasks::CancelAll() {
     {
         const std::lock_guard lock(shared_->mutex);
@@ -124,6 +132,11 @@ void PendingTasks::CancelAll() {
         for (auto& [id, entry] : shared_->entries) entry.state = State::kCancelling;
     }
     shared_->cancelled_cv.notify_all();
+}
+
+bool PendingTasks::cancelled() const {
+    const std::lock_guard lock(shared_->mutex);
+    return shared_->cancelled;
 }
 
 }  // namespace minimal::lifetime

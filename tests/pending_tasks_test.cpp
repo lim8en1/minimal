@@ -37,6 +37,27 @@ TEST_CASE("a task is pending exactly while its handle lives", "[pending_tasks]")
     CHECK(tasks.Snapshot().empty());
 }
 
+TEST_CASE("a model-metadata fetch is pending, but holds nothing up", "[pending_tasks]") {
+    // A client asked for a discovery refresh and quit: the refresh is a
+    // cache for whoever looks next, not a reason for the server to stay.
+    PendingTasks tasks;
+    auto refresh = tasks.Begin("discovery: model list refresh",
+                               minimal::lifetime::PendingTaskKind::kModelMetadata);
+    CHECK(tasks.Count() == 1);  // listed, for the indicator
+    CHECK(tasks.HoldingCount() == 0);
+    auto work = tasks.Begin("test: other work");
+    CHECK(tasks.HoldingCount() == 1);
+    work.reset();
+    CHECK(tasks.HoldingCount() == 0);
+}
+
+TEST_CASE("cancelled() says whether shutdown has begun", "[pending_tasks]") {
+    PendingTasks tasks;
+    CHECK_FALSE(tasks.cancelled());
+    tasks.CancelAll();
+    CHECK(tasks.cancelled());
+}
+
 TEST_CASE("cancel reaches every pending task, ends a pause, and reaches every later one",
           "[pending_tasks]") {
     PendingTasks tasks;

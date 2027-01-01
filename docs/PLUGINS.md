@@ -1164,8 +1164,9 @@ llama-server's `/apply-template` and `/tokenize`).
 
 ### Background work: `core.pending_tasks`
 
-The server exits once no client, session or pending task needs it, a short
-grace after the last one (`server.idle_grace_ms`). Work a plugin runs on a
+The server exits once no client, session or pending task needs it (a
+model-metadata fetch aside, below), a short grace after the last one
+(`server.idle_grace_ms`). Work a plugin runs on a
 thread of its own -- a download at startup, a refresh, a pass over its
 store -- tells core it is running, so the server neither exits under it nor
 waits on a guess of how long it takes. Core Provides the service before any
@@ -1199,13 +1200,16 @@ worker_ = std::thread([task = tasks->Begin("my-plugin: refresh")] {
   download, a price list -- begins with
   `Begin(name, PendingTaskKind::kModelMetadata)`. (A lookup that fetches in
   place, inside the resolve that asked, as `metadata-huggingface`'s do,
-  needs no task: its answer reaches the catalog when it returns, the call
-  holds the server meanwhile, and the plugin's own shutdown is what ends
-  its fetch.)
+  needs no task: its answer reaches the catalog when it returns, whatever
+  asked holds the server meanwhile, and core asks no metadata catalog once
+  the server is stopping.)
   The TUI shows `fetching model metadata` while one runs, and its end is
   what makes core ask the metadata catalogs again and pass what changed on
   to the `/model` picker and the live sessions (ARCHITECTURE.md, "Model
-  metadata is fluid"). Any other work is `kOther`, the default.
+  metadata is fluid"). Such a task does **not** hold the server: it is a
+  cache for whoever looks next, so once no client, session or other task
+  needs the server the idle exit goes ahead and cancels it, and the next
+  start fetches again. Any other work is `kOther`, the default.
 - **Shutdown is cooperative.** When the server stops (a signal, or its idle
   exit), every task's cancel signal rises: check `cancel_requested()` between
   steps, or sleep in `WaitForCancel(d)`, which returns as soon as it rises.
