@@ -193,14 +193,20 @@ public:
         (void)failure;
         (void)result_json;
         std::lock_guard<std::mutex> lock(mu_);
+        if (fail_row_writes) throw std::runtime_error("simulated store failure");
         outcomes_.push_back({std::string(stop_reason), pause_state});
         stored_pause_ = pause_state;
     }
     void PersistPauseState(session::PauseState pause_state) override {
         std::lock_guard<std::mutex> lock(mu_);
-        pause_writes_.push_back(pause_state);
+        pause_writes_.push_back(pause_state);   // attempted, even when it fails
+        if (fail_pause_writes) throw std::runtime_error("simulated store failure");
         stored_pause_ = pause_state;
     }
+    // When set, RecordOutcome / PersistPauseState throw, as a failed UPDATE
+    // does. Set before the session starts.
+    bool fail_row_writes = false;
+    bool fail_pause_writes = false;
     std::vector<Outcome> Outcomes() const {
         std::lock_guard<std::mutex> lock(mu_);
         return outcomes_;

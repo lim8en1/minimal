@@ -3365,6 +3365,45 @@ TEST_CASE("storing the pause runs no turn the pause holds", "[session][pause]") 
     CHECK(fixture.session->QueuedWorkForTesting() == 1);
 }
 
+TEST_CASE("a close stores the pause a turn left unstored", "[session][pause]") {
+    // The turn's outcome write fails, so the store never took the pause the
+    // person set mid-tool; the worker, ending, writes nothing more. What the
+    // row keeps is Terminate's own write.
+    SessionFixture fixture;
+    std::atomic<bool> started{false};
+    auto tool = std::make_unique<testing::GatedTool>("gate", started);
+    fixture.tools_registry.Register(std::move(tool));
+    fixture.Script(testing::ToolUseResponse("call-1", "gate"));
+    fixture.Start();
+    fixture.store->fail_row_writes = true;
+
+    fixture.session->SubmitTurn("go");
+    REQUIRE(WaitForToolStarted(started));
+    fixture.session->SetPaused(true);
+    fixture.session->Terminate();   // cancels the tool; the round ends cancelled
+    CHECK(fixture.store->Outcomes().empty());
+    CHECK(fixture.store->PauseWrites() ==
+          std::vector<session::PauseState>{session::PauseState::kPaused});
+    CHECK(fixture.store->StoredPause() == session::PauseState::kPaused);
+}
+
+TEST_CASE("a pause the store refuses is not retried until it changes", "[session][pause]") {
+    SessionFixture fixture;
+    fixture.Start();
+    fixture.store->fail_pause_writes = true;
+
+    fixture.session->SetPaused(true);
+    // Returns: the failed write counts as done (logged), so the worker does
+    // not spin on a broken store.
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(fixture.store->PauseWrites().size() == 1);
+    CHECK(fixture.session->paused());
+    fixture.session->SetPaused(false);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK(fixture.store->PauseWrites().size() == 2);
+    CHECK(fixture.provider->call_count() == 0);
+}
+
 TEST_CASE("a session started from a stored pause is paused, and owes what was stored",
           "[session][pause]") {
     SessionFixture fixture;

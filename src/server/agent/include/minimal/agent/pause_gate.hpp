@@ -34,6 +34,8 @@ public:
     // comes back PAUSED with the continuation still owed: a reopen never
     // starts work by itself -- nobody may be attached (a scheduler's reopen),
     // and a turn the person never sees would break the pause's promise.
+    // Construction only, before any other thread can see the gate (the
+    // owner's mutex rule is for a shared one).
     void Restore(State stored) {
         state_.store(stored == State::kContinuationPending ? State::kPausedWithContinuation
                                                            : stored,
