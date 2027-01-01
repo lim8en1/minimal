@@ -95,7 +95,8 @@ struct TransferState {
     bool cancelled_by_abort = false;
     bool body_exceeded_cap = false;
     // The buffered body's cap: Get's (the request's own, else
-    // kMaxResponseBodyBytes) or Post/DELETE's kMaxPostBodyBytes. A streamed
+    // kMaxResponseBodyBytes) or Post's (the request's own, else
+    // kMaxPostBodyBytes) or DELETE's kMaxPostBodyBytes. A streamed
     // Get's body is held to it too, counted as it passes to the sink.
     std::size_t body_cap = kMaxPostBodyBytes;
     std::size_t body_bytes = 0;
@@ -578,6 +579,8 @@ HttpResponse ConfigureAndPerform(CURL* handle, const HttpRequest& request, Mode 
     if (mode == Mode::Get) {
         state.body_cap = request.max_response_bytes > 0 ? request.max_response_bytes
                                                         : kMaxResponseBodyBytes;
+    } else if (mode == Mode::Blocking && request.max_response_bytes > 0) {
+        state.body_cap = request.max_response_bytes;
     }
     state.handle = handle;
     state.on_headers = on_headers;

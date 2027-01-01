@@ -82,11 +82,12 @@ struct HttpRequest {
     // true aborts the transfer with HttpError{Cancelled}. Every mode: a
     // buffered download a shutdown is waiting on stops too.
     std::function<bool()> should_abort;
-    // Get()/StreamGet() only: the body's cap, in bytes; 0 =
-    // kMaxResponseBodyBytes (net/policy.hpp). For a caller whose document is
-    // known to be larger than a model catalog -- a third-party dataset of
-    // every model -- and that names its own bound rather than reading
-    // without one.
+    // Get()/StreamGet()/Post(): the body's cap, in bytes; 0 =
+    // kMaxResponseBodyBytes (net/policy.hpp), Post's kMaxPostBodyBytes. For a
+    // caller whose document is known to be larger than a model catalog -- a
+    // third-party dataset of every model -- and that names its own bound
+    // rather than reading without one, or one whose answer is known to be
+    // small (a search API's).
     std::size_t max_response_bytes = 0;
     // Get()/StreamGet() only: makes the request conditional on the document
     // having changed since these validators were stored. An unchanged one answers
