@@ -14,8 +14,11 @@ data: two presentation surfaces over one fetch path.
   time; drawn over the chat, and only while it has the keyboard, on a
   terminal under 100 columns or where the column would leave the chat fewer
   than 40; default binding `alt+l`, rebindable under that id in
-  `keybindings.json`) with two surfaces, flipped with `Tab` while the view
-  has focus:
+  `keybindings.json`) with two surfaces, flipped with `Tab`
+  (`checklist.panel.surface`) while the view has focus. The list keys scroll
+  it (`list.up`/`list.down`, the page keys, `list.last`; `list.first`, Home,
+  goes back to following the item in progress); a stale warning stays above
+  the rows and the done count below them:
   - **This tab** — the focused session's tasklist (`[x]` done, `→` in
     progress, `[ ]` pending) with a `N/M done` footer; long lists scroll to
     the item in progress.

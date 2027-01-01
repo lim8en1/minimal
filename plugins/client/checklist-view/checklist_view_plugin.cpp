@@ -107,7 +107,8 @@ void minimal_client_plugin_register_views(
     // follows for a missing api.
     if (context.client_api == nullptr || context.focus == nullptr) return;
     registry.Register(std::make_unique<ChecklistPanelView>(
-        SharedFeed(context.client_api, context.focus, context.ui), context.focus, context.ui));
+        SharedFeed(context.client_api, context.focus, context.ui), context.focus, context.ui,
+        kUnavailableAfter, context.keys));
 }
 
 // After the segment and view hooks (the host's hook order): observes the
