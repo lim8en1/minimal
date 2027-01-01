@@ -89,7 +89,7 @@ std::optional<std::string> OverBudget(const std::vector<Entry>& visible, const E
             out += "(+" + std::to_string(others.size() - listed) + " smaller)\n";
             break;
         }
-        // Folded: a hand-named file keeps its control bytes in the scan.
+        // Bounded: a scanned name is folded (FoldName) but not cut.
         out += "- " + common::TruncateCodePoints(common::FoldControls(entry->name), kMaxNameChars) +
                " (" + TypeName(entry->type) + ", " + ScopeName(entry->scope) +
                (entry->pinned ? ", pinned" : "") + "): " + std::to_string(CostTokens(*entry)) +
