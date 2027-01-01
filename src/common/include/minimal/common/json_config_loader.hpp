@@ -38,7 +38,11 @@ T LoadJsonConfig(const std::filesystem::path& path, const std::string& label,
         return T{};
     }
     if (!file.ok()) throw ConfigError(label + ": " + file.error);
-    if (file.contents.empty() && empty_policy == EmptyFilePolicy::kTreatAsAbsent) return T{};
+    if (file.contents.empty() && empty_policy == EmptyFilePolicy::kTreatAsAbsent) {
+        // Like a missing file, a required one included.
+        if (absence == AbsencePolicy::kThrow) throw ConfigError(label + ": the file is empty");
+        return T{};
+    }
     nlohmann::json doc;
     try {
         doc = nlohmann::json::parse(file.contents);
@@ -47,8 +51,12 @@ T LoadJsonConfig(const std::filesystem::path& path, const std::string& label,
     }
     try {
         return parse(doc);
-    } catch (const ConfigError&) {
-        throw;
+    } catch (const ConfigError& error) {
+        // Most parsers label their own errors; one that passes a nested
+        // (plugin-thrown) error through unlabelled still gets the file's.
+        const std::string text = error.what();
+        if (text.rfind(label + ": ", 0) == 0) throw;
+        throw ConfigError(label + ": " + text);
     } catch (const nlohmann::json::exception& error) {
         // A stray unguarded get<T>() in a parser: still name the file.
         throw ConfigError(label + ": " + std::string(error.what()));
@@ -57,6 +65,8 @@ T LoadJsonConfig(const std::filesystem::path& path, const std::string& label,
         // extension): the contract above still holds, so a caller catching
         // ConfigError records a config problem instead of letting it escape.
         throw ConfigError(label + ": " + std::string(error.what()));
+    } catch (...) {
+        throw ConfigError(label + ": the parser threw a non-standard exception");
     }
 }
 

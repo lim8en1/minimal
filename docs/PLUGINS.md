@@ -437,7 +437,9 @@ registry it fills, and `plugin_context.hpp` comes with it):
   one `MINIMAL_PLUGIN_CONFIG_SCHEMA(label, parse)` line
   (`minimal/common/plugin_config_schema.hpp`). Called with no registration
   context (the `minimal plugin` CLI, the config view), so the parser must
-  be side-effect free. Describe mode records every field the parser reads
+  be side-effect free. Describe mode runs it against `{}`, so it must
+  accept an empty object: one that throws there (a required top-level
+  field) leaves the plugin not configurable. Describe mode records every field the parser reads
   through `config::Reader` (path, type, default, range, choices);
   `reader.Describe(key, {doc, apply, secret, format, empty_label})` adds the
   rest (`format = FieldFormat::kModelRef` marks a `<provider>/<model>`
