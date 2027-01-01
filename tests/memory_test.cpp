@@ -559,7 +559,8 @@ TEST_CASE("memory_save refuses a new entry in a folder a scan reads only in part
     auto save = MakeMemorySaveTool(f.rt);
     const auto refused = f.Run(*save, Fact("zzz-late", "a late fact", "x", "global"));
     CHECK(refused.is_error);
-    CHECK_THAT(refused.content_text, ContainsSubstring("would never load"));
+    CHECK_THAT(refused.content_text,
+               ContainsSubstring("would not load or would push a loaded one out"));
     CHECK_FALSE(fs::exists(facts / "zzz-late.md"));
     // A file past the cap is no loaded entry to replace: overwritten, it
     // would be reported saved and still never load.
@@ -995,6 +996,23 @@ TEST_CASE("memory bounds what it echoes from entries it did not write", "[memory
     REQUIRE(entries.size() == 1);
     CHECK_FALSE(entries[0].error.empty());
     CHECK(entries[0].name == "bad name");  // kept listed, under its folded name
+    // ...a file with no frontmatter too, though it fails before its fields
+    // are read; and no result names it raw.
+    f.WriteFile(f.project / ".minimal" / "memory" / "raw\x1bname.md", "no frontmatter\n");
+    for (const auto& entry : ScanVisible(f.rt->LocationsFor(f.session_root))) {
+        CHECK(entry.name.find('\x1b') == std::string::npos);
+    }
+    auto reader = MakeMemoryReadTool(f.rt);
+    const auto broken =
+        f.Run(*reader, json{{"name", "raw name"}, {"scope", "project"}, {"type", "fact"}});
+    REQUIRE(broken.is_error);
+    CHECK_THAT(broken.content_text, ContainsSubstring("the entry raw name cannot be read"));
+    const auto unknown =
+        f.Run(*reader, json{{"name", "nope"}, {"scope", "project"}, {"type", "fact"}});
+    REQUIRE(unknown.is_error);
+    CHECK_THAT(unknown.content_text, ContainsSubstring("raw name"));
+    CHECK(unknown.content_text.find('\x1b') == std::string::npos);
+    fs::remove(f.project / ".minimal" / "memory" / "raw\x1bname.md");
     CHECK(RenderMemorySection(*f.rt, f.session_root).find('\x1b') == std::string::npos);
     // ...nor is a description's ESC or C1 CSI.
     f.WriteFile(f.project / ".minimal" / "memory" / "desc.md",

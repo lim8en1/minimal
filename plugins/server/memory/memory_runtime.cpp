@@ -4,6 +4,7 @@
 #include <system_error>
 
 #include "minimal/agent/session_support_service.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/ext/skills/skill_names.hpp"
 #include "minimal/plugins/service_registry.hpp"
@@ -88,7 +89,9 @@ std::optional<std::string> OverBudget(const std::vector<Entry>& visible, const E
             out += "(+" + std::to_string(others.size() - listed) + " smaller)\n";
             break;
         }
-        out += "- " + entry->name + " (" + TypeName(entry->type) + ", " + ScopeName(entry->scope) +
+        // Folded: a hand-named file keeps its control bytes in the scan.
+        out += "- " + common::TruncateCodePoints(common::FoldControls(entry->name), kMaxNameChars) +
+               " (" + TypeName(entry->type) + ", " + ScopeName(entry->scope) +
                (entry->pinned ? ", pinned" : "") + "): " + std::to_string(CostTokens(*entry)) +
                " tokens\n";
         ++listed;

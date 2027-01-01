@@ -83,17 +83,21 @@ std::optional<bool> BoolField(const YAML::Node& node, const char* key, std::stri
     return out;
 }
 
+// The name comes from the file name and is spliced into the context as is:
+// a hand-made file's control bytes would break the section's lines. The
+// entry keeps its folded name -- it is still listed, and forgotten, by it --
+// and is broken. True: it was folded.
+bool FoldName(Entry& entry) {
+    std::string folded = common::FoldControls(entry.name);
+    if (folded == entry.name) return false;
+    entry.name = std::move(folded);
+    entry.error = "the file name holds a control character";
+    return true;
+}
+
 // Fills name/description/body; sets entry.error on any problem.
 void ParseCommon(Entry& entry, const config::ParsedFrontmatter& parsed) {
-    // The name comes from the file name and is spliced into the context as
-    // is: a hand-made file's control bytes would break the section's lines.
-    // The entry keeps its folded name -- it is still listed, and forgotten,
-    // by it -- and is broken.
-    if (std::string folded = common::FoldControls(entry.name); folded != entry.name) {
-        entry.name = std::move(folded);
-        entry.error = "the file name holds a control character";
-        return;
-    }
+    if (FoldName(entry)) return;
     const std::string declared = Field(parsed.frontmatter, "name");
     if (!declared.empty() && declared != entry.name) {
         // Shown in the view and to the model: one bounded line, as the
@@ -130,6 +134,8 @@ Entry LoadFact(const std::filesystem::path& path, Scope scope) {
     entry.scope = scope;
     entry.name = path.stem().string();
     entry.path = path;
+    // Before the read: a file that cannot be read is listed by its name too.
+    if (FoldName(entry)) return entry;
     const auto parsed = ReadMarkdown(path, entry.error);
     if (!parsed) return entry;
     ParseCommon(entry, *parsed);

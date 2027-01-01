@@ -71,6 +71,13 @@ std::string OneLine(std::string_view text) {
     return out;
 }
 
+// A name as a result echoes it: a scanned one keeps a hand-named file's
+// control bytes (the entry is flagged, not renamed), a requested one is the
+// model's words.
+std::string ShownName(std::string_view name) {
+    return common::TruncateCodePoints(OneLine(name), kMaxNameChars);
+}
+
 nlohmann::json Budget(const std::vector<Entry>& visible, int total) {
     return {{"used", TotalTokens(visible)}, {"total", total}};
 }
@@ -81,7 +88,7 @@ std::string NamesOf(const std::vector<Entry>& entries) {
     if (entries.empty()) return "nothing is saved";
     std::string out = "saved entries: ";
     const std::size_t listed = std::min(entries.size(), kOverBudgetListed);
-    for (std::size_t i = 0; i < listed; ++i) out += (i ? ", " : "") + entries[i].name;
+    for (std::size_t i = 0; i < listed; ++i) out += (i ? ", " : "") + ShownName(entries[i].name);
     if (listed < entries.size()) out += " (+" + std::to_string(entries.size() - listed) + " more)";
     return out;
 }
@@ -131,8 +138,7 @@ Picked PickNamed(const std::vector<Entry>& visible, const nlohmann::json& input,
             return {i, {}};
         }
     }
-    // Echoed: the model's words, on one bounded line.
-    const std::string shown = common::TruncateCodePoints(OneLine(name), kMaxNameChars);
+    const std::string shown = ShownName(name);
     std::string others;
     for (const auto& e : visible) {
         if (e.name != name) continue;
@@ -432,14 +438,16 @@ public:
             }
         }
         // Anything but a loaded entry replaced, in a folder a scan reads only
-        // in part, would never load: a new name, or a file past the cap. The
-        // folder's count takes in what memory does not own (a curated
-        // skill), so the way out is worded for that.
+        // in part, is one more than loads: the scan keeps the first names, so
+        // the new one stays out or pushes a loaded one out. The folder's
+        // count takes in what memory does not own (a curated skill), so the
+        // way out is worded for that.
         if (!replaced && FolderFull(entry.type, entry.scope, where)) {
             return Error(std::string("not saved: this scope's ") + TypeName(entry.type) +
                          " folder already holds as many entries as a session reads (" +
                          std::to_string(kMaxEntriesScanned) +
-                         "), so it would never load. Forget a saved one first" +
+                         "), so a new one would not load or would push a loaded one out. "
+                         "Forget a saved one first" +
                          ctx.ResolveToolReferences(" ({tool:memory_forget}, if you have it)") +
                          ", or tell the user");
         }
@@ -506,10 +514,10 @@ public:
         if (!picked.error.empty()) return Error(picked.error);
         const Entry* entry = &visible[picked.index];
         if (!entry->error.empty()) {
-            return Error("the entry " + name + " cannot be read: " + entry->error);
+            return Error("the entry " + ShownName(name) + " cannot be read: " + entry->error);
         }
         const auto body = ReadBody(*entry);
-        if (!body) return Error("the entry " + name + " cannot be read");
+        if (!body) return Error("the entry " + ShownName(name) + " cannot be read");
         nlohmann::json result{{"name", entry->name},
                               {"type", TypeName(entry->type)},
                               {"scope", ScopeName(entry->scope)},
@@ -566,7 +574,7 @@ public:
         // A file another scope shares, one this session may not write (the
         // save's guard): refused without a word of that scope.
         if (SharedWithUnwritableScope(*it, where, *rules)) {
-            return Error(std::string("the ") + TypeName(it->type) + " " + name +
+            return Error(std::string("the ") + TypeName(it->type) + " " + ShownName(name) +
                          " cannot be forgotten in this session");
         }
         std::string error;
