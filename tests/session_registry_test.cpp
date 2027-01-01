@@ -517,6 +517,30 @@ TEST_CASE("two detached quiescent sessions are both reaped by the idle TTL, on s
     CHECK(second->terminated());
 }
 
+TEST_CASE("a brief attach between sweeps restarts the detached-idle TTL",
+          "[session_registry]") {
+    // The quiescence stamp survives an attach no sweep saw; the TTL must
+    // still count from the last detach. Only a lower bound is checked: a
+    // slow run delays the reap, never advances it. The buggy reap counts
+    // from the first detach's stamp, ~1.3s after the second detach.
+    RegistryFixture fixture(200ms);
+    fixture.config.WriteDefaults();
+    constexpr auto kTtl = std::chrono::seconds(2);
+    fixture.options.reaper.detached_idle_ttl = kTtl;
+    fixture.Build();
+
+    auto session = fixture.registry->Create(Params("s1"));
+    Unsubscribe(*session, Subscribe(*session));
+    std::this_thread::sleep_for(700ms);  // stamped quiescent, well short of the TTL
+    REQUIRE_FALSE(session->terminated());
+    const auto handle = Subscribe(*session);
+    const auto last_detach = std::chrono::steady_clock::now();
+    Unsubscribe(*session, handle);
+
+    REQUIRE(testing::WaitForDeadline(10s, [&] { return session->terminated(); }));
+    CHECK(std::chrono::steady_clock::now() - last_detach >= kTtl);
+}
+
 // --- What holds the process up (the idle exit's session half) ---------------
 // The timing half -- linger, Ping, the exit callback -- is ServerHousekeeping's
 // and is tested in server_housekeeping_test.cpp.

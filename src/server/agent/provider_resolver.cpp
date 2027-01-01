@@ -100,6 +100,13 @@ std::string ProviderResolver::ModelRefProblem(std::string_view provider_model) c
         // check cannot always reach the listing (none yet at startup): such a
         // model is unverified, not unset -- the carve-out the default_model
         // check makes.
+        // An entry left out at parse because no loaded plugin registers its
+        // backend is not in provider_entries: name the backend, not a miss.
+        const auto& unavailable = catalog_.unavailable_entries();
+        if (const auto skipped = unavailable.find(ref->provider); skipped != unavailable.end()) {
+            return "'" + std::string(provider_model) + "' needs backend '" + skipped->second +
+                   "', which no loaded plugin registers";
+        }
         const auto& entries = catalog_.provider_entries();
         if (const auto entry = entries.find(ref->provider);
             entry != entries.end() && entry->second.discover) {
