@@ -80,6 +80,10 @@ public:
     void RemoveByAttribution(std::string plugin_name);
 
     // The plugin override, or the core default when none registered. Never null.
+    // A reference, valid after the lock is released: the slot is written
+    // (TrySetOverride) and rolled back (RemoveByAttribution) only while the
+    // loader runs, before the server answers any call that reads it. A
+    // runtime writer would have to hand out shared ownership instead.
     const MentionResolver& Active() const;
     bool has_override() const;
 
