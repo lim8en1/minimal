@@ -131,6 +131,8 @@ Picked PickNamed(const std::vector<Entry>& visible, const nlohmann::json& input,
             return {i, {}};
         }
     }
+    // Echoed: the model's words, on one bounded line.
+    const std::string shown = common::TruncateCodePoints(OneLine(name), kMaxNameChars);
     std::string others;
     for (const auto& e : visible) {
         if (e.name != name) continue;
@@ -138,10 +140,10 @@ Picked PickNamed(const std::vector<Entry>& visible, const nlohmann::json& input,
                   ScopeName(e.scope) + ")";
     }
     if (!others.empty()) {
-        return {0, "no " + type + " named \"" + name + "\" in scope " + scope + "; that name is a " +
-                       others};
+        return {0, "no " + type + " named \"" + shown + "\" in scope " + scope +
+                       "; that name is a " + others};
     }
-    return {0, "no saved entry named \"" + name + "\"; " + NamesOf(visible)};
+    return {0, "no saved entry named \"" + shown + "\"; " + NamesOf(visible)};
 }
 
 // The scopes one tool may use under a preset's rules, in enum order.
@@ -423,19 +425,23 @@ public:
         // In words that say nothing of the other scope: one the preset does
         // not read must not learn of its file from the refusal.
         if (SharedWithUnwritableScope(entry, where, *rules)) return Error(NameTaken(entry));
-        std::error_code exists_ec;
-        if (!replaced && !std::filesystem::exists(entry.path, exists_ec) &&
-            FolderFull(entry.type, entry.scope, where)) {
-            return Error(std::string("not saved: this scope already holds as many ") +
-                         TypeName(entry.type) + "s as a session loads (" +
-                         std::to_string(kMaxEntriesScanned) + "); forget one first" +
-                         ctx.ResolveToolReferences(" ({tool:memory_forget}, if you have it)"));
-        }
         if (entry.type == EntryType::kSkill) {
             if (auto taken =
                     SkillNameTaken(rt, entry, replaced, ctx.project_root, ctx.preset_states)) {
                 return Error(*taken);
             }
+        }
+        // Anything but a loaded entry replaced, in a folder a scan reads only
+        // in part, would never load: a new name, or a file past the cap. The
+        // folder's count takes in what memory does not own (a curated
+        // skill), so the way out is worded for that.
+        if (!replaced && FolderFull(entry.type, entry.scope, where)) {
+            return Error(std::string("not saved: this scope's ") + TypeName(entry.type) +
+                         " folder already holds as many entries as a session reads (" +
+                         std::to_string(kMaxEntriesScanned) +
+                         "), so it would never load. Forget a saved one first" +
+                         ctx.ResolveToolReferences(" ({tool:memory_forget}, if you have it)") +
+                         ", or tell the user");
         }
         if (auto over = OverBudget(visible, entry, settings->budget_tokens,
                                    ctx.ResolveToolReferences("{tool:memory_forget}"))) {

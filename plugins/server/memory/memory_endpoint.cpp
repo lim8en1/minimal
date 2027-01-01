@@ -118,8 +118,11 @@ private:
     static std::string Get(const Locations& where, const nlohmann::json& payload) {
         const auto entry = Named(where, payload);
         if (!entry) return Dump({{"error", "no such entry"}});
+        // Re-read since the scan: gone or broken now is said, not an empty body.
+        const auto body = ReadBody(*entry);
+        if (!body) return Dump({{"error", "the entry cannot be read"}});
         nlohmann::json j = Summary(*entry);
-        j["body"] = ReadBody(*entry).value_or("");
+        j["body"] = *body;
         j["path"] = entry->path.string();
         return Dump({{"entry", j}});
     }
