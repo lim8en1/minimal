@@ -203,6 +203,34 @@ TEST_CASE("observer events: a view shown again after no tab showed it replays no
     CHECK(std::count(events.begin(), events.end(), Kind::TabOpened) == 1);
 }
 
+TEST_CASE("observer events: past the bound, the longest-unshown view is the one forgotten",
+          "[observer_events]") {
+    plugins::ObserverEventDeriver deriver;
+    auto oldest = Tab("t-old", "s-old", true);
+    oldest.turns_started = oldest.turns_ended = 2;
+    deriver.Derive({oldest});
+    deriver.Derive({});
+    // One more unshown view than the bound keeps, each shown after it.
+    for (std::size_t i = 0; i < minimal::client::kObserverUnshownViews; ++i) {
+        auto tab = Tab("t" + std::to_string(i), "s" + std::to_string(i), true);
+        tab.turns_started = tab.turns_ended = 1;
+        deriver.Derive({tab});
+        deriver.Derive({});
+    }
+    const auto turns_started = [](const std::vector<Kind>& kinds) {
+        return std::count(kinds.begin(), kinds.end(), Kind::TurnStarted);
+    };
+    // The newest is kept: reopened, nothing replays.
+    auto newest = Tab("t-again", "s" + std::to_string(minimal::client::kObserverUnshownViews - 1), true);
+    newest.turns_started = newest.turns_ended = 1;
+    CHECK(turns_started(Kinds(deriver.Derive({newest}))) == 0);
+    deriver.Derive({});
+    // The oldest was forgotten: reopened, it is a view made anew.
+    auto again = Tab("t-old-again", "s-old", true);
+    again.turns_started = again.turns_ended = 2;
+    CHECK(turns_started(Kinds(deriver.Derive({again}))) > 0);
+}
+
 TEST_CASE("observer events: metadata reports merged changes only", "[observer_events]") {
     plugins::ObserverEventDeriver deriver;
     auto tab = Tab("t1", "s1", true);

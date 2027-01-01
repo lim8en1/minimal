@@ -76,16 +76,22 @@ std::unique_ptr<WidgetKit> MakeHostWidgetKit(const WidgetKitRegistry& registry);
 class HostMarkdownEngine final : public MarkdownEngine {
 public:
     explicit HostMarkdownEngine(const MarkdownEngineRegistry& registry);
-    void Detach() { registry_.store(nullptr); }
+    // A barrier, as HostFocusProvider's: every call holds the lock (shared)
+    // for its whole run, so once this returns none is still in the engine
+    // its registry is about to destroy -- a plugin's poller rendering
+    // markdown then gets the plain engine. A Stream made before is the
+    // engine's own, not forwarded: not covered.
+    void Detach();
     ftxui::Element Render(std::string_view markdown_text, const Theme& theme) const override;
     ftxui::Element RenderWith(std::string_view markdown_text, const Theme& theme,
                               const MarkdownOptions& options) const override;
     std::unique_ptr<Stream> MakeStream() const override;
 
 private:
-    const MarkdownEngine& Engine() const;
+    const MarkdownEngine& Engine() const;   // under mtx_ (shared)
 
-    std::atomic<const MarkdownEngineRegistry*> registry_;
+    mutable std::shared_mutex mtx_;
+    const MarkdownEngineRegistry* registry_;   // null: detached
     std::unique_ptr<MarkdownEngine> plain_;   // the detached answer
 };
 

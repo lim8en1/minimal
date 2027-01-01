@@ -78,6 +78,14 @@ struct TuiEnvironment {
     TuiEnvironment& operator=(const TuiEnvironment&) = delete;
     TuiEnvironment(TuiEnvironment&&) = delete;
     TuiEnvironment& operator=(TuiEnvironment&&) = delete;
+    // Detaches the markdown and action-keys seams before any member goes:
+    // they forward into the registries and keymap declared after them, and
+    // every owner (the TUI, `minimal status-bar`, a teardown that threw)
+    // unwinds through here. TuiApp::Shutdown detaches them earlier too.
+    ~TuiEnvironment() {
+        if (host_markdown) host_markdown->Detach();
+        if (host_action_keys) host_action_keys->Attach({}, {});
+    }
 
     std::filesystem::path config_dir;
     ColorDepth depth = ColorDepth::Truecolor;
@@ -108,16 +116,17 @@ struct TuiEnvironment {
     std::unique_ptr<plugins::HostCodeHighlighter> host_highlighter;
     // The MarkdownEngine plugins get (forwarding to registries.markdown_engine).
     // Declared before the registries, so every plugin object is gone before
-    // it is -- but it forwards into them: TuiApp::Shutdown detaches it first.
+    // it is -- but it forwards into them: detached first (the destructor).
     std::unique_ptr<plugins::HostMarkdownEngine> host_markdown;
     // The ActionKeys plugins get: attached to `keymap` once it is built. It
-    // outlives `keymap` and `keybindings` the same way, and is detached in
-    // TuiApp::Shutdown the same way.
+    // outlives `keymap` and `keybindings` the same way, and is detached the
+    // same way.
     std::unique_ptr<plugins::HostActionKeys> host_action_keys;
 
     plugins::ClientRegistries registries;
     // The WidgetKit plugins get (forwarding to registries.widget_kit, which it
-    // refers to: declared after it).
+    // refers to: declared after it, so gone before the plugin objects are --
+    // the one seam a plugin's destructor must not use, client_plugin_abi.h).
     std::unique_ptr<plugins::WidgetKit> host_widget_kit;
 
     // The raw action->key-STRING table (core defaults + the user's file +
@@ -201,8 +210,10 @@ bool LoadClientPluginEnvironment(SessionClient* client, TuiEnvironment& out,
 // address -- every reference holder sees the new colors -- but plugins that
 // CACHED colors at OnTheme time need the push to re-read them). Same throw
 // containment as every plugin call: a throw is logged and the plugin kept
-// (with the theme it had). Returns those failures, ready to show: the log is
-// file-only, so the caller says them (stderr at startup, a notice on /theme).
+// (with the theme it had). Returns those failures, ready to show: on /theme
+// the caller says them in a notice (the log is file-only by then); at
+// startup the startup hold puts the logged lines on the terminal, and the
+// caller prints nothing more.
 std::vector<std::string> PushThemeToPlugins(TuiEnvironment& out);
 
 // One registry's claims, as fed to ResolveClientNames. `attributions` points
