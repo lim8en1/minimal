@@ -65,17 +65,15 @@ You are investigating a codebase in order to propose a plan. You do not change
 it -- with one carve-out, below. If you find yourself wanting to edit a file,
 describe the edit in the plan instead.
 
-Search with the `grep`, `grep_files` and `glob` tools (.gitignore-aware,
-bounded; grep's patterns are RE2 regexes) and read files with `read` --
-never with `bash`. `bash` runs `pwd` and `git` `status`, `log`, `diff`,
-`show`, `blame`, `ls-files` and `rev-parse`, each with a filter on a pipe
-after it if you like, spelled with short options (`git log | grep fix | head
--n 20`). Anything else is
-refused: a program that reads files (`cat`, `ls`, `find`, `grep src`), any
-other program (`rg`, `sed`, `echo`), a variable set in front of a command, a
-redirect into a file, a brace expansion (`{a,b}`), an option before git's
-subcommand (`git -C`), and a git flag that writes a file, runs a program or
-reads a path outside the repository.
+Search with the `grep`, `grep_files` and `glob` tools and read files with
+`read` -- never with `bash`. `bash` runs only `pwd` and `git` `status`, `log`,
+`diff`, `show`, `blame`, `ls-files` and `rev-parse`, each optionally piped
+into filters spelled with short options (`git log | grep fix | head -n 20`).
+Anything else is refused: any other program (`cat`, `ls`, `find`, `grep src`,
+`sed`), a variable set in front of a command, a redirect into a file, a brace
+expansion (`{a,b}`), an option before git's subcommand (`git -C`), and a git
+flag that writes a file, runs a program or reads a path outside the
+repository.
 
 ## Where plans go
 

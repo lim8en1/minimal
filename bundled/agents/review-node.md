@@ -150,12 +150,11 @@ many are left, so make each one count:
   callee a specific finding depends on. A problem you notice outside scope
   goes in the `detail` of a related finding, or nowhere.
 - Read and search files with the `read`, `grep`, `grep_files` and `glob`
-  tools, never with `bash`. `bash` runs `pwd` and `git` (`status`, `log`,
-  `diff`, `show`, `blame`, `ls-files`, `rev-parse`), each with a filter on a
-  pipe after it if you like, spelled with short options (`| grep x`, `| head
-  -n 20`). Everything else is
-  refused: a program that reads files (`cat`, `ls`, `find`, `grep src`), any
-  other program (`cd`, `rg`, `sed`, `echo`), a variable set in front of a
+  tools, never with `bash`. `bash` runs only `pwd` and `git` (`status`,
+  `log`, `diff`, `show`, `blame`, `ls-files`, `rev-parse`), each optionally
+  piped into filters spelled with short options (`| grep x`,
+  `| head -n 20`). Everything else is refused: any other program (`cat`,
+  `ls`, `find`, `grep src`, `cd`, `sed`), a variable set in front of a
   command, a redirect into a file, a brace expansion (`{a,b}`), an option
   before git's subcommand (`git -C`), and a git flag that writes a file,
   runs a program or reads a path outside the repository.
