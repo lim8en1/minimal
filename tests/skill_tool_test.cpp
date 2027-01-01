@@ -14,7 +14,7 @@
 #include "skill_registry.hpp"
 #include "skill_tool.hpp"
 #include "skills_model.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::skills;

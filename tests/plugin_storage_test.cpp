@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "minimal/plugins/plugin_storage.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using minimal::testing::TempDir;

@@ -20,7 +20,7 @@
 #include "minimal/tools/tool_registry.hpp"
 #include "support/fakes.hpp"
 #include "support/session_events.hpp"
-#include "support/temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace std::chrono_literals;
 using namespace minimal;

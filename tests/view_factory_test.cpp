@@ -23,8 +23,8 @@
 #include <nlohmann/json.hpp>
 
 #include "chat_renderers_fixture.hpp"
-#include "ftxui_harness.hpp"
 #include "md4c_engine.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "syntax_grammars.hpp"
 
 #include "minimal/client/render/syntax_highlighter.hpp"
@@ -42,6 +42,7 @@
 
 using namespace minimal::client;
 using namespace minimal_test;
+using namespace minimal::testing;
 using minimal::client::prompt_editor::PromptEditorState;
 using minimal::client::chat_view::kFoldDefaultAuto;
 using minimal::client::chat_view::kFoldExpanded;
@@ -2232,7 +2233,7 @@ TEST_CASE("prompt editor: up-arrow walks further back through older entries, "
     // lines here are not commands, so the command gate never opens a list;
     // the plain walk must be unaffected by the history-owns-the-arrows rule.
     // Rendering between the arrows proves it at the same tier.
-    REQUIRE(minimal_test::RenderFrame(editor).find("three") != std::string::npos);
+    REQUIRE(minimal::testing::RenderFrame(editor).find("three") != std::string::npos);
     REQUIRE(SendEvent(editor, ftx::Event::ArrowUp));
     CHECK(state.content == "two");
     REQUIRE(SendEvent(editor, ftx::Event::ArrowUp));

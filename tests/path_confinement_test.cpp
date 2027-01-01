@@ -6,9 +6,9 @@
 
 #include <unistd.h>
 
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/tools/path_confinement.hpp"
 #include "minimal/tools/policy.hpp"
-#include "temp_dir.hpp"
 
 using namespace minimal::tools;
 

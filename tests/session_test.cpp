@@ -37,7 +37,7 @@
 #include "minimal/rpc/transport_channels.hpp"
 #include "minimal/tools/permission_advisor.hpp"
 #include "minimal/mcp/mcp_permission_model.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 #include "bash_session_state.hpp"
 #include "bash_settings.hpp"

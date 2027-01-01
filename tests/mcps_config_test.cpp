@@ -3,7 +3,7 @@
 #include <fstream>
 
 #include "minimal/mcp/mcps_config.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal::config;
 

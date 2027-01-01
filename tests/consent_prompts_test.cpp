@@ -19,7 +19,7 @@
 
 #include "consent_modals.hpp"
 #include "consent_prompts.hpp"
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "widget_kit_fixture.hpp"
 
 #include "minimal/client/plugins/attention_state.hpp"
@@ -31,6 +31,7 @@
 
 using namespace minimal::client::consent_prompts;
 using namespace minimal_test;
+using namespace minimal::testing;
 namespace ftx = ftxui;
 namespace client = minimal::client;
 namespace plugins = minimal::client::plugins;

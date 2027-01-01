@@ -11,7 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "mcp_picker.hpp"
 #include "mcp_picker_model.hpp"
 #include "widget_kit_fixture.hpp"
@@ -101,7 +101,7 @@ public:
 std::string FrameWith(const ftxui::Component& component, const std::string& needle) {
     std::string frame;
     for (int i = 0; i < 500; ++i) {
-        frame = minimal_test::RenderFrame(component, 100, 20);
+        frame = minimal::testing::RenderFrame(component, 100, 20);
         if (frame.find(needle) != std::string::npos) break;
         std::this_thread::sleep_for(5ms);
     }
@@ -117,7 +117,7 @@ TEST_CASE("mcp-view: a refused toggle says why on screen", "[mcp_view]") {
     view.OnShow();
     REQUIRE(FrameWith(component, "alpha").find("alpha") != std::string::npos);
     api.refuse = true;
-    minimal_test::SendEvent(component, ftxui::Event::Return);   // alpha: enable
+    minimal::testing::SendEvent(component, ftxui::Event::Return);   // alpha: enable
     const auto frame = FrameWith(component, "spawn refused");
     CHECK(frame.find("could not enable alpha: spawn refused") != std::string::npos);
 }
@@ -133,12 +133,12 @@ TEST_CASE("mcp-view: a mistyped toggle answer is a failure, and the next toggle 
     view.OnShow();
     REQUIRE(FrameWith(component, "alpha").find("alpha") != std::string::npos);
     api.mistyped = true;
-    minimal_test::SendEvent(component, ftxui::Event::Return);   // alpha: enable
+    minimal::testing::SendEvent(component, ftxui::Event::Return);   // alpha: enable
     CHECK(FrameWith(component, "could not enable alpha").find("could not enable alpha: refused") !=
           std::string::npos);
     api.mistyped = false;
     api.refuse = true;
-    minimal_test::SendEvent(component, ftxui::Event::Return);   // runs: nothing is in flight
+    minimal::testing::SendEvent(component, ftxui::Event::Return);   // runs: nothing is in flight
     CHECK(FrameWith(component, "spawn refused").find("spawn refused") != std::string::npos);
 
     CHECK_NOTHROW(ParseServerList(R"({"servers":[{"name":"x","enabled":"yes","error":1}]})"));
@@ -172,12 +172,12 @@ TEST_CASE("mcp-view: Escape clears a typed filter before the host may close the 
     auto* aware = dynamic_cast<minimal::client::EscapeAware*>(component.get());
     REQUIRE(aware != nullptr);
     CHECK_FALSE(aware->WantsEscape());
-    minimal_test::SendEvent(component, ftxui::Event::Character("zz"));
-    (void)minimal_test::RenderFrame(component, 100, 20);
+    minimal::testing::SendEvent(component, ftxui::Event::Character("zz"));
+    (void)minimal::testing::RenderFrame(component, 100, 20);
     CHECK(aware->WantsEscape());
-    CHECK(minimal_test::RenderFrame(component, 100, 20).find("(no server matches)") !=
+    CHECK(minimal::testing::RenderFrame(component, 100, 20).find("(no server matches)") !=
           std::string::npos);
-    minimal_test::SendEvent(component, ftxui::Event::Escape);
+    minimal::testing::SendEvent(component, ftxui::Event::Escape);
     CHECK_FALSE(aware->WantsEscape());
 }
 
@@ -335,10 +335,10 @@ TEST_CASE("mcp-view: a refused toggle stays on screen when its refetch fails too
     view.OnShow();
     REQUIRE(FrameWith(component, "alpha").find("alpha") != std::string::npos);
     api.Answer(std::nullopt, R"({"ok":false,"error":"spawn refused"})");
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     std::string frame;
     for (int i = 0; i < 500; ++i) {
-        frame = minimal_test::RenderFrame(component, 160, 20);
+        frame = minimal::testing::RenderFrame(component, 160, 20);
         if (frame.find("unavailable") != std::string::npos) break;
         std::this_thread::sleep_for(5ms);
     }
@@ -354,8 +354,8 @@ TEST_CASE("mcp-view: a fresh open starts with a fresh filter", "[mcp_view]") {
     REQUIRE(FrameWith(component, "beta").find("beta") != std::string::npos);
     auto* aware = dynamic_cast<minimal::client::EscapeAware*>(component.get());
     REQUIRE(aware != nullptr);
-    minimal_test::SendEvent(component, ftxui::Event::Character("zz"));
-    (void)minimal_test::RenderFrame(component, 100, 20);
+    minimal::testing::SendEvent(component, ftxui::Event::Character("zz"));
+    (void)minimal::testing::RenderFrame(component, 100, 20);
     REQUIRE(aware->WantsEscape());
     view.OnShow();  // closed and opened again
     CHECK(FrameWith(component, "beta").find("beta") != std::string::npos);

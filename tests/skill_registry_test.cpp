@@ -17,7 +17,7 @@
 #include "minimal/config/project_trust.hpp"
 #include "../plugins/server/skills/policy.hpp"
 #include "skill_registry.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::config;

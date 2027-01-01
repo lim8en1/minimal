@@ -5,7 +5,7 @@
 #include <string>
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::agent;

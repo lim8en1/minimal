@@ -23,8 +23,8 @@
 #include "minimal/config/secrets.hpp"
 #include "minimal/llm/provider_factory_registry.hpp"
 #include "minimal/plugins/plugin_loader.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/tools/tool_registry.hpp"
-#include "temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::testing;

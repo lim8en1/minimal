@@ -17,7 +17,7 @@
 #include "tools-bash/permission.hpp"
 #include "tools-fs/permission.hpp"
 #include "ladder_efforts_hook.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::agent;

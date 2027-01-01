@@ -60,7 +60,7 @@
 #include "minimal/session/session_database.hpp"
 #include "minimal/tools/tool_registry.hpp"
 #include "deadline.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/client/connection_policy.hpp"
 
 extern char** environ;  // posix_spawn's; no header declares it on macOS

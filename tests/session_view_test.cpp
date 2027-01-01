@@ -11,7 +11,7 @@
 #include <thread>
 #include <vector>
 
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "minimal/client/sdk/policy.hpp"
 #include "session_view.hpp"
 #include "widget_kit_fixture.hpp"
@@ -265,7 +265,7 @@ TEST_CASE("the sessions view: this project's first page, a new-session row, open
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 100, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 100, 40); };
     REQUIRE(Eventually([&] { return frame().find("session 0") != std::string::npos; }));
     CHECK(frame().find("more below") != std::string::npos);
     CHECK(frame().find("this project") != std::string::npos);
@@ -273,11 +273,11 @@ TEST_CASE("the sessions view: this project's first page, a new-session row, open
     CHECK_FALSE(host.queries[0].include_all_dirs);
     CHECK(host.queries[0].limit == client::kSessionListPageSize);
 
-    minimal_test::SendEvent(component, ftxui::Event::Return);  // "+ new session"
+    minimal::testing::SendEvent(component, ftxui::Event::Return);  // "+ new session"
     CHECK(host.log() == std::vector<std::string>{"new", "close sessions"});
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // session 1: live
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // session 1: live
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     CHECK(host.log().back() == "close sessions");
     CHECK(host.log()[host.log().size() - 2] == "open s1 live");
 }
@@ -289,12 +289,12 @@ TEST_CASE("the sessions view: arrow-down past the last row loads the next page b
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 100, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 100, 40); };
     REQUIRE(Eventually([&] { return frame().find("more below") != std::string::npos; }));
     for (int i = 0; i < client::kSessionListPageSize + 1; ++i) {
-        minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
+        minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
     }
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // past the end: load more
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // past the end: load more
     REQUIRE(Eventually([&] { return frame().find("more below") == std::string::npos; }));
     REQUIRE(host.queries.size() == 2);
     REQUIRE(host.queries[1].before_id.has_value());
@@ -310,16 +310,16 @@ TEST_CASE("the sessions view: a next_cursor that does not move on ends the listi
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 100, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 100, 40); };
     REQUIRE(Eventually([&] { return frame().find("more below") != std::string::npos; }));
     for (int i = 0; i < client::kSessionListPageSize + 1; ++i) {
-        minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
+        minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
     }
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // past the end: load more
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // past the end: load more
     REQUIRE(Eventually([&] { return frame().find("more below") == std::string::npos; }));
     // The repeated cursor was not taken: past the end again asks nothing.
     for (int i = 0; i < 3 * client::kSessionListPageSize; ++i) {
-        minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
+        minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
     }
     (void)frame();
     CHECK(host.queries.size() == 2);
@@ -334,29 +334,29 @@ TEST_CASE("the sessions view: ctrl+d asks first; Escape or n cancels, y deletes 
     const auto* aware = dynamic_cast<const client::EscapeAware*>(component.get());
     REQUIRE(aware != nullptr);
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 100, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 100, 40); };
     REQUIRE(Eventually([&] { return frame().find("session 0") != std::string::npos; }));
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // session 0
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // session 0
     (void)frame();  // a frame between keys, as a terminal has: the cursor is remembered
-    minimal_test::SendEvent(component, ftxui::Event::CtrlD);
+    minimal::testing::SendEvent(component, ftxui::Event::CtrlD);
     CHECK(frame().find("delete session?") != std::string::npos);
     CHECK(aware->WantsEscape());  // Escape is the confirmation's "cancel", not "close"
-    minimal_test::SendEvent(component, ftxui::Event::Escape);
+    minimal::testing::SendEvent(component, ftxui::Event::Escape);
     CHECK(frame().find("resume a session") != std::string::npos);
     CHECK_FALSE(aware->WantsEscape());
 
-    minimal_test::SendEvent(component, ftxui::Event::CtrlD);
+    minimal::testing::SendEvent(component, ftxui::Event::CtrlD);
     CHECK(frame().find("type to filter") == std::string::npos);  // a question, not a picker
-    minimal_test::SendEvent(component, ftxui::Event::Character('n'));
+    minimal::testing::SendEvent(component, ftxui::Event::Character('n'));
     CHECK(frame().find("resume a session") != std::string::npos);
 
-    minimal_test::SendEvent(component, ftxui::Event::CtrlD);
+    minimal::testing::SendEvent(component, ftxui::Event::CtrlD);
     (void)frame();
     // Enter answers nothing: one keystroke must not delete permanently.
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     CHECK(frame().find("delete session?") != std::string::npos);
     CHECK((host.log().empty() || host.log().back() != "delete s0"));
-    minimal_test::SendEvent(component, ftxui::Event::Character('y'));
+    minimal::testing::SendEvent(component, ftxui::Event::Character('y'));
     REQUIRE(Eventually([&] {
         const auto log = host.log();
         return !log.empty() && log.back() == "delete s0";
@@ -378,13 +378,13 @@ TEST_CASE("the sessions view: a failed delete says so above a non-empty list",
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 100, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 100, 40); };
     REQUIRE(Eventually([&] { return frame().find("session 0") != std::string::npos; }));
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // session 0
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // session 0
     (void)frame();
-    minimal_test::SendEvent(component, ftxui::Event::CtrlD);
+    minimal::testing::SendEvent(component, ftxui::Event::CtrlD);
     (void)frame();
-    minimal_test::SendEvent(component, ftxui::Event::Character('y'));
+    minimal::testing::SendEvent(component, ftxui::Event::Character('y'));
     CHECK(Eventually([&] {
         return frame().find("delete failed: the session is running") != std::string::npos;
     }));
@@ -404,7 +404,7 @@ TEST_CASE("the subagents view: the focused session's children, ended ones behind
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 100, 30); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 100, 30); };
     REQUIRE(Eventually([&] { return frame().find("running child") != std::string::npos; }));
     CHECK(frame().find("ended child") == std::string::npos);
     REQUIRE(host.queries.size() == 1);
@@ -413,10 +413,10 @@ TEST_CASE("the subagents view: the focused session's children, ended ones behind
           std::vector<v1::SessionLiveState>{v1::SESSION_LIVE_STATE_IDLE,
                                             v1::SESSION_LIVE_STATE_RUNNING,
                                             v1::SESSION_LIVE_STATE_WAITING});
-    minimal_test::SendEvent(component, ftxui::Event::CtrlA);
+    minimal::testing::SendEvent(component, ftxui::Event::CtrlA);
     REQUIRE(Eventually([&] { return frame().find("ended child") != std::string::npos; }));
     CHECK(host.queries.back().live_states.empty());
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     CHECK(host.log() ==
           std::vector<std::string>{"member c1", "close subagents"});
 }
@@ -436,13 +436,13 @@ TEST_CASE("the subagents view: arrow-down past the last child loads the next pag
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 100, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 100, 40); };
     REQUIRE(Eventually([&] { return frame().find("more below") != std::string::npos; }));
     for (int i = 0; i < client::kSessionListPageSize; ++i) {
-        minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
+        minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
         (void)frame();
     }
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // past the end: load more
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // past the end: load more
     REQUIRE(Eventually([&] { return frame().find("more below") == std::string::npos; }));
     REQUIRE(host.queries.size() == 2);
     REQUIRE(host.queries[1].before_id.has_value());
@@ -457,28 +457,28 @@ TEST_CASE("the sessions view: a bare 'd' filters, tab sorts, ctrl+a asks for eve
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 100, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 100, 40); };
     REQUIRE(Eventually([&] { return frame().find("session 0") != std::string::npos; }));
 
     // T8: delete moved to ctrl+d; a bare character types into the filter.
-    minimal_test::SendEvent(component, ftxui::Event::Character("d"));
+    minimal::testing::SendEvent(component, ftxui::Event::Character("d"));
     CHECK(frame().find("delete session?") == std::string::npos);
     CHECK(frame().find("/ d") != std::string::npos);
-    minimal_test::SendEvent(component, ftxui::Event::Backspace);
+    minimal::testing::SendEvent(component, ftxui::Event::Backspace);
 
     CHECK(frame().find("sort: recent") != std::string::npos);
-    minimal_test::SendEvent(component, ftxui::Event::Tab);
+    minimal::testing::SendEvent(component, ftxui::Event::Tab);
     CHECK(frame().find("sort: name") != std::string::npos);
 
-    minimal_test::SendEvent(component, ftxui::Event::CtrlA);
+    minimal::testing::SendEvent(component, ftxui::Event::CtrlA);
     REQUIRE(Eventually([&] { return host.queries.size() == 2; }));
     CHECK(host.queries[1].include_all_dirs);
     CHECK_FALSE(host.queries[1].before_id.has_value());  // a fresh first page
     REQUIRE(Eventually([&] { return frame().find("all dirs") != std::string::npos; }));
 
     // A local filter hiding rows is not the server having more pages.
-    minimal_test::SendEvent(component, ftxui::Event::Character("z"));
-    for (int i = 0; i < 3; ++i) minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(component, ftxui::Event::Character("z"));
+    for (int i = 0; i < 3; ++i) minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
     std::this_thread::sleep_for(50ms);
     CHECK(host.queries.size() == 2);
 }
@@ -491,13 +491,13 @@ TEST_CASE("the sessions view: ctrl+d on a live session says why instead of askin
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 120, 40); };
     REQUIRE(Eventually([&] { return frame().find("session 1") != std::string::npos; }));
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);   // session 0
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);   // session 0
     (void)frame();
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);   // session 1, live
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);   // session 1, live
     (void)frame();
-    minimal_test::SendEvent(component, ftxui::Event::CtrlD);
+    minimal::testing::SendEvent(component, ftxui::Event::CtrlD);
     const std::string shown = frame();
     CHECK(shown.find("delete session?") == std::string::npos);
     CHECK(shown.find("cannot be deleted") != std::string::npos);
@@ -511,9 +511,9 @@ TEST_CASE("the sessions view: under a filter the load-more hint says to clear it
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 160, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 160, 40); };
     REQUIRE(Eventually([&] { return frame().find("more below") != std::string::npos; }));
-    minimal_test::SendEvent(component, ftxui::Event::Character("session"));
+    minimal::testing::SendEvent(component, ftxui::Event::Character("session"));
     const std::string shown = frame();
     CHECK(shown.find("more below") == std::string::npos);
     CHECK(shown.find("clear the filter to load") != std::string::npos);
@@ -534,19 +534,19 @@ TEST_CASE("the sessions view: the top level only, groups first and unfolding to 
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 120, 40); };
     REQUIRE(Eventually([&] { return frame().find("review-main · 2 sessions") != std::string::npos; }));
     REQUIRE_FALSE(host.queries.empty());
     CHECK(host.queries[0].roots_only);
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // the group row
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // the group row
     (void)frame();  // a terminal renders between keys: the menu remembers the row
-    minimal_test::SendEvent(component, ftxui::Event::Return);     // unfolds, stays open
+    minimal::testing::SendEvent(component, ftxui::Event::Return);     // unfolds, stays open
     REQUIRE(Eventually([&] { return frame().find("planner") != std::string::npos; }));
     CHECK(host.queries.back().group_id == "01GROUP");
     const auto log = host.log();
     CHECK(std::find(log.begin(), log.end(), "close sessions") == log.end());
     // The cursor stayed on the group row through the rebuild.
-    minimal_test::SendEvent(component, ftxui::Event::ArrowLeft);  // folds again
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowLeft);  // folds again
     REQUIRE(Eventually([&] { return frame().find("planner") == std::string::npos; }));
 }
 
@@ -558,23 +558,23 @@ TEST_CASE("the sessions view: ctrl+k picks a class; → opens a row's children",
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 120, 40); };
     REQUIRE(Eventually([&] { return frame().find("session 0") != std::string::npos; }));
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // session 0 (+2)
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // session 0 (+2)
     (void)frame();
-    minimal_test::SendEvent(component, ftxui::Event::ArrowRight);
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowRight);
     CHECK(host.log().back() == "show subagents");
     {
         std::lock_guard<std::mutex> lock(host.target->mtx);
         CHECK(host.target->session_id == "s0");
     }
 
-    minimal_test::SendEvent(component, ftxui::Event::CtrlK);
+    minimal::testing::SendEvent(component, ftxui::Event::CtrlK);
     REQUIRE(Eventually([&] { return frame().find("keep session: session 0") != std::string::npos; }));
     REQUIRE(Eventually([&] { return frame().find("runs") != std::string::npos; }));
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // runs
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // runs
     (void)frame();
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     CHECK(Eventually([&] {
         const auto log = host.log();
         return std::find(log.begin(), log.end(), "retention s0 runs") != log.end();
@@ -600,23 +600,23 @@ TEST_CASE("the sessions view: a load-more while a group's members are out keeps 
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 120, 40); };
     REQUIRE(Eventually([&] { return frame().find("more below") != std::string::npos; }));
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // the group row
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // the group row
     (void)frame();
-    minimal_test::SendEvent(component, ftxui::Event::Return);     // unfolds: its fetch is held
+    minimal::testing::SendEvent(component, ftxui::Event::Return);     // unfolds: its fetch is held
     (void)frame();
     // Down to the last loaded row and past it: the next page is asked for
     // (the extra presses find it already out).
     for (int i = 0; i < client::kSessionListPageSize + 5; ++i) {
-        minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
+        minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
     }
     (void)frame();
     host.ReleaseMembers();
     // Both answers in (the next page's five rows), then back up to the group.
     REQUIRE(Eventually([&] { return host.QueryCount() == 3; }));
     for (int i = 0; i < client::kSessionListPageSize + 20; ++i) {
-        minimal_test::SendEvent(component, ftxui::Event::ArrowUp);
+        minimal::testing::SendEvent(component, ftxui::Event::ArrowUp);
     }
     CHECK(Eventually([&] { return frame().find("planner") != std::string::npos; }));
 }
@@ -639,11 +639,11 @@ TEST_CASE("the sessions view: an unfolded group lists every member, page by page
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 120, 40); };
     REQUIRE(Eventually([&] { return frame().find("sweep") != std::string::npos; }));
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
     (void)frame();
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     REQUIRE(Eventually([&] { return frame().find("member 0") != std::string::npos; }));
     // The second page asked from the first's next_cursor, and nothing more.
     const auto asked = host.GroupQueries();
@@ -665,7 +665,7 @@ TEST_CASE("the sessions view: a failed group listing is said, not a silent gap",
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 120, 40); };
     REQUIRE(Eventually([&] { return frame().find("review-main") != std::string::npos; }));
     // The host has groups; its next listing of them fails (the worker is
     // idle: the answer above is drawn).
@@ -685,7 +685,7 @@ TEST_CASE("the sessions view: a host that never lists groups shows the plain lis
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 120, 40); };
     REQUIRE(Eventually([&] { return frame().find("alpha") != std::string::npos; }));
     CHECK(frame().find("groups are down") == std::string::npos);
 }
@@ -703,11 +703,11 @@ TEST_CASE("the sessions view: ctrl+d on a group with live members says why inste
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 120, 40); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 120, 40); };
     REQUIRE(Eventually([&] { return frame().find("review-main") != std::string::npos; }));
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // the group row
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // the group row
     (void)frame();
-    minimal_test::SendEvent(component, ftxui::Event::CtrlD);
+    minimal::testing::SendEvent(component, ftxui::Event::CtrlD);
     const std::string shown = frame();
     CHECK(shown.find("cannot be deleted") != std::string::npos);
 }

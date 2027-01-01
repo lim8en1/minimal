@@ -7,8 +7,8 @@
 #include <ftxui/dom/node.hpp>
 #include <ftxui/screen/screen.hpp>
 
-#include "ftxui_harness.hpp"
 #include "minimal/client/sdk/theme.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "notice_line.hpp"
 
 using minimal::client::CommandNotice;
@@ -47,14 +47,14 @@ TEST_CASE("notice line: the persistent notice carries an [x] core can hit", "[no
     plugins::NoticeLineHits hits;
     const auto element = line.Render(model, TestTheme(), hits);
     REQUIRE(element != nullptr);
-    const std::string frame = minimal_test::RenderElement(element, 60, 10);
+    const std::string frame = minimal::testing::RenderElement(element, 60, 10);
 
     // Persistent above temporary; the [x] on the persistent line only.
-    const int error_row = minimal_test::ScreenLineOf(frame, "gateway error: 502");
-    const int temp_row = minimal_test::ScreenLineOf(frame, "copied the reply");
+    const int error_row = minimal::testing::ScreenLineOf(frame, "gateway error: 502");
+    const int temp_row = minimal::testing::ScreenLineOf(frame, "copied the reply");
     REQUIRE(error_row >= 0);
     REQUIRE(temp_row > error_row);
-    CHECK(minimal_test::ScreenLineOf(frame, "[x]") == error_row);
+    CHECK(minimal::testing::ScreenLineOf(frame, "[x]") == error_row);
 
     // The reported box is where the [x] was laid out.
     REQUIRE(hits.close_drawn);
@@ -68,10 +68,10 @@ TEST_CASE("notice line: a temporary notice alone has no close target", "[notice_
     model.temporary = Notice("first line\nsecond line", /*is_error=*/false);
     plugins::NoticeLineHits hits;
     const std::string frame =
-        minimal_test::RenderElement(line.Render(model, TestTheme(), hits), 60, 10);
+        minimal::testing::RenderElement(line.Render(model, TestTheme(), hits), 60, 10);
     // One row per line of the message, not one row drawn over the next.
-    CHECK(minimal_test::ScreenLineOf(frame, "second line") ==
-          minimal_test::ScreenLineOf(frame, "first line") + 1);
+    CHECK(minimal::testing::ScreenLineOf(frame, "second line") ==
+          minimal::testing::ScreenLineOf(frame, "first line") + 1);
     CHECK(frame.find("[x]") == std::string::npos);
     CHECK_FALSE(hits.close_drawn);
 }
@@ -84,7 +84,7 @@ TEST_CASE("notice line: an empty persistent notice still draws its [x]", "[notic
     model.persistent = Notice("", /*is_error=*/true);
     plugins::NoticeLineHits hits;
     const std::string frame =
-        minimal_test::RenderElement(line.Render(model, TestTheme(), hits), 60, 10);
+        minimal::testing::RenderElement(line.Render(model, TestTheme(), hits), 60, 10);
     CHECK(frame.find("[x]") != std::string::npos);
     CHECK(hits.close_drawn);
 }
@@ -99,10 +99,10 @@ TEST_CASE("notice line: the [x] hits only on its own row when the first line wra
     plugins::NoticeLineHits hits;
     const auto element = line.Render(model, TestTheme(), hits);
     REQUIRE(element != nullptr);
-    const std::string frame = minimal_test::RenderElement(element, 40, 10);
-    const int x_row = minimal_test::ScreenLineOf(frame, "[x]");
+    const std::string frame = minimal::testing::RenderElement(element, 40, 10);
+    const int x_row = minimal::testing::ScreenLineOf(frame, "[x]");
     REQUIRE(x_row >= 0);
-    REQUIRE(minimal_test::ScreenLineOf(frame, "word19") > x_row);   // it did wrap
+    REQUIRE(minimal::testing::ScreenLineOf(frame, "word19") > x_row);   // it did wrap
     REQUIRE(hits.close_drawn);
     CHECK(hits.close->y_min == x_row);
     CHECK(hits.close->y_max == x_row);

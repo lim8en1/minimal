@@ -14,8 +14,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
-#include "ftxui_harness.hpp"
 #include "minimal/client/view/modal_host.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -25,8 +25,8 @@
 #include <ftxui/dom/elements.hpp>
 
 using minimal::client::MakeModalHost;
-using minimal_test::RenderFrame;
-using minimal_test::SendEvent;
+using minimal::testing::RenderFrame;
+using minimal::testing::SendEvent;
 using ftxui::Modal;
 
 namespace {

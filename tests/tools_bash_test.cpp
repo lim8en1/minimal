@@ -41,7 +41,7 @@
 #include "command_scanner.hpp"
 #include "bash_process.hpp"
 #include "minimal/sidecar/memory_scope.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "tools-bash/permission.hpp"
 
 using namespace minimal;

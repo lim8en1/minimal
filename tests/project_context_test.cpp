@@ -5,8 +5,8 @@
 #include <limits>
 #include <string>
 
+#include "minimal/testing/temp_dir.hpp"
 #include "project_context.hpp"
-#include "temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::project_context;

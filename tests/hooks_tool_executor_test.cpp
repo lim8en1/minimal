@@ -8,8 +8,8 @@
 
 #include "fakes.hpp"
 #include "minimal/hooks/hook_dispatcher.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/tools/tool_executor.hpp"
-#include "temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::testing;

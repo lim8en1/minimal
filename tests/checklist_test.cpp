@@ -26,7 +26,7 @@
 #include "minimal/plugins/plugin_storage.hpp"
 #include "minimal/tools/tool.hpp"
 #include "../plugins/server/checklist/rpc_service.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using minimal::testing::TempDir;

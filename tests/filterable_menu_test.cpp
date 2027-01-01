@@ -12,7 +12,7 @@
 
 #include <ftxui/component/event.hpp>
 
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "minimal/client/sdk/theme.hpp"
 #include "filterable_menu.hpp"
 
@@ -129,12 +129,12 @@ TEST_CASE("filterable menu: Esc clears a typed filter before it closes",
           "[filterable_menu]") {
     MenuFixture fx;
     auto menu = fx.Make({Item("alpha"), Item("beta")});
-    minimal_test::SendEvent(menu, ftxui::Event::Character("b"));
-    CHECK(minimal_test::RenderFrame(menu).find("alpha") == std::string::npos);
-    minimal_test::SendEvent(menu, ftxui::Event::Escape);
+    minimal::testing::SendEvent(menu, ftxui::Event::Character("b"));
+    CHECK(minimal::testing::RenderFrame(menu).find("alpha") == std::string::npos);
+    minimal::testing::SendEvent(menu, ftxui::Event::Escape);
     CHECK(fx.closes == 0);
-    CHECK(minimal_test::RenderFrame(menu).find("alpha") != std::string::npos);
-    minimal_test::SendEvent(menu, ftxui::Event::Escape);
+    CHECK(minimal::testing::RenderFrame(menu).find("alpha") != std::string::npos);
+    minimal::testing::SendEvent(menu, ftxui::Event::Escape);
     CHECK(fx.closes == 1);
 }
 
@@ -142,12 +142,12 @@ TEST_CASE("filterable menu: ctrl+u clears the filter; control bytes are not filt
           "[filterable_menu]") {
     MenuFixture fx;
     auto menu = fx.Make({Item("alpha"), Item("beta")});
-    minimal_test::SendEvent(menu, ftxui::Event::Character("zz"));
-    CHECK(minimal_test::RenderFrame(menu).find("(nothing)") != std::string::npos);
-    minimal_test::SendEvent(menu, ftxui::Event::Character(std::string(1, '\x15')));
-    CHECK(minimal_test::RenderFrame(menu).find("alpha") != std::string::npos);
-    minimal_test::SendEvent(menu, ftxui::Event::Character(std::string(1, '\x02')));   // ctrl+b
-    CHECK(minimal_test::RenderFrame(menu).find("alpha") != std::string::npos);
+    minimal::testing::SendEvent(menu, ftxui::Event::Character("zz"));
+    CHECK(minimal::testing::RenderFrame(menu).find("(nothing)") != std::string::npos);
+    minimal::testing::SendEvent(menu, ftxui::Event::Character(std::string(1, '\x15')));
+    CHECK(minimal::testing::RenderFrame(menu).find("alpha") != std::string::npos);
+    minimal::testing::SendEvent(menu, ftxui::Event::Character(std::string(1, '\x02')));   // ctrl+b
+    CHECK(minimal::testing::RenderFrame(menu).find("alpha") != std::string::npos);
 }
 
 TEST_CASE("filterable menu: MenuMemory carries filter and cursor into a rebuilt component",
@@ -158,17 +158,17 @@ TEST_CASE("filterable menu: MenuMemory carries filter and cursor into a rebuilt 
     auto memory = std::make_shared<MenuMemory>();
     auto first = fx.Make({Item("apple"), Item("apricot"), Item("banana")},
                          MenuStatus{.loading = true, .error = {}, .memory = memory});
-    minimal_test::SendEvent(first, ftxui::Event::Character("ap"));
-    minimal_test::SendEvent(first, ftxui::Event::ArrowDown);
-    (void)minimal_test::RenderFrame(first);
+    minimal::testing::SendEvent(first, ftxui::Event::Character("ap"));
+    minimal::testing::SendEvent(first, ftxui::Event::ArrowDown);
+    (void)minimal::testing::RenderFrame(first);
     CHECK(memory->filter == "ap");
     CHECK(memory->selected_id == "apricot");
 
     auto rebuilt = fx.Make({Item("apple"), Item("apricot"), Item("banana"), Item("apex")},
                            MenuStatus{.loading = false, .error = {}, .memory = memory});
-    const auto frame = minimal_test::RenderFrame(rebuilt);
+    const auto frame = minimal::testing::RenderFrame(rebuilt);
     CHECK(frame.find("banana") == std::string::npos);   // the filter survived
-    minimal_test::SendEvent(rebuilt, ftxui::Event::Return);
+    minimal::testing::SendEvent(rebuilt, ftxui::Event::Return);
     REQUIRE(fx.selected.size() == 1);
     CHECK(fx.selected.front() == "apricot");            // so did the cursor
 }
@@ -178,11 +178,11 @@ TEST_CASE("filterable menu: a filter that drops the highlighted row lands on its
     // The old index used to be clamped into the shorter list: its LAST row.
     MenuFixture fx;
     auto menu = fx.Make({Item("apple"), Item("berry"), Item("blue"), Item("bolt"), Item("zest")});
-    for (int i = 0; i < 4; ++i) minimal_test::SendEvent(menu, ftxui::Event::ArrowDown);
-    (void)minimal_test::RenderFrame(menu);
-    minimal_test::SendEvent(menu, ftxui::Event::Character("b"));
-    (void)minimal_test::RenderFrame(menu);
-    minimal_test::SendEvent(menu, ftxui::Event::Return);
+    for (int i = 0; i < 4; ++i) minimal::testing::SendEvent(menu, ftxui::Event::ArrowDown);
+    (void)minimal::testing::RenderFrame(menu);
+    minimal::testing::SendEvent(menu, ftxui::Event::Character("b"));
+    (void)minimal::testing::RenderFrame(menu);
+    minimal::testing::SendEvent(menu, ftxui::Event::Return);
     REQUIRE(fx.selected.size() == 1);
     CHECK(fx.selected.front() == "berry");
 }
@@ -196,9 +196,9 @@ TEST_CASE("filterable menu: while a filter is typed the hint says esc clears it"
     auto menu = MakeFilterableMenuModal(
         [](const std::string&) { return std::vector<MenuRow>{Item("alpha")}; }, spec,
         {.on_select = nullptr, .on_close = nullptr, .on_extra_key = nullptr}, fx.theme);
-    CHECK(minimal_test::RenderFrame(menu).find("esc: close") != std::string::npos);
-    minimal_test::SendEvent(menu, ftxui::Event::Character("a"));
-    const auto frame = minimal_test::RenderFrame(menu);
+    CHECK(minimal::testing::RenderFrame(menu).find("esc: close") != std::string::npos);
+    minimal::testing::SendEvent(menu, ftxui::Event::Character("a"));
+    const auto frame = minimal::testing::RenderFrame(menu);
     CHECK(frame.find("esc: clear filter") != std::string::npos);
     CHECK(frame.find("esc: close") == std::string::npos);
     CHECK(frame.find("enter: pick") != std::string::npos);
@@ -208,13 +208,13 @@ TEST_CASE("filterable menu: an empty list says loading, or why the fetch failed"
           "[filterable_menu]") {
     MenuFixture fx;
     auto loading = fx.Make({}, MenuStatus{.loading = true, .error = {}, .memory = nullptr});
-    const auto loading_frame = minimal_test::RenderFrame(loading);
+    const auto loading_frame = minimal::testing::RenderFrame(loading);
     CHECK(loading_frame.find("loading") != std::string::npos);
     CHECK(loading_frame.find("(nothing)") == std::string::npos);
 
     auto failed =
         fx.Make({}, MenuStatus{.loading = false, .error = "deadline exceeded", .memory = nullptr});
-    CHECK(minimal_test::RenderFrame(failed).find("deadline exceeded") != std::string::npos);
+    CHECK(minimal::testing::RenderFrame(failed).find("deadline exceeded") != std::string::npos);
 }
 
 }  // namespace minimal::client::ui_kit

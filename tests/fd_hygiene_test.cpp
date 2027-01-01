@@ -15,7 +15,7 @@
 #include <unistd.h>
 
 #include "minimal/common/fd_hygiene.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 TEST_CASE("MarkInheritedFdsCloseOnExec marks descriptors opened without O_CLOEXEC",
           "[fd_hygiene]") {

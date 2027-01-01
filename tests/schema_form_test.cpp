@@ -13,7 +13,7 @@
 #include <thread>
 
 #include "config_view.hpp"
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "widget_kit_fixture.hpp"
 #include "minimal/client/view/modal_host.hpp"
 #include "schema_form.hpp"
@@ -159,10 +159,10 @@ TEST_CASE("form rows carry why a field is unused, and the form says it", "[schem
     client::SchemaFormState state = FormState("t", describe);
     const auto theme = TestTheme();
     auto form = client::ui_kit::MakeSchemaForm([&] { return state; }, {}, theme);
-    std::string frame = minimal_test::RenderFrame(form, 100, 24);
+    std::string frame = minimal::testing::RenderFrame(form, 100, 24);
     CHECK(frame.find("not used") != std::string::npos);
-    for (int i = 0; i < 3; ++i) minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    frame = minimal_test::RenderFrame(form, 100, 24);
+    for (int i = 0; i < 3; ++i) minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    frame = minimal::testing::RenderFrame(form, 100, 24);
     CHECK(frame.find("Not used while mode is slow.") != std::string::npos);
 }
 
@@ -181,34 +181,34 @@ TEST_CASE("the form: toggle, cycle, edit, reset; the editor claims Escape", "[sc
     const auto* aware = dynamic_cast<const client::EscapeAware*>(form.get());
     REQUIRE(aware != nullptr);
 
-    const std::string frame = minimal_test::RenderFrame(form, 100, 24);
+    const std::string frame = minimal::testing::RenderFrame(form, 100, 24);
     CHECK(frame.find("timeout_ms") != std::string::npos);
     CHECK(frame.find("restart pending") != std::string::npos);
     CHECK(frame.find("Turns it on.") != std::string::npos);  // the first row's doc
 
-    minimal_test::SendEvent(form, ftxui::Event::Return);  // enabled: toggle
+    minimal::testing::SendEvent(form, ftxui::Event::Return);  // enabled: toggle
     REQUIRE(sets.size() == 1);
     CHECK(sets[0] == std::pair<std::string, std::string>{"enabled", "false"});
 
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);  // mode
-    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);  // mode
+    minimal::testing::SendEvent(form, ftxui::Event::Character('d'));
     CHECK(unsets == std::vector<std::string>{"mode"});
 
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);  // over the header: timeout_ms
-    minimal_test::SendEvent(form, ftxui::Event::Return);     // opens the editor at "1000"
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);  // over the header: timeout_ms
+    minimal::testing::SendEvent(form, ftxui::Event::Return);     // opens the editor at "1000"
     CHECK(aware->WantsEscape());
-    minimal_test::SendEvent(form, ftxui::Event::Backspace);
-    minimal_test::SendEvent(form, ftxui::Event::Character('5'));
-    minimal_test::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Backspace);
+    minimal::testing::SendEvent(form, ftxui::Event::Character('5'));
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
     REQUIRE(sets.size() == 2);
     CHECK(sets[1] == std::pair<std::string, std::string>{"net.timeout_ms", "1005"});
 
-    minimal_test::SendEvent(form, ftxui::Event::Return);  // editor again
-    minimal_test::SendEvent(form, ftxui::Event::Escape);  // cancelled: nothing sent
+    minimal::testing::SendEvent(form, ftxui::Event::Return);  // editor again
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);  // cancelled: nothing sent
     CHECK(sets.size() == 2);
     CHECK_FALSE(back);   // the editor's Escape only closed the editor
 
-    minimal_test::SendEvent(form, ftxui::Event::ArrowLeft);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowLeft);
     CHECK(back);
 }
 
@@ -227,9 +227,9 @@ TEST_CASE("Enter on an untouched secret does not erase it", "[schema_form][regre
         [&] { return state; },
         {.on_set = [&](const std::string& p, const std::string& t) { sets.emplace_back(p, t); }},
         theme);
-    for (int i = 0; i < 3; ++i) minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(form, ftxui::Event::Return);  // net.api_key: the editor, empty
-    minimal_test::SendEvent(form, ftxui::Event::Return);  // nothing typed
+    for (int i = 0; i < 3; ++i) minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);  // net.api_key: the editor, empty
+    minimal::testing::SendEvent(form, ftxui::Event::Return);  // nothing typed
     CHECK(sets.empty());
     const auto* aware = dynamic_cast<const client::EscapeAware*>(form.get());
     REQUIRE(aware != nullptr);
@@ -250,7 +250,7 @@ TEST_CASE("the selected field's details and the status stay on screen below a lo
     client::SchemaFormState state = FormState("t", describe, "enabled saved -- the outcome");
     const auto theme = TestTheme();
     auto form = client::ui_kit::MakeSchemaForm([&] { return state; }, {}, theme);
-    const std::string frame = minimal_test::RenderFrame(form, 100, 24);
+    const std::string frame = minimal::testing::RenderFrame(form, 100, 24);
     CHECK(frame.find("enabled saved -- the outcome") != std::string::npos);
     CHECK(frame.find("Turns it on.") != std::string::npos);
     CHECK(frame.find("esc: close") != std::string::npos);  // the hints too
@@ -270,17 +270,17 @@ TEST_CASE("while an edit is in flight the form takes no edit keys", "[schema_for
         {.on_set = [&](const std::string& p, const std::string& t) { sets.emplace_back(p, t); },
          .on_unset = [&](const std::string& p) { unsets.push_back(p); }},
         theme);
-    minimal_test::SendEvent(form, ftxui::Event::Return);
-    minimal_test::SendEvent(form, ftxui::Event::Character(' '));
-    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Character(' '));
+    minimal::testing::SendEvent(form, ftxui::Event::Character('d'));
     CHECK(sets.empty());
     CHECK(unsets.empty());
-    CHECK(minimal_test::RenderFrame(form, 100, 24).find("saving...") != std::string::npos);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);  // moving is fine
-    minimal_test::SendEvent(form, ftxui::Event::ArrowUp);
+    CHECK(minimal::testing::RenderFrame(form, 100, 24).find("saving...") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);  // moving is fine
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowUp);
 
     state.busy = false;
-    minimal_test::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
     CHECK(sets.size() == 1);
 }
 
@@ -288,21 +288,21 @@ TEST_CASE("a secret is typed masked", "[schema_form][regression]") {
     client::SchemaFormState state = FormState("t", kDescribe);
     const auto theme = TestTheme();
     auto form = client::ui_kit::MakeSchemaForm([&] { return state; }, {}, theme);
-    for (int i = 0; i < 3; ++i) minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(form, ftxui::Event::Return);  // net.api_key: the editor
+    for (int i = 0; i < 3; ++i) minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);  // net.api_key: the editor
     for (const char c : std::string("sk-typed")) {
-        minimal_test::SendEvent(form, ftxui::Event::Character(c));
+        minimal::testing::SendEvent(form, ftxui::Event::Character(c));
     }
-    const std::string frame = minimal_test::RenderFrame(form, 100, 24);
+    const std::string frame = minimal::testing::RenderFrame(form, 100, 24);
     CHECK(frame.find("sk-typed") == std::string::npos);
     CHECK(frame.find("empty keeps the current key") != std::string::npos);
 
     // A plain field's editor shows its text.
-    minimal_test::SendEvent(form, ftxui::Event::Escape);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowUp);  // net.timeout_ms
-    minimal_test::SendEvent(form, ftxui::Event::Return);
-    minimal_test::SendEvent(form, ftxui::Event::Character('7'));
-    CHECK(minimal_test::RenderFrame(form, 100, 24).find("10007") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowUp);  // net.timeout_ms
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Character('7'));
+    CHECK(minimal::testing::RenderFrame(form, 100, 24).find("10007") != std::string::npos);
 }
 
 TEST_CASE("resetting a set secret takes a second d", "[schema_form][regression]") {
@@ -313,19 +313,19 @@ TEST_CASE("resetting a set secret takes a second d", "[schema_form][regression]"
     auto form = client::ui_kit::MakeSchemaForm(
         [&] { return state; }, {.on_unset = [&](const std::string& p) { unsets.push_back(p); }},
         theme);
-    for (int i = 0; i < 3; ++i) minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
+    for (int i = 0; i < 3; ++i) minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(form, ftxui::Event::Character('d'));
     CHECK(unsets.empty());
-    CHECK(minimal_test::RenderFrame(form, 100, 24).find("d again") != std::string::npos);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowUp);    // any other key calls it off
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
+    CHECK(minimal::testing::RenderFrame(form, 100, 24).find("d again") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowUp);    // any other key calls it off
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(form, ftxui::Event::Character('d'));
     CHECK(unsets.empty());
-    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
+    minimal::testing::SendEvent(form, ftxui::Event::Character('d'));
     CHECK(unsets == std::vector<std::string>{"net.api_key"});
 
-    minimal_test::SendEvent(form, ftxui::Event::ArrowUp);  // a plain field: one d
-    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowUp);  // a plain field: one d
+    minimal::testing::SendEvent(form, ftxui::Event::Character('d'));
     CHECK(unsets.size() == 2);
 }
 
@@ -341,11 +341,11 @@ TEST_CASE("a refused edit reopens the editor with what was typed", "[schema_form
         theme);
     const auto* aware = dynamic_cast<const client::EscapeAware*>(form.get());
     REQUIRE(aware != nullptr);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);  // net.timeout_ms
-    minimal_test::SendEvent(form, ftxui::Event::Return);
-    minimal_test::SendEvent(form, ftxui::Event::Character('x'));
-    minimal_test::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);  // net.timeout_ms
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Character('x'));
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
     REQUIRE(sets.size() == 1);
     CHECK_FALSE(aware->WantsEscape());
 
@@ -353,10 +353,10 @@ TEST_CASE("a refused edit reopens the editor with what was typed", "[schema_form
     state.status_is_error = true;
     state.error_path = "net.timeout_ms";
     ++state.generation;
-    (void)minimal_test::RenderFrame(form, 100, 24);
+    (void)minimal::testing::RenderFrame(form, 100, 24);
     CHECK(aware->WantsEscape());
-    minimal_test::SendEvent(form, ftxui::Event::Backspace);
-    minimal_test::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Backspace);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
     REQUIRE(sets.size() == 2);
     CHECK(sets[1] == std::pair<std::string, std::string>{"net.timeout_ms", "1000"});
 
@@ -365,7 +365,7 @@ TEST_CASE("a refused edit reopens the editor with what was typed", "[schema_form
     state.status_is_error = false;
     state.error_path.clear();
     ++state.generation;
-    (void)minimal_test::RenderFrame(form, 100, 24);
+    (void)minimal::testing::RenderFrame(form, 100, 24);
     CHECK_FALSE(aware->WantsEscape());
 }
 
@@ -384,12 +384,12 @@ TEST_CASE("the plugin modal host gives Escape to an editor that wants it, else c
     int closed = 0;
     auto host = client::MakePluginModalHost(slot, show, [&] { ++closed; });
 
-    minimal_test::SendEvent(host, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(host, ftxui::Event::ArrowDown);  // net.timeout_ms
-    minimal_test::SendEvent(host, ftxui::Event::Return);     // editing
-    minimal_test::SendEvent(host, ftxui::Event::Escape);     // cancels the edit
+    minimal::testing::SendEvent(host, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(host, ftxui::Event::ArrowDown);  // net.timeout_ms
+    minimal::testing::SendEvent(host, ftxui::Event::Return);     // editing
+    minimal::testing::SendEvent(host, ftxui::Event::Escape);     // cancels the edit
     CHECK(closed == 0);
-    minimal_test::SendEvent(host, ftxui::Event::Escape);     // now closes
+    minimal::testing::SendEvent(host, ftxui::Event::Escape);     // now closes
     CHECK(closed == 1);
     CHECK(sets.empty());
 }
@@ -595,18 +595,18 @@ TEST_CASE("config-view: an enum and a model ref are chosen from a list, not type
     REQUIRE(aware != nullptr);
     view.feed().Open("sample");
     REQUIRE(Eventually([&] { return !view.feed().form().describe.is_null(); }));
-    const auto frame = [&] { return minimal_test::RenderFrame(component, 100, 30); };
+    const auto frame = [&] { return minimal::testing::RenderFrame(component, 100, 30); };
     (void)frame();
 
     // mode (an enum): its choices, the current one under the cursor.
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     std::string shown = frame();
     CHECK(shown.find("slow  (current)") != std::string::npos);
     CHECK(shown.find("fast  (default)") != std::string::npos);
     CHECK(aware->WantsEscape());  // Escape goes back to the form, not out
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // off
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // off
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     auto calls = api.WaitFor(3);  // describe, set, describe
     REQUIRE(calls.size() >= 2);
     CHECK(calls[1] == R"(plugins set {"key":"mode","name":"sample","text":"off"})");
@@ -616,32 +616,32 @@ TEST_CASE("config-view: an enum and a model ref are chosen from a list, not type
 
     // model (a model ref; top-level, so right after mode): the server's
     // models, and "empty" to unset.
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     REQUIRE(Eventually([&] { return frame().find("alpha") != std::string::npos; }));
     CHECK(frame().find("empty -- the session's own model") != std::string::npos);
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);  // onto the "main" header...
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);  // onto the "main" header...
     (void)frame();                                                 // ...a frame walks past it
-    minimal_test::SendEvent(component, ftxui::Event::Return);      // main/alpha
+    minimal::testing::SendEvent(component, ftxui::Event::Return);      // main/alpha
     calls = api.WaitFor(5);
     REQUIRE(calls.size() >= 4);
     CHECK(calls[3] == R"(plugins set {"key":"model","name":"sample","text":"main/alpha"})");
     REQUIRE(Eventually([&] { return !view.feed().form().busy; }));
 
-    minimal_test::SendEvent(component, ftxui::Event::Return);  // the chooser again
+    minimal::testing::SendEvent(component, ftxui::Event::Return);  // the chooser again
     REQUIRE(Eventually([&] { return frame().find("alpha") != std::string::npos; }));
-    minimal_test::SendEvent(component, ftxui::Event::Return);  // the "empty" row: unset
+    minimal::testing::SendEvent(component, ftxui::Event::Return);  // the "empty" row: unset
     calls = api.WaitFor(7);
     REQUIRE(calls.size() >= 6);
     CHECK(calls[5] == R"(plugins unset {"key":"model","name":"sample"})");
 
     // Escape in a chooser returns to the form.
     REQUIRE(Eventually([&] { return !view.feed().form().busy; }));
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     CHECK(aware->WantsEscape());
-    minimal_test::SendEvent(component, ftxui::Event::Escape);
+    minimal::testing::SendEvent(component, ftxui::Event::Escape);
     CHECK(frame().find("timeout_ms") != std::string::npos);   // the chooser closed
-    minimal_test::SendEvent(component, ftxui::Event::Escape);   // the form steps back
+    minimal::testing::SendEvent(component, ftxui::Event::Escape);   // the form steps back
     CHECK(view.feed().open_plugin().empty());
     CHECK_FALSE(aware->WantsEscape());   // the list: Escape closes the view
 }
@@ -680,8 +680,8 @@ TEST_CASE("config-view survives random navigation, keys and mouse", "[schema_for
     };
     for (int i = 0; i < 3000; ++i) {
         const ftxui::Event event = pick(3) == 0 ? mouse() : keys[pick(15)];
-        minimal_test::SendEvent(component, event);
-        if (pick(3) == 0) (void)minimal_test::RenderFrame(component, 100, 30);
+        minimal::testing::SendEvent(component, event);
+        if (pick(3) == 0) (void)minimal::testing::RenderFrame(component, 100, 30);
         if (pick(50) == 0) std::this_thread::sleep_for(2ms);  // let answers land
     }
     SUCCEED("no crash");
@@ -699,13 +699,13 @@ TEST_CASE("the form: Backspace stays, Escape and left step back", "[schema_form]
                                                {.on_back = [&] { ++backs; }}, theme);
     const auto* aware = dynamic_cast<const client::EscapeAware*>(form.get());
     REQUIRE(aware != nullptr);
-    (void)minimal_test::RenderFrame(form, 100, 24);
-    minimal_test::SendEvent(form, ftxui::Event::Backspace);
+    (void)minimal::testing::RenderFrame(form, 100, 24);
+    minimal::testing::SendEvent(form, ftxui::Event::Backspace);
     CHECK(backs == 0);
     CHECK(aware->WantsEscape());   // there is a level to step back to
-    minimal_test::SendEvent(form, ftxui::Event::Escape);
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);
     CHECK(backs == 1);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowLeft);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowLeft);
     CHECK(backs == 2);
     // Without a level to go back to, Escape is the host's (closes the view).
     auto bare = client::ui_kit::MakeSchemaForm([&] { return state; }, {}, theme);
@@ -721,17 +721,17 @@ TEST_CASE("the form: only live fields are tagged; the hints follow the row",
         [&] { return state; }, {.on_set = [](const std::string&, const std::string&) {},
                                 .on_back = [] {}},
         theme);
-    std::string frame = minimal_test::RenderFrame(form, 110, 24);
+    std::string frame = minimal::testing::RenderFrame(form, 110, 24);
     CHECK(frame.find("live") != std::string::npos);
     CHECK(frame.find("  restart\n") == std::string::npos);
     CHECK(frame.find("restart ") == frame.find("restart pending"));   // only the pending mark
     CHECK(frame.find("enter/space: toggle") != std::string::npos);   // enabled: a boolean
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);          // mode: set, an enum
-    frame = minimal_test::RenderFrame(form, 110, 24);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);          // mode: set, an enum
+    frame = minimal::testing::RenderFrame(form, 110, 24);
     CHECK(frame.find("enter/space: next value") != std::string::npos);
     CHECK(frame.find("d/del: reset to default") != std::string::npos);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);          // net.timeout_ms
-    frame = minimal_test::RenderFrame(form, 110, 24);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);          // net.timeout_ms
+    frame = minimal::testing::RenderFrame(form, 110, 24);
     CHECK(frame.find("enter: edit") != std::string::npos);
     CHECK(frame.find("d/del") == std::string::npos);                 // at its default
 }
@@ -752,8 +752,8 @@ TEST_CASE("the form: a cut value is shown whole below; widths count columns",
     client::SchemaFormState state = FormState("t", describe);
     const auto theme = TestTheme();
     auto form = client::ui_kit::MakeSchemaForm([&] { return state; }, {}, theme);
-    for (int i = 0; i < 4; ++i) minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    const std::string frame = minimal_test::RenderFrame(form, 120, 30);
+    for (int i = 0; i < 4; ++i) minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    const std::string frame = minimal::testing::RenderFrame(form, 120, 30);
     CHECK(frame.find("= " + url) != std::string::npos);
     // The wide label is cut to the column (minus its indent), not past it:
     // its value starts at the same screen column as every other row's.
@@ -776,23 +776,23 @@ TEST_CASE("config-view: filters ignore case; reopening keeps the form and the se
     auto component = view.component();
     view.feed().RefreshList();
     REQUIRE(Eventually([&] { return !view.feed().list().rows.empty(); }));
-    (void)minimal_test::RenderFrame(component, 100, 30);
+    (void)minimal::testing::RenderFrame(component, 100, 30);
     for (const char c : std::string("SAMP")) {
-        minimal_test::SendEvent(component, ftxui::Event::Character(std::string(1, c)));
+        minimal::testing::SendEvent(component, ftxui::Event::Character(std::string(1, c)));
     }
-    CHECK(minimal_test::RenderFrame(component, 100, 30).find("sample") != std::string::npos);
+    CHECK(minimal::testing::RenderFrame(component, 100, 30).find("sample") != std::string::npos);
 
     view.feed().Open("sample");
     REQUIRE(Eventually([&] { return !view.feed().form().describe.is_null(); }));
-    (void)minimal_test::RenderFrame(component, 100, 30);
-    minimal_test::SendEvent(component, ftxui::Event::ArrowDown);   // mode
+    (void)minimal::testing::RenderFrame(component, 100, 30);
+    minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);   // mode
     // Read BEFORE OnShow: the reopen it starts is asynchronous, and one that
     // lands before a later read leaves nothing for the wait below to see.
     const auto generation = view.feed().form().generation;
     view.OnShow();                                                 // the view shown again
     CHECK_FALSE(view.feed().form().describe.is_null());            // no "loading" flash
     REQUIRE(Eventually([&] { return view.feed().form().generation > generation; }));
-    const std::string frame = minimal_test::RenderFrame(component, 100, 30);
+    const std::string frame = minimal::testing::RenderFrame(component, 100, 30);
     CHECK(frame.find("enter: choose") != std::string::npos);   // still on mode (an enum)
 }
 
@@ -817,7 +817,7 @@ const json kListDescribe = json::parse(R"({
 })");
 
 void Type(ftxui::Component& form, const std::string& text) {
-    for (const char c : text) minimal_test::SendEvent(form, ftxui::Event::Character(c));
+    for (const char c : text) minimal::testing::SendEvent(form, ftxui::Event::Character(c));
 }
 
 }  // namespace
@@ -867,11 +867,11 @@ TEST_CASE("config-view: a client plugin toggle refused at once stays off",
     auto component = view.component();
     view.feed().RefreshList();
     REQUIRE(Eventually([&] { return !view.feed().list().rows.empty(); }));
-    (void)minimal_test::RenderFrame(component, 100, 30);
+    (void)minimal::testing::RenderFrame(component, 100, 30);
     Type(component, "tuiplug");
-    (void)minimal_test::RenderFrame(component, 100, 30);
-    minimal_test::SendEvent(component, ftxui::Event::Character(' '));
-    const std::string frame = minimal_test::RenderFrame(component, 100, 30);
+    (void)minimal::testing::RenderFrame(component, 100, 30);
+    minimal::testing::SendEvent(component, ftxui::Event::Character(' '));
+    const std::string frame = minimal::testing::RenderFrame(component, 100, 30);
     INFO(frame);
     CHECK(frame.find("not writable") != std::string::npos);
     CHECK(frame.find("at TUI restart") == std::string::npos);
@@ -925,14 +925,14 @@ TEST_CASE("schema form: Enter on a list holding a secret never puts the key in t
              sets.emplace_back(path, text);
          }},
         theme);
-    (void)minimal_test::RenderFrame(form, 100, 30);
-    minimal_test::SendEvent(form, ftxui::Event::Return);   // the list's own row
-    const std::string frame = minimal_test::RenderFrame(form, 100, 30);
+    (void)minimal::testing::RenderFrame(form, 100, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);   // the list's own row
+    const std::string frame = minimal::testing::RenderFrame(form, 100, 30);
     CHECK(frame.find("sk-live") == std::string::npos);
     CHECK(frame.find("holds a secret") != std::string::npos);
     // Nothing was opened, so nothing typed can replace the list.
     Type(form, "x");
-    minimal_test::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
     CHECK(sets.empty());
 }
 
@@ -948,18 +948,18 @@ TEST_CASE("schema form: an item opens as its own form and saves the whole list o
              state.busy = true;
          }},
         theme);
-    (void)minimal_test::RenderFrame(form, 100, 30);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // item #1
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // open it
-    std::string frame = minimal_test::RenderFrame(form, 100, 30);
+    (void)minimal::testing::RenderFrame(form, 100, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // item #1
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // open it
+    std::string frame = minimal::testing::RenderFrame(form, 100, 30);
     CHECK(frame.find("sources › #1") != std::string::npos);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // url
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // edit
-    for (int i = 0; i < 9; ++i) minimal_test::SendEvent(form, ftxui::Event::Backspace);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // url
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // edit
+    for (int i = 0; i < 9; ++i) minimal::testing::SendEvent(form, ftxui::Event::Backspace);
     Type(form, "https://z");
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // into the draft only
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // into the draft only
     CHECK(sets.empty());
-    minimal_test::SendEvent(form, ftxui::Event::Escape);      // save and back
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);      // save and back
     REQUIRE(sets.size() == 1);
     CHECK(sets[0].first == "sources");
     const json sent = json::parse(sets[0].second);
@@ -973,18 +973,18 @@ TEST_CASE("schema form: an item opens as its own form and saves the whole list o
     state.generation = 2;
     state.status = "sources[0].url: unreachable";
     state.status_is_error = true;
-    frame = minimal_test::RenderFrame(form, 100, 30);
+    frame = minimal::testing::RenderFrame(form, 100, 30);
     CHECK(frame.find("sources › #1") != std::string::npos);
     CHECK(frame.find("unreachable") != std::string::npos);
 
     // Accepted: back on the list, the item selected.
-    minimal_test::SendEvent(form, ftxui::Event::Escape);
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);
     REQUIRE(sets.size() == 2);
     state.busy = false;
     state.generation = 3;
     state.status = "saved";
     state.status_is_error = false;
-    frame = minimal_test::RenderFrame(form, 100, 30);
+    frame = minimal::testing::RenderFrame(form, 100, 30);
     CHECK(frame.find("sources › #1") == std::string::npos);   // the item form's title
     CHECK(frame.find("2 entries") != std::string::npos);
 }
@@ -1000,25 +1000,25 @@ TEST_CASE("schema form: items are added, deleted on a second d, and moved",
              sent.push_back(json::parse(text));
          }},
         theme);
-    (void)minimal_test::RenderFrame(form, 100, 30);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // #1
-    minimal_test::SendEvent(form, ftxui::Event::Character('J'));
+    (void)minimal::testing::RenderFrame(form, 100, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // #1
+    minimal::testing::SendEvent(form, ftxui::Event::Character('J'));
     REQUIRE(sent.size() == 1);
     CHECK(sent[0][0]["url"] == "https://b");
     CHECK(sent[0][1]["url"] == "https://a");
 
-    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
+    minimal::testing::SendEvent(form, ftxui::Event::Character('d'));
     CHECK(sent.size() == 1);   // armed, not done
-    CHECK(minimal_test::RenderFrame(form, 100, 30).find("d again to delete") != std::string::npos);
-    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
+    CHECK(minimal::testing::RenderFrame(form, 100, 30).find("d again to delete") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::Character('d'));
     REQUIRE(sent.size() == 2);
     CHECK(sent[1].size() == 1);
 
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // + add
-    minimal_test::SendEvent(form, ftxui::Event::Return);
-    CHECK(minimal_test::RenderFrame(form, 100, 30).find("(new)") != std::string::npos);
-    minimal_test::SendEvent(form, ftxui::Event::Escape);      // a new item saves as is
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // + add
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    CHECK(minimal::testing::RenderFrame(form, 100, 30).find("(new)") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);      // a new item saves as is
     REQUIRE(sent.size() == 3);
     CHECK(sent[2].size() == 3);
     CHECK(sent[2][2] == json({{"format", "litellm-proxy"}, {"url", "https://"}}));
@@ -1099,19 +1099,19 @@ TEST_CASE("schema form: a map entry's name is chosen into the draft; the map goe
          },
          .on_pick = [&](const client::PickRequest& request) { picks.requests.push_back(request); }},
         theme);
-    (void)minimal_test::RenderFrame(form, 110, 30);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // gpt-4.1
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // its form
-    CHECK(minimal_test::RenderFrame(form, 110, 30).find("rates › gpt-4.1") != std::string::npos);
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // name: the chooser
+    (void)minimal::testing::RenderFrame(form, 110, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // gpt-4.1
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // its form
+    CHECK(minimal::testing::RenderFrame(form, 110, 30).find("rates › gpt-4.1") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // name: the chooser
     REQUIRE(picks.requests.size() == 1);
     CHECK(picks.requests[0].field.value("format", "") == "model_id");
     CHECK(picks.requests[0].current == "gpt-4.1");
     picks.requests[0].deliver("gpt-4.1-mini");                // chosen: into the draft
     CHECK(sets.empty());
-    for (int i = 0; i < 3; ++i) minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // tier
-    minimal_test::SendEvent(form, ftxui::Event::Character(' '));   // space: next value
-    minimal_test::SendEvent(form, ftxui::Event::Escape);      // keep it: the map goes out
+    for (int i = 0; i < 3; ++i) minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // tier
+    minimal::testing::SendEvent(form, ftxui::Event::Character(' '));   // space: next value
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);      // keep it: the map goes out
     REQUIRE(sets.size() == 1);
     CHECK(sets[0].first == "rates");
     CHECK(sets[0].second == json({{"gpt-4.1-mini", {{"input", 2}, {"output", 8}, {"tier", "low"}}}}));
@@ -1129,27 +1129,27 @@ TEST_CASE("schema form: a schema-less value opens as forms, level by level, and 
              state.busy = true;
          }},
         theme);
-    (void)minimal_test::RenderFrame(form, 110, 30);
-    for (int i = 0; i < 3; ++i) minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // questions
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // { action, tags }
-    std::string frame = minimal_test::RenderFrame(form, 110, 30);
+    (void)minimal::testing::RenderFrame(form, 110, 30);
+    for (int i = 0; i < 3; ++i) minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // questions
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // { action, tags }
+    std::string frame = minimal::testing::RenderFrame(form, 110, 30);
     CHECK(frame.find("{…} 2 keys") != std::string::npos);   // action: a nested object
     CHECK(frame.find("[…] 2 items") != std::string::npos);  // tags
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // action: { criteria, type }
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // criteria: { allow, deny }
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // allow: edit
-    for (int i = 0; i < 4; ++i) minimal_test::SendEvent(form, ftxui::Event::Backspace);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // action: { criteria, type }
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // criteria: { allow, deny }
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // allow: edit
+    for (int i = 0; i < 4; ++i) minimal::testing::SendEvent(form, ftxui::Event::Backspace);
     Type(form, "harmless");
-    minimal_test::SendEvent(form, ftxui::Event::Return);
-    minimal_test::SendEvent(form, ftxui::Event::Character('a'));   // a new member
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Character('a'));   // a new member
     Type(form, "review");
-    minimal_test::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
     Type(form, "unsure");
-    minimal_test::SendEvent(form, ftxui::Event::Return);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowUp);      // from review (added last) to deny
-    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
-    minimal_test::SendEvent(form, ftxui::Event::Character('d'));   // deleted
-    for (int i = 0; i < 3; ++i) minimal_test::SendEvent(form, ftxui::Event::Escape);   // up, up, out
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowUp);      // from review (added last) to deny
+    minimal::testing::SendEvent(form, ftxui::Event::Character('d'));
+    minimal::testing::SendEvent(form, ftxui::Event::Character('d'));   // deleted
+    for (int i = 0; i < 3; ++i) minimal::testing::SendEvent(form, ftxui::Event::Escape);   // up, up, out
     REQUIRE(sets.size() == 1);
     CHECK(sets[0].first == "questions");
     const json expect = {
@@ -1160,9 +1160,9 @@ TEST_CASE("schema form: a schema-less value opens as forms, level by level, and 
     // `e`: the raw line, the escape hatch.
     state.busy = false;
     state.generation = 2;
-    (void)minimal_test::RenderFrame(form, 110, 30);
-    minimal_test::SendEvent(form, ftxui::Event::Character('e'));
-    CHECK(minimal_test::RenderFrame(form, 110, 30).find("enter: save") != std::string::npos);
+    (void)minimal::testing::RenderFrame(form, 110, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::Character('e'));
+    CHECK(minimal::testing::RenderFrame(form, 110, 30).find("enter: save") != std::string::npos);
 }
 
 // "" is a valid JSON member name: leaving its level must write it back as a
@@ -1183,16 +1183,16 @@ TEST_CASE("schema form: a member named \"\" is written back as a member",
              state.busy = true;
          }},
         theme);
-    (void)minimal_test::RenderFrame(form, 110, 30);
-    minimal_test::SendEvent(form, ftxui::Event::Return);   // q: { "" }
-    (void)minimal_test::RenderFrame(form, 110, 30);
-    minimal_test::SendEvent(form, ftxui::Event::Return);   // "": { a }
-    (void)minimal_test::RenderFrame(form, 110, 30);
-    minimal_test::SendEvent(form, ftxui::Event::Return);   // a: edit
-    minimal_test::SendEvent(form, ftxui::Event::Backspace);
+    (void)minimal::testing::RenderFrame(form, 110, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);   // q: { "" }
+    (void)minimal::testing::RenderFrame(form, 110, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);   // "": { a }
+    (void)minimal::testing::RenderFrame(form, 110, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);   // a: edit
+    minimal::testing::SendEvent(form, ftxui::Event::Backspace);
     Type(form, "2");
-    minimal_test::SendEvent(form, ftxui::Event::Return);
-    for (int i = 0; i < 2; ++i) minimal_test::SendEvent(form, ftxui::Event::Escape);   // up, out
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    for (int i = 0; i < 2; ++i) minimal::testing::SendEvent(form, ftxui::Event::Escape);   // up, out
     REQUIRE(sets.size() == 1);
     CHECK(sets[0].first == "q");
     CHECK(sets[0].second == json{{"", {{"a", 2}}}});
@@ -1283,18 +1283,18 @@ TEST_CASE("schema form: findings show on their fields, `c` checks again, an entr
                                                {.on_set = [](const std::string&, const std::string&) {},
                                                 .on_check = [&] { ++checks; }},
                                                theme);
-    std::string frame = minimal_test::RenderFrame(form, 110, 30);
+    std::string frame = minimal::testing::RenderFrame(form, 110, 30);
     CHECK(frame.find("checks: 1 error") != std::string::npos);
     CHECK(frame.find("c: check again") != std::string::npos);
     CHECK(frame.find("✗") != std::string::npos);
-    minimal_test::SendEvent(form, ftxui::Event::Character('c'));
+    minimal::testing::SendEvent(form, ftxui::Event::Character('c'));
     CHECK(checks == 1);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // entry 2
-    CHECK(minimal_test::RenderFrame(form, 110, 30).find("HTTP 404") != std::string::npos);
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // its form
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // url
-    frame = minimal_test::RenderFrame(form, 110, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // entry 2
+    CHECK(minimal::testing::RenderFrame(form, 110, 30).find("HTTP 404") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // its form
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // url
+    frame = minimal::testing::RenderFrame(form, 110, 30);
     CHECK(frame.find("sources › #2") != std::string::npos);
     CHECK(frame.find("HTTP 404") != std::string::npos);   // the url's own finding, pinned
 }
@@ -1310,11 +1310,11 @@ TEST_CASE("schema form: a finding about an entry itself shows inside its form",
         {"results", {{{"path", "sources[1]"}, {"level", "error"}, {"message", "a duplicate entry"}}}}};
     auto form = client::ui_kit::MakeSchemaForm(
         [&] { return state; }, {.on_set = [](const std::string&, const std::string&) {}}, theme);
-    (void)minimal_test::RenderFrame(form, 110, 30);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // entry 2
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // its form
-    const std::string frame = minimal_test::RenderFrame(form, 110, 30);
+    (void)minimal::testing::RenderFrame(form, 110, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // entry 2
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // its form
+    const std::string frame = minimal::testing::RenderFrame(form, 110, 30);
     REQUIRE(frame.find("sources › #2") != std::string::npos);
     CHECK(frame.find("a duplicate entry") != std::string::npos);
 }
@@ -1364,7 +1364,7 @@ TEST_CASE("config-view: a toggle waiting for its restart leads with the state no
     auto component = view.component();
     view.feed().RefreshList();
     REQUIRE(Eventually([&] { return !view.feed().list().rows.empty(); }));
-    const std::string frame = minimal_test::RenderFrame(component, 120, 30);
+    const std::string frame = minimal::testing::RenderFrame(component, 120, 30);
     INFO(frame);
     CHECK(frame.find("on  \u2192 off at server restart") != std::string::npos);
 }
@@ -1377,15 +1377,15 @@ TEST_CASE("config-view: Escape on the list clears a typed filter before the host
     auto component = view.component();
     view.feed().RefreshList();
     REQUIRE(Eventually([&] { return !view.feed().list().rows.empty(); }));
-    (void)minimal_test::RenderFrame(component, 100, 30);
+    (void)minimal::testing::RenderFrame(component, 100, 30);
     auto* aware = dynamic_cast<client::EscapeAware*>(component.get());
     REQUIRE(aware != nullptr);
     CHECK_FALSE(aware->WantsEscape());
-    minimal_test::SendEvent(component, ftxui::Event::Character("sam"));
-    (void)minimal_test::RenderFrame(component, 100, 30);
+    minimal::testing::SendEvent(component, ftxui::Event::Character("sam"));
+    (void)minimal::testing::RenderFrame(component, 100, 30);
     CHECK(aware->WantsEscape());
-    minimal_test::SendEvent(component, ftxui::Event::Escape);
-    (void)minimal_test::RenderFrame(component, 100, 30);
+    minimal::testing::SendEvent(component, ftxui::Event::Escape);
+    (void)minimal::testing::RenderFrame(component, 100, 30);
     CHECK_FALSE(aware->WantsEscape());
 }
 
@@ -1414,25 +1414,25 @@ TEST_CASE("schema form: a refusal that leaves the description as it was still an
              state.busy = true;
          }),
         theme);
-    (void)minimal_test::RenderFrame(form, 100, 30);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // item #1
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // open it
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // url
-    minimal_test::SendEvent(form, ftxui::Event::Return);
+    (void)minimal::testing::RenderFrame(form, 100, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // item #1
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // open it
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // url
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
     Type(form, "x");
-    minimal_test::SendEvent(form, ftxui::Event::Return);
-    minimal_test::SendEvent(form, ftxui::Event::Escape);      // out: the list goes
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);      // out: the list goes
     REQUIRE(sets.size() == 1);
-    (void)minimal_test::RenderFrame(form, 100, 30);           // saving...
+    (void)minimal::testing::RenderFrame(form, 100, 30);           // saving...
     // Refused, the generation unchanged: nothing about the description moved.
     state.busy = false;
     state.status = "sources[0].url: unreachable";
     state.status_is_error = true;
-    const std::string frame = minimal_test::RenderFrame(form, 100, 30);
+    const std::string frame = minimal::testing::RenderFrame(form, 100, 30);
     CHECK(frame.find("sources › #1") != std::string::npos);
     CHECK(frame.find("unreachable") != std::string::npos);
     // Keys work again: leaving sends the draft once more.
-    minimal_test::SendEvent(form, ftxui::Event::Escape);
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);
     CHECK(sets.size() == 2);
 }
 
@@ -1447,10 +1447,10 @@ TEST_CASE("schema form: an editor whose field is gone after a refresh sends noth
              sets.emplace_back(path, text);
          }),
         theme);
-    (void)minimal_test::RenderFrame(form, 100, 30);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // net.timeout_ms
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // editing it
+    (void)minimal::testing::RenderFrame(form, 100, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // net.timeout_ms
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // editing it
     // A refresh lands without that field.
     json describe = kDescribe;
     auto& fields = describe["schema"]["fields"];
@@ -1459,10 +1459,10 @@ TEST_CASE("schema form: an editor whose field is gone after a refresh sends noth
                  fields.end());
     state.describe = describe;
     state.generation = 2;
-    const std::string frame = minimal_test::RenderFrame(form, 100, 30);
+    const std::string frame = minimal::testing::RenderFrame(form, 100, 30);
     CHECK(frame.find("edit was dropped") != std::string::npos);
     Type(form, "5");
-    minimal_test::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
     CHECK(std::none_of(sets.begin(), sets.end(),
                        [](const auto& set) { return set.second.find('5') != std::string::npos; }));
 }
@@ -1479,24 +1479,24 @@ TEST_CASE("schema form: a set secret in an item takes a second d, as on the form
              state.busy = true;
          }),
         theme);
-    (void)minimal_test::RenderFrame(form, 100, 30);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // item #1
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // open it
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // url
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // api_key
-    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
-    CHECK(minimal_test::RenderFrame(form, 100, 30).find("d again") != std::string::npos);
-    minimal_test::SendEvent(form, ftxui::Event::Escape);      // leaves: nothing changed
+    (void)minimal::testing::RenderFrame(form, 100, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // item #1
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // open it
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // url
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // api_key
+    minimal::testing::SendEvent(form, ftxui::Event::Character('d'));
+    CHECK(minimal::testing::RenderFrame(form, 100, 30).find("d again") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);      // leaves: nothing changed
     CHECK(sets.empty());
 
     // Asked twice, it goes: the list goes out with that item's key reset.
     state.busy = false;
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // item #1 again (still selected)
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // api_key
-    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
-    minimal_test::SendEvent(form, ftxui::Event::Character('d'));
-    minimal_test::SendEvent(form, ftxui::Event::Escape);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // item #1 again (still selected)
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // api_key
+    minimal::testing::SendEvent(form, ftxui::Event::Character('d'));
+    minimal::testing::SendEvent(form, ftxui::Event::Character('d'));
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);
     REQUIRE(sets.size() == 1);
     REQUIRE(sets[0].is_array());
     CHECK(sets[0][0].value("api_key", "") != "sk-live");
@@ -1508,12 +1508,12 @@ TEST_CASE("schema form: leaving an item unedited lands back on that item",
     auto state = FormState("plugins.d/lists.json", kListDescribe);
     auto form = client::ui_kit::MakeSchemaForm(
         [&] { return state; }, SetsTo([](const std::string&, const std::string&) {}), theme);
-    (void)minimal_test::RenderFrame(form, 100, 30);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // item #2
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // open it
-    minimal_test::SendEvent(form, ftxui::Event::Escape);      // back, no edits
-    CHECK(minimal_test::RenderFrame(form, 100, 30).find("sources #2") != std::string::npos);
+    (void)minimal::testing::RenderFrame(form, 100, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // item #2
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // open it
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);      // back, no edits
+    CHECK(minimal::testing::RenderFrame(form, 100, 30).find("sources #2") != std::string::npos);
 }
 
 TEST_CASE("schema form: a refused new member's name stays in its editor; an added one is selected",
@@ -1522,29 +1522,29 @@ TEST_CASE("schema form: a refused new member's name stays in its editor; an adde
     auto state = FormState("plugins.d/structured.json", kStructuredDescribe);
     auto form = client::ui_kit::MakeSchemaForm(
         [&] { return state; }, SetsTo([](const std::string&, const std::string&) {}), theme);
-    (void)minimal_test::RenderFrame(form, 110, 30);
-    for (int i = 0; i < 3; ++i) minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // questions
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // { action, tags }
-    minimal_test::SendEvent(form, ftxui::Event::Character('a'));
+    (void)minimal::testing::RenderFrame(form, 110, 30);
+    for (int i = 0; i < 3; ++i) minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // questions
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // { action, tags }
+    minimal::testing::SendEvent(form, ftxui::Event::Character('a'));
     Type(form, "tags");
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // taken
-    std::string frame = minimal_test::RenderFrame(form, 110, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // taken
+    std::string frame = minimal::testing::RenderFrame(form, 110, 30);
     CHECK(frame.find("already there") != std::string::npos);
     CHECK(frame.find("new key: ") != std::string::npos);      // still editing
-    for (int i = 0; i < 4; ++i) minimal_test::SendEvent(form, ftxui::Event::Backspace);
+    for (int i = 0; i < 4; ++i) minimal::testing::SendEvent(form, ftxui::Event::Backspace);
     // A comment key would vanish on the next read: refused the same way.
     Type(form, "//x");
-    minimal_test::SendEvent(form, ftxui::Event::Return);
-    frame = minimal_test::RenderFrame(form, 110, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    frame = minimal::testing::RenderFrame(form, 110, 30);
     CHECK(frame.find("cannot start with //") != std::string::npos);
     CHECK(frame.find("new key: ") != std::string::npos);
-    for (int i = 0; i < 3; ++i) minimal_test::SendEvent(form, ftxui::Event::Backspace);
+    for (int i = 0; i < 3; ++i) minimal::testing::SendEvent(form, ftxui::Event::Backspace);
     Type(form, "b");   // sorts between action and tags
-    minimal_test::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
     Type(form, "1");
-    minimal_test::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
     // The pinned detail is the selected row's: the new member's.
-    frame = minimal_test::RenderFrame(form, 110, 30);
+    frame = minimal::testing::RenderFrame(form, 110, 30);
     CHECK(frame.find("b (") != std::string::npos);
 }
 
@@ -1634,18 +1634,18 @@ TEST_CASE("schema form: an owner that refuses inside on_set does not leave the l
             state.status_is_error = true;
         }),
         theme);
-    (void)minimal_test::RenderFrame(form, 100, 30);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // item #1
-    minimal_test::SendEvent(form, ftxui::Event::Return);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // url
-    minimal_test::SendEvent(form, ftxui::Event::Return);
+    (void)minimal::testing::RenderFrame(form, 100, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // item #1
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // url
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
     Type(form, "x");
-    minimal_test::SendEvent(form, ftxui::Event::Return);
-    minimal_test::SendEvent(form, ftxui::Event::Escape);      // out: refused at once
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);      // out: refused at once
     REQUIRE(sets.size() == 1);
-    const std::string frame = minimal_test::RenderFrame(form, 100, 30);
+    const std::string frame = minimal::testing::RenderFrame(form, 100, 30);
     CHECK(frame.find("sources › #1") != std::string::npos);   // the level stays, with its draft
-    minimal_test::SendEvent(form, ftxui::Event::Escape);      // keys work: it goes again
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);      // keys work: it goes again
     CHECK(sets.size() == 2);
 }
 
@@ -1655,12 +1655,12 @@ TEST_CASE("schema form: discarding an item with x lands back on that item",
     auto state = FormState("plugins.d/lists.json", kListDescribe);
     auto form = client::ui_kit::MakeSchemaForm(
         [&] { return state; }, SetsTo([](const std::string&, const std::string&) {}), theme);
-    (void)minimal_test::RenderFrame(form, 100, 30);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // item #2
-    minimal_test::SendEvent(form, ftxui::Event::Return);
-    minimal_test::SendEvent(form, ftxui::Event::Character('x'));
-    CHECK(minimal_test::RenderFrame(form, 100, 30).find("sources #2") != std::string::npos);
+    (void)minimal::testing::RenderFrame(form, 100, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // item #2
+    minimal::testing::SendEvent(form, ftxui::Event::Return);
+    minimal::testing::SendEvent(form, ftxui::Event::Character('x'));
+    CHECK(minimal::testing::RenderFrame(form, 100, 30).find("sources #2") != std::string::npos);
 }
 
 TEST_CASE("schema form: a finding about the plugin as a whole is shown below the summary",
@@ -1680,7 +1680,7 @@ TEST_CASE("schema form: a finding about the plugin as a whole is shown below the
     CHECK(plugin[0].check_level == "error");
     CHECK(client::CheckSummary(state.describe) == "checks: 1 error");
     auto form = client::ui_kit::MakeSchemaForm([&] { return state; }, {}, theme);
-    const std::string frame = minimal_test::RenderFrame(form, 110, 30);
+    const std::string frame = minimal::testing::RenderFrame(form, 110, 30);
     INFO(frame);
     CHECK(frame.find("the endpoint refused the key") != std::string::npos);
 }
@@ -1744,10 +1744,10 @@ TEST_CASE("schema form: a map entry left untouched is not written back, whatever
              state.busy = true;
          }},
         theme);
-    (void)minimal_test::RenderFrame(form, 110, 30);
-    minimal_test::SendEvent(form, ftxui::Event::ArrowDown);   // gpt-4.1
-    minimal_test::SendEvent(form, ftxui::Event::Return);      // its form
-    REQUIRE(minimal_test::RenderFrame(form, 110, 30).find("rates › gpt-4.1") != std::string::npos);
-    minimal_test::SendEvent(form, ftxui::Event::Escape);      // leave it, untouched
+    (void)minimal::testing::RenderFrame(form, 110, 30);
+    minimal::testing::SendEvent(form, ftxui::Event::ArrowDown);   // gpt-4.1
+    minimal::testing::SendEvent(form, ftxui::Event::Return);      // its form
+    REQUIRE(minimal::testing::RenderFrame(form, 110, 30).find("rates › gpt-4.1") != std::string::npos);
+    minimal::testing::SendEvent(form, ftxui::Event::Escape);      // leave it, untouched
     CHECK(sets.empty());
 }

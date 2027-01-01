@@ -17,7 +17,7 @@
 #include "minimal/lifetime/pending_tasks.hpp"
 #include "minimal/rpc/call_gate.hpp"
 #include "minimal/rpc/server_housekeeping.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using minimal::lifetime::PendingTasks;
 using minimal::rpc::CallGate;

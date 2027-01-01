@@ -17,7 +17,7 @@ using namespace std::chrono_literals;
 #include <grpcpp/create_channel.h>
 
 #include "fakes.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/rpc/session_wiring.hpp"
 #include "minimal/mcp/mcps_config.hpp"
 #include "minimal/config/settings_config.hpp"

@@ -35,7 +35,7 @@
 #include "minimal/mcp/mcp_client_manager.hpp"
 #include "minimal/plugins/service_registry.hpp"
 #include "mcp_command.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 namespace minimal::testing {
 

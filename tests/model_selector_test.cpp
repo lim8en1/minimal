@@ -15,7 +15,7 @@
 #include <thread>
 #include <vector>
 
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "minimal/client/sdk/task_worker.hpp"
 #include "model_selector.hpp"
 #include "minimal/v1/session_service.pb.h"
@@ -106,21 +106,21 @@ TEST_CASE("the model selector loads the list itself, then picks a model or the l
         SpecOver(source, worker), {.on_select = [&](const std::string& ref) { picked.push_back(ref); }},
         theme);
 
-    CHECK(minimal_test::RenderFrame(selector, 80, 24).find("loading") != std::string::npos);
+    CHECK(minimal::testing::RenderFrame(selector, 80, 24).find("loading") != std::string::npos);
     source.Release();
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(selector, 80, 24).find("gamma") != std::string::npos;
+        return minimal::testing::RenderFrame(selector, 80, 24).find("gamma") != std::string::npos;
     }));
-    const std::string frame = minimal_test::RenderFrame(selector, 80, 24);
+    const std::string frame = minimal::testing::RenderFrame(selector, 80, 24);
     CHECK(frame.find("off (untagged)") != std::string::npos);
     CHECK(frame.find("alpha") != std::string::npos);
 
-    minimal_test::SendEvent(selector, ftxui::Event::Return);  // the leading row
+    minimal::testing::SendEvent(selector, ftxui::Event::Return);  // the leading row
     REQUIRE(picked.size() == 1);
     CHECK(picked[0] == "<unset>");
-    minimal_test::SendEvent(selector, ftxui::Event::ArrowDown);  // onto the "main" header...
-    (void)minimal_test::RenderFrame(selector, 80, 24);  // ...which a frame walks past: alpha
-    minimal_test::SendEvent(selector, ftxui::Event::Return);
+    minimal::testing::SendEvent(selector, ftxui::Event::ArrowDown);  // onto the "main" header...
+    (void)minimal::testing::RenderFrame(selector, 80, 24);  // ...which a frame walks past: alpha
+    minimal::testing::SendEvent(selector, ftxui::Event::Return);
     REQUIRE(picked.size() == 2);
     CHECK(picked[1] == "main/alpha");
 }
@@ -135,15 +135,15 @@ TEST_CASE("the model selector marks the model in use; its hints keep off the bor
     auto selector = client::ui_kit::MakeModelSelector(std::move(spec), {}, theme);
     source.Release();
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(selector, 80, 24).find("gamma") != std::string::npos;
+        return minimal::testing::RenderFrame(selector, 80, 24).find("gamma") != std::string::npos;
     }));
-    const std::string frame = minimal_test::RenderFrame(selector, 80, 24);
+    const std::string frame = minimal::testing::RenderFrame(selector, 80, 24);
     CHECK(frame.find("alpha  (current)") != std::string::npos);
     CHECK(frame.find("gamma  (current)") == std::string::npos);
 
     // Narrow enough to wrap the hint line: every line keeps a blank column
     // inside each border.
-    const std::string narrow = minimal_test::RenderFrame(selector, 30, 24);
+    const std::string narrow = minimal::testing::RenderFrame(selector, 30, 24);
     INFO(narrow);
     CHECK(narrow.find("│r") == std::string::npos);
     CHECK(narrow.find("│c") == std::string::npos);
@@ -158,10 +158,10 @@ TEST_CASE("the model selector shows why the list failed, and ctrl+r refreshes di
     auto selector = client::ui_kit::MakeModelSelector(SpecOver(source, worker), {}, theme);
     source.Release(/*fail=*/true);
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(selector, 80, 24).find("the server is away") !=
+        return minimal::testing::RenderFrame(selector, 80, 24).find("the server is away") !=
                std::string::npos;
     }));
-    minimal_test::SendEvent(selector, ftxui::Event::CtrlR);
+    minimal::testing::SendEvent(selector, ftxui::Event::CtrlR);
     REQUIRE(Eventually([&] { return source.refreshes().size() == 2; }));
     CHECK(source.refreshes() == std::vector<bool>{false, true});
 }
@@ -177,23 +177,23 @@ TEST_CASE("the model selector offers a typed ref the list does not have", "[mode
     auto selector = client::ui_kit::MakeModelSelector(
         spec, {.on_select = [&](const std::string& ref) { picked.push_back(ref); }}, theme);
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(selector, 80, 24).find("gamma") != std::string::npos;
+        return minimal::testing::RenderFrame(selector, 80, 24).find("gamma") != std::string::npos;
     }));
     for (const char c : std::string("main/zeta")) {
-        minimal_test::SendEvent(selector, ftxui::Event::Character(c));
+        minimal::testing::SendEvent(selector, ftxui::Event::Character(c));
     }
-    CHECK(minimal_test::RenderFrame(selector, 80, 24).find("use 'main/zeta'") != std::string::npos);
-    minimal_test::SendEvent(selector, ftxui::Event::ArrowDown);  // past the leading row
-    minimal_test::SendEvent(selector, ftxui::Event::Return);
+    CHECK(minimal::testing::RenderFrame(selector, 80, 24).find("use 'main/zeta'") != std::string::npos);
+    minimal::testing::SendEvent(selector, ftxui::Event::ArrowDown);  // past the leading row
+    minimal::testing::SendEvent(selector, ftxui::Event::Return);
     REQUIRE(picked.size() == 1);
     CHECK(picked[0] == "main/zeta");
 
     // A listed ref typed in full is not offered twice.
-    for (int i = 0; i < 4; ++i) minimal_test::SendEvent(selector, ftxui::Event::Backspace);
+    for (int i = 0; i < 4; ++i) minimal::testing::SendEvent(selector, ftxui::Event::Backspace);
     for (const char c : std::string("beta")) {
-        minimal_test::SendEvent(selector, ftxui::Event::Character(c));
+        minimal::testing::SendEvent(selector, ftxui::Event::Character(c));
     }
-    CHECK(minimal_test::RenderFrame(selector, 80, 24).find("use '") == std::string::npos);
+    CHECK(minimal::testing::RenderFrame(selector, 80, 24).find("use '") == std::string::npos);
 }
 
 TEST_CASE("a model selector dropped while its fetch is out never waits on it",
@@ -223,7 +223,7 @@ TEST_CASE("a model selector without a worker says so", "[model_selector]") {
     client::ModelSelectorSpec spec;
     spec.fetch = [](bool, std::string&) { return std::optional<v1::ListModelsResponse>(); };
     auto selector = client::ui_kit::MakeModelSelector(spec, {}, theme);
-    CHECK(minimal_test::RenderFrame(selector, 80, 24).find("no worker") != std::string::npos);
+    CHECK(minimal::testing::RenderFrame(selector, 80, 24).find("no worker") != std::string::npos);
 }
 
 TEST_CASE("a default row is offered only when the server names a default, and names it",
@@ -245,12 +245,12 @@ TEST_CASE("a default row is offered only when the server names a default, and na
         auto selector = client::ui_kit::MakeModelSelector(
             spec, {.on_select = [&](const std::string& ref) { picked.push_back(ref); }}, theme);
         REQUIRE(Eventually([&] {
-            return minimal_test::RenderFrame(selector, 80, 24).find("beta") != std::string::npos;
+            return minimal::testing::RenderFrame(selector, 80, 24).find("beta") != std::string::npos;
         }));
-        const std::string frame = minimal_test::RenderFrame(selector, 80, 24);
+        const std::string frame = minimal::testing::RenderFrame(selector, 80, 24);
         CHECK((frame.find("default (main/beta)") != std::string::npos) == has_default);
         CHECK((frame.find("default (") != std::string::npos) == has_default);
-        minimal_test::SendEvent(selector, ftxui::Event::Return);
+        minimal::testing::SendEvent(selector, ftxui::Event::Return);
         if (has_default) {
             CHECK(picked == std::vector<std::string>{"<default>"});
         }
@@ -277,17 +277,17 @@ TEST_CASE("a model selector asked for names answers the provider's model name, t
     auto selector = client::ui_kit::MakeModelSelector(
         spec, {.on_select = [&](const std::string& name) { picked.push_back(name); }}, theme);
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(selector, 80, 24).find("plain") != std::string::npos;
+        return minimal::testing::RenderFrame(selector, 80, 24).find("plain") != std::string::npos;
     }));
-    minimal_test::SendEvent(selector, ftxui::Event::Return);   // gw/fast
-    minimal_test::SendEvent(selector, ftxui::Event::ArrowDown);
-    (void)minimal_test::RenderFrame(selector, 80, 24);
-    minimal_test::SendEvent(selector, ftxui::Event::Return);   // gw/plain
+    minimal::testing::SendEvent(selector, ftxui::Event::Return);   // gw/fast
+    minimal::testing::SendEvent(selector, ftxui::Event::ArrowDown);
+    (void)minimal::testing::RenderFrame(selector, 80, 24);
+    minimal::testing::SendEvent(selector, ftxui::Event::Return);   // gw/plain
     for (const char c : std::string("my-model")) {
-        minimal_test::SendEvent(selector, ftxui::Event::Character(c));
+        minimal::testing::SendEvent(selector, ftxui::Event::Character(c));
     }
-    CHECK(minimal_test::RenderFrame(selector, 80, 24).find("use 'my-model'") != std::string::npos);
-    minimal_test::SendEvent(selector, ftxui::Event::Return);
+    CHECK(minimal::testing::RenderFrame(selector, 80, 24).find("use 'my-model'") != std::string::npos);
+    minimal::testing::SendEvent(selector, ftxui::Event::Return);
     CHECK(picked == std::vector<std::string>{"vendor-fast-2025", "plain", "my-model"});
 }
 
@@ -333,16 +333,16 @@ TEST_CASE("a model selector drops an older fetch's answer while a newer one is o
     spec.fetch = [&source](bool refresh, std::string& error) { return source.Fetch(refresh, error); };
     auto selector = client::ui_kit::MakeModelSelector(spec, {}, theme);
     REQUIRE(source.WaitCalled(0));                              // the first fetch, parked
-    minimal_test::SendEvent(selector, ftxui::Event::CtrlR);    // a refresh behind it
+    minimal::testing::SendEvent(selector, ftxui::Event::CtrlR);    // a refresh behind it
     source.Release(0);
     REQUIRE(source.WaitCalled(1));  // the first answer has been handled
-    const std::string frame = minimal_test::RenderFrame(selector, 80, 24);
+    const std::string frame = minimal::testing::RenderFrame(selector, 80, 24);
     CHECK(frame.find("loading") != std::string::npos);
     CHECK(frame.find("old/first") == std::string::npos);
     CHECK(frame.find("first") == std::string::npos);
     source.Release(1);
     CHECK(Eventually([&] {
-        return minimal_test::RenderFrame(selector, 80, 24).find("second") != std::string::npos;
+        return minimal::testing::RenderFrame(selector, 80, 24).find("second") != std::string::npos;
     }));
 }
 
@@ -357,7 +357,7 @@ TEST_CASE("a model selector whose fetch throws shows the error, not loading for 
     };
     auto selector = client::ui_kit::MakeModelSelector(spec, {}, theme);
     CHECK(Eventually([&] {
-        return minimal_test::RenderFrame(selector, 80, 24).find("catalog exploded") !=
+        return minimal::testing::RenderFrame(selector, 80, 24).find("catalog exploded") !=
                std::string::npos;
     }));
 }
@@ -372,12 +372,12 @@ TEST_CASE("a model selector offers only a well-formed custom ref, and matches li
     spec.allow_custom = true;
     auto selector = client::ui_kit::MakeModelSelector(spec, {}, theme);
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(selector, 80, 24).find("gamma") != std::string::npos;
+        return minimal::testing::RenderFrame(selector, 80, 24).find("gamma") != std::string::npos;
     }));
     const auto typed = [&](const std::string& text) {
-        for (int i = 0; i < 16; ++i) minimal_test::SendEvent(selector, ftxui::Event::Backspace);
-        for (const char c : text) minimal_test::SendEvent(selector, ftxui::Event::Character(c));
-        return minimal_test::RenderFrame(selector, 80, 24);
+        for (int i = 0; i < 16; ++i) minimal::testing::SendEvent(selector, ftxui::Event::Backspace);
+        for (const char c : text) minimal::testing::SendEvent(selector, ftxui::Event::Character(c));
+        return minimal::testing::RenderFrame(selector, 80, 24);
     };
     CHECK(typed("/").find("use '") == std::string::npos);
     CHECK(typed("/foo").find("use '") == std::string::npos);
@@ -395,7 +395,7 @@ TEST_CASE("a model selector whose fetch throws a non-exception shows an error to
     spec.fetch = [](bool, std::string&) -> std::optional<v1::ListModelsResponse> { throw 42; };
     auto selector = client::ui_kit::MakeModelSelector(spec, {}, theme);
     CHECK(Eventually([&] {
-        return minimal_test::RenderFrame(selector, 80, 24).find("could not be fetched") !=
+        return minimal::testing::RenderFrame(selector, 80, 24).find("could not be fetched") !=
                std::string::npos;
     }));
 }
@@ -418,10 +418,10 @@ TEST_CASE("an open model selector lists again when the catalog changes, never re
     spec.catalog_generation = [&] { return generation.load(); };
     auto selector = client::ui_kit::MakeModelSelector(std::move(spec), {}, theme);
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(selector, 80, 24).find("alpha") != std::string::npos;
+        return minimal::testing::RenderFrame(selector, 80, 24).find("alpha") != std::string::npos;
     }));
     // Frames with the catalog unchanged fetch nothing more.
-    for (int i = 0; i < 3; ++i) (void)minimal_test::RenderFrame(selector, 80, 24);
+    for (int i = 0; i < 3; ++i) (void)minimal::testing::RenderFrame(selector, 80, 24);
     {
         std::lock_guard<std::mutex> lock(mtx);
         CHECK(calls.size() == 1);
@@ -429,7 +429,7 @@ TEST_CASE("an open model selector lists again when the catalog changes, never re
     }
     generation = 5;  // a refresh landed on the server
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(selector, 80, 24).find("apex") != std::string::npos;
+        return minimal::testing::RenderFrame(selector, 80, 24).find("apex") != std::string::npos;
     }));
     std::lock_guard<std::mutex> lock(mtx);
     // One re-list, and a plain one: the catalog already changed, so asking
@@ -459,14 +459,14 @@ TEST_CASE("a catalog change's re-list that fails keeps the list shown, with no e
     spec.catalog_generation = [&] { return generation.load(); };
     auto selector = client::ui_kit::MakeModelSelector(std::move(spec), {}, theme);
     REQUIRE(Eventually([&] {
-        return minimal_test::RenderFrame(selector, 80, 24).find("alpha") != std::string::npos;
+        return minimal::testing::RenderFrame(selector, 80, 24).find("alpha") != std::string::npos;
     }));
     {
         std::lock_guard<std::mutex> lock(mtx);
         fail = true;
     }
     generation = 2;
-    (void)minimal_test::RenderFrame(selector, 80, 24);  // the re-list goes out
+    (void)minimal::testing::RenderFrame(selector, 80, 24);  // the re-list goes out
     // One worker, in order: this runs once the re-list's outcome is in.
     auto drained = std::make_shared<std::promise<void>>();
     auto done = drained->get_future();
@@ -476,7 +476,7 @@ TEST_CASE("a catalog change's re-list that fails keeps the list shown, with no e
         std::lock_guard<std::mutex> lock(mtx);
         CHECK(calls == 2);
     }
-    const std::string frame = minimal_test::RenderFrame(selector, 80, 24);
+    const std::string frame = minimal::testing::RenderFrame(selector, 80, 24);
     INFO(frame);
     CHECK(frame.find("alpha") != std::string::npos);
     CHECK(frame.find("the server is away") == std::string::npos);

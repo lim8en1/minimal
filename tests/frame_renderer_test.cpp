@@ -16,7 +16,7 @@
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/screen.hpp>
 
-#include "ftxui_harness.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "minimal/client/plugins/plugin_view_entry.hpp"
 #include "minimal/client/ui_policy.hpp"
 #include "minimal/client/sdk/policy.hpp"
@@ -149,7 +149,7 @@ struct FrameFixture {
 
     std::string Draw() {
         auto renderer = Renderer();
-        return minimal_test::RenderElement(renderer.Render(), width, height);
+        return minimal::testing::RenderElement(renderer.Render(), width, height);
     }
 
     // The frame as cells: one string per row, one character per cell, so a
@@ -343,14 +343,14 @@ TEST_CASE("open panels leave the chat body its minimum rows", "[frame_renderer]"
     fixture.AddPanel("second", 40, /*panel_focused=*/false);
 
     const std::string screen = fixture.Draw();
-    const int first_title = minimal_test::ScreenLineOf(screen, " first ");
+    const int first_title = minimal::testing::ScreenLineOf(screen, " first ");
     REQUIRE(first_title >= 0);
-    CHECK(minimal_test::ScreenLineOf(screen, " second ") > first_title);
+    CHECK(minimal::testing::ScreenLineOf(screen, " second ") > first_title);
     // The welcome banner is the tab body here: everything above the first
     // panel's top border is body.
     CHECK(first_title - 1 >= kMinChatBodyRows);
-    CHECK(minimal_test::ScreenLineOf(screen, "EDITOR-ROW") == 22);
-    CHECK(minimal_test::ScreenLineOf(screen, "STATUS-ROW") == 23);
+    CHECK(minimal::testing::ScreenLineOf(screen, "EDITOR-ROW") == 22);
+    CHECK(minimal::testing::ScreenLineOf(screen, "STATUS-ROW") == 23);
 }
 
 TEST_CASE("a panel with no room for one row of content is not drawn; the focused one stays",
@@ -362,10 +362,10 @@ TEST_CASE("a panel with no room for one row of content is not drawn; the focused
     fixture.AddPanel("focused", 40, /*panel_focused=*/true);
 
     const std::string screen = fixture.Draw();
-    CHECK(minimal_test::ScreenLineOf(screen, " focused ") >= kMinChatBodyRows);
-    CHECK(minimal_test::ScreenLineOf(screen, " unfocused ") == -1);
-    CHECK(minimal_test::ScreenLineOf(screen, "EDITOR-ROW") == 10);
-    CHECK(minimal_test::ScreenLineOf(screen, "STATUS-ROW") == 11);
+    CHECK(minimal::testing::ScreenLineOf(screen, " focused ") >= kMinChatBodyRows);
+    CHECK(minimal::testing::ScreenLineOf(screen, " unfocused ") == -1);
+    CHECK(minimal::testing::ScreenLineOf(screen, "EDITOR-ROW") == 10);
+    CHECK(minimal::testing::ScreenLineOf(screen, "STATUS-ROW") == 11);
 }
 
 // --- the side column (ViewPlacement::Side) --------------------------------------
@@ -537,7 +537,7 @@ TEST_CASE("a start view drawing a null Element is skipped, never decorated",
     FrameFixture fixture(24);
     fixture.start_views.Register(std::make_unique<NullStartView>());
     const std::string screen = fixture.Draw();
-    CHECK(minimal_test::ScreenLineOf(screen, "EDITOR-ROW") >= 0);
+    CHECK(minimal::testing::ScreenLineOf(screen, "EDITOR-ROW") >= 0);
 }
 
 TEST_CASE("a focused panel that cannot draw, or has no room, gives the keyboard back",

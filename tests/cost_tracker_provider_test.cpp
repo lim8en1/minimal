@@ -17,7 +17,7 @@
 #include "cost_store.hpp"
 #include "cost_view_format.hpp"
 #include "minimal/plugins/plugin_storage.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 #include "../plugins/server/cost-tracker/budget_gate.hpp"
 #include "../plugins/server/cost-tracker/rpc_service.hpp"

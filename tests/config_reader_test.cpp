@@ -9,7 +9,7 @@
 
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/json_config_loader.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal::config;
 using Catch::Matchers::ContainsSubstring;

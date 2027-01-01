@@ -20,7 +20,7 @@
 #include "commands_core_fixture.hpp"
 #include "minimal/config/secret_importer.hpp"
 #include "minimal/config/secrets.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::testing;

@@ -18,11 +18,11 @@
 
 #include "memory_runtime.hpp"
 #include "memory_scopes.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "skill_registry.hpp"
 #include "skill_tool.hpp"
 #include "skills_model.hpp"
 #include "skills_preset.hpp"
-#include "temp_dir.hpp"
 
 #include "minimal/agent/agent_preset_registry.hpp"
 #include "minimal/agent/preset_extensions.hpp"

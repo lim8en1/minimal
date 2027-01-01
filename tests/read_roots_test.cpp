@@ -22,10 +22,10 @@
 #include "minimal/common/plugin_config.hpp"
 #include "minimal/config/project_trust.hpp"
 #include "minimal/plugins/plugin_loader.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/tools/tool_executor.hpp"
 #include "minimal/tools/tool_registry.hpp"
 #include "skill_registry.hpp"
-#include "temp_dir.hpp"
 
 using namespace minimal;
 using minimal::tools::PermissionMode;

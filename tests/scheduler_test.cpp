@@ -23,7 +23,6 @@
 #include <nlohmann/json.hpp>
 
 #include "commands_core_fixture.hpp"
-#include "env_guard.hpp"
 #include "fakes.hpp"
 #include "minimal/agent/session.hpp"
 #include "minimal/agent/session_launch.hpp"
@@ -37,6 +36,8 @@
 #include "minimal/rpc/call_gate.hpp"
 #include "minimal/rpc/server_housekeeping.hpp"
 #include "minimal/rpc/session_wiring.hpp"
+#include "minimal/testing/env_guard.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "scheduler/cron.hpp"
 #include "scheduler/local_time.hpp"
 #include "scheduler/permission.hpp"
@@ -45,7 +46,6 @@
 #include "scheduler/schedule_tools.hpp"
 #include "scheduler/scheduler.hpp"
 #include "scheduler/session_fire_target.hpp"
-#include "temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::scheduler;
@@ -252,7 +252,7 @@ struct TimeZone {
     struct Reset {
         ~Reset() { tzset(); }
     } reset;
-    test::ScopedEnv env;
+    testing::ScopedEnv env;
     explicit TimeZone(const char* zone) : env("TZ", zone) { tzset(); }
 };
 

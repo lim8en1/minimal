@@ -17,7 +17,7 @@
 #include <sqlite3.h>
 
 #include "minimal/plugins/plugin_storage.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 // Relative, as cost_tracker_test.cpp reaches this plugin's headers.
 #include "../plugins/server/cost-tracker/budget_gate.hpp"

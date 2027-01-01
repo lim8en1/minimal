@@ -16,7 +16,7 @@
 #include "minimal/llm/message.hpp"
 #include "minimal/session/policy.hpp"
 #include "minimal/session/session_database.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 using namespace minimal::session;

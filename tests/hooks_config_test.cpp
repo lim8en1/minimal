@@ -6,7 +6,7 @@
 #include <fstream>
 
 #include "minimal/config/hooks_config.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using minimal::config::HookActionConfig;
 using minimal::config::HooksConfig;

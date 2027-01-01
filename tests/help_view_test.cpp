@@ -7,9 +7,9 @@
 #include <unordered_map>
 #include <vector>
 
-#include "ftxui_harness.hpp"
 #include "help_view.hpp"
 #include "minimal/client/keymap_help_model.hpp"
+#include "minimal/testing/client/ftxui_harness.hpp"
 #include "widget_kit_fixture.hpp"
 
 using namespace minimal;
@@ -148,18 +148,18 @@ TEST_CASE("the commands overlay: Enter puts the command in the prompt and closes
     view.OnTheme(TestTheme());
     auto component = view.component();
     view.OnShow();
-    const std::string frame = minimal_test::RenderFrame(component, 100, 24);
+    const std::string frame = minimal::testing::RenderFrame(component, 100, 24);
     CHECK(frame.find("/compact") != std::string::npos);
     CHECK(frame.find("enter: insert") != std::string::npos);
-    minimal_test::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
     CHECK(host.inserted == std::vector<std::string>{"/compact "});
     CHECK(host.closed == std::vector<std::string>{help_view::kCommandsViewId});
 
     // Each open reads the focused tab's catalog afresh.
     host.catalog = {{.name = "cost", .summary = "spend"}};
     view.OnShow();
-    CHECK(minimal_test::RenderFrame(component, 100, 24).find("/cost") != std::string::npos);
-    CHECK(minimal_test::RenderFrame(component, 100, 24).find("/compact") == std::string::npos);
+    CHECK(minimal::testing::RenderFrame(component, 100, 24).find("/cost") != std::string::npos);
+    CHECK(minimal::testing::RenderFrame(component, 100, 24).find("/compact") == std::string::npos);
 }
 
 TEST_CASE("the keymap overlay: the host's bindings; Enter or Escape closes it", "[help_view]") {
@@ -170,9 +170,9 @@ TEST_CASE("the keymap overlay: the host's bindings; Enter or Escape closes it", 
     CHECK(view.spec().default_keybinding == "alt+h");
     auto component = view.component();
     view.OnShow();
-    CHECK(minimal_test::RenderFrame(component, 100, 24).find("switch agent") != std::string::npos);
-    minimal_test::SendEvent(component, ftxui::Event::Return);
-    minimal_test::SendEvent(component, ftxui::Event::Escape);
+    CHECK(minimal::testing::RenderFrame(component, 100, 24).find("switch agent") != std::string::npos);
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
+    minimal::testing::SendEvent(component, ftxui::Event::Escape);
     CHECK(host.closed == std::vector<std::string>{"help.overlay", "help.overlay"});
 }
 
@@ -221,21 +221,21 @@ TEST_CASE("the keymap and commands overlays: Escape clears a typed filter before
         view->OnTheme(TestTheme());
         auto component = view->component();
         view->OnShow();
-        minimal_test::RenderFrame(component, 100, 24);
+        minimal::testing::RenderFrame(component, 100, 24);
         const auto* aware = dynamic_cast<const client::EscapeAware*>(component.get());
         REQUIRE(aware != nullptr);
         CHECK_FALSE(aware->WantsEscape());
-        minimal_test::SendEvent(component, ftxui::Event::Character("c"));
+        minimal::testing::SendEvent(component, ftxui::Event::Character("c"));
         CHECK(aware->WantsEscape());
-        minimal_test::SendEvent(component, ftxui::Event::Escape);   // clears, does not close
+        minimal::testing::SendEvent(component, ftxui::Event::Escape);   // clears, does not close
         CHECK_FALSE(aware->WantsEscape());
         // A reopen starts with no filter -- already before its first frame,
         // when the host may ask about an Escape.
-        minimal_test::SendEvent(component, ftxui::Event::Character("c"));
+        minimal::testing::SendEvent(component, ftxui::Event::Character("c"));
         REQUIRE(aware->WantsEscape());
         view->OnShow();
         CHECK_FALSE(aware->WantsEscape());
-        minimal_test::RenderFrame(component, 100, 24);
+        minimal::testing::RenderFrame(component, 100, 24);
         CHECK_FALSE(aware->WantsEscape());
     }
     CHECK(host.closed.empty());

@@ -34,7 +34,7 @@
 #include "minimal/tools/tool_source.hpp"
 #include "session_events.hpp"
 #include "child_links.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "deadline.hpp"
 #include "project_context.hpp"
 #include "permissions_brief.hpp"

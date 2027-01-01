@@ -26,8 +26,8 @@
 #include "minimal/agent/preset_extensions.hpp"
 #include "minimal/config/settings_config.hpp"
 #include "minimal/llm/turn_notices.hpp"
+#include "minimal/testing/temp_dir.hpp"
 #include "minimal/tools/tool.hpp"
-#include "temp_dir.hpp"
 
 #include "minimal/commands/command.hpp"
 #include "python_command.hpp"

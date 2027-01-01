@@ -63,7 +63,7 @@
 #include "openai_options.hpp"
 #include "settings.hpp"
 #include "skills_model.hpp"
-#include "temp_dir.hpp"
+#include "minimal/testing/temp_dir.hpp"
 
 using namespace minimal;
 
