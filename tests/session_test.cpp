@@ -2721,6 +2721,61 @@ TEST_CASE("a per-turn provider override keeps the borrowed provider alive throug
     CHECK(fixture.session->run_mode() == tools::PermissionRunMode::Normal);
 }
 
+TEST_CASE("a model-only turn override keeps a Bypass session's run mode",
+          "[session][run_mode][regression]") {
+    // The borrow clamped every borrowed turn to its preset's run_mode -- the
+    // settings default the registry stamps on a resolve, not the session's
+    // posture -- so a Bypass session's model-only override ran under Normal
+    // and its Ask-gated calls prompted a human.
+    testing::TempDir dir;
+    std::ofstream(dir.path() / "settings.json")
+        << "{\"default_model\": \"main/test-model\"}\n";
+    std::ofstream(dir.path() / "providers.json")
+        << R"({"providers":{"main":{"backend":"fake",)"
+           R"("url":"http://localhost/v1","models":{"test-model":{}}}}})"
+        << "\n";
+    std::filesystem::create_directories(dir.path() / "agents");
+    std::ofstream(dir.path() / "agents" / "test.md")
+        << "---\nname: test\nmodel: main/test-model\n---\nborrow body\n";
+    agent::AgentPresetRegistry registry(
+        dir.path(), config::LoadSettingsConfig(dir.path() / "settings.json"));
+
+    // The run mode the provider call saw, read on the worker and checked
+    // here. Recorded whichever instance answers: the session's own, or one
+    // the resolver builds should the borrow count as another connection.
+    std::atomic<agent::Session*> session{nullptr};
+    std::atomic<int> seen{-1};
+    const auto record = [&] {
+        if (const auto* live = session.load()) seen = static_cast<int>(live->run_mode());
+    };
+    llm::ProviderFactoryRegistry factories;
+    REQUIRE(factories.Register("fake", [&](const llm::ProviderConfig&) {
+        auto provider = std::make_unique<testing::FakeLlmProvider>();
+        provider->PushResponseDuring(testing::TextResponse("borrowed"), record);
+        return provider;
+    }));
+    agent::ProviderResolver resolver(registry.providers(), factories, common::DefaultLogger());
+    SessionFixture fixture(dir.path());
+    fixture.preset_registry = &registry;
+    fixture.provider_resolver = &resolver;
+    fixture.preset = registry.Resolve("test");
+    fixture.preset.tools.clear();  // Start offers every registered tool
+    fixture.preset.run_mode = tools::PermissionRunMode::Normal;
+    fixture.Start();
+    session = fixture.session.get();
+    fixture.provider->PushResponseDuring(testing::TextResponse("borrowed"), record);
+    REQUIRE(fixture.session->SetRunMode(tools::PermissionRunMode::Bypass));
+
+    agent::QueuedTurn borrowed;
+    borrowed.text = "the same model, named for this turn";
+    borrowed.model = "main/test-model";
+    REQUIRE(fixture.session->SubmitTurnWithOverrides(borrowed));
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+
+    CHECK(seen.load() == static_cast<int>(tools::PermissionRunMode::Bypass));
+    CHECK(fixture.session->run_mode() == tools::PermissionRunMode::Bypass);
+}
+
 TEST_CASE("ApplyPreset rebinds when only the provider entry changes",
           "[session][provider][regression]") {
     // Two providers.json entries can share kind, url and key yet own different
