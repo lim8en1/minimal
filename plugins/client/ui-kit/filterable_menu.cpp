@@ -3,10 +3,13 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
 
+#include <ftxui/component/component.hpp>
+#include <ftxui/component/component_base.hpp>
 #include <ftxui/component/component_options.hpp>
 #include <ftxui/component/mouse.hpp>
 #include <ftxui/dom/elements.hpp>
@@ -17,6 +20,20 @@
 
 namespace minimal::client::ui_kit {
 namespace {
+
+// The menu as the host sees it: it claims Escape while a filter is typed, so
+// the menu clears the filter (its hint says "esc: clear filter") before the
+// host may close the modal.
+class EscapeWhile final : public ftxui::ComponentBase, public EscapeAware {
+public:
+    EscapeWhile(ftxui::Component child, std::function<bool()> wants) : wants_(std::move(wants)) {
+        Add(std::move(child));
+    }
+    bool WantsEscape() const override { return wants_(); }
+
+private:
+    std::function<bool()> wants_;
+};
 
 // A row's "#rrggbb"/"#rgb" tint -> Color, tolerant: anything malformed yields
 // nullopt (theme default) rather than an exception -- a picker row's cosmetics
@@ -241,9 +258,13 @@ ftxui::Component MakeFilterableMenuModal(
             if (callbacks.on_extra_key(event, ctx, rebuild)) return true;
         }
         if (event.is_character()) {
-            // Control bytes (an unbound ctrl+letter) are not filter text.
+            // Control bytes (an unbound ctrl+letter) are not filter text, nor
+            // is an ESC-prefixed key (alt+letter, alt+enter arrive as one
+            // event of several bytes).
             const std::string& typed = event.character();
-            if (typed.size() == 1 && std::iscntrl(static_cast<unsigned char>(typed[0]))) return true;
+            for (std::size_t at = 0; at < typed.size();) {
+                if (IsControlCodePoint(Utf8Decode(typed, at))) return true;
+            }
             state->filter += typed;
             rebuild();
             return true;
@@ -277,7 +298,7 @@ ftxui::Component MakeFilterableMenuModal(
         return false;   // arrow keys go to Menu
     });
 
-    return Renderer(interactive, [interactive, state, spec, theme_ptr, memory] {
+    auto rendered = Renderer(interactive, [interactive, state, spec, theme_ptr, memory] {
         using namespace ftxui;
         const Theme& theme = *theme_ptr;
         // The cursor never rests on a header. Menu's own navigation clamps
@@ -389,6 +410,7 @@ ftxui::Component MakeFilterableMenuModal(
                           size(HEIGHT, LESS_THAN, ModalInnerHeight(kMenuMaxHeight))) |
                color(theme.ColorFor("border_focused"));
     });
+    return Make<EscapeWhile>(std::move(rendered), [state] { return !state->filter.empty(); });
 }
 
 }  // namespace minimal::client::ui_kit

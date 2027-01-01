@@ -158,7 +158,22 @@ private:
             }
             if (!frames_.empty()) return;
         }
-        if (state.generation == built_generation_ && !rows_.empty()) return;
+        // An inline edit's answer: `busy` ended or the description changed.
+        // A refusal need not bump the generation -- answered so, the editor
+        // still reopens with its text, and a later unrelated rebuild does not.
+        bool answered = false;
+        if (!submitted_path_.empty()) {
+            if (state.busy) {
+                submit_saw_busy_ = true;
+            } else if (submit_saw_busy_ || state.generation != submit_generation_) {
+                answered = true;
+            }
+        }
+        if (!answered && !rebuild_rows_ && state.generation == built_generation_ &&
+            !rows_.empty()) {
+            return;
+        }
+        rebuild_rows_ = false;
         built_generation_ = state.generation;
         std::string keep;
         int keep_item = -1;
@@ -175,12 +190,21 @@ private:
         }
         rows_ = BuildFormRows(state.describe);
         selected_ = -1;
+        int field_row = -1;   // the kept field's own row: where a gone entry lands
+        bool found = false;
         for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
             const bool same = rows_[i].path == keep && !rows_[i].add_item &&
                               rows_[i].item == keep_item && rows_[i].item_key == keep_key;
+            if (!rows_[i].header && field_row < 0 && !keep.empty() && rows_[i].path == keep) {
+                field_row = i;
+            }
             if (!rows_[i].header && (selected_ < 0 || same)) selected_ = i;
-            if (!keep.empty() && same) break;
+            if (!keep.empty() && same) {
+                found = true;
+                break;
+            }
         }
+        if (!found && field_row >= 0) selected_ = field_row;
         // The editor is the field's it was opened on: a rebuild that lost
         // that field (the selection fell back to another) closes it -- Enter
         // sent its text to whatever row was selected by then.
@@ -193,7 +217,7 @@ private:
         }
         // The answer to the last edit typed in the editor: a refusal reopens
         // it with what was typed; anything else closes the matter.
-        if (submitted_path_.empty()) return;
+        if (!answered) return;
         const std::string path = std::exchange(submitted_path_, {});
         if (!state.status_is_error || state.error_path != path) return;
         for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
@@ -297,6 +321,20 @@ private:
                         : NextFieldRow(rows_, -1, +1);
     }
 
+    // The level above, rebuilt, with the cursor on the row the left level
+    // was opened from (its first field when that row is gone).
+    void BackOnRowOf(const FormRow& owner) {
+        RebuildFrameRows(/*keep_selection=*/false);
+        for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+            const FormRow& row = rows_[i];
+            if (!row.header && row.path == owner.path && row.item == owner.item &&
+                row.item_key == owner.item_key && row.add_item == owner.add_item) {
+                selected_ = i;
+                return;
+            }
+        }
+    }
+
     // `frame` written back into `parent`. False, with `error`, when it
     // cannot be (a map entry without a name, or a taken one).
     static bool WriteBack(const Frame& frame, json& parent, std::string& error) {
@@ -328,7 +366,7 @@ private:
             frames_.pop_back();
             if (untouched) {
                 frame_error_.clear();
-                RebuildFrameRows(/*keep_selection=*/false);
+                BackOnRowOf(done.owner);
                 return;
             }
             if (!WriteBack(done, frames_.back().draft, error)) {
@@ -337,7 +375,7 @@ private:
                 return;
             }
             frame_error_.clear();
-            RebuildFrameRows(/*keep_selection=*/false);
+            BackOnRowOf(done.owner);
             return;
         }
         if (untouched) {
@@ -389,7 +427,10 @@ private:
         committing_ = false;
         frame_error_.clear();
         ++frame_serial_;
-        built_generation_ = 0;   // the form's own rows, rebuilt at the next Sync
+        // The form's own rows, rebuilt at the next Sync -- a flag, not a
+        // reset generation: a source still at generation 0 matched the reset
+        // and kept the level's rows.
+        rebuild_rows_ = true;
     }
 
     // An edit of a row on the current level: into its draft.
@@ -554,7 +595,12 @@ private:
                 lines.push_back(hbox({text(" "), CheckLine(finding)}));
             }
         }
-        if (!frames_.empty() && rows_.empty()) lines.push_back(text(" (empty)  ·  a: add") | Muted(theme_));
+        // `a` adds a member to a schema-less level only.
+        if (!frames_.empty() && rows_.empty()) {
+            lines.push_back(text(frames_.back().kind == FrameKind::kNode ? " (empty)  ·  a: add"
+                                                                          : " (empty)") |
+                            Muted(theme_));
+        }
         for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
             const auto& row = rows_[i];
             if (row.header) {
@@ -681,13 +727,26 @@ private:
                 editing_ = false;
                 if (editor_for_ != EditorFor::kField) {
                     SubmitNewMember();
+                } else if (frames_.empty() && state.busy) {
+                    // The values shown may be stale until the last edit's
+                    // answer lands: the editor stays, Enter sends later.
+                    editing_ = true;
                 } else if (row != nullptr && SubmitSaves(*row, edit_text_)) {
                     if (!frames_.empty()) {
                         SetInFrame(*row, edit_text_);
                     } else if (callbacks_.on_set) {
                         submitted_path_ = row->path;
                         submitted_text_ = edit_text_;
+                        submit_saw_busy_ = false;
+                        submit_generation_ = state.generation;
                         callbacks_.on_set(row->path, edit_text_);
+                        // Answered inside on_set (no `busy`, the same
+                        // description): as the level commit above.
+                        const SchemaFormState after = source_();
+                        if (after.busy || after.status != state.status ||
+                            after.status_is_error != state.status_is_error) {
+                            submit_saw_busy_ = true;
+                        }
                     }
                 }
                 return true;
@@ -738,6 +797,7 @@ private:
             if (callbacks_.on_set) {
                 const int step = move_up ? -1 : +1;
                 const json list = ListMoved(ListOf(*row), row->item, step);
+                if (list == ListOf(*row)) return true;   // already at that end
                 keep_path_ = row->path;
                 keep_item_ = std::clamp(row->item + step, 0, static_cast<int>(list.size()) - 1);
                 callbacks_.on_set(row->path, list.dump());
@@ -811,6 +871,22 @@ private:
                         keep_item_ = std::max(row->item - 1, 0);
                         callbacks_.on_set(row->path, ListWithout(ListOf(*row), row->item).dump());
                     } else {
+                        // On the entry before it, else the one after.
+                        keep_key_.clear();
+                        std::string before;
+                        bool passed = false;
+                        const json names = row->value.is_object() ? row->value : json::object();
+                        for (auto it = names.begin(); it != names.end(); ++it) {
+                            const std::string& name = it.key();
+                            if (name == row->item_key) {
+                                passed = true;
+                            } else if (!passed) {
+                                before = name;
+                            } else if (keep_key_.empty()) {
+                                keep_key_ = name;
+                            }
+                        }
+                        if (!before.empty()) keep_key_ = before;
                         callbacks_.on_set(row->path, MapWithout(row->value, row->item_key).dump());
                     }
                 }
@@ -837,9 +913,10 @@ private:
             if (frames_.size() == 1) {
                 CloseFrames();   // with the level still there: it names the row to land on
             } else {
+                const FormRow owner = frames_.back().owner;
                 frames_.pop_back();
                 ++frame_serial_;
-                RebuildFrameRows(/*keep_selection=*/false);
+                BackOnRowOf(owner);
             }
             return true;
         }
@@ -882,6 +959,12 @@ private:
                     return true;
             }
         }
+        // An entry's name has no default: erased, the entry could not be
+        // kept (leaving the level refused it for want of a name).
+        if (reset_key && frame.kind == FrameKind::kMapEntry && row->path == kMapKeyField) {
+            armed_message_ = "an entry needs its name: edit it instead";
+            return true;
+        }
         if (reset_key) {
             // A schema-less member is deleted (on a second d); a described
             // field goes back to its default at once -- the draft is not
@@ -914,6 +997,7 @@ private:
     const Theme& theme_;
     std::vector<FormRow> rows_;
     std::uint64_t built_generation_ = 0;
+    bool rebuild_rows_ = false;
     int selected_ = -1;
     bool editing_ = false;
     bool secret_edit_ = false;  // the editor is open on a secret: masked
@@ -924,6 +1008,8 @@ private:
     // The last edit sent from the editor, until its answer lands (Sync).
     std::string submitted_path_;
     std::string submitted_text_;
+    bool submit_saw_busy_ = false;          // the owner has said it is busy with it
+    std::uint64_t submit_generation_ = 0;   // the description it was typed over
     // What a first `d` armed ("" = nothing), and what the second will do.
     std::string unset_armed_;
     std::string armed_message_;

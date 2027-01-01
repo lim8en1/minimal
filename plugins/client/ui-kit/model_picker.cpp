@@ -21,14 +21,26 @@ ftxui::Component MakeModelPicker(const std::vector<v1::ModelSummary>& models,
         // Refs match case-insensitively here, as the filter does: `Main/beta`
         // typed beside a listed `main/beta` is that row, not a custom ref.
         const std::string lowered = ToLower(filter);
+        // What a row answers: its ref, or -- asked for a name -- the model's
+        // name, which the current value and a typed one are then compared to.
+        const auto answer_of = [&](const std::string& ref) {
+            if (!callbacks.custom_is_name) return ref;
+            for (const auto& model : models) {
+                if (model.ref() == ref && !model.model_name().empty()) return model.model_name();
+            }
+            const auto slash = ref.find('/');
+            return slash != std::string::npos ? ref.substr(slash + 1) : ref;
+        };
         bool exact = false;
         for (const auto& row : BuildModelPickerRows(models, filter)) {
             std::string label = row.label;
-            if (!row.header && !callbacks.current_ref.empty() && row.ref == callbacks.current_ref) {
+            const std::string answer = row.header ? std::string() : answer_of(row.ref);
+            if (!row.header && !callbacks.current_ref.empty() && answer == callbacks.current_ref) {
                 label += "  (current)";
             }
             rows.push_back({std::move(label), row.ref, row.header, /*color=*/{}, row.detail});
-            exact = exact || (!row.header && ToLower(row.ref) == lowered);
+            exact = exact || (!row.header && (ToLower(row.ref) == lowered ||
+                                              ToLower(answer) == lowered));
         }
         // A custom value has the shape the server takes: a name, or a
         // `<provider>/<model>` ref with both halves -- `/`, `/foo` and

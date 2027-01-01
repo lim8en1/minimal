@@ -32,7 +32,15 @@ public:
                         std::function<bool()> wants_escape = {})
         : stale_(std::move(stale)), build_(std::move(build)), wants_escape_(std::move(wants_escape)) {}
 
-    bool WantsEscape() const override { return wants_escape_ && wants_escape_(); }
+    // Its own claim, or the built child's: a kit menu claims Escape while a
+    // filter is typed, and wrapped here the host never asked it. Not a stale
+    // child's: the rebuild comes first, and the claim was the old filter's.
+    bool WantsEscape() const override {
+        if (wants_escape_ && wants_escape_()) return true;
+        if (stale_->load()) return false;
+        const auto* inner = dynamic_cast<const EscapeAware*>(child_.get());
+        return inner != nullptr && inner->WantsEscape();
+    }
 
 private:
     // One exchange takes the mark: a worker marking it again from here on

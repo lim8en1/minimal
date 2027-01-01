@@ -124,8 +124,9 @@ public:
                                            ModelSelectorCallbacks callbacks,
                                            const Theme& theme) const = 0;
 
-    // The filterable, paged list or tree over `model`, embedded in a panel:
-    // navigation only, no text field -- the prompt stays the one input.
+    // The filterable, paged list or tree over `model` (never null), embedded
+    // in a panel: navigation only, no text field -- the prompt stays the one
+    // input.
     // A header row shows the filters' controls (each toggle's chip, each
     // drop-down's choice, the finder's text when one is set); the rows below
     // are virtualized (only those in view are rendered). Keys: the
