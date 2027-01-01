@@ -486,7 +486,8 @@ struct TurnResult {
     // permanently empty because nothing populated it.
     std::vector<std::string> tool_names_invoked;
     // The model id this turn's provider calls were made with -- the request's
-    // model, not the backend-reported one, so a per-model cost rate resolves
+    // model (a fallback's once one took over: usage_by_model has each), not
+    // the backend-reported one, so a per-model cost rate resolves
     // against the same name the user's config keys it under. Set as soon as the
     // first request is built, so a turn that failed or was cancelled before any
     // response still reports what it would have billed.

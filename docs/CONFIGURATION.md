@@ -2667,8 +2667,8 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   it applies wherever the preset runs, a primary session or a scheduled one
   too: it replaces `settings.json` `fallback_models` for the agent, and
   `fallback_models: []` turns fallback off for it ([Model
-  fallback](#model-fallback)). It takes effect at the preset's next resolve
-  (`/agent`, a resume, a new session). A preset may also name its own `compaction_strategy: <name>`
+  fallback](#model-fallback)). An edit takes effect as any preset edit
+  does (`/reload`, `/agent`, a resume, a new session). A preset may also name its own `compaction_strategy: <name>`
   — the strategy kind its compaction summaries use (`summarize`, or a
   plugin's: `structured`; see `compaction.compaction_strategy`). Absent = the
   settings-level strategy stands; a name nothing registered warns once per
@@ -3005,7 +3005,7 @@ Prompt content is read when it is used, so editing it needs no restart:
   restart (`/reload` says which files are waiting for one); project
   commands are rescanned on their own.
 - **What still takes a restart**: `settings.json` (except the default
-  agent and model set from `/config`), `providers.json`, `plugins.d/*.json` fields not marked
+  agent and model and `fallback_models` set from `/config`), `providers.json`, `plugins.d/*.json` fields not marked
   live, plugin enablement, and the structured compaction strategy's
   on/off (a blank `compression-structured.md`).
 
@@ -3278,7 +3278,8 @@ plugin's permission spec or model claiming another plugin's tool.
 plugin reports about its own config (the `mcp` plugin: malformed `mcps.json` /
 `channels.json`, MCP command/url and channel command problems) — printed under
 the plugin's name; unregistered `backend` kind; an unresolvable
-`default_agent_preset` or `default_model`; broken
+`default_agent_preset` or `default_model`; a `fallback_models` entry that
+does not resolve or names `default_model`; broken
 non-default presets; missing `prompts/compression.md`; a member a preset's
 `mcp`/`sdk-tools` options name that the source does not know; unknown permission advisor; unknown
 `compaction_strategy` (settings or an agent preset's frontmatter naming no

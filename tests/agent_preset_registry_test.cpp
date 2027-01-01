@@ -2138,8 +2138,11 @@ TEST_CASE("AgentPresetRegistry: fallback lists -- the preset's own, else the liv
     REQUIRE(none.has_value());
     CHECK(none->empty());
     // A model applied later (--model, /model) keeps the preset's list.
-    CHECK(registry.Resolve("own", {}, false, config::ModelRef{"openai-main", "gpt-4.1"})
-              .fallback_models->size() == 2);
+    const auto borrowed =
+        registry.Resolve("own", {}, false, config::ModelRef{"openai-main", "gpt-4.1"})
+            .fallback_models;
+    REQUIRE(borrowed.has_value());
+    CHECK(borrowed->size() == 2);
 
     // The settings list, as /config saves it.
     REQUIRE(registry.FallbackModels().size() == 1);

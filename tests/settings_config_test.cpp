@@ -556,15 +556,22 @@ TEST_CASE("ParseSettingsConfig: fallback_models is a bounded list of model refs"
     };
     CHECK(message({{"fallback_models", {"qwen4"}}}).find("must be <provider>/<model>") !=
           std::string::npos);
+    CHECK(message({{"fallback_models", {"local/"}}}).find("must be <provider>/<model>") !=
+          std::string::npos);
     CHECK(message({{"fallback_models", "local/qwen4"}}).find("fallback_models") !=
           std::string::npos);
-    nlohmann::json too_many = nlohmann::json::array();
-    for (std::size_t i = 0; i <= kMaxFallbackModels; ++i) {
+    CHECK(message({{"fallback_models", {"local/qwen4", 5}}}).find("fallback_models") !=
+          std::string::npos);
+    nlohmann::json bound = nlohmann::json::array();
+    for (std::size_t i = 0; i < kMaxFallbackModels; ++i) {
         std::string ref = "local/m";
         ref += std::to_string(i);
-        too_many.push_back(ref);
+        bound.push_back(ref);
     }
-    CHECK(message({{"fallback_models", too_many}}).find("at most") != std::string::npos);
+    CHECK(ParseSettingsConfig({{"fallback_models", bound}}).fallback_models.size() ==
+          kMaxFallbackModels);
+    bound.push_back("local/one-more");
+    CHECK(message({{"fallback_models", bound}}).find("at most") != std::string::npos);
 }
 
 TEST_CASE("the settings schema offers fallback_models as a live list",

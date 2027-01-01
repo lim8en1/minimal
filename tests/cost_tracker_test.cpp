@@ -3027,7 +3027,7 @@ TEST_CASE("a turn a fallback model took over is recorded and priced per model",
     turn.first_seq = 3;
     turn.last_seq = 9;
     turn.model = "local-fallback";
-    turn.turn_usage = llm::Usage{3000, 300, 0, 0};
+    turn.turn_usage = llm::Usage{1'002'000, 300, 0, 0};  // the slices' sum
     agent::ModelUsage main;
     main.model = "claude";
     main.provider.name = "anthropic";
@@ -3067,9 +3067,25 @@ TEST_CASE("a fallback turn's record agrees with its live rounds", "[cost_tracker
     // A model that reported nothing beside one that did is left out, and
     // partial is the turn's -- InFlightUsage::Records' rule.
     Harness harness;
-    CostSessionObserver observer(harness.store, harness.in_flight);
     agent::SessionInfo info;
     info.session_id = "s1";
+
+    // The live view of the same turn, from its rounds.
+    InFlightUsage live;
+    agent::RoundUsage first;
+    first.turn = 1;
+    first.model = "m1";
+    first.usage = llm::Usage{500, 5, 0, 0};
+    agent::RoundUsage second;
+    second.turn = 1;
+    second.model = "m2";
+    second.usage_estimated = true;
+    live.RecordRound("s1", first);
+    live.RecordRound("s1", second);
+    const auto live_records = live.Records("s1");
+    REQUIRE(live_records.size() == 1);
+
+    CostSessionObserver observer(harness.store, harness.in_flight);
 
     agent::TurnSummary turn;
     turn.model = "m2";
@@ -3089,4 +3105,8 @@ TEST_CASE("a fallback turn's record agrees with its live rounds", "[cost_tracker
     CHECK(history.turns[0].model == "m1");
     CHECK(history.turns[0].usage.usage_reported);
     CHECK(history.turns[0].usage.usage_partial);
+    CHECK(history.turns[0].model == live_records[0].model);
+    CHECK(history.turns[0].usage.input_tokens == live_records[0].usage.input_tokens);
+    CHECK(history.turns[0].usage.usage_reported == live_records[0].usage.usage_reported);
+    CHECK(history.turns[0].usage.usage_partial == live_records[0].usage.usage_partial);
 }
