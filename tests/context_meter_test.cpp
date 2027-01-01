@@ -396,3 +396,102 @@ TEST_CASE("a cannot-count answer does not reset a counter's failure streak",
     (void)rig.Meter().CountMessages(rig.working.messages());
     CHECK(own->calls == calls);  // backed off
 }
+
+// --- Calibration ------------------------------------------------------------
+
+TEST_CASE("a report anchors the count: the next request is it plus what was added",
+          "[context_meter][tokens][calibration]") {
+    Rig rig;
+    rig.Add("default", llm::CountBasis::Additive);
+    rig.Append("hello");
+    const agent::FixedPart fixed{rig.system, rig.tools, 1};
+    CHECK_FALSE(rig.Meter().Anchored());
+    const auto sent = rig.Meter().Snapshot(fixed);
+    // The backend counted 100 where the counter says 18: the counter's error
+    // stays out of the figure from here on.
+    rig.Meter().Anchor(sent, 100);
+    CHECK(rig.Meter().Anchored());
+    CHECK(rig.Request() == 100);
+    rig.Append("abc");
+    CHECK(rig.Request() == 103);
+    rig.Append("de");
+    CHECK(rig.Request() == 105);
+
+    SECTION("a change to the fixed part adds the counter's difference") {
+        rig.system = "a longer system";  // 3 -> 15
+        CHECK(rig.Meter().RequestTokens(agent::FixedPart{rig.system, rig.tools, 2}) == 117);
+        CHECK(rig.Meter().Anchored());
+    }
+    SECTION("a rewrite in place ends it: counted whole again") {
+        rig.working.MutateInPlace([](std::vector<llm::Message>& messages) {
+            messages.erase(messages.begin());
+        });
+        CHECK_FALSE(rig.Meter().Anchored());
+        CHECK(rig.Request() == 13 + 5);
+    }
+    SECTION("another model ends it: the report was another tokenizer's") {
+        rig.connection.model_name = "m2";
+        CHECK_FALSE(rig.Meter().Anchored());
+        CHECK(rig.Request() == 13 + 10);
+    }
+    SECTION("a rewind ends it") {
+        rig.working.Clear();
+        CHECK_FALSE(rig.Meter().Anchored());
+        CHECK(rig.Request() == 13);
+    }
+    SECTION("a later report moves it") {
+        rig.Meter().Anchor(rig.Meter().Snapshot(fixed), 200);
+        rig.Append("x");
+        CHECK(rig.Request() == 201);
+    }
+}
+
+TEST_CASE("a report of nothing does not anchor", "[context_meter][tokens][calibration]") {
+    Rig rig;
+    rig.Add("default", llm::CountBasis::Additive);
+    rig.Append("hello");
+    rig.Meter().Anchor(rig.Meter().Snapshot(agent::FixedPart{rig.system, rig.tools, 1}), 0);
+    CHECK_FALSE(rig.Meter().Anchored());
+    CHECK(rig.Request() == 18);
+}
+
+TEST_CASE("a whole-request counter is asked without an anchor or near the limit",
+          "[context_meter][tokens][calibration]") {
+    Rig rig;
+    auto exact = rig.Add("exact", llm::CountBasis::WholeRequest);
+    rig.Add("default", llm::CountBasis::Additive);
+    rig.model_counter = "exact";
+    rig.Append("hello");
+    const agent::FixedPart fixed{rig.system, rig.tools, 1};
+
+    // No anchor: the exact count.
+    CHECK(rig.Request() == 18);
+    CHECK(exact->calls == 1);
+
+    rig.Meter().Anchor(rig.Meter().Snapshot(fixed), 100);
+    rig.Append("abcdefghij");  // the delta: 10
+    // Far from the decision: the anchored figure, and no call.
+    CHECK(rig.Meter().RequestTokens(fixed) == 110);
+    CHECK(rig.Meter().RequestTokens(fixed, 1000) == 110);
+    CHECK(exact->calls == 1);
+    // Within twice the delta of it (110 + 10 >= 120): asked, and kept for
+    // the working set it counted.
+    CHECK(rig.Meter().RequestTokens(fixed, 120) == 28);
+    CHECK(exact->calls == 2);
+    CHECK(rig.Meter().RequestTokens(fixed) == 28);
+    CHECK(exact->calls == 2);
+}
+
+TEST_CASE("with only a whole-request counter, an anchor cannot be carried forward",
+          "[context_meter][tokens][calibration]") {
+    Rig rig;
+    auto exact = rig.Add("exact", llm::CountBasis::WholeRequest);
+    rig.config.token_counter = "exact";
+    rig.Append("hello");
+    const agent::FixedPart fixed{rig.system, rig.tools, 1};
+    rig.Meter().Anchor(rig.Meter().Snapshot(fixed), 100);
+    rig.Append("abc");
+    // Nothing counts the delta alone: the whole request is counted.
+    CHECK(rig.Request() == 21);
+    CHECK(exact->calls == 1);
+}

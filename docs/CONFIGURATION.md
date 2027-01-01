@@ -615,6 +615,12 @@ name, and core treats every counter alike.
 |---|---|---|---|
 | `counter` | string | `"estimate"` | the counter a model that names none of its own uses (providers.json `token_counter`, [Per provider](#per-provider)). `"estimate"` is the `tokens-estimate` plugin's serialized-bytes guess (`plugins.d/tokens-estimate.json` `bytes_per_token`, default `4`). `""` counts nothing |
 
+The figure is calibrated against the backend: after a response reports its
+usage, the next request is that report plus a count of what was added since,
+so a counter's error only touches the new part. A fold, an elision, a rewind,
+a model switch or a provider refusing the request as too long counts the
+request whole again.
+
 A model's counter is asked first, then this default. A counter that cannot
 count a request, fails, or takes longer than 2 s hands it on to the next;
 one that fails three times in a row is left alone for a minute, and its

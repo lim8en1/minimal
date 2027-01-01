@@ -410,6 +410,9 @@ private:
     // Counts the working set for the model in use (the preset's). Declared
     // before request_ and compaction_, which read it.
     ContextMeter meter_;
+    // What the request in flight carried, for the meter to anchor its report
+    // to; nullopt when it is not the builder's request (ContextMeter::Sent).
+    std::optional<ContextMeter::Sent> sent_;
     // Shared with the session's channels block (see SessionContext::injections).
     // The one loop member foreign threads touch, and only through the queue's
     // own mutex.

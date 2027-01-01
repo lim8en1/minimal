@@ -120,14 +120,18 @@ public:
     // The context the next request carries (system + project context +
     // tools + history), counted over the same cached construction
     // BuildChatRequest uses, so the two cannot drift. nullopt: no counter can
-    // count it (ContextMeter).
-    std::optional<std::int64_t> ContextTokens() const;
+    // count it (ContextMeter). `limit`: the figure a decision compares it to
+    // (ContextMeter::RequestTokens).
+    std::optional<std::int64_t> ContextTokens(
+        std::optional<std::int64_t> limit = std::nullopt) const;
     // What the next request is sized as, and the output cap it will carry --
-    // the figures BuildChatRequest uses (the count or the last reported
+    // the figures BuildChatRequest uses, for a caller that must judge the
+    // request before building it (a round gate). Calibrated against the last
+    // report, the count alone; otherwise the count or the last reported
     // occupancy, whichever is larger; the report alone with no count; nullopt
-    // with neither), for a caller that must judge the request before building
-    // it (a round gate).
-    std::optional<std::int64_t> NextRequestInputTokens() const;
+    // with neither.
+    std::optional<std::int64_t> NextRequestInputTokens(
+        std::optional<std::int64_t> limit = std::nullopt) const;
     std::optional<int> NextRequestOutputCap() const;
     // The fixed part alone (system + project context + tools): what no
     // compaction can remove. nullopt: no additive counter.

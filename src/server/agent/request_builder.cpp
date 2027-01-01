@@ -181,16 +181,21 @@ FixedPart RequestBuilder::Fixed() const {
 // it, so the two cannot drift: a /agent switch, a project-context load or an
 // allowed-tools change invalidate the one cache both read, and its version
 // tells the meter its count of the old one is stale.
-std::optional<std::int64_t> RequestBuilder::ContextTokens() const {
-    return meter_.RequestTokens(Fixed());
+std::optional<std::int64_t> RequestBuilder::ContextTokens(std::optional<std::int64_t> limit) const {
+    return meter_.RequestTokens(Fixed(), limit);
 }
 
-// The larger of the count and the last backend-reported occupancy: the count
-// can undercount, the occupancy lags a round. With no count the report alone;
-// with neither, unknown.
-std::optional<std::int64_t> RequestBuilder::NextRequestInputTokens() const {
+// Anchored to the last report, the count already starts from it: the
+// occupancy would add that request's output, reasoning the next one may not
+// carry. Otherwise the larger of the count and the last report: the count
+// can undercount, the occupancy lags a round. With no count the report
+// alone; with neither, unknown.
+std::optional<std::int64_t> RequestBuilder::NextRequestInputTokens(
+    std::optional<std::int64_t> limit) const {
     const std::int64_t reported = tokens_.last_occupancy();
-    if (const auto counted = ContextTokens()) return std::max(*counted, reported);
+    if (const auto counted = ContextTokens(limit)) {
+        return meter_.Anchored() ? *counted : std::max(*counted, reported);
+    }
     if (reported > 0) return reported;
     return std::nullopt;
 }

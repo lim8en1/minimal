@@ -1819,12 +1819,18 @@ TEST_CASE("a round gate is asked before every request and sees the turn so far",
     CHECK(gate->models == std::vector<std::string>{"test-model", "test-model"});
     // Its own plugin's options only.
     CHECK(gate->options[0] == nlohmann::json{{"max_usd", 5}});
-    // The request as the builder sizes it: the next request carries what
-    // round 1 added.
+    // The request as the builder sizes it. Round 1 has nothing reported:
+    // counted whole. Round 2 is round 1's report (10) plus a count of what
+    // round 1 added -- its assistant message and the tool result.
     REQUIRE(gate->estimates[0].has_value());
     REQUIRE(gate->estimates[1].has_value());
     CHECK(*gate->estimates[0] > 0);
-    CHECK(*gate->estimates[1] > *gate->estimates[0]);
+    const auto& history = h.loop->history();
+    REQUIRE(history.size() >= 3);
+    const auto tokens = [](const llm::Message& message) {
+        return (tokens_estimate::EstimateBytes(std::nullopt, {}, std::span(&message, 1)) + 3) / 4;
+    };
+    CHECK(*gate->estimates[1] == 10 + tokens(history[1]) + tokens(history[2]));
 
     // A new turn starts its rounds afresh.
     h.provider.PushResponse(TextResponse("again"));
@@ -2369,11 +2375,17 @@ TEST_CASE("the cached per-message counts match a full walk through every rewrite
     // (a fold, a rewind) starts it over. Its figure must agree with a count
     // of the request from scratch after appends, a committed tool round, a
     // compaction fold and a rewind.
+    // The backend reports nothing, so no report anchors the figure: it is
+    // the count alone throughout.
     Harness h;
     h.AddTool("starter");
-    h.provider.PushResponse(ToolUseResponse("tu1", "starter", {{"what", "build"}}));
-    h.provider.PushResponse(TextResponse("done"));
-    h.provider.PushResponse(TextResponse("again"));
+    const auto unreported = [](llm::ChatResponse response) {
+        response.usage = llm::Usage{};
+        return response;
+    };
+    h.provider.PushResponse(unreported(ToolUseResponse("tu1", "starter", {{"what", "build"}})));
+    h.provider.PushResponse(unreported(TextResponse("done")));
+    h.provider.PushResponse(unreported(TextResponse("again")));
     auto compactor = [](std::span<const llm::Message>, llm::LlmProvider&,
                         const agent::CompactionRequest&) {
         return agent::CompactionResult{UserText("[summary]"), 0};
@@ -2988,6 +3000,78 @@ TEST_CASE("after an overflow, compaction elides tool results until its own reque
     const auto* one = ResultFor(h.store, "tu1");
     REQUIRE(one != nullptr);
     CHECK(ResultBytes(*one) == 60000);
+}
+
+namespace {
+
+// A whole-request counter (the estimate's figure, counted whole) that
+// records, per call, how many of the request's tool results were elided.
+class ElisionWatchingCounter final : public llm::TokenCounter {
+public:
+    llm::CountBasis Basis() const override { return llm::CountBasis::WholeRequest; }
+    std::optional<std::int64_t> Count(const llm::TokenCountInput& input) const override {
+        int elided = 0;
+        for (const auto& message : input.messages) {
+            for (const auto& block : message.content) {
+                const auto* r = std::get_if<llm::ToolResultBlock>(&block);
+                if (r != nullptr && ResultBytes(*r) < 2000) ++elided;
+            }
+        }
+        elided_per_call.push_back(elided);
+        return estimate.Count(input);
+    }
+    tokens_estimate::EstimateCounter estimate{tokens_estimate::EstimateConfig{}};
+    mutable std::vector<int> elided_per_call;
+};
+
+}  // namespace
+
+TEST_CASE("the elision counts the request once, then takes off what each result freed",
+          "[agent_loop][compaction][tokens][calibration]") {
+    // A whole-request count is a call (a count endpoint, a tokenizer
+    // server): eliding result after result must not count the request again
+    // after each one.
+    Harness h;
+    h.registry.Register(std::make_unique<FakeTool>("one", std::string(60000, '1')));
+    h.registry.Register(std::make_unique<FakeTool>("two", std::string(50000, '2')));
+    h.registry.Register(std::make_unique<FakeTool>("three", std::string(40000, '3')));
+    h.provider.PushResponse(ToolUseResponse("tu1", "one"));
+    h.provider.PushResponse(ToolUseResponse("tu2", "two"));
+    h.provider.PushResponse(ToolUseResponse("tu3", "three"));
+    h.provider.PushError(llm::LlmError(llm::LlmErrorCategory::RequestError,
+                                       "prompt is too long: 45000 tokens > 40000 maximum", 400));
+    h.provider.PushResponse(TextResponse("done"));
+    auto compactor = [](std::span<const llm::Message>, llm::LlmProvider&,
+                        const agent::CompactionRequest&) {
+        return agent::CompactionResult{UserText("[summary]"), 0};
+    };
+    auto exact = std::make_shared<ElisionWatchingCounter>();
+    llm::TokenCounterRegistry counters;
+    counters.Register("exact", exact);
+    counters.Register("estimate", std::make_shared<tokens_estimate::EstimateCounter>(
+                                      tokens_estimate::EstimateConfig{}));
+    agent::AgentPreset preset;
+    preset.context_window_tokens = 40000;
+    preset.token_counter = "exact";
+    agent::LoopConfig config;
+    config.auto_compact = true;
+    config.max_tool_result_bytes = 0;
+    config.max_tool_result_window_percent = 0;
+    config.token_counters = &counters;
+    h.Build(std::move(preset), config, compactor);
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+
+    CHECK(result.final_text == "done");
+    // Two results had to go (150k bytes at the overflow's doubled count is
+    // ~75k tokens; without the largest, ~45k; without the next, ~20k, under
+    // the 36k the headroom leaves). The request was counted before the
+    // first and after the last, never between. (After the fold the kept
+    // tail is counted again, elided result and all.)
+    const auto& calls = exact->elided_per_call;
+    const auto both = std::find(calls.begin(), calls.end(), 2);
+    REQUIRE(both != calls.end());
+    CHECK(std::find(calls.begin(), both, 1) == both);
 }
 
 TEST_CASE("after an overflow with nothing to count it by, the largest result still goes",
@@ -3656,7 +3740,10 @@ TEST_CASE("window-relative triggers resolve against the preset's context window"
           "[agent_loop][compaction]") {
     // The threshold is not config alone: the SAME strategy fires or not
     // depending on the window of the provider entry this session resolved.
-    // TextResponse reports 10 in + 5 out = occupancy 15 throughout.
+    // TextResponse reports 10 in + 5 out. The second turn's request is sized
+    // at 12: that report's 10 input plus the reply "one" and the prompt "b",
+    // a token each as the estimate counts them (the output is not replayed
+    // as counted, so it is not added).
     auto run_with = [](config::CompactionTriggerSettings trigger,
                        std::optional<std::int64_t> window) {
         Harness h;
@@ -3679,16 +3766,16 @@ TEST_CASE("window-relative triggers resolve against the preset's context window"
         return compactions;
     };
 
-    SECTION("percent of window: 50% of 20 = 10, below the occupancy of 15") {
+    SECTION("percent of window: 50% of 20 = 10, below the request's 12") {
         CHECK(run_with(PercentTrigger(50), 20) >= 1);
     }
-    SECTION("percent of window: 80% of 20 = 16, above the occupancy of 15") {
+    SECTION("percent of window: 80% of 20 = 16, above the request's 12") {
         CHECK(run_with(PercentTrigger(80), 20) == 0);
     }
-    SECTION("buffer below window: 20 - 6 = 14, below the occupancy of 15") {
-        CHECK(run_with(BufferTrigger(6), 20) >= 1);
+    SECTION("buffer below window: 20 - 9 = 11, below the request's 12") {
+        CHECK(run_with(BufferTrigger(9), 20) >= 1);
     }
-    SECTION("buffer below window: 20 - 2 = 18, above the occupancy of 15") {
+    SECTION("buffer below window: 20 - 2 = 18, above the request's 12") {
         CHECK(run_with(BufferTrigger(2), 20) == 0);
     }
 }
@@ -4051,7 +4138,11 @@ TEST_CASE("the output cap is clamped to the room the window has left",
         preset.max_tokens = kCap;
         preset.compression_prompt = "SUMMARIZE";
         h.Build(std::move(preset), agent::LoopConfig{}, &agent::compact_messages);
-        h.provider.PushResponse(SmallTextResponse("ok"));
+        // What a backend reports for that input: the summarizer's request is
+        // sized from it.
+        llm::ChatResponse reply = SmallTextResponse("ok");
+        reply.usage.input_tokens = 110'000;
+        h.provider.PushResponse(reply);
         (void)h.loop->RunTurn(UserText(big));
         h.provider.PushResponse(TextResponse("SUMMARY"));
         REQUIRE(h.loop->CompactNow().has_value());
@@ -5748,26 +5839,30 @@ TEST_CASE("a successful compaction reports one CompactionEvent with before/after
     std::size_t seen_size = 0;
     h.Build({}, agent::LoopConfig{}, RecordingCompactor(seen_size));
 
-    h.provider.PushResponse(TextResponse("ok"));
-    h.loop->RunTurn(UserText(std::string(400, 'x')));   // ~100 estimated tokens
+    // What a backend reports for ~400 bytes and the system prompt.
+    llm::ChatResponse ok = TextResponse("ok");
+    ok.usage.input_tokens = 120;
+    h.provider.PushResponse(ok);
+    h.loop->RunTurn(UserText(std::string(400, 'x')));
 
     REQUIRE(h.loop->CompactNow().has_value());
     REQUIRE(h.compaction_events.size() == 1);
     const auto& event = h.compaction_events.front();
     CHECK(event.trigger == "manual");
     CHECK(event.folded_messages == 1);
-    // Both figures are the loop's estimate of the whole context (same basis),
-    // not the backend's lagging 10 + 5 reported for the last response.
-    CHECK(event.tokens_before >= 100);
+    // Both figures are the loop's count of the whole context (same basis):
+    // before the fold, the last report plus the reply since; after it, the
+    // rewritten request counted whole.
+    CHECK(event.tokens_before >= 120);
     CHECK(event.tokens_after > 0);
     CHECK(event.tokens_after < event.tokens_before);
     // Beside the estimates, the backend's own count of the last request's
     // context -- input + cache, not the 5 output tokens: the status bar's basis.
-    CHECK(event.reported_tokens_before == 10);
+    CHECK(event.reported_tokens_before == 120);
     CHECK(event.summary_text == "[summary]");
     // The record reached the store with the same figures.
     CHECK(h.store.checkpoint_meta.tokens_before == event.tokens_before);
-    CHECK(h.store.checkpoint_meta.reported_tokens_before == 10);
+    CHECK(h.store.checkpoint_meta.reported_tokens_before == 120);
     CHECK(h.store.checkpoint_meta.folded_messages == 1);
     CHECK(event.at_seq == h.store.last_appended_seq());
 }

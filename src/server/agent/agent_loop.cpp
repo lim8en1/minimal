@@ -699,6 +699,16 @@ std::optional<llm::ChatResponse> AgentLoop::StreamOnModel(llm::ChatRequest& chat
                 if (stopped) return false;   // abort the request
                 return !event_sink_ || event_sink_(event);
             };
+            // Taken as it goes out (an overflow rescue rebuilt it): the
+            // report describes this request. A round offering fewer tools is
+            // not the builder's request, and its report would not describe
+            // the next one.
+            sent_.reset();
+            if (const FixedPart fixed = request_.Fixed();
+                chat_request.tools.size() == fixed.tools.size() &&
+                chat_request.messages.size() == working_.messages().size()) {
+                sent_ = meter_.Snapshot(fixed);
+            }
             response = guards.empty() ? provider_.get().StreamComplete(chat_request, event_sink_)
                                       : provider_.get().StreamComplete(chat_request, guarded);
             got_response = true;
@@ -719,6 +729,8 @@ std::optional<llm::ChatResponse> AgentLoop::StreamOnModel(llm::ChatRequest& chat
             // resend, instead of failing this turn and every later one.
             if (!overflow_recovered && config_.auto_compact && RetryPolicy::IsContextOverflow(error)) {
                 overflow_recovered = true;
+                // The figure that sized it was wrong: count it whole.
+                meter_.DropAnchor();
                 session_.logger.warn(
                     "session {}: provider rejected the request as too large ({}); "
                     "compacting and retrying once",
@@ -1035,6 +1047,11 @@ void AgentLoop::RunTurnLoop(TurnResult& result, bool flush_first) {
         result.usage_estimated = !llm::ReportedUsage(response.usage) && meter_.HasCounter();
         if (!result.usage_estimated) {
             working_.tokens().RecordTurn(response.usage);
+            // The report anchors the count: the next request is this one plus
+            // what is added since.
+            if (sent_ && llm::ReportedUsage(response.usage)) {
+                meter_.Anchor(*sent_, llm::request_context_tokens(response.usage));
+            }
             // Turn-cost accounting sums ACROSS rounds -- each round is a
             // separately-billed request, unlike context occupancy where
             // summing would double-count the history (token_accounting.hpp).

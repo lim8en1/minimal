@@ -1143,6 +1143,12 @@ void minimal_plugin_register_token_counters(minimal::llm::TokenCounterRegistry& 
   cannot count for a providers.json entry, printed as a startup warning
   (`minimal-server --check`) for each entry and model that names it. Never a
   refusal: at run time the counter returns `nullopt` and the next one counts.
+- **Calibrated by core**: after a response reports usage, core sizes the
+  next request as that report plus the counter's count of what was added
+  since, so a counter's error touches only the new part. A whole-request
+  counter is then asked only near a decision (the trigger, the window), or
+  when nothing anchors the figure (a resume, after a fold or rewind, a
+  backend that reports nothing).
 - **What the figure feeds**: the compaction trigger, the compaction's cut,
   the output cap clamped to the window, the room a tool round's results get,
   round gates' input estimate, `/reload`'s figure, the status bar after a

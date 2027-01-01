@@ -118,16 +118,20 @@ private:
     // Elides the largest tool results in place until the context, as
     // `meter` counts it, fits `window` with the compaction headroom kept
     // free; how many it elided. After a provider overflow the count is taken
-    // at kOverflowCountPercent. Nothing when the context cannot be counted.
-    // In memory only, and never moves a message.
+    // at kOverflowCountPercent. With nothing to count by, one after an
+    // overflow, else none. One count of the request, then each elision
+    // subtracts what the additive counter says it freed. In memory only, and
+    // never moves a message.
     std::size_t ElideToFit(const ContextMeter& meter, std::optional<std::int64_t> window,
                            bool overflowed);
     // The context the summarizer request carries, as `meter` counts it: the
     // larger of the count and the last report, the report alone with no
     // count, nullopt with neither. After an overflow the count is taken at
-    // kOverflowCountPercent.
-    std::optional<std::int64_t> SummarizerContext(const ContextMeter& meter,
-                                                  bool overflowed) const;
+    // kOverflowCountPercent. `limit`: what the figure is compared to
+    // (ContextMeter::RequestTokens).
+    std::optional<std::int64_t> SummarizerContext(
+        const ContextMeter& meter, bool overflowed,
+        std::optional<std::int64_t> limit = std::nullopt) const;
     // The meter that counts for whichever model serves the summarizer.
     const ContextMeter& SummarizerMeter() const;
 
