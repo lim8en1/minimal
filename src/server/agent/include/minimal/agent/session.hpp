@@ -930,8 +930,9 @@ private:
     void RunSelection(const QueuedSelection& selection);   // RunOneSelection's body
     // A paused session's flush-only item: appends and persists what arrived
     // (AgentLoop::FlushArrivals) and marks a continuation owed when it is
-    // something the session would have woken for. No provider call.
-    void RunArrivalsFlush();
+    // something the session would have woken for, unless a cancel moved the
+    // generation past `cancel_base` meanwhile. No provider call.
+    void RunArrivalsFlush(std::uint64_t cancel_base);
     // RefreshModel's worker half: re-resolves and applies, at a boundary.
     void RunModelRefresh();
     // `current` with the catalog's present answer for its model applied
