@@ -105,12 +105,11 @@ public:
         // Both stay true here without naming either.
         spec_.definition.description =
             "Fetch a URL over HTTP(S) and return its content as text. HTML pages are converted "
-            "to readable text; images, audio, video, fonts, PDF, zip/gzip and other "
-            "application/x-* types are refused with an error; anything else is returned as-is. "
+            "to readable text; images, audio, video, fonts, PDF, archives and application/x-* "
+            "types are refused; anything else is returned as-is. "
             "Redirects to the same host "
             "are followed; a redirect to another host is an error naming the target URL, which "
-            "you may fetch with its own call. Non-public hosts (loopback, private, link-local and "
-            "other reserved ranges) may be refused. Text longer "
+            "you may fetch with its own call. Non-public hosts may be refused. Text longer "
             "than max_bytes is cut, and the last line names a file holding the full text (or "
             "says saving it failed). A body too large to download is an error.";
         spec_.definition.input_schema = {
@@ -122,9 +121,8 @@ public:
                 // No configured numbers: the definition must not change with
                 // the config. The truncation footer states the limit applied.
                 {"description",
-                 "Maximum bytes of text to return. Omitted: a default. 0 or more than the "
-                 "configured ceiling: the ceiling. Negative: an error. A cut result's last line "
-                 "states the limit applied."}}}}},
+                 "Maximum bytes of text to return. Omitted: a default; 0 or over the "
+                 "ceiling: the ceiling."}}}}},
             {"required", nlohmann::json::array({"url"})}};
         spec_.definition.input_schema["additionalProperties"] = false;
     }
