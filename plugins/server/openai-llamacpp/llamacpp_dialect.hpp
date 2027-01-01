@@ -55,6 +55,7 @@ public:
         const nlohmann::json& metadata) const override;
     std::optional<nlohmann::json> EffortParameters(const std::string& word,
                                                    const nlohmann::json& metadata) const override;
+    bool CountsTokens() const override { return true; }
     std::optional<std::int64_t> CountTokens(const llm::ProviderConfig& config,
                                             const std::string& chat_body,
                                             const ext::provider_openai::CountPost& post) const override;

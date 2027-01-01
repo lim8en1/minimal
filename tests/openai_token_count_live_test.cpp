@@ -41,6 +41,7 @@ TEST_CASE("the llamacpp count is what a live llama-server reports",
     connection.model_name = model;
     connection.dialect = "llamacpp";
     const provider_openai::OpenAiTokenCounter counter{net::HttpClient{}, &services};
+    const nlohmann::json parameters = nlohmann::json::object();
 
     const std::optional<std::string> system = std::string("You are terse. Answer in one word.");
     const std::vector<llm::ToolDefinition> tools{llm::ToolDefinition{
@@ -51,7 +52,7 @@ TEST_CASE("the llamacpp count is what a live llama-server reports",
         {llm::Message{llm::Role::User, {llm::TextBlock{"Say hi."}}}},
         {llm::Message{llm::Role::User, {llm::TextBlock{"What is 2+2?"}}},
          llm::Message{llm::Role::Assistant, {llm::TextBlock{"4"}}},
-         llm::Message{llm::Role::User, {llm::TextBlock{std::string(2000, 'z') + " -- how long?"}}}},
+         llm::Message{llm::Role::User, {llm::TextBlock{std::string(2000, 'z')}}}},
     };
     for (const bool with_tools : {false, true}) {
         for (const auto& messages : conversations) {
@@ -59,7 +60,7 @@ TEST_CASE("the llamacpp count is what a live llama-server reports",
                 with_tools ? std::span<const llm::ToolDefinition>(tools)
                            : std::span<const llm::ToolDefinition>();
             const auto counted = counter.Count(llm::TokenCountInput{
-                "openai", connection, system, offered, messages, {},
+                "openai", connection, parameters, system, offered, messages, {},
                 // A router loads the model on first use.
                 std::chrono::steady_clock::now() + std::chrono::minutes(5)});
             REQUIRE(counted);

@@ -72,9 +72,9 @@ It has no options.
   model), provider-openai's counter asks this dialect, which has the server
   count the request itself: `POST /apply-template` with the chat body as it
   would be sent renders the model's chat template (tools included), and
-  `POST /tokenize` of that prompt (`add_special: false`,
-  `parse_special: true`; a router picks the model by the body's `model`)
-  gives its tokens. Both sit at the server's root, beside `/v1`. The figure
+  `POST /tokenize` of that prompt, tokenized as the server tokenizes a chat
+  prompt (`add_special: true`, `parse_special: true`; a router picks the
+  model by the body's `model`), gives its tokens. Both sit at the server's root, beside `/v1`. The figure
   is the `prompt_tokens` the server then reports for that request -- two
   calls instead of the bytes/4 guess, which core makes only when no report
   anchors the size or it nears the compaction trigger or the window.

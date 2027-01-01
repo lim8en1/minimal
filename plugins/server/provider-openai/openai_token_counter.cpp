@@ -25,13 +25,15 @@ std::optional<std::int64_t> OpenAiTokenCounter::Count(const llm::TokenCountInput
     if (input.backend != kBackend || input.messages.empty()) return std::nullopt;
     const llm::ProviderConfig& config = input.connection;
     const Dialect* dialect = FindDialect(services_, config.dialect);
-    if (dialect == nullptr) return std::nullopt;
+    if (dialect == nullptr || !dialect->CountsTokens()) return std::nullopt;
+    if (input.should_abort && input.should_abort()) return std::nullopt;
 
     llm::ChatRequest chat;
     chat.system = input.system;
     chat.tools.assign(input.tools.begin(), input.tools.end());
     chat.messages = input.messages;
     chat.model = config.model_name;
+    chat.parameters = input.parameters;
     const std::string body = BuildRequestBody(chat, /*stream=*/false, MaxTokensField(config),
                                               *dialect, ReplaysReasoning(config));
 
@@ -68,14 +70,15 @@ std::optional<std::string> OpenAiTokenCounter::CheckModel(
         return "it counts only through provider-openai (backend \"openai\"), not backend \"" +
                std::string(backend) + "\"";
     }
-    // The plain protocol has no count; a dialect plugin that is missing is
-    // the entry's own error, reported beside it.
-    if (connection.dialect.empty()) {
-        return std::string("the plain OpenAI protocol has no token count: only an entry whose "
-                           "dialect counts (llamacpp) is counted, and this one falls back to the "
-                           "next counter");
-    }
-    return std::nullopt;
+    // A dialect plugin that is missing is the entry's own error, reported
+    // beside it.
+    const Dialect* dialect = FindDialect(services_, connection.dialect);
+    if (dialect == nullptr || dialect->CountsTokens()) return std::nullopt;
+    return connection.dialect.empty()
+               ? std::string("the plain OpenAI protocol has no token count; the next counter "
+                             "counts instead")
+               : "dialect '" + connection.dialect +
+                     "' has no token count; the next counter counts instead";
 }
 
 }  // namespace minimal::provider_openai

@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -48,24 +49,35 @@ llm::ProviderConfig Connection(std::string base_url, std::string dialect = "llam
     return config;
 }
 
+// A dialect with every hook at its default: no count.
+class PlainDialect final : public ext::provider_openai::Dialect {};
+
 struct Count {
     LlamaCppDialect dialect;
+    PlainDialect plain;
     plugins::ServiceRegistry services;
     llm::ProviderConfig connection;
     std::optional<std::string> system = std::string("be brief");
     std::vector<llm::ToolDefinition> tools;
     std::vector<llm::Message> messages{llm::Message{llm::Role::User, {llm::TextBlock{"hi"}}}};
+    nlohmann::json parameters = nlohmann::json::object();
+    std::function<bool()> should_abort;
     std::string backend = "openai";
 
     explicit Count(llm::ProviderConfig config) : connection(std::move(config)) {
         services.Provide(ext::provider_openai::DialectServiceName("llamacpp"), &dialect);
+        services.Provide(ext::provider_openai::DialectServiceName("plain"), &plain);
         services.Seal();
+    }
+
+    provider_openai::OpenAiTokenCounter Counter() const {
+        return provider_openai::OpenAiTokenCounter{net::HttpClient{}, &services};
     }
 
     std::optional<std::int64_t> Run() const {
         const provider_openai::OpenAiTokenCounter counter{net::HttpClient{}, &services};
         return counter.Count(llm::TokenCountInput{
-            backend, connection, system, tools, messages, {},
+            backend, connection, parameters, system, tools, messages, should_abort,
             std::chrono::steady_clock::now() + std::chrono::seconds(2)});
     }
 };
@@ -92,11 +104,21 @@ TEST_CASE("llama.cpp counts the rendered template's tokens", "[openai_llamacpp][
     CHECK(post.asked[1].first == "http://h:1/tokenize");
     const auto tokenize = nlohmann::json::parse(post.asked[1].second);
     CHECK(tokenize.at("content") == "<|im_start|>user\nhi<|im_end|>\n");
-    // The template's special tokens are its text: parsed, none added.
-    CHECK(tokenize.at("add_special") == false);
+    // As the server tokenizes a chat prompt: the template's special tokens
+    // parsed, the model's own BOS added.
+    CHECK(tokenize.at("add_special") == true);
     CHECK(tokenize.at("parse_special") == true);
     // A router picks the model by the body's.
     CHECK(tokenize.at("model") == "qwen");
+}
+
+TEST_CASE("llama.cpp's root is a path's /v1 off, never the host's", "[openai_llamacpp][tokens]") {
+    const LlamaCppDialect dialect;
+    RecordingPost post;
+    post.replies = {R"({"prompt": "p"})", R"({"tokens": [1]})"};
+    CHECK(dialect.CountTokens(Connection("http://v1"), "{}", post.Bind()) == 1);
+    REQUIRE(post.asked.size() == 2);
+    CHECK(post.asked[0].first == "http://v1/apply-template");
 }
 
 TEST_CASE("llama.cpp's count throws on a reply it cannot read", "[openai_llamacpp][tokens]") {
@@ -136,6 +158,8 @@ TEST_CASE("the openai counter counts only where a dialect can", "[openai_token_c
     SECTION("another backend's model") { count.backend = "anthropic"; }
     SECTION("the plain protocol has no count") { count.connection.dialect = ""; }
     SECTION("a dialect no loaded plugin provides") { count.connection.dialect = "nope"; }
+    SECTION("a dialect that does not count") { count.connection.dialect = "plain"; }
+    SECTION("a session already cancelled") { count.should_abort = [] { return true; }; }
     SECTION("a request with no message") { count.messages.clear(); }
     CHECK_FALSE(count.Run());
 }
@@ -148,12 +172,18 @@ TEST_CASE("the openai counter throws on a refusal", "[openai_token_counter][toke
 }
 
 TEST_CASE("the openai counter says where it cannot count", "[openai_token_counter][tokens]") {
-    const provider_openai::OpenAiTokenCounter counter{net::HttpClient{}, nullptr};
+    const Count count(Connection("http://h/v1"));
+    const auto counter = count.Counter();
     CHECK_FALSE(counter.CheckModel("openai", Connection("http://h/v1")));
+    // A missing dialect is the entry's own error, reported beside it.
+    CHECK_FALSE(counter.CheckModel("openai", Connection("http://h/v1", "nope")));
     const auto other = counter.CheckModel("anthropic", Connection("http://h/v1"));
     REQUIRE(other);
     CHECK(other->find("\"anthropic\"") != std::string::npos);
     const auto plain = counter.CheckModel("openai", Connection("http://h/v1", ""));
     REQUIRE(plain);
-    CHECK(plain->find("no token count") != std::string::npos);
+    CHECK(plain->find("plain OpenAI protocol has no token count") != std::string::npos);
+    const auto named = counter.CheckModel("openai", Connection("http://h/v1", "plain"));
+    REQUIRE(named);
+    CHECK(named->find("dialect 'plain' has no token count") != std::string::npos);
 }
