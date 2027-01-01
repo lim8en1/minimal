@@ -1159,38 +1159,75 @@ std::optional<CommandRefresh> RefreshCommand(const commands::Command& command) {
     return md->Refresh();
 }
 
-agent::ReloadReport ReloadCommands(const std::vector<const commands::Command*>& loaded,
-                                   const std::vector<CommandDir>& dirs) {
+namespace {
+
+// A command file's mtime and size, to tell an edit from an untouched file.
+std::string FileStampOf(const std::filesystem::path& path) {
+    std::error_code ec;
+    const auto time = std::filesystem::last_write_time(path, ec);
+    if (ec) return {};
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec) return {};
+    return std::to_string(static_cast<long long>(
+               std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch())
+                   .count())) +
+           "|" + std::to_string(size);
+}
+
+}  // namespace
+
+GlobalCommandSet::GlobalCommandSet(commands::ReplaceableCommands& set,
+                                   std::vector<CommandDir> dirs)
+    : set_(set), dirs_(std::move(dirs)) {}
+
+agent::ReloadReport GlobalCommandSet::Refresh() {
+    std::lock_guard<std::mutex> lock(mu_);
+    std::string fingerprint = FingerprintCommandDirs(dirs_);
+    if (scanned_ && fingerprint == fingerprint_) return agent::ReloadReport{{}, problems_};
+
     agent::ReloadReport report;
+    const std::vector<CommandFileRef> files = CommandFiles(dirs_);
+    std::map<std::string, std::string> stamps;
+    for (const auto& file : files) stamps[file.name] = FileStampOf(file.path);
+
+    auto loaded = LoadCommands(dirs_);
     std::set<std::string> names;
-    for (const commands::Command* command : loaded) {
-        const auto state = RefreshCommand(*command);
-        if (!state) continue;
-        const std::string name(command->Name());
-        names.insert(name);
-        if (state->gone) {
-            report.problems.push_back("/" + name +
-                                      ": its file was removed; it runs nothing until a restart "
-                                      "drops it");
-        } else if (!state->error.empty()) {
-            report.problems.push_back("/" + name + ": " + state->error +
-                                      "; it runs nothing until it is fixed");
-        } else if (state->reread) {
-            report.changed.push_back("/" + name + " re-read");
+    for (const auto& command : loaded) names.emplace(command->Name());
+    const auto change = set_.Replace(std::move(loaded));
+
+    for (const auto& name : change.added) report.changed.push_back("/" + name + " added");
+    for (const auto& name : change.removed) report.changed.push_back("/" + name + " removed");
+    if (scanned_) {
+        for (const auto& [name, stamp] : stamps) {
+            const auto before = stamps_.find(name);
+            if (names.count(name) != 0 && before != stamps_.end() && before->second != stamp &&
+                std::find(change.added.begin(), change.added.end(), name) == change.added.end()) {
+                report.changed.push_back("/" + name + " re-read");
+            }
         }
     }
-    // A file no loaded command reads: new since startup, or one that failed
-    // to load then. Parsed here, rarely, to say which.
-    for (const auto& file : CommandFiles(dirs)) {
+    // A file LoadCommands skipped: parsed again, rarely, to say why.
+    for (const auto& file : files) {
         if (names.count(file.name) != 0) continue;
         try {
             (void)ParseCommandFile(file.path, file.trusted);
-            report.problems.push_back("/" + file.name + " is new; a restart loads it");
         } catch (const std::exception& error) {
             report.problems.push_back("/" + file.name + " is not loaded: " + error.what() +
-                                      "; fixed, it loads at a restart");
+                                      "; fixed, it loads at the next /reload");
         }
     }
+    for (const auto& conflict : change.conflicts) {
+        report.problems.push_back(
+            "/" + conflict.surface + " is not loaded: " +
+            (conflict.holder.empty() ? std::string("a built-in command")
+                                     : "plugin '" + conflict.holder + "'") +
+            " has that name and runs instead; rename the file or alias it");
+    }
+
+    scanned_ = true;
+    fingerprint_ = std::move(fingerprint);
+    stamps_ = std::move(stamps);
+    problems_ = report.problems;
     return report;
 }
 

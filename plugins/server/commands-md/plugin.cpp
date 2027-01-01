@@ -5,18 +5,21 @@
 // nearest-first rule project-local agents and skills follow.
 //
 // An edited command file runs its new text at its next invocation (the
-// command re-reads a file whose stamp moved); minimal_plugin_register_reloadables
-// reports edits, broken files, and files a restart would add or drop.
+// command re-reads a file whose stamp moved).
 //
 // TWO SEPARATE HOOKS, because they run at two different times against two
 // different registries:
-//   * minimal_plugin_register_commands -- the GLOBAL config dir only, once at
-//     startup, into the process-wide CommandRegistry. There is no project
-//     root yet at startup (commands register before any session exists), so
+//   * minimal_plugin_register_replaceable_commands -- the GLOBAL config dir
+//     only, into this plugin's replaceable set, filled at startup and
+//     rescanned by minimal_plugin_register_reloadables' `commands` refresh
+//     (each session start and /reload) when the directory's fingerprint
+//     moved: a file added or removed needs no restart. There is no project
+//     root at startup (commands register before any session exists), so
 //     this hook cannot see one -- which is exactly why project-local
 //     discovery used to be anchored on the SERVER PROCESS's own cwd instead,
 //     a workaround that broke entirely under the client's normal auto-spawn
-//     path (server_spawn.cpp chdir()s to "/" before exec).
+//     path (server_spawn.cpp chdir()s to "/" before exec). A global file
+//     named like a built-in command is left out, with a startup warning.
 //   * minimal_plugin_register_project_commands -- the PROJECT's own dirs,
 //     called lazily per project root (ProjectCommandSource), into a FRESH
 //     registry scoped to that root alone -- and called AGAIN when
@@ -30,13 +33,14 @@
 // the argument split and shell handling promote to a shared
 // header only when a second real consumer appears.
 
-#include <algorithm>
 #include <filesystem>
+#include <memory>
 #include <string>
 
 #include "commands_md.hpp"
 #include "minimal/agent/reload_registry.hpp"
 #include "minimal/commands/command_registry.hpp"
+#include "minimal/commands/replaceable_commands.hpp"
 #include "minimal/common/abi_tag.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "minimal/config/project_dirs.hpp"
@@ -46,7 +50,7 @@
 namespace {
 
 // The one global, trusted discovery dir -- the operator's own config, not
-// working-tree-supplied content. Registered once, at startup.
+// working-tree-supplied content. Rescanned when it changed.
 std::vector<minimal::commands_md::CommandDir> GlobalCommandDirs() {
     return {{minimal::common::ConfigDir() / "commands", /*trusted=*/true}};
 }
@@ -68,28 +72,17 @@ std::vector<minimal::commands_md::CommandDir> ProjectCommandDirs(
     return dirs;
 }
 
-// The global commands registered at startup, which the registry owns for
-// the process's life: what the reloadable refresh re-reads.
-std::vector<const minimal::commands::Command*>& GlobalCommands() {
-    static std::vector<const minimal::commands::Command*> commands;
+// The global commands' set, opened at registration. Process lifetime, like
+// the plugin handle and the registry that owns the set.
+std::unique_ptr<minimal::commands_md::GlobalCommandSet>& GlobalCommands() {
+    static std::unique_ptr<minimal::commands_md::GlobalCommandSet> commands;
     return commands;
 }
 
 void LoadInto(minimal::commands::CommandRegistry& registry,
-             const std::vector<minimal::commands_md::CommandDir>& dirs,
-             std::vector<const minimal::commands::Command*>* loaded = nullptr) {
-    std::vector<const minimal::commands::Command*> offered;
+              const std::vector<minimal::commands_md::CommandDir>& dirs) {
     for (auto& command : minimal::commands_md::LoadCommands(dirs)) {
-        offered.push_back(command.get());
         registry.Register(std::move(command));
-    }
-    if (loaded == nullptr) return;
-    // Only what the registry kept: one it refused (a duplicate name) is
-    // destroyed by Register, and the refresh must not reach it.
-    for (const auto& entry : registry.All()) {
-        if (std::find(offered.begin(), offered.end(), entry.command) != offered.end()) {
-            loaded->push_back(entry.command);
-        }
     }
 }
 
@@ -99,20 +92,24 @@ extern "C" {
 
 MINIMAL_PLUGIN_ABI_SYMBOLS("commands-md")
 
-void minimal_plugin_register_commands(
-    minimal::commands::CommandRegistry& registry,
+void minimal_plugin_register_replaceable_commands(
+    minimal::commands::ReplaceableCommands& set,
     const minimal::plugins::PluginRegistrationContext&) {
-    LoadInto(registry, GlobalCommandDirs(), &GlobalCommands());
+    GlobalCommands() =
+        std::make_unique<minimal::commands_md::GlobalCommandSet>(set, GlobalCommandDirs());
+    // A broken file was logged by the load; a name a built-in holds is the
+    // startup check's warning.
+    (void)GlobalCommands()->Refresh();
 }
 
-// An edited global command runs its new text at its next invocation on its
-// own; the refresh says so at /reload, and names the files a restart would
-// add or drop. Project commands need none: their per-root registry is
-// rebuilt on the fingerprint below.
+// The global commands rescanned -- added, removed, edited -- when their
+// directory changed, at each session start and /reload. Project commands
+// need none: their per-root registry is rebuilt on the fingerprint below.
 void minimal_plugin_register_reloadables(minimal::agent::ReloadRegistry& registry,
                                          const minimal::plugins::PluginRegistrationContext&) {
     registry.Register("commands", [](const minimal::agent::ReloadScope&) {
-        return minimal::commands_md::ReloadCommands(GlobalCommands(), GlobalCommandDirs());
+        if (!GlobalCommands()) return minimal::agent::ReloadReport{};
+        return GlobalCommands()->Refresh();
     });
 }
 
