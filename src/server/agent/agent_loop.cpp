@@ -568,9 +568,11 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithFallback(
         // Not compacted first: the summarizer request is the whole context
         // plus an instruction, so what does not fit the fallback cannot be
         // summarized by it either -- and the turn's own model is down.
-        const std::int64_t input_tokens = request_.NextRequestInputTokens();
-        if (!FitsWindow(target.preset.context_window_tokens, input_tokens)) {
-            skip("the context (about " + std::to_string(input_tokens) +
+        // An unknown size is no reason to skip: the fallback's own refusal
+        // says whether it fits.
+        const std::optional<std::int64_t> input_tokens = request_.NextRequestInputTokens();
+        if (input_tokens && !FitsWindow(target.preset.context_window_tokens, *input_tokens)) {
+            skip("the context (about " + std::to_string(*input_tokens) +
                  " tokens) does not fit its window of " +
                  std::to_string(target.preset.context_window_tokens.value_or(0)));
             continue;

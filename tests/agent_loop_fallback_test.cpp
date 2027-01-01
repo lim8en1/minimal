@@ -18,6 +18,7 @@
 #include "minimal/agent/compaction_strategy.hpp"
 #include "minimal/agent/round_gate.hpp"
 #include "minimal/testing/temp_dir.hpp"
+#include "token_counters.hpp"
 
 using namespace minimal;
 using namespace minimal::testing;
@@ -72,6 +73,7 @@ struct FallbackHarness {
         agent::LoopConfig config;
         config.max_retries = max_retries;
         config.retry_base_delay = 0ms;
+        config.token_counters = &testing::EstimateTokenCounters();
         return config;
     }
 
@@ -546,7 +548,8 @@ TEST_CASE("a compaction during a fallback drops thinking the session's provider 
     config.compaction_trigger.kind = config::CompactionTriggerSettings::Kind::FixedTokens;
     config.compaction_trigger.tokens = 10'000;
     agent::CompactionStrategy cut_two;
-    cut_two.cut_selector = [](const std::vector<llm::Message>&, std::int64_t) {
+    cut_two.cut_selector = [](const std::vector<llm::Message>&, std::int64_t,
+                             const agent::MessageTokenCount&) {
         return std::size_t{2};
     };
     cut_two.summarize = agent::compact_messages;
