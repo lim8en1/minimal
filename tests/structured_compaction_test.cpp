@@ -224,6 +224,25 @@ TEST_CASE("compact_messages_structured without a structured prompt runs as free 
     CHECK(std::get<llm::TextBlock>(request.messages.back().content.front()).text == "THE PROMPT");
 }
 
+TEST_CASE("compact_messages_structured without a structured prompt takes a record_summary call",
+          "[structured][regression]") {
+    // The strategy declares record_summary whatever its instruction holds, so
+    // a model may call it under the free-text prompt too; handing that
+    // compaction to core's compact_messages refused the call, every turn.
+    FakeLlmProvider provider;
+    provider.PushResponse(SummaryResponse(nlohmann::json{{"current_task", "the task"}}));
+    auto params = Params(1);
+    params.tools = {MakeRecordSummaryToolDefinition()};
+    const auto result = compact_messages_structured(MixedHistory(), provider, params, " \n");
+    REQUIRE(result.has_value());
+    const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
+    CHECK(text.find("## Current task\nthe task\n") != std::string::npos);
+    const auto& request = SingleRequest(provider);
+    CHECK(request.tools.size() == 1);
+    const auto& instruction = std::get<llm::TextBlock>(request.messages.back().content.front()).text;
+    CHECK(instruction.starts_with("THE PROMPT"));
+}
+
 TEST_CASE("compact_messages_structured leaves an already-offered record_summary alone",
           "[structured]") {
     FakeLlmProvider provider;

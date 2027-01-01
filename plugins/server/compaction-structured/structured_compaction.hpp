@@ -91,9 +91,11 @@ std::string RenderStructuredSummary(const StructuredSummary& summary);
 // refusal stopped, and tool-call args that are not a JSON object. A provider that ignored tool_choice
 // but produced text degrades to a framed free-text summary, logged -- the
 // same head shape compact_messages returns.
-// `instruction` is prompts/compression-structured.md's body; blank degrades
-// to core's free-text summarizer. A custom prompt on the request is sent in
-// its place: text is its expected reply, and a record_summary call is taken.
+// `instruction` is prompts/compression-structured.md's body. A custom prompt
+// on the request is sent in its place, and so is the request's free-text
+// prompt when the instruction is blank: text is the expected reply, and a
+// record_summary call is taken. A blank prompt to send goes to core's
+// free-text summarizer, which refuses it.
 std::optional<CompactionResult> compact_messages_structured(
     std::span<const llm::Message> messages_to_compact, llm::LlmProvider& provider,
     const CompactionRequest& request, const std::string& instruction);

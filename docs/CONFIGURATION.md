@@ -560,7 +560,7 @@ When and how a session's history is compacted. Was `memory` (see
 | `context_compaction_trigger` | object | absent = **never** (auto-compaction then never fires; the bundled file sets `percent: 80`) | **exactly one** of `percent` (1–100), `tokens` (> 0), `buffer_tokens` (> 0) |
 | `compaction_keep_recent_tokens` | int | `0` | absolute keep-verbatim budget (estimated tokens, newest first); when > 0 it overrides `compaction_replace_percent`. Keep it well below the trigger |
 | `compaction_replace_percent` | int | `80` | 1–100. Share of the working history (by estimated tokens, oldest first) that a compaction **replaces** with the summary; the rest stays verbatim after it. The summarizer always reads the **whole** history — its request is the session's own system prompt, tools and messages plus one appended instruction, so a provider with prefix caching serves it from cache. `100` replaces everything but the newest message. On the Anthropic provider, thinking blocks in the kept part are dropped from the working set (newer Claude models reject replaying thinking after the preceding context changed); on chat-completions backends the kept part's reasoning stays and is sent back to the model that wrote it (provider-openai's `options.reasoning_replay`), as DeepSeek's tool use requires: the plain protocol does not tie reasoning to the context it was written against |
-| `compaction_strategy` | string | `"summarize"` (seeded: `"structured"`) | name of a registered strategy (core built-in `summarize`, or plugin-registered — `structured` is the `compaction-structured` plugin). **Live from `/config`**: new sessions (tabs, resumes, subagents) use it at once, a running session after its `/reload` (the strategy's tools are part of every request, so switching mid-session would re-send the context uncached); `/config` refuses a name no loaded plugin registered, listing the ones that are (the file is saved and waits for a restart). Unknown name at startup → warning, falls back to `summarize`. An agent preset's `compaction_strategy:` frontmatter overrides this per agent. `structured` asks the model to call the strict `record_summary` tool, which is therefore declared on every request of a session compacting with it (names and types only, ~190 tokens; `summarize` sessions do not carry it; the field guidance is sent with the compaction instruction; a stray call outside compaction is a no-op); a model that answers in text instead degrades to the free-text summary. A custom `compression_prompt:` (preset frontmatter or `/compact <name>`) runs as free text, though a `record_summary` call in reply is still taken as the summary |
+| `compaction_strategy` | string | `"summarize"` (seeded: `"structured"`) | name of a registered strategy (core built-in `summarize`, or plugin-registered — `structured` is the `compaction-structured` plugin). **Live from `/config`**: new sessions (tabs, resumes, subagents) use it at once, a running session after its `/reload` (the strategy's tools are part of every request, so switching mid-session would re-send the context uncached); `/config` refuses changing it to a name no loaded plugin registered, listing the ones that are (the file stays saved; a restart warns and falls back). Unknown name at startup → warning, falls back to `summarize`. An agent preset's `compaction_strategy:` frontmatter overrides this per agent. `structured` asks the model to call the strict `record_summary` tool, which is therefore declared on every request of a session compacting with it (names and types only, ~190 tokens; `summarize` sessions do not carry it; the field guidance is sent with the compaction instruction; a stray call outside compaction is a no-op); a model that answers in text instead degrades to the free-text summary. A custom `compression_prompt:` (preset frontmatter or `/compact <name>`) runs as free text, though a `record_summary` call in reply is still taken as the summary |
 | `estimate_zero_usage` | bool | `true` | when a turn's backend usage is all zero (some OpenAI-compatible proxies), seed occupancy from the request's bytes/4 estimate so the compaction trigger arms, and flag the turn's wire usage `usage_estimated`. Estimates are never priced by cost tracking and never enter cumulative totals |
 | `compaction_model` | string | `""` | `"<provider>/<model>"` for the compaction summarizer only; unset/unresolvable (a warning) → each session compacts on its own model. The summarizer reads the whole working history, so this model's window must fit the compaction trigger; a different model also gets no prompt-cache reuse. Was the top-level `small_model`, now a load error naming this key (`minimal-server --migrate-config` moves it) |
 
@@ -3012,17 +3012,18 @@ Prompt content is read when it is used, so editing it needs no restart:
   `compaction.compaction_strategy` -- apply without a restart, to every
   session started from then on. A
   running session keeps its agent and model; it takes a changed compaction
-  strategy at its `/reload` (the answer says `compaction: summarize ->
+  strategy at its `/reload` (the answer says `compaction strategy: summarize ->
   structured` and lists the strategy's tool as added or removed). A
   `plugins.d/*.json` field marked live in `/config` is taken by its plugin
   at once. A hand edit of either file waits for a restart.
 - **What still takes a restart, and why**:
-  - the rest of `settings.json` -- the `compaction.*`, `tools.*` and
-    `provider_retry.*` limits, `background_wake`, the permission run mode and
-    advisor (copied into each session's loop and wiring at startup), and
-    `logging.*`, `sessions.*`, `server.*`, `session_db_path`,
-    `project_local.mode` (process lifecycle, the store and the trust
-    posture: a restart is the honest signal);
+  - every other `settings.json` field. Most are read into each session's
+    loop and wiring at startup: the other `compaction.*` keys, `tools.*`,
+    `provider_retry.*`, `background_wake`, `pause_auto_resume_on_submit`,
+    `context_contributors.*`, `tools_view.*`, the permission run mode and
+    advisor. `logging.*`, `sessions.*`, `server.*`, `session_db_path` and
+    `project_local.mode` are the process's lifecycle, its store and its
+    trust posture, where a restart is the honest signal;
   - `providers.json`: a change needs the shared provider instances dropped
     and a rule for the sessions running on them;
   - `hooks.json`: its hook points are sealed at startup, so sessions emit
