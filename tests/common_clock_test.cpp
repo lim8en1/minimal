@@ -58,4 +58,8 @@ TEST_CASE("FormatDuration: ms, tenths of a second, then minutes and seconds", "[
     CHECK(FormatDuration(3'449) == "3.4s");
     CHECK(FormatDuration(59'999) == "59.9s");
     CHECK(FormatDuration(125'000) == "2m 5s");
+    // The -1 "unknown" sentinel and clock skew read as no time, not "-1ms".
+    CHECK(FormatDuration(-1).empty());
+    CHECK(FormatDuration(-1'500).empty());
+    CHECK(FormatDuration(0) == "0ms");
 }

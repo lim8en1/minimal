@@ -110,6 +110,8 @@ public:
     // The key `action` is bound to ("" when none), for hints in the text.
     virtual std::string KeyFor(std::string_view action) const = 0;
     // Cancels a queued message of pane `pane_id`'s session before it runs.
+    // `turn_id` is ChatPendingMessage::turn_id: 0 (not acknowledged yet)
+    // names no turn, and the call does nothing.
     virtual void CancelQueued(const std::string& pane_id, std::uint64_t turn_id) = 0;
     // A transient line on pane `pane_id`'s session (feedback for an action:
     // "thinking rows: collapsed (saved)").

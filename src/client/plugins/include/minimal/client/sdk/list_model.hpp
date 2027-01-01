@@ -147,7 +147,8 @@ public:
     virtual ~ListDataSource() = default;
     // One page. Runs where Options::post puts it -- off the UI thread for a
     // blocking query -- so it reads only what is safe from there. nullopt:
-    // it failed, and `error` says why (shown in place of the rows).
+    // it failed, and `error` says why (shown where the page's rows would
+    // have been: after the rows already loaded).
     virtual std::optional<ListPage> Fetch(const ListPageRequest& request,
                                           std::string& error) = 0;
     // Moves whenever what Fetch would answer changed with no filter change
@@ -195,6 +196,9 @@ struct ListMemory {
     std::set<std::string> folded;
     std::string selected_id;          // the cursor's row ("" = the first)
     int scroll = 0;                   // the first row in view
+    // The top level's rows when the scope was left: a return asks for as
+    // many at once, so a cursor and scroll past the first page come back.
+    int top_rows = 0;
 };
 
 // --- The model --------------------------------------------------------------
@@ -355,6 +359,7 @@ private:
     std::uint64_t epoch_ = 0;             // bumped by every Restart: older pages drop
     std::uint64_t next_seq_ = 0;          // every request's own number
     std::uint64_t seen_generation_ = 0;
+    int restore_rows_ = 0;                // the next top-level first page's size (SetScope)
     std::string scope_;
     ListMemory memory_;
     std::map<std::string, ListMemory> remembered_;

@@ -94,6 +94,8 @@ TEST_CASE("StripControlChars drops C0/C1 controls and DEL, keeps everything else
     CHECK(StripControlChars("hello") == "hello");
     CHECK(StripControlChars("hello\x1bworld") == "helloworld");   // ESC
     CHECK(StripControlChars("line1\nline2") == "line1line2");     // newline
+    // Bidi overrides and isolates reorder what is shown: dropped.
+    CHECK(StripControlChars("ab\xE2\x80\xAE" "cd\xE2\x81\xA9") == "abcd");
     CHECK(StripControlChars("a\x7f" "b") == "ab");                 // DEL
     CHECK(StripControlChars("a\xC2\x80" "b") == "ab");             // C1 control U+0080
     // A raw C1 byte is no UTF-8: copied as is it was CSI to an 8-bit terminal.

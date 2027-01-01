@@ -90,8 +90,9 @@ private:
     uint64_t epoch_ = 0;
 };
 
-// The focused-row style for pickers and option lists: row_focused on
-// status_bar_bg, so the cursor follows the theme instead of swapping the
+// The focused-row style for pickers and option lists: the `cursor` role
+// (falling back to row_focused) on status_bar_bg, so the cursor follows the
+// theme instead of swapping the
 // terminal's own fg/bg. Falls back to `inverted` when either role is unset (a
 // partial theme, or ColorDepth::None) -- a cursor must never vanish.
 ftxui::Decorator SelectionStyle(const Theme& theme);

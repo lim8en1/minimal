@@ -67,8 +67,10 @@ inline std::size_t Utf8CharColumnWidth(char32_t cp) {
 // must never carry a raw ESC or newline into a terminal write: either breaks
 // a table's layout or, for ESC specifically, is a terminal escape-sequence
 // injection. A byte that is no UTF-8 becomes U+FFFD: copied as is, a raw
-// 0x9B is CSI to a terminal reading 8-bit controls. Leaves everything else,
-// including wide/multi-byte text, byte-exact.
+// 0x9B is CSI to a terminal reading 8-bit controls. The bidi embeddings,
+// overrides and isolates (U+202A-U+202E, U+2066-U+2069) go too: they reorder
+// the text around them on screen, so a name could show other than it is.
+// Leaves everything else, including wide/multi-byte text, byte-exact.
 inline std::string StripControlChars(std::string_view text) {
     std::string out;
     out.reserve(text.size());
@@ -76,7 +78,9 @@ inline std::string StripControlChars(std::string_view text) {
     while (i < text.size()) {
         const std::size_t start = i;
         const char32_t cp = Utf8Decode(text, i);
-        if (IsControlCodePoint(cp)) continue;
+        const bool bidi =
+            (cp >= U'\u202A' && cp <= U'\u202E') || (cp >= U'\u2066' && cp <= U'\u2069');
+        if (bidi || IsControlCodePoint(cp)) continue;
         // One byte read as U+FFFD is a malformed one (a real U+FFFD is three).
         if (cp == U'\uFFFD' && i - start == 1) {
             out += common::kUtf8Replacement;

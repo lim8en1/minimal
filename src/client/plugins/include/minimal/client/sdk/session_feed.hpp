@@ -178,7 +178,11 @@ private:
                 // the client. Read as a failed stream.
                 minimal::common::DefaultLogger().warn("{}: change stream threw: {}",
                                                       wire_.log_name, error.what());
+            } catch (...) {
+                minimal::common::DefaultLogger().warn("{}: change stream threw",
+                                                      wire_.log_name);
             }
+            bool marked = false;
             {
                 std::lock_guard<std::mutex> lock(mtx_);
                 if (stop_) return;
@@ -186,8 +190,14 @@ private:
                 // outage to poll through.
                 if (outcome == SubscribeOutcome::kCancelled) return;
                 // Whatever ended the stream, nothing cached is kept current.
-                for (auto& [id, entry] : cache_) entry.stale = true;
+                for (auto& [id, entry] : cache_) {
+                    marked = marked || !entry.stale;
+                    entry.stale = true;
+                }
             }
+            // Drawn now: the first poll below blocks for up to its call's
+            // deadline, and until then the old items read as current.
+            if (marked) RequestRedraw();
             // A stream that delivered anything was a live one: its loss starts
             // a fresh outage. One that never delivered is the same outage
             // going on, and backs off.
@@ -205,7 +215,13 @@ private:
             } catch (const std::exception& error) {
                 minimal::common::DefaultLogger().warn("{}: list polling threw: {}",
                                                       wire_.log_name, error.what());
-                // The stale marks above are news: no poll drew them.
+                RequestRedraw();
+                // Not straight back into a stream that may throw again.
+                std::unique_lock<std::mutex> lock(mtx_);
+                cv_.wait_for(lock, timing_.poll_interval, [this] { return stop_; });
+            } catch (...) {
+                minimal::common::DefaultLogger().warn("{}: list polling threw",
+                                                      wire_.log_name);
                 RequestRedraw();
                 // Not straight back into a stream that may throw again.
                 std::unique_lock<std::mutex> lock(mtx_);
@@ -221,8 +237,12 @@ private:
         } catch (const std::exception& error) {
             minimal::common::DefaultLogger().warn("{}: a payload did not parse: {}",
                                                   wire_.log_name, error.what());
-            return std::nullopt;
+        } catch (...) {
+            // The plugin's code: a throw of another type ended the thread.
+            minimal::common::DefaultLogger().warn("{}: a payload did not parse",
+                                                  wire_.log_name);
         }
+        return std::nullopt;
     }
 
     bool OnPayload(const std::string& json_payload) {
@@ -247,6 +267,16 @@ private:
                 cache_[message.at("session_id").get<std::string>()] =
                     Entry{std::move(*items), now, false};
                 changed = true;
+            } else {
+                // A change whose items did not parse: what is cached is no
+                // longer current. Stale, it is asked for again (Seed below).
+                std::lock_guard<std::mutex> lock(mtx_);
+                if (stop_) return false;
+                const auto it = cache_.find(message.at("session_id").get<std::string>());
+                if (it != cache_.end() && !it->second.stale) {
+                    it->second.stale = true;
+                    changed = true;
+                }
             }
         }
 
@@ -314,6 +344,9 @@ private:
                 refresh_requested_ = false;
             }
             const auto wanted = WantedSessions();
+            // A frame only for what a poll could have changed: with no
+            // session wanted, a down stream repainted the TUI every interval.
+            bool news = false;
             if (!wanted.empty()) {
                 auto lists = FetchLists(wanted);
                 const auto now = timing_.now();
@@ -321,10 +354,12 @@ private:
                 if (stop_) return;
                 if (lists.has_value()) {
                     failures = 0;
+                    news = true;
                     for (auto& [id, items] : *lists) cache_[id] = Entry{std::move(items), now, false};
                 } else {
                     for (const auto& id : wanted) {
                         if (const auto it = cache_.find(id); it != cache_.end()) {
+                            news = news || !it->second.stale;
                             it->second.stale = true;
                         }
                     }
@@ -334,7 +369,7 @@ private:
                     }
                 }
             }
-            RequestRedraw();  // outside mtx_
+            if (news) RequestRedraw();  // outside mtx_
 
             auto wait = timing_.poll_interval;
             for (int i = 1; i < failures && wait < timing_.max_fallback_period; ++i) wait *= 2;

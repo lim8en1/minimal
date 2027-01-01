@@ -73,7 +73,10 @@ inline ftxui::Element ToolHeadline(ToolStatus status, const std::string& name,
 // running-tools panel (a running call's elapsed time, computed from
 // started_at_unix_ms). Was plugins-local (core_display_renderers.cpp); lifted
 // here so all three read the same number the same way.
+// Negative (the -1 "unknown" sentinel, or clock skew): "" -- no time is
+// better than a wrong one.
 inline std::string FormatDuration(std::int64_t ms) {
+    if (ms < 0) return {};
     using std::chrono::duration_cast;
     const std::chrono::milliseconds elapsed(ms);
     if (elapsed < std::chrono::seconds(1)) return std::to_string(ms) + "ms";

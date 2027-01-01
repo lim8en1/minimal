@@ -59,9 +59,11 @@ struct TabBarHits {
 
 // The row of tabs above the chat. Optional: with none registered there is no
 // bar. Render runs every frame, on the render thread: cheap, no blocking. A
-// null Element draws no row (the bundled bar hides itself for a lone tab).
-// Obligation: a tab with `attention` shows a color-independent mark (the
-// bundled bar's '!') -- the one signal that survives any theme.
+// null Element draws no row. Obligation: a tab with `attention` shows a
+// color-independent mark (the bundled bar's '!') -- the one signal that
+// survives any theme; a bar that hides itself does so only when no tab has
+// attention (the bundled one: a lone tab with no other members, nothing
+// raised).
 class TabBar {
 public:
     virtual ~TabBar() = default;
@@ -116,8 +118,9 @@ struct RowRenderContext {
     // The CURRENT binding for chat.toggle_collapse, composed by the host
     // (ChatView) from the resolved keymap. Renderers have no keymap access,
     // so hints used to hardcode "alt+c" -- which lied the moment the user
-    // remapped the action.
-    std::string toggle_collapse_hint = "alt+c";
+    // remapped the action. Empty when the action is unbound (or a host sets
+    // none): a renderer then names no key.
+    std::string toggle_collapse_hint;
     // The click affordance for collapsible rows: a disclosure glyph, "▸"
     // while collapsed, "▾" while expanded, "" for kinds a click never
     // collapses. Core renderers draw it LEADING the row's header line; a
@@ -313,7 +316,8 @@ public:
     // Runs every frame, on the UI thread: cheap, never blocking.
     virtual StatusValue Render(const TabStatus& focused) const = 0;
     // Where it sits when ui.json does not say otherwise; nullopt: shown only
-    // where ui.json's status_segments places it. Separate from priority():
+    // where ui.json's status_segments places it -- enabling the plugin is
+    // not enough then: give a placement for a segment meant to show. Separate from priority():
     // where a segment sits is not what gives way first.
     virtual std::optional<StatusPlacement> placement() const { return std::nullopt; }
     // Which segment gives way first when the bar overflows: lowest first.
@@ -389,7 +393,12 @@ public:
 
     // The in-flight block. The implementer owns debounce and finalize: Render
     // may reparse at the implementer's cadence, Finalize() must produce the
-    // authoritative render of everything appended so far.
+    // authoritative render of everything appended so far. Frames are
+    // event-driven: a debounce that holds a reparse back asks for the frame
+    // that will draw it (the registration context's HostUi::RequestRedrawAfter),
+    // or nothing draws it until the next delta. Finalize() gets no theme:
+    // it marks the authoritative reparse due, and the next Render(theme)
+    // runs it.
     class Stream {
     public:
         virtual ~Stream() = default;

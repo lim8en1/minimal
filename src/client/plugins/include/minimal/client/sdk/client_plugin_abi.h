@@ -32,6 +32,16 @@
 namespace minimal::client::plugins {
 
 // Everything a plugin needs at REGISTRATION time. A struct, per the rule above.
+//
+// LIFETIMES. The context itself lives only for the hook call: keep the
+// pointers it carries, never `&ctx` (a local of the loader's, gone when the
+// hook returns). The seams those pointers name live longer than anything the
+// plugin registers: the host destroys every registered object (views, slots,
+// renderers) before any seam. Once the TUI's loop has ended they answer
+// emptily -- no tabs, no focus, plain text, no keys -- and a redraw asked then
+// is dropped. A thread the plugin starts (TaskWorker, BackgroundPoller) is
+// joined by the object that owns it, in its destructor: there is no shutdown
+// hook, and none is needed.
 struct ClientPluginRegistrationContext {
     // This plugin's own configuration, verbatim: the object in its own file,
     // <config dir>/client-plugins.d/<declared name>.json. Core imposes no schema: a
@@ -79,6 +89,7 @@ struct ClientPluginRegistrationContext {
     // The markdown engine (the markdown_engine slot's holder, or core's plain
     // one): a proxy resolving the slot per call, so it works whichever
     // plugin loads first. Usable once registration is over (from render).
+    // Null on the same terms as `ui`.
     const MarkdownEngine* markdown = nullptr;
 
     // The keys bound to the views' declared actions (views.hpp ActionKeys,

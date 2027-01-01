@@ -82,7 +82,11 @@ struct ListViewCallbacks {
 // state) are widget_types.hpp; a kit owns only how they look and behave.
 // The slot is required: the bundled ui-kit fills it.
 //
-// The theme comes with every call: plugins load before the theme does.
+// The theme comes with every call: plugins load before the theme does. The
+// reference outlives what the call returns, and /theme changes the object
+// in place: a component keeps the reference and reads its colors per
+// render -- a copy would keep the startup palette after a theme switch.
+// The same for ListViewSpec's borrowed pointers: they outlive the component.
 class WidgetKit {
 public:
     virtual ~WidgetKit() = default;

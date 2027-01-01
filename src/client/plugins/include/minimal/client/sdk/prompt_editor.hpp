@@ -37,8 +37,9 @@ public:
     virtual void Record(const std::string& line) = 0;
 };
 
-// What core gives the prompt editor. Every call on the UI thread; every
-// call acts on the FOCUSED tab -- the editor shown is always that tab's.
+// What core gives the prompt editor. Every call on the UI thread but
+// RequestRedraw (any thread); every call acts on the FOCUSED tab -- the
+// editor shown is always that tab's.
 class PromptEditorHost {
 public:
     virtual ~PromptEditorHost() = default;

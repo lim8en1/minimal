@@ -29,7 +29,8 @@ inline constexpr std::string_view kWrapMarker = "↪ ";
 // Asks for its full width like text() does, so a parent with room lays it out
 // on one row, and shrinks before its fixed-width siblings (a gutter, an
 // indent) when there is not; then takes as many rows as the width it got
-// needs. A box too narrow for the marker plus a character clips like text().
+// needs. A box too narrow for the marker plus a two-column character (under
+// four columns) clips like text().
 ftxui::Element WrappedLine(std::vector<TextRun> runs, ftxui::Color marker_color);
 
 }  // namespace minimal::client
