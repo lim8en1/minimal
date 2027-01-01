@@ -194,7 +194,10 @@ TEST_CASE("a model the backend does not serve is ModelUnavailable", "[anthropic_
           llm::LlmErrorCategory::ModelUnavailable);
     CHECK(ClassifyErrorEventData(R"({"type":"error","error":{"type":"not_found_error","message":"gone"}})")
               .category() == llm::LlmErrorCategory::ModelUnavailable);
-    // The type never overrides a retryable status.
+    // A gateway's 400 naming it is refined; a retryable status never is.
+    CHECK(ClassifyHttpFailure(
+              400, R"({"type":"error","error":{"type":"not_found_error","message":"gone"}})", {})
+              .category() == llm::LlmErrorCategory::ModelUnavailable);
     CHECK(ClassifyHttpFailure(
               529, R"({"type":"error","error":{"type":"not_found_error","message":"odd"}})", {})
               .category() == llm::LlmErrorCategory::ServerError);

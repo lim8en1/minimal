@@ -217,8 +217,8 @@ enum LlmErrorCategory {
   LLM_ERROR_CATEGORY_AUTH_ERROR = 4;
   LLM_ERROR_CATEGORY_REQUEST_ERROR = 5;
   LLM_ERROR_CATEGORY_PARSE_ERROR = 6;
-  // The model is gone or out of quota on its connection: not retried, but a
-  // turn may fall back to another model (settings fallback_models).
+  // The model is gone or out of quota on its connection: not retried, though
+  // another model could serve the request.
   LLM_ERROR_CATEGORY_MODEL_UNAVAILABLE = 7;
 }
 

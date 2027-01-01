@@ -450,7 +450,7 @@ TEST_CASE("a model the backend does not serve is ModelUnavailable", "[openai_err
           Category::ModelUnavailable);
     CHECK(ClassifyErrorEventData(R"({"error":{"type":"not_found_error","message":"gone"}})")
               .category() == Category::ModelUnavailable);
-    CHECK(ClassifyErrorEventData(R"({"object":"error","type":"NotFoundError","message":"gone"}})")
+    CHECK(ClassifyErrorEventData(R"({"object":"error","type":"NotFoundError","message":"gone"})")
               .category() == Category::ModelUnavailable);
     // Never over a retryable status: a 503 naming it may be a model loading.
     CHECK(ClassifyHttpFailure(503, R"({"error":{"code":"model_not_found"}})", {}).category() ==

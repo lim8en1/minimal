@@ -3566,6 +3566,13 @@ TEST_CASE("an error's [non-retryable] tag is for categorized failures only", "[s
     CHECK(minimal::client::ErrorEventText(provider_error) == "bad key (auth, HTTP 401) [non-retryable]");
     provider_error.set_is_retryable(true);
     CHECK(minimal::client::ErrorEventText(provider_error) == "bad key (auth, HTTP 401)");
+
+    v1::ErrorEvent missing;
+    missing.set_message("no such model");
+    missing.set_category(v1::LLM_ERROR_CATEGORY_MODEL_UNAVAILABLE);
+    missing.set_http_status(404);
+    CHECK(minimal::client::ErrorEventText(missing) ==
+          "no such model (model unavailable, HTTP 404) [non-retryable]");
 }
 
 TEST_CASE("every snapshot's page and compactions are there to read, light and unknown ones too",
