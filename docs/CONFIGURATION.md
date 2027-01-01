@@ -31,6 +31,7 @@ migrates the config dir as it does for 1.2 (steps below); by hand it is
 | 1.2 | Now | Detail |
 |---|---|---|
 | a preset's `tools:`, `plugins:` list, `tool_config:`, `tool_sources:` | one `plugins:` map, an entry per plugin: `{enabled_tools, permissions, options}` | [One `plugins:` map per preset](#one-plugins-map-per-preset) |
+| `tool_config: {subagents: {allowed: [...]}}` (and the map's first form, `subagents: {options: {allowed: [...]}}`) | `subagents: {permissions: [...]}`: the presets listed are allowed, every other denied -- and a listed one now starts without asking even where `plugins.d/subagents.json` asks or denies | [Spawn targets are permissions](#spawn-targets-are-permissions) |
 
 ### One `plugins:` map per preset
 
@@ -43,7 +44,7 @@ permissions and its per-preset settings
 | `tools: [read, {write: deny}]` | `tools-fs: {enabled_tools: [read, write], permissions: {write: deny}}` |
 | `plugins: [tools-search, {tools-bash: {default: ask}}]` | `tools-search: {}`, `tools-bash: {permissions: {default: ask}}` |
 | `tools: ["*"]` | an entry per plugin (`"*"` is gone) |
-| `tool_config: {python: {packages: [...]}}` | `tools-python: {options: {packages: [...]}}` (likewise `node`, `memory`, `subagents`) |
+| `tool_config: {python: {packages: [...]}}` | `tools-python: {options: {packages: [...]}}` (likewise `node` and `memory`; `subagents`' `allowed` is its `permissions`: below) |
 | `tool_sources: {mcp: [github]}`, `{sdk: [calc]}` | `mcp: {options: {servers: [github]}}`, `sdk-tools: {options: {toolsets: [calc]}}` |
 
 The old keys, and a `plugins:` list, are load errors naming the new home and
@@ -61,11 +62,38 @@ first -- each with a note. A project's own presets are reported, never
 rewritten.
 
 For plugin authors: `Tool::config_namespace()`, `ToolContext::tool_config`
-and `ContextRequest::tool_config` are gone. A plugin reads its own entry's
-`options` -- `ToolContext::options`, `PresetToolContext::options`,
-`ContextRequest::options`, `TurnGateRequest::options` -- handed to it by
-owner; a `ToolSource` reads its members from its plugin's options
-(`MembersFor`).
+and `ContextRequest::tool_config` are gone. A plugin parses its own entry's
+`options` once per preset, in the state binder it registers
+(`PresetExtensionRegistry::SetStateBinder`), and reads the object it made --
+`ToolContext::preset_state`, `PresetToolContext::preset_state`,
+`ContextRequest::preset_state`, `TurnGateRequest::preset_state` -- handed to
+it by owner; a `ToolSource` reads its members from its plugin's options
+(`MembersFor`). Options given to a loaded plugin that has tools but no
+binder and no tool source fail the preset's resolve: nothing would read
+them. See [PLUGINS.md](PLUGINS.md#per-preset-configuration).
+
+### Spawn targets are permissions
+
+Which presets a preset may spawn is the `subagents` plugin's permission,
+written as a list: `plugins: {subagents: {permissions: [explore,
+research]}}` allows those targets and denies every other; `["*"]` allows
+every preset (where `plugins.d/subagents.json` does not say otherwise), and
+`[]` or `deny` none -- with every target denied, `spawn_subagent` is not
+offered. The map form (`{default, targets}`) still works. `--migrate-config`
+rewrites 1.2's `tool_config: {subagents: {allowed: [...]}}` and the first
+form of the map, `subagents: {options: {allowed: [...]}}`, into the list
+(merged into a `permissions` map the entry already had, where a rule for a
+target the list left out is dropped -- it never applied), keeping comments;
+a project's own presets are reported, not rewritten.
+
+One behaviour change: a target your own preset lists now starts **without
+asking** even where `plugins.d/subagents.json` asks for it or denies it --
+a trusted preset's rule on a target replaces the operator's, as it does for
+every plugin. Before, the allow-list only refused, and the operator's rule
+still applied to a listed target. To keep a target asking, write it as a
+rule in the preset (`permissions: {default: deny, targets: {general:
+ask}}`). A project-local preset's list still only narrows: it denies what it
+leaves out and grants nothing.
 
 ## Upgrading to 1.2
 
@@ -122,7 +150,7 @@ hand. The sections below this list hold the detail.
 | `server.idle_shutdown_seconds` | `server.idle_grace_ms`: a chosen value as the same span, the old default (`5`) as the new one (`1000`), `0` as `0` (never exit) | [`sessions.*` and `server.*`](#sessions-and-server) |
 | `server.discovery_warmup_timeout_seconds` | removed; its `0` becomes `server.discovery_warmup: false` | [`sessions.*` and `server.*`](#sessions-and-server) |
 | `settings.json` `max_concurrent_subagents`, `default_subagent_model` | `plugins.d/subagents.json` `max_concurrent`, `default_model`; a limit of `0` becomes the `subagents` plugin disabled | [Subagents moved into a plugin](#subagents-moved-into-a-plugin) |
-| a preset's `allowed_subagents:` | `plugins: {subagents: {options: {allowed: [...]}}}` (1.2 wrote `tool_config: {subagents: {allowed: [...]}}`) | [Subagents moved into a plugin](#subagents-moved-into-a-plugin) |
+| a preset's `allowed_subagents:` | `plugins: {subagents: {permissions: [...]}}` (1.2 wrote `tool_config: {subagents: {allowed: [...]}}`) | [Subagents moved into a plugin](#subagents-moved-into-a-plugin) |
 | a rule on `spawn_subagent` by name | the `subagents` slice's spawn default | [Subagents moved into a plugin](#subagents-moved-into-a-plugin) |
 | hooks.json `core.subagent_started` / `core.subagent_completed` | `subagents.started` / `subagents.completed` | [hooks.json](#hooksjson) |
 | the `session-titler` plugin (`plugins.d/session-titler.json`, its `plugins.json` entry) | `auto-naming`, `enabled` kept | [Renamed plugins](#renamed-plugins) |
@@ -172,8 +200,8 @@ reported and left as it is: move what it asks into `hazards` and
   write; until you do, `checklist` names no tool, and a split that kept its
   name (`grep`) lacks the operations its new sibling took over
   ([Split tools](#split-tools-and-the-tool-timeouts)). One with
-  `allowed_subagents:` fails to load: write `plugins: {subagents: {options:
-  {allowed: [...]}}}`. hooks.json `filter: {"tool_name": ...}` naming a split
+  `allowed_subagents:` fails to load: write `plugins: {subagents:
+  {permissions: [...]}}`. hooks.json `filter: {"tool_name": ...}` naming a split
   tool is not rewritten either.
 - **Prompts and skills of your own** that tell a model how to call a tool:
   `spawn_subagent` takes `agent_preset` (required) and `task` -- a node
@@ -294,7 +322,7 @@ settings.json's `max_concurrent_subagents` and `default_subagent_model`
 become `plugins.d/subagents.json`'s `max_concurrent` and `default_model` (a
 limit of `0` becomes `"enabled": false` for `subagents.so` in
 `plugins.json`); a preset's `allowed_subagents: [...]` becomes the
-`subagents` entry's `options: {allowed: [...]}`; a rule written for
+`subagents` entry's `permissions: [...]`; a rule written for
 `spawn_subagent` by name (permissions.json's `per_tool_overrides`, a
 preset's `overrides`) becomes the `subagents` slice's spawn default -- a
 category rule that happened to cover it is not carried over; hooks.json's
@@ -1726,7 +1754,7 @@ lists the keys.
 | | `search_sessions` | allow | — | listing sessions changes nothing |
 | `scheduler` | `schedule_prompt_after`, `schedule_prompt_at`, `schedule_recurring_prompt` | allow | — | the prompt comes back to the same session, whose turn is gated then as now; what it adds is a later turn, capped per session and per server |
 | | `list_schedules`, `cancel_schedule` | allow | — | a session's own schedules |
-| `subagents` | `spawn_subagent` | allow for a target your own or a bundled preset's explicit `allowed` names; ask without a list, and from a project-local preset | per target preset | its own slice, below; a target the preset's `subagents` `allowed` option does not name is denied |
+| `subagents` | `spawn_subagent` | ask, naming the target | per target preset | its own slice, below; a preset's list allows the targets it names and denies every other |
 | `tools-web` | `web_fetch`, `web_search` | ask | per host | its own slice, below |
 | `mcp` | `mcp__<server>__<tool>` | ask | per server / tool | its own slice, below |
 | `sdk-tools` | `sdk__<toolset>__<tool>` | allow | per toolset / tool | its own slice, below |
@@ -1868,19 +1896,19 @@ their own permission *model*, which owns its slice whole:
   "allow"}`: the model may load what it taught itself, nothing else until a
   slice names it. See [Skill access](#agents-and-prompts).
 - **`subagents`** — whether `spawn_subagent` may start a preset, per target
-  preset key: `{"default": mode, "targets": {"<preset>": mode}}`, or a mode
-  alone (the default). The target is the call's `agent_preset` (always
-  named) -- for a continue, the preset the child switches to. Unset, a spawn from your own or a bundled preset
-  of a target its explicit `allowed` option names (`["*"]`
-  included) is **allow** -- the list is your own word on what it may start;
-  one from a preset with no list **asks**, naming the target, and so does
-  one from a project-local preset: a repository's file may name children,
-  never grant them. `plugins.d` may redefine that default; a preset's entry
-  replaces the default for the same target (or default); a target the preset's allow-list does not
-  name is denied whatever a rule says. An approval names the target and
-  offers no grant: each start is one decision. A preset writes it in its
-  `subagents` entry's `permissions`
-  (`plugins: {subagents: {permissions: {targets: {general: ask}}}}`).
+  preset key: `{"default": mode, "targets": {"<preset>": mode}}`, a mode
+  alone (the default), or a list of the targets allowed, every other denied
+  (`["explore", "research"]`; `"*"` in it allows every preset the operator's
+  rules do not rule on, below them). The target is the call's `agent_preset`
+  (always named) -- for a continue, the preset the child switches to. Unset,
+  each start **asks**, naming the target. A preset's entry replaces the
+  operator's rule for the same target (or the default) -- so a target your
+  own preset lists starts without asking even where `plugins.d` asks or
+  denies -- except that a project-local preset's only narrows: a
+  repository's file may name children, never grant them. An approval names
+  the target and offers no grant: each start is one decision. A preset
+  writes it in its `subagents` entry's `permissions` (`plugins: {subagents:
+  {permissions: [explore, research]}}`).
 - **`sdk-tools`** — per toolset and tool a connected SDK program serves:
   defaults (`plugins.d`) `{"default": mode, "toolsets": {"<toolset>": mode},
   "tools": {"sdk__<toolset>__<tool>": mode}}`, preset `{"toolsets": {...},
@@ -2671,33 +2699,35 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   | node | `submit_result`, `report_failure` |
   | tasks | `wait_tasks`, `wait_task` |
 
-- **`plugins: {subagents: {options: {allowed: [...]}}}`** — the allow-list of
-  agent preset KEYS (the `agents/<name>.md` file stems, what
-  `spawn_subagent`'s `agent_preset` accepts — NOT the frontmatter display
-  `name:`, which need not match) this preset may spawn; the `subagents`
-  plugin's option. Absent = every spawnable preset may be named, but each
-  start asks first (the spawn permission below); `["*"]` is explicit "all",
-  which starts without asking; a present list is the exact set, and a present EMPTY list means no
-  spawns at all — `spawn_subagent` is withheld from the session entirely, the
-  same fail-closed rule as the skills plugin withholding `skill`. An unlisted
-  preset is refused with a named error before any child session exists. An
-  entry naming no preset warns at resolve time (a typo would silently shrink
-  the set); a malformed list fails the preset's resolve. The spawn tool's
-  per-preset definition (below) reflects the same list: it lists exactly
-  the allowed presets, carries a JSON-schema `enum` of them on its required
-  `agent_preset`, and gives its `task` one form per allowed node preset --
-  that preset's input schema, as an `anyOf` beside the plain-text brief,
-  while the forms fit a budget. It was the top-level `allowed_subagents:` key, which now fails
-  to load with the new spelling and `minimal-server --migrate-config`, which
-  rewrites it.
+- **`plugins: {subagents: {permissions: [...]}}`** — the agent preset KEYS
+  (the `agents/<name>.md` file stems, what `spawn_subagent`'s `agent_preset`
+  accepts — NOT the frontmatter display `name:`, which need not match) this
+  preset may spawn: the `subagents` plugin's permission in list form (the
+  spawn permission in [Permissions](#permissions)). Absent = every
+  spawnable preset may be named, but each start asks first; a list allows
+  the presets it names and denies every other (`["*"]`: every preset, where
+  the operator's rules do not say otherwise); `[]` or `deny` means no spawns
+  at all — `spawn_subagent` is withheld from the session entirely, the same
+  fail-closed rule as the skills plugin withholding `skill`. A denied target
+  is refused by the permission gate before any child session exists. A
+  listed name matching no preset warns at resolve time (a typo would
+  silently shrink the set); a malformed list fails the preset's resolve.
+  The spawn tool's per-preset definition (below) reflects the same rules:
+  it lists exactly the presets not denied, carries a JSON-schema `enum` of
+  them on its required `agent_preset`, and gives its `task` one form per
+  such node preset -- that preset's input schema, as an `anyOf` beside the
+  plain-text brief, while the forms fit a budget. It was the top-level
+  `allowed_subagents:` key, and then `tool_config: {subagents: {allowed:
+  [...]}}`; both fail to load, and `minimal-server --migrate-config`
+  rewrites them ([Spawn targets are permissions](#spawn-targets-are-permissions)).
 
 - **`plugins: {memory: {options: {scopes: {global: ..., project: ...}}}}`** —
   what this preset's sessions do with each memory scope, the `memory`
   plugin's option: `off` (the scope's facts and learned skills are left out
   of the session's memory: not in the Memory section, not read, saved or
   forgotten by the memory tools, and not in the skill tool's list or
-  preloads -- the skill tool's gate, by the skills selectors, still loads
-  one named directly), `read` (shown and read, never saved or forgotten) or
+  preloads; named directly, such a skill is no skill of the session's -- the
+  skill tool refuses it as unknown), `read` (shown and read, never saved or forgotten) or
   `read_write` (the default for both). Each memory tool's
   `scope` enum lists only the scopes it may use; a tool left with none is
   withheld (`read` everywhere: no `memory_save` or `memory_forget`; `off`

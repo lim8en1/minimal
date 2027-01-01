@@ -1,6 +1,8 @@
 #include "node_config.hpp"
 
 #include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace minimal::node {
 
@@ -30,17 +32,29 @@ NodeConfig ParseNodeConfig(const nlohmann::json& options) {
     return config;
 }
 
-bool DeclaresOutputSchema(const nlohmann::json* options) {
-    if (options == nullptr) return false;
-    try {
-        return ParseNodeConfig(*options).output_schema.has_value();
-    } catch (const std::exception&) {
-        return false;
-    }
+agent::PresetStateBinder MakeNodeBinder(std::shared_ptr<SchemaCache> schemas) {
+    return [schemas = std::move(schemas)](const agent::PresetStateContext& ctx)
+               -> config::PresetState {
+        if (ctx.options == nullptr) return nullptr;
+        auto state = std::make_shared<NodeState>();
+        state->config = ParseNodeConfig(*ctx.options);
+        const auto compile = [&](const std::optional<nlohmann::json>& schema, const char* key) {
+            if (!schema) return std::shared_ptr<const CompiledSchema>();
+            try {
+                return schemas->Get(*schema);
+            } catch (const std::exception& error) {
+                throw std::invalid_argument(std::string("plugins: node: options.") + key +
+                                            " is not a valid JSON Schema: " + error.what());
+            }
+        };
+        state->input_schema = compile(state->config.input_schema, "input_schema");
+        state->output_schema = compile(state->config.output_schema, "output_schema");
+        return state;
+    };
 }
 
-std::vector<std::string> ImpliedTools(const nlohmann::json* options) {
-    if (!DeclaresOutputSchema(options)) return {};
+std::vector<std::string> ImpliedTools(const NodeState* state) {
+    if (state == nullptr || !state->output_schema) return {};
     return {kSubmitToolName, kFailureToolName};
 }
 

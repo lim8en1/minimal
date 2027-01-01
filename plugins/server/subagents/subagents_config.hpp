@@ -1,7 +1,8 @@
 #pragma once
 
-// The subagents plugin's settings: plugins.d/subagents.json, and a preset's
-// options for it (`plugins: {subagents: {options: {...}}}`).
+// The subagents plugin's settings: plugins.d/subagents.json. What a preset
+// may spawn is its permissions for this plugin (permission.hpp); it takes no
+// options.
 //
 // plugins.d/subagents.json (all live):
 //   max_concurrent  children of one session running at once (4)
@@ -10,10 +11,6 @@
 //                   enforced once max_depth > 1 (8)
 //   default_model   "<provider>/<model>" for a child whose preset declares no
 //                   model and whose spawn names none; "" = the parent's model
-//
-// options (per preset):
-//   allowed         preset keys this preset may spawn; ["*"] or absent =
-//                   every preset, [] = none (the tool is not offered)
 
 #include <cstdint>
 #include <optional>
@@ -45,12 +42,5 @@ struct SubagentsConfig {
 
 // Throws config::ConfigError naming the field (the plugin's own file label).
 SubagentsConfig ParseSubagentsConfig(const nlohmann::json& config);
-
-// A preset's spawn allow-list from the options it gives this plugin
-// (ToolContext::options, PresetToolContext::options; null: none): nullopt =
-// every preset (no options, no `allowed`, or "*" among it); a list --
-// possibly empty -- is exactly the keys it may spawn. Throws
-// std::invalid_argument naming the problem for malformed options.
-std::optional<std::vector<std::string>> AllowedOf(const nlohmann::json* options);
 
 }  // namespace minimal::subagents

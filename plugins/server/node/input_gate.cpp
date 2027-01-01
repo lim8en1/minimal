@@ -1,7 +1,6 @@
 #include "input_gate.hpp"
 
 #include <string>
-#include <utility>
 
 #include "node_config.hpp"
 
@@ -12,14 +11,10 @@ namespace {
 
 class InputGate final : public agent::TurnGate {
 public:
-    explicit InputGate(std::shared_ptr<SchemaCache> schemas) : schemas_(std::move(schemas)) {}
-
     std::optional<std::string> Check(const agent::TurnGateRequest& request) override {
-        if (request.options == nullptr) return std::nullopt;
-        // Throws for malformed options -- the registry fails the turn closed
-        // with the message, though resolve-time validation catches it first.
-        const NodeConfig config = ParseNodeConfig(*request.options);
-        if (!config.input_schema) return std::nullopt;
+        // The contract the preset bound: its input schema compiled then.
+        const NodeState* state = NodeStateOf(request.preset_state);
+        if (state == nullptr || !state->input_schema) return std::nullopt;
         // `minimal run --resume <id> "continue"`: the node's input was checked
         // when its task started; a follow-up steers that task, it is not a
         // new input.
@@ -31,22 +26,17 @@ public:
             return "input is not JSON; this agent takes a JSON document matching its "
                    "input schema";
         }
-        const auto violations = schemas_->Get(*config.input_schema)->Validate(input);
+        const auto violations = state->input_schema->Validate(input);
         if (!violations.empty()) {
             return "input does not match the agent's input schema:\n" +
                    FormatViolations(violations);
         }
         return std::nullopt;
     }
-
-private:
-    std::shared_ptr<SchemaCache> schemas_;
 };
 
 }  // namespace
 
-std::shared_ptr<agent::TurnGate> MakeInputGate(std::shared_ptr<SchemaCache> schemas) {
-    return std::make_shared<InputGate>(std::move(schemas));
-}
+std::shared_ptr<agent::TurnGate> MakeInputGate() { return std::make_shared<InputGate>(); }
 
 }  // namespace minimal::node

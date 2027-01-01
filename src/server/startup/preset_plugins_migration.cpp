@@ -365,6 +365,89 @@ std::string Flow(const YAML::Node& node) {
     return emitter.c_str();
 }
 
+// --- subagents' allowed ---------------------------------------------------------
+
+constexpr const char* kSubagentsPlugin = "subagents";
+
+// subagents' `allowed` (1.2's tool_config.subagents.allowed, then its
+// options.allowed) as its permissions, which grant now: the list form
+// (those presets start without asking, every other is denied; "*" in it:
+// any) when the entry has no permissions, else merged into them so each
+// target keeps what it got -- a listed one its own rule or the slice's
+// default (allow where neither is set), an unlisted one deny. [] is `deny`.
+// Notes what changes: a preset's rule now beats the operator's
+// plugins.d/subagents.json on the targets it names.
+YAML::Node AllowedAsPermissions(const YAML::Node& allowed, const YAML::Node& slice,
+                                const std::string& file, std::vector<std::string>& notes) {
+    if (!allowed.IsSequence()) {
+        throw std::runtime_error("subagents allowed must be a list of preset names");
+    }
+    std::vector<std::string> names;
+    bool any = false;
+    for (const auto& item : allowed) {
+        if (!item.IsScalar() || item.as<std::string>().empty()) {
+            throw std::runtime_error("subagents allowed has an entry that is not a preset name");
+        }
+        const std::string name = item.as<std::string>();
+        if (name == "*") {
+            any = true;
+        } else if (std::find(names.begin(), names.end(), name) == names.end()) {
+            names.push_back(name);
+        }
+    }
+    notes.push_back(file + ": subagents' allowed list is its permissions now: a preset it "
+                           "names starts without asking even where plugins.d/subagents.json "
+                           "asks or denies (the preset's rule wins)" +
+                    std::string(any ? "" : ", and every other is denied"));
+    if (names.empty() && !any) return YAML::Node("deny");
+    if (!slice || slice.IsNull()) {
+        YAML::Node list(YAML::NodeType::Sequence);
+        if (any) list.push_back("*");
+        for (const auto& name : names) list.push_back(name);
+        return list;
+    }
+    YAML::Node merged(YAML::NodeType::Map);
+    if (slice.IsScalar()) {
+        merged["default"] = slice.as<std::string>();
+    } else if (slice.IsMap()) {
+        merged = YAML::Clone(slice);
+    } else {
+        throw std::runtime_error("subagents has a permissions list and an allowed list -- "
+                                 "merge them by hand");
+    }
+    // Through a const view: a non-const lookup grows the map.
+    const YAML::Node& view = merged;
+    const std::string listed = view["default"] ? view["default"].as<std::string>() : "allow";
+    YAML::Node targets = view["targets"] ? YAML::Clone(view["targets"])
+                                         : YAML::Node(YAML::NodeType::Map);
+    if (!targets.IsMap()) throw std::runtime_error("subagents permissions.targets must be a map");
+    if (!any) {
+        // A rule for a target the list left out never applied: it was denied.
+        YAML::Node kept(YAML::NodeType::Map);
+        for (const auto& target : targets) {
+            const std::string key = target.first.as<std::string>();
+            if (std::find(names.begin(), names.end(), key) != names.end()) {
+                kept[key] = target.second;
+            } else {
+                notes.push_back(file + ": subagents permissions.targets." + key +
+                                " was dropped: allowed did not list it, so it was denied");
+            }
+        }
+        targets = kept;
+    }
+    for (const auto& name : names) {
+        const YAML::Node& targets_view = targets;
+        if (!targets_view[name]) targets[name] = listed;
+    }
+    merged["default"] = any ? listed : std::string("deny");
+    if (targets.size() != 0) {
+        merged["targets"] = targets;
+    } else {
+        merged.remove("targets");
+    }
+    return merged;
+}
+
 // --- The new entries -------------------------------------------------------------
 
 struct Entry {
@@ -376,6 +459,9 @@ struct Entry {
     std::optional<Piece> slice;
     std::vector<std::pair<std::string, Piece>> tool_slices;
     std::optional<Piece> options;
+    // subagents' old `allowed`, which becomes its permissions once every
+    // block is read (its slice may come later in the file).
+    std::optional<Piece> allowed;
 };
 
 class Entries {
@@ -384,7 +470,8 @@ public:
         for (auto& entry : entries_) {
             if (entry.plugin == plugin) return entry;
         }
-        entries_.push_back(Entry{plugin, {}, false, false, {}, std::nullopt, {}, std::nullopt});
+        entries_.push_back(
+            Entry{plugin, {}, false, false, {}, std::nullopt, {}, std::nullopt, std::nullopt});
         return entries_.back();
     }
     std::vector<Entry>& all() { return entries_; }
@@ -502,8 +589,28 @@ Entries BuildEntries(const std::vector<std::pair<std::string, std::vector<Item>>
                 }
                 Entry& entry = entries.Of(plugin);
                 lead(entry, item.leading);
-                if (entry.options) {
+                if (entry.options || entry.allowed) {
                     throw std::runtime_error("tool_config gives " + plugin + " options twice");
+                }
+                if (plugin == kSubagentsPlugin) {
+                    // Its one option, `allowed`, grants: it is the plugin's
+                    // permissions now.
+                    const YAML::Node& value = item.value;
+                    if (!value.IsNull() && !value.IsMap()) {
+                        throw std::runtime_error("tool_config.subagents must be a map");
+                    }
+                    for (const auto& field : value) {
+                        if (field.first.as<std::string>() != "allowed") {
+                            throw std::runtime_error("tool_config.subagents: unknown key '" +
+                                                     field.first.as<std::string>() +
+                                                     "' (want allowed)");
+                        }
+                    }
+                    if (value["allowed"]) {
+                        entry.allowed = Piece{value["allowed"], std::nullopt};
+                        if (HasComment(item.text)) lost_comments = true;
+                    }
+                    continue;
                 }
                 entry.options = Piece{item.value, item.text};
             } else if (key == "tool_sources") {
@@ -546,6 +653,20 @@ Entries BuildEntries(const std::vector<std::pair<std::string, std::vector<Item>>
         }
         // A block that fed no entry (tool_sources: {}) keeps no comment.
         if (!leading.empty()) lost_comments = true;
+    }
+    // subagents' `allowed` joins its permissions.
+    for (auto& entry : entries.all()) {
+        if (!entry.allowed) continue;
+        if (!entry.tool_slices.empty()) {
+            throw std::runtime_error("tools: spawn_subagent has permissions beside "
+                                     "tool_config.subagents.allowed -- merge them by hand");
+        }
+        if (entry.slice && HasComment(entry.slice->text)) lost_comments = true;
+        entry.slice = Piece{AllowedAsPermissions(entry.allowed->value,
+                                                 entry.slice ? entry.slice->value : YAML::Node(),
+                                                 file, notes),
+                            std::nullopt};
+        entry.allowed.reset();
     }
     // A tool slice joins its plugin's permissions.
     for (auto& entry : entries.all()) {
@@ -875,6 +996,155 @@ std::optional<std::string> MigratePresetPluginsText(const std::string& text,
         notes.push_back(file + ": some comments in its tools:/plugins:/tool_config:/"
                                "tool_sources: could not be carried over (see the backup)");
     }
+    return migrated;
+}
+
+namespace {
+
+// Whether the subagents entry holds the interim options.allowed. (A
+// default-constructed YAML::Node is a defined null, so "none" is a bool here,
+// not an empty node.)
+bool HasInterimAllowed(const YAML::Node& frontmatter) {
+    if (!frontmatter || !frontmatter.IsMap()) return false;
+    const YAML::Node plugins = frontmatter["plugins"];
+    if (!plugins || !plugins.IsMap()) return false;
+    const YAML::Node entry = plugins[kSubagentsPlugin];
+    if (!entry || !entry.IsMap()) return false;
+    const YAML::Node options = entry["options"];
+    if (!options || !options.IsMap()) return false;
+    return static_cast<bool>(options["allowed"]);
+}
+
+// The subagents entry with `allowed` moved from its options to its
+// permissions: enabled_tools, permissions, then what options remain.
+YAML::Node ConvertedSubagentsEntry(const YAML::Node& entry, const std::string& file,
+                                   std::vector<std::string>& notes) {
+    const YAML::Node options = entry["options"];
+    YAML::Node rest(YAML::NodeType::Map);
+    for (const auto& field : options) {
+        if (field.first.as<std::string>() != "allowed") rest[field.first] = field.second;
+    }
+    YAML::Node out(YAML::NodeType::Map);
+    if (entry["enabled_tools"]) out["enabled_tools"] = entry["enabled_tools"];
+    out["permissions"] = AllowedAsPermissions(options["allowed"], entry["permissions"], file, notes);
+    if (rest.size() != 0) out["options"] = rest;
+    for (const auto& field : entry) {
+        const std::string key = field.first.as<std::string>();
+        if (key != "enabled_tools" && key != "permissions" && key != "options") {
+            out[field.first] = field.second;
+        }
+    }
+    return out;
+}
+
+// The subagents entry's lines in the plugins block replaced by the new
+// entry, its comments kept above it; nullopt where the layout is not one
+// this edit reads (a flow plugins map, no block entry).
+std::optional<std::string> ReplaceSubagentsEntryText(const std::string& text,
+                                                     const YAML::Node& converted) {
+    auto split = Split(text);
+    if (!split) return std::nullopt;
+    std::vector<std::string> epilogue;
+    auto blocks = SplitBlocks(split->lines, epilogue);
+    if (!blocks) return std::nullopt;
+    const auto plugins = std::find_if(blocks->begin(), blocks->end(),
+                                      [](const Block& block) { return block.key == "plugins"; });
+    if (plugins == blocks->end()) return std::nullopt;
+    const std::string& key_line = plugins->lines.front();
+    if (!Trim(Code(key_line.substr(key_line.find(':') + 1))).empty()) return std::nullopt;
+    auto& lines = plugins->lines;
+    // The entries' column: the first line of code under the key.
+    std::size_t column = kNoIndent;
+    for (std::size_t i = 1; i < lines.size(); ++i) {
+        if (!IsBlank(lines[i]) && !IsCommentLine(lines[i])) {
+            column = IndentOf(lines[i]);
+            break;
+        }
+    }
+    if (column == kNoIndent || column == 0) return std::nullopt;
+    std::size_t first = 0;
+    for (std::size_t i = 1; i < lines.size(); ++i) {
+        if (IsBlank(lines[i]) || IsCommentLine(lines[i]) || IndentOf(lines[i]) != column) continue;
+        const std::string code = Code(lines[i]);
+        const auto colon = code.find(':');
+        if (colon != std::string::npos && Unquote(Trim(code.substr(0, colon))) == kSubagentsPlugin) {
+            first = i;
+            break;
+        }
+    }
+    if (first == 0) return std::nullopt;
+    std::size_t last = first + 1;  // one past the entry's last line of its own
+    for (std::size_t i = first + 1; i < lines.size(); ++i) {
+        if (IsBlank(lines[i])) continue;
+        if (IndentOf(lines[i]) <= column) break;
+        last = i + 1;
+    }
+    // Every comment the entry held, moved above it.
+    std::vector<std::string> out;
+    for (std::size_t i = first; i < last; ++i) {
+        if (IsBlank(lines[i])) continue;
+        if (IsCommentLine(lines[i])) {
+            out.push_back(Spaces(column) + Trim(lines[i]));
+        } else if (const auto at = CommentAt(lines[i]); at != std::string::npos) {
+            out.push_back(Spaces(column) + Trim(lines[i].substr(at)));
+        }
+    }
+    if (converted.size() == 0) {
+        out.push_back(Spaces(column) + kSubagentsPlugin + ": {}");
+    } else {
+        out.push_back(Spaces(column) + kSubagentsPlugin + ":");
+        for (const auto& field : converted) {
+            out.push_back(Spaces(column + 2) + field.first.as<std::string>() + ": " +
+                          Flow(field.second));
+        }
+    }
+    lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(first),
+                lines.begin() + static_cast<std::ptrdiff_t>(last));
+    lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(first), out.begin(), out.end());
+    std::vector<std::string> joined;
+    for (const auto& block : *blocks) {
+        joined.insert(joined.end(), block.leading.begin(), block.leading.end());
+        joined.insert(joined.end(), block.lines.begin(), block.lines.end());
+    }
+    joined.insert(joined.end(), epilogue.begin(), epilogue.end());
+    std::string candidate = Join(joined, split->rest, split->crlf);
+    if (!Loads(candidate)) return std::nullopt;
+    return candidate;
+}
+
+}  // namespace
+
+bool HasSubagentsAllowedOption(const YAML::Node& frontmatter) {
+    return HasInterimAllowed(frontmatter);
+}
+
+std::optional<std::string> MigrateSubagentsAllowedText(const std::string& text,
+                                                       const std::string& file,
+                                                       std::vector<std::string>& notes) {
+    const auto parsed = config::parse_frontmatter_markdown(text);
+    const YAML::Node& node = parsed.frontmatter;
+    if (!HasSubagentsAllowedOption(node)) return std::nullopt;
+    std::vector<std::string> own_notes;
+    const YAML::Node converted =
+        ConvertedSubagentsEntry(node["plugins"][kSubagentsPlugin], file, own_notes);
+    std::optional<std::string> migrated = ReplaceSubagentsEntryText(text, converted);
+    if (!migrated) {
+        // Else the frontmatter emitted whole, the entry replaced.
+        YAML::Node rebuilt = YAML::Clone(node);
+        rebuilt["plugins"][kSubagentsPlugin] = converted;
+        YAML::Emitter emitter;
+        emitter << rebuilt;
+        std::string candidate = "---\n" + std::string(emitter.c_str()) + "\n---\n" + parsed.body;
+        (void)agent::ParseAgentPresetFrontmatter(config::parse_frontmatter_markdown(candidate));
+        const auto close = text.find("\n---", 3);
+        const std::string head = close == std::string::npos ? text : text.substr(0, close);
+        if (head.find("\n#") != std::string::npos || head.find(" #") != std::string::npos) {
+            own_notes.push_back(file + ": some comments in its frontmatter could not be carried "
+                                       "over (see the backup)");
+        }
+        migrated = std::move(candidate);
+    }
+    notes.insert(notes.end(), own_notes.begin(), own_notes.end());
     return migrated;
 }
 

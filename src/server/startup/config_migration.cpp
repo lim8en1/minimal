@@ -2063,7 +2063,7 @@ bool MoveAllowedSubagents(YAML::Node& node, const std::string& file,
     }
     if (!placed) throw std::runtime_error(file + ": allowed_subagents was not moved");
     node = rebuilt;
-    notes.push_back(file + ": allowed_subagents is the subagents plugin's options.allowed now");
+    notes.push_back(file + ": allowed_subagents is the subagents plugin's permissions now");
     return true;
 }
 
@@ -2341,7 +2341,7 @@ void MigrateSubagents(const std::filesystem::path& config_dir,
                     parsed.frontmatter["allowed_subagents"]) {
                     report.notes.push_back(path.string() +
                                            ": allowed_subagents no longer loads; write it as "
-                                           "plugins: {subagents: {options: {allowed: [...]}}} "
+                                           "plugins: {subagents: {permissions: [...]}} "
                                            "(project files are not rewritten)");
                 }
             } catch (const std::exception&) {
@@ -3927,17 +3927,27 @@ void NoteProjectPluginsMaps(const std::filesystem::path& project_root,
     const config::ProjectDirs project(project_root);
     for (const auto& dir : project.dirs()) {
         for (const auto& path : MarkdownFiles(common::ProjectLocalDir(dir) / "agents")) {
+            bool old_keys = false;
+            bool allowed = false;
             try {
                 const auto parsed = config::parse_frontmatter_markdown(ReadText(path));
-                if (!HasPresetPluginsEraKey(parsed.frontmatter)) continue;
+                old_keys = HasPresetPluginsEraKey(parsed.frontmatter);
+                allowed = HasSubagentsAllowedOption(parsed.frontmatter);
             } catch (const std::exception&) {
                 continue;  // unreadable here is the preset registry's to report at load
             }
-            notes.push_back(path.string() +
-                            ": its tools:, plugins: list, tool_config: or tool_sources: no "
-                            "longer load -- write them as one plugins: map, an entry per plugin "
-                            "{enabled_tools, permissions, options} (project files are not "
-                            "rewritten)");
+            if (old_keys) {
+                notes.push_back(path.string() +
+                                ": its tools:, plugins: list, tool_config: or tool_sources: no "
+                                "longer load -- write them as one plugins: map, an entry per "
+                                "plugin {enabled_tools, permissions, options} (project files are "
+                                "not rewritten)");
+            } else if (allowed) {
+                notes.push_back(path.string() +
+                                ": its subagents options.allowed no longer loads -- list those "
+                                "presets as the entry's permissions instead (project files are "
+                                "not rewritten)");
+            }
         }
     }
 }
@@ -3965,7 +3975,11 @@ void MigratePresetPluginsMaps(const std::filesystem::path& config_dir,
                     if (HasPermissionEraKey(config::parse_frontmatter_markdown(text).frontmatter)) {
                         return std::optional<std::string>();
                     }
-                    return MigratePresetPluginsText(text, file, owners, notes);
+                    if (auto migrated = MigratePresetPluginsText(text, file, owners, notes)) {
+                        return migrated;
+                    }
+                    // The map's first form: subagents' allowed in its options.
+                    return MigrateSubagentsAllowedText(text, file, notes);
                 } catch (const std::exception& e) {
                     throw std::runtime_error(file + ": " + e.what());
                 }

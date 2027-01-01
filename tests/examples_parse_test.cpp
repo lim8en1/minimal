@@ -169,8 +169,9 @@ TEST_CASE("the example prompts say what their consumers need", "[examples][promp
         const auto path = root / "agents" / name;
         const auto preset = agent::LoadAgentPresetFrontmatter(path);
         INFO(name);
-        const nlohmann::json* python = config::PresetOptionsOf(preset.plugins, "tools-python");
-        REQUIRE(python != nullptr);
+        const auto entry = preset.plugins.find("tools-python");
+        REQUIRE(entry != preset.plugins.end());
+        const nlohmann::json* python = &entry->second.options;
         REQUIRE(python->contains("packages"));
         for (const auto& package : python->at("packages")) {
             INFO(path.filename().string() << ": " << package.get<std::string>());

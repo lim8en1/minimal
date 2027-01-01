@@ -1,10 +1,8 @@
 #pragma once
 
 // A preset's `plugins:` map, as parsed: one entry per plugin the preset
-// uses. Split out of agent_preset_frontmatter.hpp because the tools layer
-// hands it on too (PermissionInspector::Explain), and a contract header that
-// reads its own plugin's entry (the node plugin's contracts, memory's learned
-// skill visibility) needs this and nothing else.
+// uses. Split out of agent_preset_frontmatter.hpp because the startup check
+// and the migration read it too.
 //
 //   plugins:
 //     <plugin>:                  # null / {} = all its tools, no permissions, no options
@@ -13,14 +11,14 @@
 //       options: {...}           # per-preset behaviour, verbatim, the plugin's own schema
 //
 // Core reads the first two (AgentPresetRegistry) and never interprets
-// `options`: it delivers each plugin's options to that plugin's own code
-// (ToolContext::options, PresetToolContext::options, ContextRequest::options,
-// TurnGateRequest::options, ToolSource::MembersFor).
+// `options`: it hands each plugin's options to that plugin alone, once per
+// resolve -- its state binder (agent::PresetStateBinder), which makes them
+// the plugin's prepared state (preset_state.hpp), and, for a tool source,
+// ToolSource::MembersFor. Nothing reads them after the resolve.
 
 #include <map>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -39,14 +37,5 @@ struct PresetPluginEntry {
 };
 
 using PresetPlugins = std::map<std::string, PresetPluginEntry, std::less<>>;
-
-// The options the preset gives `plugin`, or null when it gives none (no
-// entry, or an entry without options).
-inline const nlohmann::json* PresetOptionsOf(const PresetPlugins& plugins,
-                                             std::string_view plugin) {
-    const auto it = plugins.find(plugin);
-    if (it == plugins.end() || it->second.options.is_null()) return nullptr;
-    return &it->second.options;
-}
 
 }  // namespace minimal::config

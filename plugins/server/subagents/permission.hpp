@@ -5,27 +5,27 @@
 // (plugins.d/subagents.json "permissions") or a preset (`plugins:
 // {subagents: {permissions: ...}}`):
 //
-//   "allow"|"ask"|"deny"                         the default alone, or
+//   "allow"|"ask"|"deny"                         the default alone,
 //   {"default": "allow"|"ask"|"deny",            a target no rule names
-//    "targets": {"<preset>": "allow"|"ask"|"deny"}} per target preset key
+//    "targets": {"<preset>": "allow"|"ask"|"deny"}} per target preset key, or
+//   ["<preset>", ...]                            those targets allow, every
+//                                                other deny; "*" in the list:
+//                                                every other allows unless
+//                                                the operator's rules say
+//                                                otherwise
 //
-// Until a slice says something, a spawn from a TRUSTED preset (the operator's
-// or a bundled one) of a target its EXPLICIT allow-list
-// (the preset's options for this plugin: `allowed`, ["*"] included) names is allowed -- the
-// list is the operator's own word on what it may start. A trusted preset
-// with no list vouches for nothing: each start asks, naming the target. One
-// from a project-local preset asks too: a repository's file may name
-// children, never grant them, and its slice only narrows. A target an
-// allow-list does not name is denied whatever a rule says: the tool would
-// refuse it, and nobody should be asked first.
+// Until a slice says something, each start asks, naming the target. A
+// preset's slice replaces the operator's, per target and for the default --
+// the preset's list beats an operator's rule on a target it names -- except
+// that a project-local (untrusted) preset's only narrows: a repository's file
+// may name children, never grant them. A list's "*" names no target, so it
+// sits below the operator's rules (the plugin's default, raised). A preset
+// whose every target is denied is not offered the tool.
 
 #include "minimal/tools/permission.hpp"
 
 namespace minimal::subagents {
 
-inline constexpr tools::PermissionMode kTrustedSpawnMode = tools::PermissionMode::AlwaysAllow;
-inline constexpr tools::PermissionMode kUnnamedSpawnMode = tools::PermissionMode::Ask;
-inline constexpr tools::PermissionMode kUntrustedSpawnMode = tools::PermissionMode::Ask;
-inline constexpr tools::PermissionMode kUnlistedSpawnMode = tools::PermissionMode::AlwaysDeny;
+inline constexpr tools::PermissionMode kDefaultSpawnMode = tools::PermissionMode::Ask;
 
 }  // namespace minimal::subagents

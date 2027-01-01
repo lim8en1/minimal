@@ -8,10 +8,8 @@
 
 #include "minimal/agent/turn_gate.hpp"
 
-#include "schema_cache.hpp"
-
 namespace minimal::node {
 
-std::shared_ptr<agent::TurnGate> MakeInputGate(std::shared_ptr<SchemaCache> schemas);
+std::shared_ptr<agent::TurnGate> MakeInputGate();
 
 }  // namespace minimal::node

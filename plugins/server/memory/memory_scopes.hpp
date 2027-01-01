@@ -37,15 +37,21 @@ struct MemoryRuntime;
 // The plugin's name: the key of its entry in a preset's plugins map.
 inline constexpr const char* kPluginName = "memory";
 
-// Parses the options a preset gives this plugin (ToolContext::options,
-// PresetToolContext::options, ContextRequest::options; null: none, the
+// Parses the options a preset gives this plugin (null: none, the
 // defaults). Strict: anything but `scopes`, a scope other than global and
 // project, or a value other than off, read and read_write throws
 // std::runtime_error naming the key.
 ScopeRules ParseScopeRules(const nlohmann::json* options);
-// The same from a preset's whole plugins map: this plugin's own entry only
-// (the skills plugin's LearnedVisibility hands the map).
-ScopeRules ScopeRulesOf(const config::PresetPlugins& plugins);
+
+// The plugin's state binder (agent::PresetStateBinder): a preset's scopes,
+// parsed once when it resolves -- malformed options fail that preset. The
+// state is a ScopeRules; none (null) for a preset that gives no options.
+agent::PresetStateBinder MakeScopesBinder();
+
+// The scopes a preset's state holds (ToolContext::preset_state,
+// PresetToolContext::preset_state, ContextRequest::preset_state): the
+// defaults for none.
+const ScopeRules& ScopeRulesOf(const void* preset_state);
 
 // The three tools' definitions for a preset's rules (memory_tools.cpp): each
 // `scope` enum lists only the scopes that tool may use -- memory_read the
@@ -55,14 +61,13 @@ llm::ToolDefinition MemorySaveDefinition(const ScopeRules& rules);
 llm::ToolDefinition MemoryReadDefinition(const ScopeRules& rules);
 llm::ToolDefinition MemoryForgetDefinition(const ScopeRules& rules);
 
-// The preset-scoped definition of one memory tool, from the preset's options.
-// Throws for malformed options, naming the preset: it then does not resolve.
+// The preset-scoped definition of one memory tool, from the preset's scopes.
 agent::PresetToolDefinitionBuilder MakeScopedDefinitionBuilder(
     llm::ToolDefinition (*definition)(const ScopeRules&));
 
-// What the skills plugin asks before listing a learned skill
+// What the skills plugin asks before listing or loading a learned skill
 // (minimal/ext/skills/learned_visibility.hpp): whether its scope is one the
-// preset reads. Shared: the deleter is the concrete type's, the interface's
+// preset reads, by the scopes this plugin bound for it. Shared: the deleter is the concrete type's, the interface's
 // destructor is not public.
 std::shared_ptr<skills::LearnedVisibility> MakeLearnedVisibility(
     std::shared_ptr<MemoryRuntime> runtime);

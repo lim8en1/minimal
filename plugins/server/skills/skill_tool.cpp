@@ -1,5 +1,7 @@
 #include "skill_tool.hpp"
 
+#include "skills_preset.hpp"
+
 #include <algorithm>
 #include <optional>
 #include <string>
@@ -43,7 +45,8 @@ llm::ToolDefinition MakeSkillToolDefinition(SkillMode saved_skills) {
     return def;
 }
 
-SkillTool::SkillTool(const SkillRegistry& registry) : registry_(registry) {
+SkillTool::SkillTool(const SkillRegistry& registry, const plugins::ServiceRegistry* services)
+    : registry_(registry), services_(services) {
     spec_.name = kSkillToolName;
     spec_.definition = MakeSkillToolDefinition();
 }
@@ -60,8 +63,10 @@ ToolResult SkillTool::execute(const nlohmann::json& input, ToolContext& ctx) {
     // operator needs to see. The session's project root scopes the lookup: a
     // project's skills/ (and its Claude-compatible overlays) shadow and extend
     // the global library, the same view the preset's listing in this tool's
-    // description was built from.
-    const auto meta = registry_.FindFor(ctx.project_root, name);
+    // description was built from. A learned skill in a memory scope the
+    // preset does not read is not the session's: refused as a name no skill
+    // has, so the answer says nothing of what lies in that scope.
+    const auto meta = FindSeen(registry_, services_, ctx.project_root, name, ctx.preset_states);
     if (!meta) {
         return Error("unknown skill: " + name);
     }

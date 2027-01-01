@@ -5,9 +5,9 @@
 // its own preset with its parent's stance (the run mode) and owns it while
 // its task runs; this plugin decides everything else:
 //
-//   - whether this session may spawn it: its preset's allow-list
-//     (its options' `allowed`), the spawn permission per target
-//     preset (spawn_permission_model.hpp), and the limits (max_concurrent,
+//   - whether this session may spawn it: the spawn permission per target
+//     preset (spawn_permission_model.hpp; a preset's permissions for this
+//     plugin name what it may start), and the limits (max_concurrent,
 //     max_depth, max_per_run: SpawnTree);
 //   - the child's model when the call names none: the session's
 //     /subagent-model choice, then the child preset's own, then
@@ -53,13 +53,11 @@ std::unique_ptr<tools::Tool> MakeSpawnTool(SpawnDeps deps);
 tools::ToolSpec SpawnSpec();
 
 // The preset-scoped half of the tool's presentation (a definition builder):
-// the static schema with (a) the preset's own default named in the
-// description -- omitted when the preset may not spawn ITSELF, since the
-// tool would refuse the very default being advertised -- (b) the presets it
-// may spawn (the spawnable scan filtered by its allow-list), each node
-// preset with its input and output schemas while they fit the listing
-// budget, and (c) a JSON-schema enum of exactly the names a call may carry.
-// An allow-list that names nothing withholds the tool (an empty name).
+// the static schema with (a) the presets it may spawn (the spawnable scan
+// less every target its bound spawn permissions deny), each node preset with
+// its input and output schemas while they fit the listing budget, and (b) a
+// JSON-schema enum of exactly the names a call may carry. Every target
+// denied withholds the tool (an empty name).
 // `services` finds node.contracts; null lists no schemas.
 agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRegistry* services);
 

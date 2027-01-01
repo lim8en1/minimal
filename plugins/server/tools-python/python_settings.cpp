@@ -1,6 +1,7 @@
 #include "python_settings.hpp"
 
 #include <filesystem>
+#include <memory>
 
 #include "minimal/common/config_reader.hpp"
 #include "minimal/common/plugin_config_label.hpp"
@@ -83,6 +84,13 @@ PythonSlice ParseSlice(const nlohmann::json* options) {
     }
     reader.Finish();
     return slice;
+}
+
+agent::PresetStateBinder MakeSliceBinder() {
+    return [](const agent::PresetStateContext& ctx) -> config::PresetState {
+        if (ctx.options == nullptr) return nullptr;
+        return std::make_shared<const PythonSlice>(ParseSlice(ctx.options));
+    };
 }
 
 }  // namespace minimal::tools_python

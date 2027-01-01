@@ -12,7 +12,7 @@ plugins:
   # brings its web access in its own preset.
   subagents:
     enabled_tools: [spawn_subagent]
-    options: {allowed: [explore, research]}
+    permissions: [explore, research]
   tools-fs:
     permissions:
       # Writes anywhere in the project. Outside it reads and writes ask, the

@@ -73,7 +73,8 @@ std::unique_ptr<tools::Tool> MakeReportFailureTool() {
 }
 
 llm::ToolDefinition BuildReportFailureDefinition(const agent::PresetToolContext& context) {
-    if (!DeclaresOutputSchema(context.options)) {
+    const NodeState* state = NodeStateOf(context.preset_state);
+    if (state == nullptr || !state->output_schema) {
         return {};  // empty name: the preset does not get the tool
     }
     llm::ToolDefinition definition = MakeSpec().definition;

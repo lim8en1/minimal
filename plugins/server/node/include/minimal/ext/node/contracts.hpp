@@ -1,7 +1,8 @@
 #pragma once
 
 // The node plugin's contracts, for another plugin: what a node preset takes
-// and returns (the input_schema and output_schema in its node options), and
+// and returns (the input_schema and output_schema its node options declare,
+// as the node plugin bound them when the preset resolved), and
 // the check an input must pass -- the same one the node's own input gate
 // runs on a `minimal run` prompt. The subagents plugin is the first consumer:
 // it lists a node preset's schemas beside it and validates a child's input
@@ -23,7 +24,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include "minimal/config/preset_plugins.hpp"
+#include "minimal/config/preset_state.hpp"
 
 namespace minimal::node {
 
@@ -41,11 +42,12 @@ class ContractService {
 public:
     virtual ~ContractService() = default;
 
-    // The contract a preset's plugins map (AgentPreset::plugins,
-    // AgentPresetSummary::plugins) declares in its node entry's options;
-    // nullopt when it gives none, or ones the node plugin cannot read (that
-    // preset fails to resolve anyway, with the node plugin's own error).
-    virtual std::optional<NodeContract> ContractOf(const config::PresetPlugins& plugins) const = 0;
+    // The contract a preset declares, from its plugin states
+    // (AgentPreset::plugin_states, AgentPresetSummary::states): the node
+    // plugin picks out the state it bound from the preset's node options
+    // (config/preset_state.hpp) -- the caller never reads those. nullopt
+    // when the preset is no node.
+    virtual std::optional<NodeContract> ContractOf(const config::PresetStates& states) const = 0;
 
     // `input` checked against `schema` (an input_schema from ContractOf):
     // "" when it satisfies it, else the violations as "path: message" lines,

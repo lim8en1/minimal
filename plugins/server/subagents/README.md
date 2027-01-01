@@ -99,23 +99,30 @@ parent reads.
 
 ## Which presets a preset may spawn
 
-A preset's `subagents` entry's `options.allowed` (agent preset KEYS, the
-`agents/<name>.md` file stems):
+The spawn permission (below), written as a list in the preset's
+`subagents` entry's `permissions` (agent preset KEYS, the `agents/<name>.md`
+file stems):
 
 ```yaml
 plugins:
   subagents:
-    options:
-      allowed: [explore, general]
+    permissions: [explore, general]
 ```
 
-Absent, or `["*"]`: every preset may be named -- but with no list each
-start asks you first (see Permissions); `["*"]` says every preset may start
-without asking. A list: exactly those. An empty list: no spawns at all, and
-the tool is not offered. There is no default: a call names the preset
-that runs its task, the caller's own included, and each is checked the same
-way. A preset that is not allowed is refused before any child exists. An entry naming no preset warns when the preset resolves; a
-malformed list fails it.
+A list allows exactly those targets and denies every other; `["*"]` allows
+every preset the operator's rules do not rule on. Absent: every preset may
+be named, but each start asks you first. `[]` or `deny`: no spawns at all,
+and the tool is not offered. There is no default target: a call names the
+preset that runs its task, the caller's own included, and each is checked
+the same way. A denied target is refused before any child exists. A listed
+name that matches no preset warns when the preset resolves; a malformed
+list fails it.
+
+Until this release the list was the entry's `options.allowed` (and in 1.2
+`tool_config: {subagents: {allowed: [...]}}`); `minimal-server
+--migrate-config` rewrites both into `permissions`. One difference: a
+listed target now starts without asking even where `plugins.d/subagents.json`
+asks for it or denies it -- your preset's rule wins, as for every plugin.
 
 A preset gets the tool through its `subagents` entry (`subagents: {}`, or
 `enabled_tools: [spawn_subagent]`).
@@ -183,7 +190,8 @@ are admitted one at a time, so the limit holds exactly; which sibling wins
 is not defined.
 
 These were settings.json's `max_concurrent_subagents` and
-`default_subagent_model`, a preset's `allowed_subagents:` and hooks.json's
+`default_subagent_model`, a preset's `allowed_subagents:` (now its
+`permissions` list) and hooks.json's
 `core.subagent_started` / `core.subagent_completed`;
 `minimal-server --migrate-config` moves each, and a `max_concurrent_subagents`
 of `0` (spawning off) becomes this plugin disabled in `plugins.json`.
@@ -192,7 +200,7 @@ of `0` (spawning off) becomes this plugin disabled in `plugins.json`.
 
 | Key | Default | |
 |---|---|---|
-| `spawn_subagent` | per target preset: `allow` for a target a trusted (your own or a bundled) preset's explicit allow-list names; `ask` from a trusted preset with no list, and from a project-local preset for a target its list allows; `deny` for a target an explicit allow-list excludes | a child's authority comes from trusted definitions -- the spawning preset's allow-list, this rule, the child preset's own rules -- never from what its parent may do |
+| `spawn_subagent` | per target preset: `ask`, naming the target | a child's authority comes from trusted definitions -- the spawning preset's rules, this default, the child preset's own rules -- never from what its parent may do |
 
 The plugin's own permission model, per **target preset** (the call's
 `agent_preset` -- for a continue, the preset it switches the child to):
@@ -201,22 +209,21 @@ The plugin's own permission model, per **target preset** (the call's
 {"permissions": {"default": "allow", "targets": {"general": "ask", "build": "deny"}}}
 ```
 
-or a mode alone, the default. A preset's rule goes in its entry's `permissions`
-(`plugins: {subagents: {permissions: {targets: {general: ask}}}}`) and, for the same target (or default), replaces the default;
-`plugins.d/subagents.json` `"permissions"` can redefine the default itself
-(rarely needed). A project-local preset can only narrow what the defaults
-give.
+a mode alone (the default), or a list of the targets allowed, every other
+denied (`["explore", "general"]`; `"*"` in it raises the default to allow,
+below the rules that name a target). `plugins.d/subagents.json`
+`"permissions"` sets the operator's rules; a preset's go in its entry's
+`permissions` (`plugins: {subagents: {permissions: [explore, general]}}`,
+or `{targets: {general: ask}}`).
 
-- Unset, a spawn from a **trusted** preset (your own or a bundled one)
-  of a target its explicit `options.allowed` names (`["*"]`
-  included) is **allowed**: the list is your own word on what it
-  may start.
-- A trusted preset with **no list** vouches for nothing: each start
-  **asks**, naming the target.
-- From a **project-local** preset it **asks**: a repository's file may name
-  children, never grant them; its slice only narrows.
-- A target an explicit allow-list excludes is **denied**, whatever a rule
-  says: the tool would refuse it, so nobody is asked first.
+- Unset, each start **asks**, naming the target.
+- A **trusted** preset's rule (your own or a bundled one) replaces the
+  operator's for the same target (or default): a target its list names
+  starts without asking even where `plugins.d` asks or denies, and one it
+  leaves out is denied.
+- A **project-local** preset's rules only narrow: its list denies what it
+  leaves out and grants nothing -- a repository's file may name children,
+  never grant them.
 - A **project-local target** preset runs under its own rules, which only
   narrow the defaults, as anywhere.
 

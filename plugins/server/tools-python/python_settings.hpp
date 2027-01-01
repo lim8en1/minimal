@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
+#include "minimal/agent/preset_extensions.hpp"
 #include "minimal/common/units.hpp"
 #include "minimal/sidecar/policy.hpp"
 #include "policy.hpp"
@@ -80,8 +81,9 @@ PythonSettings ParsePythonSettings(const nlohmann::json& config);
 // per-key over the plugin config would conflate two different things: the
 // options carry the DECLARED SET (packages/requirements) and the plugin
 // config carries operator knobs (timeouts, binaries). They do not share keys,
-// so there is nothing to merge -- the options are read per invocation from
-// ToolContext::options, the knobs are parsed once at registration.
+// so there is nothing to merge -- the options are bound once per preset
+// (MakeSliceBinder) and read per invocation from ToolContext::preset_state,
+// the knobs are parsed once at registration.
 struct PythonSlice {
     // pip requirement specs, verbatim ("impacket", "pefile==2023.2.7", or a
     // URL, a path, `name @ url`); none starts with '-'.
@@ -93,6 +95,13 @@ struct PythonSlice {
 };
 
 // Null-safe: a preset that gives no options yields an empty contract.
+// Throws config::ConfigError naming the key for malformed options.
 PythonSlice ParseSlice(const nlohmann::json* options);
+
+// The plugin's state binder (agent::PresetStateBinder): a preset's slice,
+// parsed once when it resolves -- malformed options fail that preset instead
+// of every python_exec call. The state is a PythonSlice; none (null) for a
+// preset that gives no options.
+agent::PresetStateBinder MakeSliceBinder();
 
 }  // namespace minimal::tools_python

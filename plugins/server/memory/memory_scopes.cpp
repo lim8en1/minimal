@@ -28,16 +28,11 @@ public:
     explicit RuntimeLearnedVisibility(std::shared_ptr<MemoryRuntime> runtime)
         : runtime_(std::move(runtime)) {}
 
-    bool Sees(const config::PresetPlugins& preset_plugins,
+    bool Sees(const config::PresetStates& preset_states,
               const std::filesystem::path& skill_md) const override {
-        ScopeRules rules;
-        try {
-            rules = ScopeRulesOf(preset_plugins);
-        } catch (const std::exception&) {
-            // Malformed options fail the preset's resolve (the memory
-            // tools' builders); this answer is never what a session sees.
-            return true;
-        }
+        // This plugin's own state only.
+        const ScopeRules& rules =
+            ScopeRulesOf(config::PresetStateOf(preset_states, kPluginName));
         // Learned skills live in exactly two places (memory_files.hpp): the
         // global skills directory, and a project's. Anything not in the
         // global one is the project's.
@@ -85,18 +80,22 @@ ScopeRules ParseScopeRules(const nlohmann::json* options) {
     return rules;
 }
 
-ScopeRules ScopeRulesOf(const config::PresetPlugins& plugins) {
-    return ParseScopeRules(config::PresetOptionsOf(plugins, kPluginName));
+agent::PresetStateBinder MakeScopesBinder() {
+    return [](const agent::PresetStateContext& ctx) -> config::PresetState {
+        if (ctx.options == nullptr) return nullptr;
+        return std::make_shared<const ScopeRules>(ParseScopeRules(ctx.options));
+    };
+}
+
+const ScopeRules& ScopeRulesOf(const void* preset_state) {
+    static const ScopeRules kDefaults;
+    return preset_state != nullptr ? *static_cast<const ScopeRules*>(preset_state) : kDefaults;
 }
 
 agent::PresetToolDefinitionBuilder MakeScopedDefinitionBuilder(
     llm::ToolDefinition (*definition)(const ScopeRules&)) {
     return [definition](const agent::PresetToolContext& ctx) {
-        try {
-            return definition(ParseScopeRules(ctx.options));
-        } catch (const std::exception& error) {
-            throw std::runtime_error("agent preset '" + ctx.preset_key + "': " + error.what());
-        }
+        return definition(ScopeRulesOf(ctx.preset_state));
     };
 }
 

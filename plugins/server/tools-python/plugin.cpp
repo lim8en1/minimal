@@ -28,7 +28,7 @@
 // when the agent preset declares packages/requirements). The preset's declared
 // package contract rides agents/*.md as this plugin's options (`plugins:
 // {tools-python: {options: {packages, requirements}}}`) -- the generic
-// per-preset plugin options -- and is diffed against the
+// per-preset plugin options, bound once per preset -- and is diffed against the
 // interpreter's on every call: additive entries auto-install into the shared
 // venv (immediately importable by the running interpreter), spec conflicts are
 // reported loudly instead of silently re-versioning the shared environment.
@@ -39,6 +39,7 @@
 // "model error, not malice" threat model as bash applies: against an
 // adversarial model holding an interpreter, only a container helps.
 
+#include "minimal/agent/preset_extensions.hpp"
 #include "minimal/agent/session_observer.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
 #include "minimal/commands/command_registry.hpp"
@@ -97,8 +98,9 @@ void minimal_plugin_register_tools(
     const minimal::plugins::PluginRegistrationContext& context) {
     // The plugin's own config, plugins.d/tools-python.json, verbatim;
     // core imposes no schema, this plugin owns the shape of its own slice.
-    // Per-preset DECLARED package contracts arrive separately, per invocation,
-    // on ToolContext::options (the preset's options for this plugin).
+    // Per-preset DECLARED package contracts arrive separately: bound once per
+    // preset from its options (register_preset_extensions), read per
+    // invocation from ToolContext::preset_state.
     const auto settings = minimal::tools_python::ParsePythonSettings(context.config);
     registry.Register(minimal::tools_python::MakePythonExecTool(settings, Interpreters()));
     registry.Register(minimal::tools_python::MakePythonTasksTool(Interpreters()));
@@ -109,6 +111,14 @@ void minimal_plugin_register_tools(
     registry.Register(
         minimal::tools_python::MakePythonInterruptTool(settings, Interpreters()));
     registry.Register(minimal::tools_python::MakePythonRestartTool(Interpreters()));
+}
+
+// A preset's declared package contract (its options for this plugin),
+// parsed once when the preset resolves: malformed options fail the preset.
+void minimal_plugin_register_preset_extensions(
+    minimal::agent::PresetExtensionRegistry& registry,
+    const minimal::plugins::PluginRegistrationContext&) {
+    registry.SetStateBinder(minimal::tools_python::MakeSliceBinder());
 }
 
 void minimal_plugin_register_commands(

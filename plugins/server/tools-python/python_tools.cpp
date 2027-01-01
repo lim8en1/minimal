@@ -50,21 +50,13 @@ RequestHandles BuildHandles(const std::string& tool_use_id, const std::string& c
     return handles;
 }
 
-// The preset's python slice, or nullopt when it is malformed. The detail
-// names the operator's config (file, keys, values), so it goes to the log
-// only; the model is told the environment cannot be set up.
-std::optional<PythonSlice> SliceFor(const tools::ToolContext& ctx) {
-    try {
-        return ParseSlice(ctx.options);
-    } catch (const std::exception& e) {
-        ctx.logger.warn("python_exec refused: {}", e.what());
-        return std::nullopt;
-    }
+// The preset's python slice, as its resolve bound it (malformed options
+// failed the preset there, never a call): empty when it declares none.
+const PythonSlice& SliceFor(const tools::ToolContext& ctx) {
+    static const PythonSlice kNone;
+    return ctx.preset_state != nullptr ? *static_cast<const PythonSlice*>(ctx.preset_state)
+                                       : kNone;
 }
-
-constexpr const char* kBadSliceText =
-    "python_exec cannot run: this agent's Python environment settings are invalid, so every "
-    "call fails the same way. Do not retry; tell the user (the server log has the reason).";
 
 // What the per-exec diff still has to install: its additive specs, less the
 // ones an earlier ensure on this interpreter failed to install -- retried by
@@ -247,9 +239,7 @@ public:
         // side effects beyond an exists() probe -- the same lower-bound rule
         // as bash's disclosure: it names what will run.
         // A live interpreter runs its own binary.
-        // A malformed slice: execute() refuses the call, so the prompt shows
-        // the code and the binary of a plain environment.
-        const auto plan = MakeEnvPlan(ctx.project_root, SliceFor(ctx).value_or(PythonSlice{}), S());
+        const auto plan = MakeEnvPlan(ctx.project_root, SliceFor(ctx), S());
         const std::shared_ptr<Interpreter> interp = store_.Find(ctx.session_id);
         std::string binary;
         // What the call may pip-install into the shared venv first: the
@@ -327,9 +317,7 @@ public:
         const std::int64_t max_runtime =
             requested == 0 ? cap : (capped ? cap : requested);
 
-        const auto parsed = SliceFor(ctx);
-        if (!parsed) return Error(kBadSliceText);
-        const auto& slice = *parsed;
+        const PythonSlice& slice = SliceFor(ctx);
         const auto plan = MakeEnvPlan(ctx.project_root, slice, S());
 
         auto interp = store_.Find(ctx.session_id);

@@ -8,7 +8,7 @@ plugins:
   # Children it may spawn: a read-only explorer, and a web researcher that
   # brings its web access in its own preset.
   subagents:
-    options: {allowed: [explore, research]}
+    permissions: [explore, research]
   tools-fs:
     permissions:
       # Writes anywhere in the project. Outside it reads and writes ask, the

@@ -111,6 +111,38 @@ ResolvedPresetPlugins ResolvePresetPlugins(const config::PresetPlugins& plugins,
     return out;
 }
 
+config::PresetStates BindPresetStates(const config::PresetPlugins& plugins,
+                                      const std::string& preset_key,
+                                      const PresetExtensionRegistry* extensions,
+                                      const ToolPermissionKeys& keys,
+                                      const tools::ToolSourceRegistry* sources) {
+    config::PresetStates states;
+    std::set<std::string, std::less<>> binding;
+    if (extensions != nullptr) {
+        for (const auto& binder : extensions->binders()) binding.insert(binder.plugin);
+    }
+    for (const auto& [plugin, entry] : plugins) {
+        if (entry.options.is_null() || binding.count(plugin) != 0) continue;
+        const bool sourced = sources != nullptr && !sources->KeysOwnedBy(plugin).empty();
+        if (!sourced && keys.by_plugin.count(plugin) != 0) {
+            throw std::runtime_error("plugins: " + plugin + ": options: the plugin reads none");
+        }
+    }
+    if (extensions == nullptr) return states;
+    // Each binder sees its own entry and nothing else: the options another
+    // plugin reads are that plugin's to parse, and its state is reached only
+    // through its contract.
+    for (const auto& binder : extensions->binders()) {
+        const auto entry = plugins.find(binder.plugin);
+        const nlohmann::json* options =
+            entry == plugins.end() || entry->second.options.is_null() ? nullptr
+                                                                      : &entry->second.options;
+        config::PresetState state = binder.bind(PresetStateContext{preset_key, options});
+        if (state) states.emplace(binder.plugin, std::move(state));
+    }
+    return states;
+}
+
 AgentPresetRegistry::AgentPresetRegistry(std::filesystem::path config_dir,
                                          const config::SettingsConfig& settings,
                                          ToolPermissionKeys tool_permission_keys,
@@ -336,8 +368,12 @@ std::vector<AgentPresetSummary> AgentPresetRegistry::ScanPresets(
                 if (raw.disable) continue;
                 if (picker_visibility && (raw.hidden || raw.mode == AgentMode::Subagent)) continue;
                 if (skip != nullptr && skip->count(id) != 0) continue;
+                // Bound as a resolve binds them: a preset whose options a
+                // plugin refuses does not resolve, so it is not listed.
                 merged.try_emplace(
-                    id, AgentPresetSummary{id, raw.description, raw.color, raw.plugins,
+                    id, AgentPresetSummary{id, raw.description, raw.color,
+                                           BindPresetStates(raw.plugins, id, extensions_,
+                                                            tool_permission_keys_, tool_sources_),
                                            raw.name});
             } catch (const std::exception& error) {
                 // One malformed preset must not hide the rest from a listing.
@@ -684,12 +720,12 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
     preset.model_declared = for_child && !model_override && !raw.model.empty();
     preset.preset_parameters = raw.extra_parameters;
     ApplyModel(preset, *resolved_model);
-    preset.plugins = raw.plugins;
-    // The `plugins:` entries resolve HERE, into plain permission keys and
-    // tool-source members, so every downstream consumer (the request's tool
-    // list, the subagent intersection, the policy, source activation) sees
-    // one ordinary allowed list. A plugin that is not loaded contributes
-    // nothing; the sanity check warns about it.
+    // The `plugins:` entries resolve HERE, into plain permission keys,
+    // tool-source members and each plugin's prepared state, so every
+    // downstream consumer (the request's tool list, the subagent
+    // intersection, the policy, source activation, the plugins' own code)
+    // sees resolved values. A plugin that is not loaded contributes nothing;
+    // the sanity check warns about it.
     // Permissions: every plugin's spec resolved over the operator's slices
     // (plugins.d) and this preset's own (its entries' `permissions`), and
     // every plugin model bound to the same slices. A project-local preset
@@ -701,6 +737,9 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
             ResolvePresetPlugins(raw.plugins, tool_permission_keys_, tool_sources_);
         preset.tools = std::move(resolved.tools);
         preset.tool_sources = std::move(resolved.tool_sources);
+        // Before the implied tools, builders and appendices below: they read it.
+        preset.plugin_states = BindPresetStates(raw.plugins, preset_name, extensions_,
+                                                tool_permission_keys_, tool_sources_);
         if (permission_models_ != nullptr) {
             preset.permission_mode =
                 permission_models_->BuildPolicy(operator_slices_, resolved.slices, !from_project,
@@ -770,8 +809,9 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
             for (const auto& entry : extensions_->implied()) {
                 const auto owned = tool_permission_keys_.by_plugin.find(entry.plugin);
                 if (owned == tool_permission_keys_.by_plugin.end()) continue;
-                const PresetToolContext ctx{preset, preset_name, env, project_root,
-                                            config::PresetOptionsOf(preset.plugins, entry.plugin)};
+                const PresetToolContext ctx{
+                    preset, preset_name, env, project_root,
+                    config::PresetStateOf(preset.plugin_states, entry.plugin)};
                 for (const auto& name : entry.list(ctx)) {
                     const std::string qualified = entry.plugin + "." + name;
                     const auto key = std::find_if(
@@ -786,7 +826,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
             for (const auto& appendix : extensions_->appendices()) {
                 const PresetToolContext ctx{
                     preset, preset_name, env, project_root,
-                    config::PresetOptionsOf(preset.plugins, appendix.plugin)};
+                    config::PresetStateOf(preset.plugin_states, appendix.plugin)};
                 for (const auto& section : appendix.render(ctx)) {
                     if (section.body.empty()) continue;
                     if (!preset.system_prompt.empty()) preset.system_prompt += "\n\n";
@@ -797,7 +837,7 @@ AgentPreset AgentPresetRegistry::ResolveUncached(
         for (const auto& [tool_name, builder] : builders) {
             preset.tool_definition_overrides[tool_name] = builder->build(
                 PresetToolContext{preset, preset_name, env, project_root,
-                                  config::PresetOptionsOf(preset.plugins, builder->plugin)});
+                                  config::PresetStateOf(preset.plugin_states, builder->plugin)});
         }
     }
 
@@ -857,6 +897,16 @@ std::string AgentPresetRegistry::ResolveCompressionPrompt(const std::string& nam
     return LoadCompressionPromptFile(name, "");
 }
 
+void PresetExtensionRegistry::SetStateBinder(PresetStateBinder binder) {
+    if (!binder) return;
+    const bool taken = std::any_of(binders_.begin(), binders_.end(),
+                                   [this](const Binder& entry) { return entry.plugin == attribution_; });
+    if (taken) {
+        throw std::logic_error("plugin '" + attribution_ + "' set a second preset state binder");
+    }
+    binders_.push_back({attribution_, std::move(binder)});
+}
+
 void PresetExtensionRegistry::AddDefinitionBuilder(std::string tool_name,
                                                    PresetToolDefinitionBuilder builder) {
     if (builder) builders_.push_back({attribution_, std::move(tool_name), std::move(builder)});
@@ -872,6 +922,7 @@ void PresetExtensionRegistry::AddImpliedTools(PresetImpliedTools implied) {
 
 void PresetExtensionRegistry::RemoveByAttribution(std::string plugin_name) {
     const auto owned = [&](const auto& entry) { return entry.plugin == plugin_name; };
+    binders_.erase(std::remove_if(binders_.begin(), binders_.end(), owned), binders_.end());
     builders_.erase(std::remove_if(builders_.begin(), builders_.end(), owned), builders_.end());
     appendices_.erase(std::remove_if(appendices_.begin(), appendices_.end(), owned),
                       appendices_.end());
@@ -880,6 +931,9 @@ void PresetExtensionRegistry::RemoveByAttribution(std::string plugin_name) {
 
 std::vector<std::string> PresetExtensionRegistry::OwnedBy(const std::string& plugin_name) const {
     std::vector<std::string> out;
+    for (const auto& entry : binders_) {
+        if (entry.plugin == plugin_name) out.push_back("preset state");
+    }
     for (const auto& entry : builders_) {
         if (entry.plugin == plugin_name) out.push_back(entry.tool_name + " definition");
     }

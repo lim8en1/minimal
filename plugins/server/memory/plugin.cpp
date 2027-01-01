@@ -7,8 +7,9 @@
 //                                 the entries' directories as read roots
 //   register_commands             /memory (opens the memory view)
 //   register_context_contributors the Memory section
-//   register_preset_extensions    each tool's definition for a preset's scopes
-//                                 (its options, memory_scopes.hpp)
+//   register_preset_extensions    a preset's scopes, bound from its options
+//                                 (memory_scopes.hpp), and each tool's
+//                                 definition for them
 //   register_services             "memory.endpoint" for the memory-view client plugin,
 //                                 and "memory.learned_visibility" for the skills plugin
 //   describe_project_content      a project's saved facts, for the trust prompt
@@ -141,13 +142,14 @@ void minimal_plugin_register_context_contributors(
     registry.Register(minimal::memory::MakeMemorySectionContributor(runtime));
 }
 
-// A preset's scopes (its options for this plugin) shape each tool's `scope`
-// enum, and withhold a tool no scope is left for. Malformed options fail the
-// preset.
+// A preset's scopes, bound once from its options for this plugin (malformed
+// ones fail the preset), shape each tool's `scope` enum, and withhold a tool
+// no scope is left for.
 void minimal_plugin_register_preset_extensions(
     minimal::agent::PresetExtensionRegistry& extensions,
     const minimal::plugins::PluginRegistrationContext& context) {
     if (Runtime(context) == nullptr) return;
+    extensions.SetStateBinder(minimal::memory::MakeScopesBinder());
     extensions.AddDefinitionBuilder(
         minimal::memory::kMemorySaveToolName,
         minimal::memory::MakeScopedDefinitionBuilder(&minimal::memory::MemorySaveDefinition));
@@ -165,8 +167,8 @@ void minimal_plugin_register_services(minimal::plugins::ServiceRegistry& registr
     if (runtime == nullptr) return;
     g_endpoint = minimal::memory::MakeMemoryEndpoint(runtime);
     registry.Provide(minimal::plugins::PluginEndpointServiceName("memory"), g_endpoint.get());
-    // The skills plugin lists a learned skill only where the preset reads
-    // its scope (minimal/ext/skills/learned_visibility.hpp).
+    // The skills plugin lists and loads a learned skill only where the
+    // preset reads its scope (minimal/ext/skills/learned_visibility.hpp).
     g_learned_visibility = minimal::memory::MakeLearnedVisibility(runtime);
     registry.Provide(std::string(minimal::skills::kLearnedVisibilityServiceName),
                      static_cast<minimal::skills::LearnedVisibility*>(g_learned_visibility.get()));

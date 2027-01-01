@@ -142,7 +142,7 @@ public:
     // locked: another session of the unit may add to it meanwhile).
     std::optional<Verdict> Explain(const std::string& tool_name, const nlohmann::json& input,
                                    const ToolContext& ctx, bool* grants_satisfy = nullptr,
-                                   const config::PresetPlugins* preset_plugins = nullptr) const override;
+                                   const config::PresetStates* preset_states = nullptr) const override;
 
     // --- Non-tool subjects ----------------------------------------------------
     //

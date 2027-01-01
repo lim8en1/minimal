@@ -11,6 +11,7 @@
 
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/common/model_ref.hpp"
+#include "minimal/config/preset_state.hpp"
 #include "minimal/llm/provider_config.hpp"
 #include "minimal/llm/types.hpp"
 #include "minimal/tools/permission.hpp"
@@ -120,13 +121,14 @@ struct AgentPreset {
     // spec() definition, and MCP definitions are never overridden.
     std::map<std::string, llm::ToolDefinition> tool_definition_overrides;
 
-    // The preset's `plugins:` map as written (config/preset_plugins.hpp).
-    // Each plugin's `options` reach its own code only: core hands a tool
-    // ToolContext::options by the plugin that registered it, so a
-    // mid-session /agent re-resolve takes effect at the next tool call. Core
-    // interprets no options; a contract another plugin reads with this map
-    // (the node plugin's ContractOf) reads only its own entry.
-    config::PresetPlugins plugins;
+    // Each plugin's prepared state for this preset, by plugin name
+    // (config/preset_state.hpp): what its state binder made of its own
+    // `plugins:` entry's options at resolve (PresetStateBinder). The raw
+    // options are not kept: core hands each plugin's code its own state
+    // (ToolContext::preset_state and its siblings), so a mid-session /agent
+    // re-resolve takes effect at the next tool call; another plugin hands
+    // this map to the binder's contract, which picks out its own.
+    config::PresetStates plugin_states;
 
     // --- picker visibility, step ceiling, turn ending (agent_preset_frontmatter.hpp)
     // Visibility-only: a child may run any registered preset whatever the

@@ -62,7 +62,10 @@ plugins:
       description: "..."       # optional: appended to submit_result's description
 ```
 
-Another key in `options` is an error. A preset without `node` options is not
+Another key in `options` is an error. The options are read once per
+preset, when it resolves: both schemas compile there, and an unknown key or
+a schema that does not compile fails the preset, naming it -- no session
+ever runs with a broken contract. A preset without `node` options is not
 a node, and the plugin does nothing
 for it. See `examples/agents/node-extract.md`.
 
@@ -149,10 +152,12 @@ holds either way.
 `include/minimal/ext/node/contracts.hpp`, Provided as `node.contracts`
 (`ContractService`), for a plugin built with `USES node`:
 
-- `ContractOf(plugins)` -- a preset's node contract (its `node` entry's
-  `input_schema` and `output_schema`, verbatim), or nothing for a preset
-  that is not a node (or one whose options do not parse; that preset fails
-  to resolve on its own).
+- `ContractOf(states)` -- a preset's node contract (its `node` entry's
+  `input_schema` and `output_schema`, verbatim), read from the state node
+  bound for the preset (`config::PresetStates`: `AgentPreset::plugin_states`,
+  or a listed preset's `AgentPresetSummary::states`), or nothing for a
+  preset that is not a node. A preset whose contract does not compile has
+  no states to ask: it neither resolves nor lists.
 - `CheckInput(schema, input)` -- the input gate's check on a value: "" when
   it satisfies the schema, else the violations as `path: message` lines,
   capped as the gate caps them.

@@ -215,17 +215,11 @@ std::optional<std::string> ScopeRefused(const std::string& scope, const ScopeRul
            ScopeChoices(allowed);
 }
 
-// The session's rules, from the preset's options (ToolContext::options).
-// Malformed options fail the preset's resolve, so this never throws for a
-// session; if it did, the call is refused rather than run unrestricted.
-std::optional<ScopeRules> RulesOf(const tools::ToolContext& ctx) {
-    try {
-        return ParseScopeRules(ctx.options);
-    } catch (const std::exception&) {
-        return std::nullopt;
-    }
+// The session's rules: the scopes the preset bound (ToolContext::
+// preset_state). Malformed options failed the preset's resolve.
+const ScopeRules& RulesOf(const tools::ToolContext& ctx) {
+    return ScopeRulesOf(ctx.preset_state);
 }
-constexpr const char* kNoRules = "memory is not available in this session";
 // A tool no scope is left for is not offered; a direct call is refused here.
 constexpr const char* kNoScope = "this tool is not available in this session";
 
@@ -299,8 +293,7 @@ public:
         const std::string type = StringField(input, "type");
         if (type != "fact" && type != "skill") return Error("type must be \"fact\" or \"skill\"");
         entry.type = type == "skill" ? EntryType::kSkill : EntryType::kFact;
-        const auto rules = RulesOf(ctx);
-        if (!rules) return Error(kNoRules);
+        const ScopeRules* rules = &RulesOf(ctx);
         if (!rules->WritesAny()) return Error(kNoScope);
         const std::string scope = StringField(input, "scope");
         if (scope != "project" && scope != "global") {
@@ -439,8 +432,7 @@ public:
 
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         const std::string name = StringField(input, "name");
-        const auto rules = RulesOf(ctx);
-        if (!rules) return Error(kNoRules);
+        const ScopeRules* rules = &RulesOf(ctx);
         if (!rules->ReadsAny()) return Error(kNoScope);
         if (auto refused = ScopeRefused(StringField(input, "scope"), *rules, /*write=*/false)) {
             return Error(*refused);
@@ -493,8 +485,7 @@ public:
     tools::ToolResult execute(const nlohmann::json& input, tools::ToolContext& ctx) override {
         auto& rt = *runtime_;
         const std::string name = StringField(input, "name");
-        const auto rules = RulesOf(ctx);
-        if (!rules) return Error(kNoRules);
+        const ScopeRules* rules = &RulesOf(ctx);
         if (!rules->WritesAny()) return Error(kNoScope);
         if (auto refused = ScopeRefused(StringField(input, "scope"), *rules, /*write=*/true)) {
             return Error(*refused);

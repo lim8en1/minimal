@@ -11,6 +11,7 @@
 #include "minimal/agent/agent_preset.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/ext/node/contracts.hpp"
+#include "spawn_permission_model.hpp"
 #include "spawn_tool.hpp"
 
 namespace minimal::subagents {
@@ -99,51 +100,38 @@ bool HasRef(const nlohmann::json& schema) {
     return false;
 }
 
-bool Allows(const std::optional<std::vector<std::string>>& allowed, const std::string& key) {
-    return !allowed.has_value() ||
-           std::find(allowed->begin(), allowed->end(), key) != allowed->end();
-}
-
 }  // namespace
 
 agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRegistry* services) {
     // The enum, the listing and the task's forms are driven by ONE filter --
-    // the preset's allow-list over the registry's spawnable scan -- so the
-    // description can never advertise a name the input schema rejects, nor
-    // the schema accept a name the tool refuses.
+    // the preset's bound spawn permissions over the registry's spawnable scan
+    // -- so the description can never advertise a name the input schema
+    // rejects, nor the schema accept a name the gate denies.
     return [services](const agent::PresetToolContext& ctx) {
         llm::ToolDefinition def = SpawnSpec().definition;
-        // Throws for malformed options: the preset then fails to resolve,
-        // with the problem named.
-        const auto allowed = AllowedOf(ctx.options);
-        if (allowed.has_value() && allowed->empty()) {
-            def.name.clear();  // spawns nothing: not offered at all
-            return def;
-        }
-
         std::vector<const agent::AgentPresetSummary*> listed;
         for (const auto& summary : ctx.env.available_agents) {
-            if (Allows(allowed, summary.name)) listed.push_back(&summary);
+            const auto mode = SpawnModeIn(ctx.preset.permission_models, summary.name);
+            if (mode != tools::PermissionMode::AlwaysDeny) listed.push_back(&summary);
         }
-        // An allow-list entry naming no preset: a spawn of it could never
-        // start anyway, but saying so at load points at the FILE.
-        if (allowed.has_value()) {
-            for (const auto& entry : *allowed) {
-                const bool known = std::any_of(
-                    ctx.env.available_agents.begin(), ctx.env.available_agents.end(),
-                    [&entry](const agent::AgentPresetSummary& summary) {
-                        return summary.name == entry;
-                    });
-                if (!known) {
-                    common::DefaultLogger().warn(
-                        "agent preset '{}': subagents options.allowed entry '{}' matches "
-                        "no agent preset",
-                        ctx.preset_key, entry);
-                }
+        // A target the preset names that is no preset: a spawn of it could
+        // never start anyway, but saying so at load points at the FILE.
+        for (const auto& target : PresetSpawnTargets(ctx.preset.permission_models)) {
+            const bool known = std::any_of(
+                ctx.env.available_agents.begin(), ctx.env.available_agents.end(),
+                [&target](const agent::AgentPresetSummary& summary) {
+                    return summary.name == target;
+                });
+            if (!known) {
+                common::DefaultLogger().warn(
+                    "agent preset '{}': subagents permissions name '{}', which matches no "
+                    "agent preset",
+                    ctx.preset_key, target);
             }
         }
-        // A list naming only presets that do not exist: every call would be
-        // refused, so the tool is not offered.
+        // Every target denied (a `deny`, an empty list, or a list naming
+        // only presets that do not exist): every call would be refused, so
+        // the tool is not offered.
         if (listed.empty()) {
             def.name.clear();
             return def;
@@ -168,7 +156,7 @@ agent::PresetToolDefinitionBuilder MakeSpawnDefinitionBuilder(plugins::ServiceRe
             description += "\n- `" + summary->name + "`";
             if (!summary->description.empty()) description += ": " + summary->description;
             const auto contract =
-                contracts != nullptr ? contracts->ContractOf(summary->plugins) : std::nullopt;
+                contracts != nullptr ? contracts->ContractOf(summary->states) : std::nullopt;
             if (contract && contract->input_schema) {
                 nlohmann::json form = *contract->input_schema;
                 // Only an object schema is a form: the task is text or an

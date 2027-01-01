@@ -81,13 +81,13 @@ TEST_CASE("ParseAgentPresetFrontmatter: description and model decode", "[agent_p
 
 TEST_CASE("ParseAgentPresetFrontmatter: allowed_subagents is gone, with the migration named",
           "[agent_preset_frontmatter]") {
-    // The allow-list is the subagents plugin's own slice now; a preset still
+    // The allow-list is the subagents plugin's permissions now; a preset still
     // carrying the old key gets the fix, not a provider parameter.
     using Catch::Matchers::ContainsSubstring;
     CHECK_THROWS_WITH(
         Parse("---\nname: build\nallowed_subagents: [researcher]\n---\nbody\n"),
         ContainsSubstring("'allowed_subagents' was removed") &&
-            ContainsSubstring("plugins: {subagents: {options: {allowed: [...]}}}") &&
+            ContainsSubstring("plugins: {subagents: {permissions: [...]}}") &&
             ContainsSubstring("--migrate-config"));
 }
 
@@ -121,8 +121,8 @@ TEST_CASE("ParseAgentPresetFrontmatter: plugins is a map of enabled_tools, permi
     REQUIRE(fs.enabled_tools.has_value());
     CHECK(*fs.enabled_tools == std::vector<std::string>{"read", "write"});
     // Permissions and options are carried verbatim -- the owning plugin's
-    // spec or model validates the first when the preset resolves, the plugin
-    // the second when it reads them.
+    // spec or model validates the first when the preset resolves, the
+    // plugin's state binder the second.
     CHECK(fs.permissions == json{{"write", "deny"}});
     CHECK(preset.plugins.at("tools-bash").permissions ==
           json::parse(R"({"default": "deny", "allow": ["git *"]})"));
@@ -133,9 +133,7 @@ TEST_CASE("ParseAgentPresetFrontmatter: plugins is a map of enabled_tools, permi
     REQUIRE(memory.enabled_tools.has_value());
     CHECK(memory.enabled_tools->empty());
     CHECK(memory.options == json::parse(R"({"scopes": {"global": "read"}})"));
-    CHECK(config::PresetOptionsOf(preset.plugins, "memory") == &memory.options);
-    CHECK(config::PresetOptionsOf(preset.plugins, "tools-fs") == nullptr);
-    CHECK(config::PresetOptionsOf(preset.plugins, "absent") == nullptr);
+    CHECK(preset.plugins.at("tools-fs").options.is_null());
     // Structural: none of it rides to the provider.
     CHECK(preset.extra_parameters.empty());
 }

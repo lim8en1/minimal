@@ -22,6 +22,9 @@
 #include "deadline.hpp"
 #include "fakes.hpp"
 #include "log_capture.hpp"
+#include "minimal/agent/agent_preset_registry.hpp"
+#include "minimal/agent/preset_extensions.hpp"
+#include "minimal/config/settings_config.hpp"
 #include "minimal/llm/turn_notices.hpp"
 #include "minimal/tools/tool.hpp"
 #include "temp_dir.hpp"
@@ -195,7 +198,13 @@ struct CtxBuilder {
         };
     }
 
-    void SetSlice(const nlohmann::json* slice) { ctx.options = slice; }
+    // The preset's options for the plugin, bound as a resolve binds them.
+    void SetSlice(const nlohmann::json* slice) {
+        const std::string key = "test";
+        state = tools_python::MakeSliceBinder()(agent::PresetStateContext{key, slice});
+        ctx.preset_state = state.get();
+    }
+    config::PresetState state;
 };
 
 }  // namespace
@@ -2948,22 +2957,52 @@ TEST_CASE("python_exec disclosure lists the declared packages it may install",
           "python_exec:" + (f.dir.path() / ".venv" / "bin" / "python").string());
 }
 
-TEST_CASE("python_exec: a malformed preset slice is refused without naming config",
+TEST_CASE("python_exec: a malformed preset slice fails its binding, not a call",
           "[tools_python][tool]") {
-    // The slice's parse error names the preset file's keys and values: the
-    // operator's log gets it, the model only that the setup is invalid.
-    ToolFixture f;
-    auto tool = tools_python::MakePythonExecTool(f.settings, f.store);
-    CtxBuilder builder(f.dir.path());
+    using Catch::Matchers::ContainsSubstring;
+    // Bound once when the preset resolves: the preset fails there, naming the
+    // key, and no session -- no model -- ever meets it.
+    const std::string key = "test";
     const nlohmann::json slice{{"packages", nlohmann::json{"--index-url=http://evil"}}};
-    builder.SetSlice(&slice);
-    // The prompt still shows the code; the call itself is refused.
-    CHECK_NOTHROW(tool->Disclose(nlohmann::json{{"code", "1"}}, builder.ctx));
-    const auto result = tool->execute(nlohmann::json{{"code", "1"}}, builder.ctx);
-    CHECK(result.is_error);
-    CHECK(result.content_text.find("tool_config") == std::string::npos);
-    CHECK(result.content_text.find("packages") == std::string::npos);
-    CHECK(result.content_text.find("index-url") == std::string::npos);
+    CHECK_THROWS_WITH(
+        tools_python::MakeSliceBinder()(agent::PresetStateContext{key, &slice}),
+        ContainsSubstring("packages"));
+    // No options: no state, and a call runs with an empty contract.
+    CHECK(tools_python::MakeSliceBinder()(agent::PresetStateContext{key, nullptr}) == nullptr);
+}
+
+TEST_CASE("python_exec: a preset with malformed tools-python options does not resolve, named",
+          "[tools_python][agent_preset_registry]") {
+    using Catch::Matchers::ContainsSubstring;
+    testing::TempDir dir;
+    const auto write = [&dir](const std::string& relative, const std::string& text) {
+        const auto path = dir.path() / relative;
+        std::filesystem::create_directories(path.parent_path());
+        std::ofstream(path) << text;
+    };
+    write("providers.json",
+          R"({"providers":{"p":{"backend":"openai","url":"http://x/v1","models":{"m":{}}}}})");
+    write("settings.json", R"({"default_model":"p/m"})");
+    write("agents/bad.md", "---\nname: bad\nplugins:\n  tools-python:\n"
+                           "    options: {packages: [\"--index-url=http://evil\"]}\n---\nB\n");
+    write("agents/good.md", "---\nname: good\nplugins:\n  tools-python:\n"
+                            "    options: {packages: [numpy]}\n---\nB\n");
+    agent::ToolPermissionKeys keys;
+    keys.all = {"python_exec"};
+    keys.by_plugin = {{"tools-python", {"python_exec"}}};
+    agent::AgentPresetRegistry registry(dir.path(),
+                                        config::LoadSettingsConfig(dir.path() / "settings.json"),
+                                        keys);
+    agent::PresetExtensionRegistry extensions;
+    extensions.SetAttribution("tools-python");
+    extensions.SetStateBinder(tools_python::MakeSliceBinder());
+    extensions.ClearAttribution();
+    registry.SetExtensions(&extensions);
+
+    CHECK_THROWS_WITH(registry.Resolve("bad"),
+                      ContainsSubstring("agent preset 'bad'") && ContainsSubstring("packages"));
+    const auto good = registry.Resolve("good");
+    CHECK(config::PresetStateOf(good.plugin_states, "tools-python") != nullptr);
 }
 
 TEST_CASE("python_exec discloses the binary a restart would run",

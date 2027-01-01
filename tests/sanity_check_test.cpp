@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "fakes.hpp"
+#include "minimal/agent/preset_extensions.hpp"
 #include "minimal/common/config_paths.hpp"
 #include "commands_core_fixture.hpp"
 #include "minimal/config/config_bundle.hpp"
@@ -101,6 +102,7 @@ struct Fixture {
     plugins::ServiceRegistry service_registry;
     tools::ToolSourceRegistry tool_sources;
     tools::PermissionModelRegistry permission_models;
+    agent::PresetExtensionRegistry preset_extensions;
     hooks::HookDispatcher hook_dispatcher{common::DefaultLogger()};
     // plugin name -> its plugins.d "permissions" slice, as PluginLoader lifts
     // them out (SanityCheckInputs::operator_permission_slices).
@@ -154,6 +156,14 @@ struct Fixture {
         return records.back();
     }
 
+    // A per-preset state binder registered by `plugin`, as its preset
+    // extensions window attributes it.
+    void AddBinder(const std::string& plugin, agent::PresetStateBinder bind) {
+        preset_extensions.SetAttribution(plugin);
+        preset_extensions.SetStateBinder(std::move(bind));
+        preset_extensions.ClearAttribution();
+    }
+
     // A tool source registered by `plugin`, as its loader window attributes it.
     void AddSource(const std::string& plugin, const std::string& name,
                    std::shared_ptr<tools::ToolSource> source) {
@@ -202,6 +212,7 @@ struct Fixture {
         registries.hooks = &hook_dispatcher;
         registries.tool_sources = &tool_sources;
         registries.permission_models = &permission_models;
+        registries.preset_extensions = &preset_extensions;
         return startup::SanityCheckInputs{config_dir, records, plugin_config, resolution,
                                           registries, operator_slices};
     }
@@ -1286,6 +1297,9 @@ TEST_CASE("options for a loaded plugin produce no finding", "[sanity_check][plug
     ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
     f.RegisterTool("tools-bash", "bash");
     f.RegisterTool("tools-python", "python_exec");
+    f.AddBinder("tools-python", [](const agent::PresetStateContext&) -> config::PresetState {
+        return nullptr;
+    });
     f.Write("agents/build.md",
             "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
             "  tools-bash: {enabled_tools: [bash]}\n"
@@ -1294,6 +1308,40 @@ TEST_CASE("options for a loaded plugin produce no finding", "[sanity_check][plug
     const auto results = RunChecks(f);
     CHECK(ByCheck(results, "naming_model").empty());
     CHECK(ByCheck(results, "presets").empty());
+}
+
+TEST_CASE("options a loaded plugin refuses, or does not read, warn naming the preset",
+          "[sanity_check][plugins][preset_state]") {
+    Fixture f;
+    WriteGoodConfig(f.config_dir);
+    ScopedEnv data("XDG_DATA_HOME", f.xdg_data.string().c_str());
+    f.RegisterTool("tools-bash", "bash");
+    f.RegisterTool("tools-python", "python_exec");
+    f.RegisterTool("subagents", "spawn_subagent");
+    f.AddBinder("tools-python", [](const agent::PresetStateContext& ctx) -> config::PresetState {
+        if (ctx.options != nullptr && ctx.options->contains("pakages")) {
+            throw std::runtime_error("plugins: tools-python: unknown key 'pakages'");
+        }
+        return nullptr;
+    });
+    f.Write("agents/build.md",
+            "---\nname: build\nmodel: fixture-main/test-model\nplugins:\n"
+            "  tools-bash: {enabled_tools: [bash]}\n"
+            "  tools-python: {enabled_tools: [], options: {pakages: [numpy]}}\n---\nBody.\n");
+    f.Write("agents/spawner.md",
+            "---\nname: spawner\nmodel: fixture-main/test-model\nplugins:\n"
+            "  subagents: {options: {allowed: [build]}}\n---\nBody.\n");
+
+    const auto results = RunChecks(f);
+    const auto hits = ByCheck(results, "presets");
+    const auto names = [&hits](const std::string& preset, const std::string& text) {
+        return std::any_of(hits.begin(), hits.end(), [&](const CheckResult* hit) {
+            return hit->message.find(preset) != std::string::npos &&
+                   hit->message.find(text) != std::string::npos;
+        });
+    };
+    CHECK(names("build", "unknown key 'pakages'"));
+    CHECK(names("spawner", "plugins: subagents: options: the plugin reads none"));
 }
 
 TEST_CASE("options for a plugin that is not loaded warn", "[sanity_check][plugins]") {

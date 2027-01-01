@@ -108,8 +108,11 @@ are core's (`tools.auto_detach_s`, `tools.max_runtime_s`); the old
 ## Preset-declared packages
 
 Agent presets (agents/*.md) may declare a package contract in their
-`tools-python` entry's `options`; it rides every invocation as
-`ToolContext::options` and is diffed against the shared venv:
+`tools-python` entry's `options`. It is parsed once, when the preset
+resolves -- a malformed contract (a flag among `packages`, a path outside the
+project, an unknown key) fails that preset there, naming it, before any
+session runs -- then rides every invocation as `ToolContext::preset_state`
+and is diffed against the shared venv:
 
 ```yaml
 plugins:

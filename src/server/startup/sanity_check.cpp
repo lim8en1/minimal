@@ -715,14 +715,18 @@ std::vector<CheckResult> StartupSanityCheck::check_naming_model() {
     }
 
     // What each preset's entries resolve to: a tool listed under another
-    // plugin's entry, or tool-source options the source refuses, fail that
-    // preset's resolve -- named here, before the first session. The members
-    // the options name must be ones the source knows.
+    // plugin's entry, tool-source options the source refuses, or options a
+    // plugin's state binder refuses (or nothing reads) fail that preset's
+    // resolve -- named here, before the first session. The members the
+    // options name must be ones the source knows.
     for (const auto& [preset_name, raw] : presets_) {
         agent::ResolvedPresetPlugins resolved;
         try {
             resolved = agent::ResolvePresetPlugins(raw.plugins, tool_keys,
                                                    inputs_.registries.tool_sources);
+            (void)agent::BindPresetStates(raw.plugins, preset_name,
+                                          inputs_.registries.preset_extensions, tool_keys,
+                                          inputs_.registries.tool_sources);
         } catch (const std::exception& e) {
             results.push_back(Warning("presets", "agents/" + preset_name + ".md: " + e.what()));
             continue;

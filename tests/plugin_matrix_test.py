@@ -275,7 +275,7 @@ def main(argv):
     if subagents is not None and defaults[subagents]:
         lead = ("lead", "---\nname: lead\ndescription: delegates\nplugins:\n  subagents:\n"
                         "    enabled_tools: [spawn_subagent]\n"
-                        "    options:\n      allowed: [\"*\"]\n---\nDelegate.\n")
+                        "    permissions: [\"*\"]\n---\nDelegate.\n")
         case("a preset naming spawn_subagent", defaults, expect_ok=True, run_turn=True,
              tools_has=("spawn_subagent",), preset=lead)
         case("a preset naming spawn_subagent, without subagents",

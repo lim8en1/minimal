@@ -63,9 +63,11 @@ list (`["a", "b"]`) is shorthand for each entry = `allow`.
 
 A preset that turns a memory scope `off` (the memory plugin's
 `scopes` option) gets no learned skill of that scope in its
-listing or preloads: memory answers which learned skills a preset sees
-(`minimal/ext/skills/learned_visibility.hpp`). The gate still rules by the
-selectors above, so to refuse learned skills outright, deny `@learned`.
+listing or preloads, and named directly it is an unknown skill -- the gate
+judges it as a name no skill has, and the tool answers "unknown skill":
+memory answers which learned skills a preset sees
+(`minimal/ext/skills/learned_visibility.hpp`, from the state memory bound
+for the preset). To refuse learned skills in every scope, deny `@learned`.
 
 ```yaml
 # agents/<name>.md

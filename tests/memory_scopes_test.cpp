@@ -74,8 +74,9 @@ struct Fixture {
         return {{"name", name}, {"type", type}, {"scope", scope}};
     }
 
-    // A call as a session on a preset with these memory options makes it
-    // (ToolContext::options; null: the preset sets none).
+    // A call as a session on a preset with these memory options makes it:
+    // the scopes bound as the preset's resolve binds them, handed over as
+    // ToolContext::preset_state (null: the preset sets none).
     // `root`: the session's; empty for a session with no project bound.
     minimal::tools::ToolResult Run(minimal::tools::Tool& tool, const json& input,
                                    const json* slice = nullptr,
@@ -83,8 +84,14 @@ struct Fixture {
         minimal::tools::ToolContext ctx{minimal::common::DefaultLogger()};
         ctx.session_id = "s1";
         ctx.project_root = root.value_or(session_root);
-        ctx.options = slice;
+        const minimal::config::PresetState state = Bind(slice);
+        ctx.preset_state = state.get();
         return tool.execute(input, ctx);
+    }
+
+    static minimal::config::PresetState Bind(const json* slice) {
+        const std::string key = "test";
+        return MakeScopesBinder()(minimal::agent::PresetStateContext{key, slice});
     }
 };
 
@@ -157,13 +164,15 @@ TEST_CASE("a preset's memory slice parses strictly", "[memory][memory_scopes]") 
     const json scopes_not_map = {{"scopes", "read"}};
     CHECK_THROWS_WITH(ParseScopeRules(&scopes_not_map),
                       ContainsSubstring("plugins: memory: options.scopes must be a map"));
-    // From the preset's plugins map: another plugin's options are none of
-    // memory's.
-    minimal::config::PresetPlugins plugins;
-    plugins["tools-python"].options = {{"packages", json::array()}};
-    CHECK(ScopeRulesOf(plugins).global == ScopeAccess::kReadWrite);
-    plugins["memory"].options = Slice("off", "read_write");
-    CHECK(ScopeRulesOf(plugins).global == ScopeAccess::kOff);
+    // Bound once per preset: no options, no state -- the defaults; a
+    // malformed slice fails the binding (the preset's resolve).
+    CHECK(Fixture::Bind(nullptr) == nullptr);
+    CHECK(ScopeRulesOf(nullptr).global == ScopeAccess::kReadWrite);
+    const json off = Slice("off", "read_write");
+    const auto bound = Fixture::Bind(&off);
+    REQUIRE(bound != nullptr);
+    CHECK(ScopeRulesOf(bound.get()).global == ScopeAccess::kOff);
+    CHECK_THROWS_WITH(Fixture::Bind(&bad_value), ContainsSubstring("scopes.global"));
 }
 
 TEST_CASE("each memory tool's scope enum lists only what the preset allows it",
@@ -425,12 +434,13 @@ TEST_CASE("the Memory section shows the scopes the preset reads and says what it
         request.project_root = f.session_root;
         request.tool_keys = {"memory_read", "memory_save", "skill"};
         const json options = Slice("off", "read_write");
-        request.options = &options;
+        const auto state = Fixture::Bind(&options);
+        request.preset_state = state.get();
         const auto section = contributor->Contribute(request);
         REQUIRE(section.has_value());
         CHECK(section->body.find("user-pref") == std::string::npos);
         CHECK_THAT(section->body, ContainsSubstring("proj-fact"));
-        request.options = nullptr;  // no preset options: the default
+        request.preset_state = nullptr;  // no preset options: the default
         CHECK_THAT(contributor->Contribute(request)->body, ContainsSubstring("user-pref"));
     }
 }
@@ -444,17 +454,21 @@ TEST_CASE("a learned skill in a scope the preset does not read is not seen",
     REQUIRE(fs::exists(global_skill));
     REQUIRE(fs::exists(project_skill));
 
-    // Memory reads its own entry of the preset's plugins map.
-    const minimal::config::PresetPlugins none;
+    // Memory reads its own state in the preset's states, and no other's.
+    const auto bound = [](const std::string& global, const std::string& project) {
+        const json slice = Slice(global, project);
+        return Fixture::Bind(&slice);
+    };
+    const minimal::config::PresetStates none;
     CHECK(visibility->Sees(none, global_skill));
     CHECK(visibility->Sees(none, project_skill));
-    minimal::config::PresetPlugins no_global;
-    no_global["memory"].options = Slice("off", "read");
-    no_global["other"].options = Slice("read", "off");
+    minimal::config::PresetStates no_global;
+    no_global["memory"] = bound("off", "read");
+    no_global["other"] = bound("read", "off");
     CHECK_FALSE(visibility->Sees(no_global, global_skill));
     CHECK(visibility->Sees(no_global, project_skill));
-    minimal::config::PresetPlugins no_project;
-    no_project["memory"].options = Slice("read", "off");
+    minimal::config::PresetStates no_project;
+    no_project["memory"] = bound("read", "off");
     CHECK(visibility->Sees(no_project, global_skill));
     CHECK_FALSE(visibility->Sees(no_project, project_skill));
 }
@@ -474,6 +488,9 @@ struct PresetHarness {
     std::shared_ptr<minimal::skills::LearnedVisibility> visibility;
     std::unique_ptr<minimal::skills::SkillRegistry> skills;
     std::unique_ptr<minimal::agent::AgentPresetRegistry> registry;
+    // A trusted project with a learned skill of its own.
+    fs::path project = dir / "proj";
+    FakeTrust trust;
 
     PresetHarness() {
         Write("providers.json",
@@ -482,8 +499,12 @@ struct PresetHarness {
         Write("skills/curated/SKILL.md", "---\nname: curated\ndescription: Hand-written.\n---\nC.\n");
         Write("skills/saved/SKILL.md",
               "---\nname: saved\ndescription: Saved by memory.\nlearned: true\n---\nS.\n");
+        Write("proj/.git/HEAD", "ref: refs/heads/main\n");
+        Write("proj/.minimal/skills/mine/SKILL.md",
+              "---\nname: mine\ndescription: Saved here.\nlearned: true\n---\nM.\n");
         rt->live = std::make_shared<minimal::common::LiveValue<MemorySettings>>(MemorySettings{});
         rt->config_dir = dir;
+        rt->trust = &trust;
     }
 
     void Write(const fs::path& relative, const std::string& contents) const {
@@ -504,8 +525,9 @@ struct PresetHarness {
     void Build() {
         skills = std::make_unique<minimal::skills::SkillRegistry>(
             minimal::skills::SkillRegistry::Load(dir));
+        skills->SetProjectTrust(&trust);
         models.SetAttribution("skills");
-        models.Register(minimal::skills::MakeSkillsPermissionModel());
+        models.Register(minimal::skills::MakeSkillsPermissionModel(skills.get(), &services));
         models.ClearAttribution();
         visibility = MakeLearnedVisibility(rt);
         services.Provide(std::string(minimal::skills::kLearnedVisibilityServiceName),
@@ -516,6 +538,7 @@ struct PresetHarness {
                                                                                     &services));
         extensions.ClearAttribution();
         extensions.SetAttribution("memory");
+        extensions.SetStateBinder(MakeScopesBinder());
         extensions.AddDefinitionBuilder(kMemorySaveToolName,
                                         MakeScopedDefinitionBuilder(&MemorySaveDefinition));
         extensions.AddDefinitionBuilder(kMemoryReadToolName,
@@ -569,4 +592,58 @@ TEST_CASE("a preset's memory scopes reach its tool definitions and its skill lis
                       ContainsSubstring("agent preset 'typo'") &&
                           ContainsSubstring("plugins: memory: options.scopes.global must be off, read "
                                             "or read_write"));
+}
+
+TEST_CASE("the skill tool refuses a learned skill in a scope the preset does not read",
+          "[memory][memory_scopes][skills]") {
+    // Named directly -- not from the listing, which leaves it out -- it is no
+    // skill of the session's: the gate judges it as a name nothing has and
+    // the tool answers "unknown skill", as for one. A curated skill and a
+    // learned one in a scope the preset reads load as before.
+    PresetHarness h;
+    h.Preset("no-global", "  memory: {options: {scopes: {global: off}}}\n");
+    h.Preset("no-project", "  memory: {options: {scopes: {project: off}}}\n");
+    h.Build();
+    minimal::skills::SkillTool tool(*h.skills, &h.services);
+    const auto model = minimal::skills::MakeSkillsPermissionModel(h.skills.get(), &h.services);
+
+    struct Case {
+        const char* preset;
+        const char* unseen;  // a learned skill in the scope the preset turns off
+        const char* seen;    // the other scope's
+    };
+    for (const Case& c : {Case{"no-global", "saved", "mine"}, Case{"no-project", "mine", "saved"}}) {
+        INFO(c.preset);
+        const auto preset = h.registry->Resolve(c.preset, h.project);
+        minimal::tools::ToolContext ctx{minimal::common::DefaultLogger()};
+        ctx.session_id = "s1";
+        ctx.project_root = h.project;
+        ctx.preset_states = &preset.plugin_states;
+        const auto* layer = minimal::skills::FindSkillsLayer(preset.permission_models);
+        REQUIRE(layer != nullptr);
+        const auto gate = [&](const std::string& name) {
+            const json input{{"name", name}};
+            return model->Resolve(
+                minimal::tools::PermissionQuery{tool, "skill", input, ctx, layer});
+        };
+
+        const auto unseen = gate(c.unseen);
+        const auto nothing = gate("no-such-skill");
+        CHECK(unseen.mode == nothing.mode);
+        CHECK(unseen.mode == minimal::tools::PermissionMode::AlwaysDeny);
+        const auto refused = tool.execute(json{{"name", c.unseen}}, ctx);
+        CHECK(refused.is_error);
+        CHECK(refused.content_text == std::string("unknown skill: ") + c.unseen);
+
+        CHECK(gate(c.seen).mode == minimal::tools::PermissionMode::AlwaysAllow);
+        const auto loaded = tool.execute(json{{"name", c.seen}}, ctx);
+        CHECK_FALSE(loaded.is_error);
+        CHECK(gate("curated").mode == minimal::tools::PermissionMode::AlwaysAllow);
+    }
+
+    // With no preset states handed over (no memory scopes), both load.
+    minimal::tools::ToolContext plain{minimal::common::DefaultLogger()};
+    plain.project_root = h.project;
+    CHECK_FALSE(tool.execute(json{{"name", "saved"}}, plain).is_error);
+    CHECK_FALSE(tool.execute(json{{"name", "mine"}}, plain).is_error);
 }
