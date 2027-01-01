@@ -2337,9 +2337,14 @@ TEST_CASE("member keys move within the unit; the jumps cross units and select th
           "[app_state][unit][keybinding_dispatch]") {
     UnitFixture unit;
     AppState& app = *unit.app;
-    const auto child = unit.NewRun("child");
+    // `sibling` launches first. The unit's watch, started by the first launch,
+    // lands whenever it lands and has both runs ended (no task owns them):
+    // before it, `child` ranks first as just launched; after, the two rank
+    // alike and the newer launch, `child`, is first. The same tree either
+    // way -- with `child` launched first, the keys' order held only while the
+    // watch was slower than they were (macOS CI).
     const auto sibling = unit.NewRun("sibling");
-    app.OnSessionLaunched(Launch(child, unit.parent_sid));
+    const auto child = unit.NewRun("child");
     const auto sibling_launch = Launch(sibling, unit.parent_sid);
     app.OnSessionLaunched(sibling_launch);
     // `sibling` ended its task in a failure.
@@ -2349,6 +2354,7 @@ TEST_CASE("member keys move within the unit; the jumps cross units and select th
     ended.set_launched_by_session_id(unit.parent_sid);
     ended.set_stop_reason(v1::STOP_REASON_MAX_TOKENS);
     app.OnSessionLaunchEnded(ended);
+    app.OnSessionLaunched(Launch(child, unit.parent_sid));
     const auto other_tab = app.OpenTab(unit.fixture.Options("other"));
     app.SetFocusedTab(unit.parent_tab);
 
