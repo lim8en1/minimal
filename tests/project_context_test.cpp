@@ -100,6 +100,24 @@ TEST_CASE("project context: an empty file carries no instructions", "[project_co
         project2.Write("AGENTS.md", " \t\r\n");
         CHECK_FALSE(LoadProjectContext(project2.dir, Settings()).has_value());
     }
+
+    SECTION("a cut file whose kept head is blank is not empty") {
+        // It used to fall through to the next candidate, and no marker said
+        // the file was cut.
+        TempProject project3;
+        project3.Write("AGENTS.md", std::string(8, ' ') + "instructions");
+        project3.Write("CLAUDE.md", "other\n");
+        ProjectContextSettings small = Settings();
+        small.max_bytes = 4;
+        const auto cut = LoadProjectContext(project3.dir, small);
+        REQUIRE(cut.has_value());
+        CHECK(cut->file_name == "AGENTS.md");
+        CHECK(cut->truncated);
+    }
+}
+
+TEST_CASE("project context: no project root loads nothing", "[project_context]") {
+    CHECK_FALSE(LoadProjectContext(std::filesystem::path(), Settings(true)).has_value());
 }
 
 TEST_CASE("project context: max_bytes truncates with the facts recorded", "[project_context]") {
@@ -297,6 +315,8 @@ TEST_CASE("project-context config: rejects malformed shapes", "[project_context]
     CHECK_THROWS(ParseProjectContextSettings({{"files", {7}}}));
     CHECK_THROWS(ParseProjectContextSettings({{"files", {"docs/AGENTS.md"}}}));
     CHECK_THROWS(ParseProjectContextSettings({{"files", {"../AGENTS.md"}}}));
+    CHECK_THROWS(ParseProjectContextSettings({{"files", {".."}}}));
+    CHECK_THROWS(ParseProjectContextSettings({{"files", {"."}}}));
     CHECK_THROWS(ParseProjectContextSettings({{"max_bytes", -1}}));
 }
 
