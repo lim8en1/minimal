@@ -89,6 +89,7 @@ commands::PromptReload Session::ReloadPrompt() {
     const RequestBuilder::SystemAndTools before = loop_->SystemAndTools();
     const std::string tail_before = loop_->project_context();
     const std::string compression_before = preset_.compression_prompt;
+    result.compaction_strategy_before = loop_->EffectiveCompactionStrategy();
 
     // ApplyPreset re-renders the context tail for the new preset, swaps the
     // policies and the tool sources, and announces the metadata; it refuses
@@ -115,6 +116,13 @@ commands::PromptReload Session::ReloadPrompt() {
     }
     // A session started without a prefix prompt keeps whatever prefix it has.
     if (!params_.system_prefix_prompt.empty()) loop_->SetSystemPrefix(std::move(prefix));
+    // The settings-level compaction strategy /config set since the session
+    // started (or last reloaded): taken here, never at a turn, since its
+    // request tools are part of the request.
+    if (params_.environment.compaction_strategy != nullptr) {
+        loop_->SetCompactionStrategy(*params_.environment.compaction_strategy->Get());
+    }
+    result.compaction_strategy_after = loop_->EffectiveCompactionStrategy();
 
     const RequestBuilder::SystemAndTools after = loop_->SystemAndTools();
     result.system_bytes_before = before.system ? before.system->size() : 0;

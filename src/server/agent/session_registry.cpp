@@ -61,6 +61,7 @@ SessionRegistry::SessionRegistry(const AgentPresetRegistry& presets, SessionWiri
       db_(db),
       history_reader_(std::make_shared<session::SessionReader>(db_)),
       loop_config_(loop_config),
+      compaction_strategy_(loop_config_.compaction_strategy),
       prompt_timeout_(options.prompt_timeout),
       logger_(logger),
       initial_attach_guard_(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -523,6 +524,7 @@ std::shared_ptr<Session> SessionRegistry::CreateResolved(SessionParams params,
     preset = resolver_.ResolveModel(std::move(preset), params.model_override);
 
     LoopConfig loop_config = loop_config_;
+    loop_config.compaction_strategy = *compaction_strategy_.Get();
     if (max_turns_override.has_value()) loop_config.max_turns = *max_turns_override;
     loop_config.withheld_tools = params.withheld_tools;
     // Track O: the same funnel property wires the hook dispatcher. A producer
@@ -809,6 +811,7 @@ void SessionRegistry::ApplyConstructorWiring(SessionParams& params) {
     params.environment.presets = &presets_;
     params.environment.retention = retention_access_.get();
     params.environment.compaction_strategies = registries_.compaction_strategies;
+    params.environment.compaction_strategy = &compaction_strategy_;
     params.environment.tool_sources = registries_.tool_sources;
     params.environment.provider_resolver = &resolver_;
     // Children get the whole command registry. Commands are a person's

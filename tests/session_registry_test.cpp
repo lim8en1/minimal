@@ -23,6 +23,8 @@
 #include "fakes.hpp"
 #include "minimal/common/clock.hpp"
 #include "minimal/rpc/session_wiring.hpp"
+#include "minimal/agent/compaction_strategy.hpp"
+#include "minimal/agent/live_settings.hpp"
 #include "minimal/agent/reload_registry.hpp"
 #include "minimal/commands/command_registry.hpp"
 #include "minimal/agent/session_registry.hpp"
@@ -128,12 +130,15 @@ struct RegistryFixture {
                                     .commands = commands,
                                     .observers = observers.get(),
                                     .tool_sources = tool_sources,
+                                    .compaction_strategies = compaction_strategies,
                                     .context_contributors = context_contributors,
                                     .reloadables = reloadables},
-            *db, agent::LoopConfig{}, common::DefaultLogger(), options);
+            *db, loop_config, common::DefaultLogger(), options);
     }
 
     // Optional; set before Build().
+    agent::LoopConfig loop_config;
+    agent::CompactionStrategyRegistry* compaction_strategies = nullptr;
     agent::ContextContributorRegistry* context_contributors = nullptr;
     tools::ToolSourceRegistry* tool_sources = nullptr;
     agent::ReloadRegistry* reloadables = nullptr;
@@ -1895,6 +1900,126 @@ TEST_CASE("/reload brings an edited preset and prefix into a live session at onc
     const std::string after = NextSystem(*session, *f.providers.last);
     CHECK(after.rfind("NEW PREFIX.\n\nYou build, carefully.", 0) == 0);
     CHECK(reload.system_bytes_after == after.size());
+}
+
+namespace {
+
+// The tool names of the next request `session` sends.
+std::vector<std::string> NextToolNames(agent::Session& session,
+                                       testing::FakeLlmProvider& provider) {
+    provider.PushResponse(testing::TextResponse("ok"));
+    const std::size_t before = provider.requests().size();
+    session.SubmitTurn("hi");
+    REQUIRE(session.WaitForIdleForTesting(5s));
+    REQUIRE(provider.requests().size() == before + 1);
+    std::vector<std::string> names;
+    for (const auto& tool : provider.requests().back().tools) names.push_back(tool.name);
+    return names;
+}
+
+// Core's summarize, and a strategy declaring a request tool the way the
+// structured plugin's declares record_summary.
+void RegisterTwoStrategies(agent::CompactionStrategyRegistry& strategies) {
+    REQUIRE(strategies.Register("summarize", agent::MakeSummarizeCompactionStrategy()));
+    agent::CompactionStrategy with_tool = agent::MakeSummarizeCompactionStrategy();
+    with_tool.request_tools = {llm::ToolDefinition{.name = "record_summary"}};
+    REQUIRE(strategies.Register("structured", std::move(with_tool)));
+}
+
+}  // namespace
+
+TEST_CASE("a compaction strategy set from /config reaches new sessions at once, a live one at "
+          "its /reload",
+          "[session_registry][hot_reload][compaction]") {
+    // Its request tools are part of the request: a running session taking
+    // them at its next turn would re-send the context uncached unasked.
+    agent::CompactionStrategyRegistry strategies;
+    RegisterTwoStrategies(strategies);
+    ReloadFixture f;
+    f.fixture.compaction_strategies = &strategies;
+    f.fixture.loop_config.compaction_strategy = "summarize";
+    f.fixture.Build(/*register_provider_kind=*/false);
+
+    const auto old_row = f.fixture.db->CreateSession("", "/proj", "build");
+    auto old_session = f.fixture.registry->Create(Params(old_row.session_id));
+    REQUIRE(f.providers.last != nullptr);
+    testing::FakeLlmProvider* old_provider = f.providers.last;
+    CHECK(NextToolNames(*old_session, *old_provider).empty());
+
+    f.fixture.registry->SetCompactionStrategy("structured");
+    CHECK(NextToolNames(*old_session, *old_provider).empty());
+
+    const auto new_row = f.fixture.db->CreateSession("", "/proj", "build");
+    auto new_session = f.fixture.registry->Create(Params(new_row.session_id));
+    REQUIRE(f.providers.last != nullptr);
+    CHECK(NextToolNames(*new_session, *f.providers.last) ==
+          std::vector<std::string>{"record_summary"});
+
+    const auto reload = Reload(*old_session, *f.probe);
+    CHECK(reload.error.empty());
+    CHECK(reload.compaction_strategy_before == "summarize");
+    CHECK(reload.compaction_strategy_after == "structured");
+    CHECK(reload.tools_added == std::vector<std::string>{"record_summary"});
+    CHECK(reload.request_changed());
+    CHECK(NextToolNames(*old_session, *old_provider) ==
+          std::vector<std::string>{"record_summary"});
+
+    // And back: /reload names the tool removed.
+    f.fixture.registry->SetCompactionStrategy("summarize");
+    const auto back = Reload(*old_session, *f.probe);
+    CHECK(back.compaction_strategy_before == "structured");
+    CHECK(back.compaction_strategy_after == "summarize");
+    CHECK(back.tools_removed == std::vector<std::string>{"record_summary"});
+    CHECK(NextToolNames(*old_session, *old_provider).empty());
+}
+
+TEST_CASE("/config's live settings refuse an unregistered compaction strategy and take nothing",
+          "[session_registry][compaction][config]") {
+    agent::CompactionStrategyRegistry strategies;
+    RegisterTwoStrategies(strategies);
+    ReloadFixture f;
+    f.fixture.compaction_strategies = &strategies;
+    f.fixture.loop_config.compaction_strategy = "summarize";
+    f.fixture.Build(/*register_provider_kind=*/false);
+
+    std::string error;
+    CHECK_FALSE(agent::ApplyLiveSettings(
+        nlohmann::json{{"compaction", {{"compaction_strategy", "drop-oldest"}}}},
+        *f.fixture.presets, *f.fixture.registry, strategies, error));
+    CHECK(error.find("'drop-oldest' is not registered") != std::string::npos);
+    CHECK(error.find("summarize") != std::string::npos);
+    CHECK(error.find("structured") != std::string::npos);
+    const auto refused_row = f.fixture.db->CreateSession("", "/proj", "build");
+    auto refused = f.fixture.registry->Create(Params(refused_row.session_id));
+    REQUIRE(f.providers.last != nullptr);
+    CHECK(NextToolNames(*refused, *f.providers.last).empty());
+
+    error.clear();
+    CHECK(agent::ApplyLiveSettings(
+        nlohmann::json{{"compaction", {{"compaction_strategy", "structured"}}}},
+        *f.fixture.presets, *f.fixture.registry, strategies, error));
+    CHECK(error.empty());
+    const auto taken_row = f.fixture.db->CreateSession("", "/proj", "build");
+    auto taken = f.fixture.registry->Create(Params(taken_row.session_id));
+    CHECK(NextToolNames(*taken, *f.providers.last) == std::vector<std::string>{"record_summary"});
+}
+
+TEST_CASE("/reload with the strategy unchanged reports no compaction change",
+          "[session_registry][hot_reload][compaction]") {
+    agent::CompactionStrategyRegistry strategies;
+    RegisterTwoStrategies(strategies);
+    ReloadFixture f;
+    f.fixture.compaction_strategies = &strategies;
+    f.fixture.loop_config.compaction_strategy = "structured";
+    f.fixture.Build(/*register_provider_kind=*/false);
+    const auto row = f.fixture.db->CreateSession("", "/proj", "build");
+    auto session = f.fixture.registry->Create(Params(row.session_id));
+
+    const auto reload = Reload(*session, *f.probe);
+    CHECK(reload.error.empty());
+    CHECK(reload.compaction_strategy_before == "structured");
+    CHECK(reload.compaction_strategy_after == "structured");
+    CHECK_FALSE(reload.request_changed());
 }
 
 TEST_CASE("/reload over a broken edit leaves the session as it was, and says why",

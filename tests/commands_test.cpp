@@ -1327,6 +1327,20 @@ TEST_CASE("/reload answers what changed, what it costs, and what it left alone",
               "not reloaded (sessions this one launched; /reload in their tabs): helper");
     }
 
+    SECTION("a compaction strategy change names both, with its tool") {
+        fixture.reload.compaction_strategy_before = "summarize";
+        fixture.reload.compaction_strategy_after = "structured";
+        fixture.reload.tools_added = {"record_summary"};
+        fixture.reload.next_request_tokens = 100;
+        const auto result = fixture.Run("reload");
+        CHECK(result.status == Status::kOk);
+        CHECK(result.message ==
+              "reloaded:\n"
+              "  tools added: record_summary\n"
+              "the next request re-sends about 100 tokens without the prompt cache\n"
+              "compaction: summarize -> structured");
+    }
+
     SECTION("a failure keeps the session, and says why") {
         fixture.reload.error = "agent preset 'build': tools must be a list";
         const auto result = fixture.Run("reload");

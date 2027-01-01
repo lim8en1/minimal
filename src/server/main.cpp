@@ -36,6 +36,7 @@
 #include "minimal/agent/reload_registry.hpp"
 #include "minimal/agent/round_guard.hpp"
 #include "minimal/agent/permission_gate_service.hpp"
+#include "minimal/agent/live_settings.hpp"
 #include "minimal/agent/session_registry.hpp"
 #include "minimal/agent/session_support.hpp"
 #include "minimal/agent/signal_router.hpp"
@@ -1083,7 +1084,6 @@ static int RunServer(int argc, char** argv) {
     loop_config.compaction_trigger = settings.compaction.context_compaction_trigger;
     loop_config.compaction_keep_recent_tokens = settings.compaction.compaction_keep_recent_tokens;
     loop_config.compaction_replace_percent = settings.compaction.compaction_replace_percent;
-    loop_config.strategy_tools = compaction_strategies.RequestTools();
     loop_config.strategy_tool_replies = compaction_strategies.StrayCallReplies();
     loop_config.max_parallel_tool_calls = settings.tools.max_parallel_tool_calls;
     loop_config.max_tool_input_bytes = settings.tools.max_input_bytes;
@@ -1098,18 +1098,14 @@ static int RunServer(int argc, char** argv) {
     loop_config.retry_max_delay = std::chrono::milliseconds(settings.provider_retry.max_delay_ms);
     loop_config.hooks = &hook_dispatcher;
 
-    // S4: resolve compaction.compaction_strategy ONCE here and copy the whole
-    // strategy object into every session's LoopConfig -- it survives to the
-    // consumer, rather than dissolving into two loose std::functions at this
-    // producer. An unresolved name (typo, or the providing plugin is
-    // disabled -- the sanity check already warned) leaves it default-
-    // constructed, which AgentLoop treats as "use the built-in behavior".
-    // The registry ALSO reaches every session whole (below): an agent preset's
-    // `compaction_strategy:` frontmatter resolves against it per compaction
-    // attempt, outranking this settings-level choice for that preset.
-    if (const auto* strategy = compaction_strategies.Find(settings.compaction.compaction_strategy)) {
-        loop_config.compaction_strategy = *strategy;
-    }
+    // S4: the settings-level strategy by NAME, resolved against the registry
+    // at each use -- so /config can change it (SessionRegistry::
+    // SetCompactionStrategy). An unresolved name (typo, or the providing
+    // plugin is disabled -- the sanity check already warned) means the
+    // built-in behavior. The registry reaches every session whole (below):
+    // an agent preset's `compaction_strategy:` frontmatter resolves against
+    // it too, outranking this settings-level choice for that preset.
+    loop_config.compaction_strategy = settings.compaction.compaction_strategy;
 
     // Configure hooks (track O) now that every point -- core's and plugins' --
     // is registered: hooks.json actions resolve onto points, filter fields are
@@ -1365,19 +1361,20 @@ static int RunServer(int argc, char** argv) {
     };
 
     // settings.json's live fields, from /config: the default agent and model
-    // every new session starts with. The catalog generation moves with the
-    // advertised default, so an open picker lists it again. Emptied before
-    // the registry goes (the RPC server, declared below, stops first).
+    // every new session starts with, the fallback models, and the compaction
+    // strategy -- new
+    // sessions at once, a running one at its /reload. The catalog generation
+    // moves with the advertised default, so an open picker lists it again.
+    // A strategy no plugin registered is refused, and then nothing is taken:
+    // the file is saved and waits for a restart. Emptied before the registry
+    // goes (the RPC server, declared below, stops first).
     {
         std::lock_guard<std::mutex> lock(settings_reconfigure->mu);
-        settings_reconfigure->apply = [&presets, changed = catalog_watch.ChangedHook()](
+        settings_reconfigure->apply = [&presets, &sessions, &compaction_strategies,
+                                       changed = catalog_watch.ChangedHook()](
                                           const nlohmann::json& file, std::string& error) {
-            try {
-                const auto settings = minimal::config::ParseSettingsConfig(file);
-                presets->SetDefaults(settings.default_agent_preset, settings.default_model);
-                presets->SetFallbackModels(settings.fallback_models);
-            } catch (const std::exception& e) {
-                error = e.what();
+            if (!minimal::agent::ApplyLiveSettings(file, *presets, sessions,
+                                                   compaction_strategies, error)) {
                 return false;
             }
             changed();

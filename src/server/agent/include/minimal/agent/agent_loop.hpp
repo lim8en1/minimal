@@ -68,10 +68,11 @@ public:
               // than baked into the preset, so /agent re-resolving the preset
               // cannot silently drop the project's instructions.
               std::string project_context = {},
-              // The strategy registry a preset's `compaction_strategy:`
-              // frontmatter resolves against at each compaction attempt.
-              // Borrowed, process-wide, read-only after plugin load; null
-              // (plain tests) skips the preset-name step of the resolution.
+              // The strategy registry the settings-level and a preset's
+              // `compaction_strategy:` names resolve against, at each
+              // compaction attempt and each request's tools. Borrowed,
+              // process-wide, read-only after plugin load; null (plain
+              // tests) means the built-in strategy, which declares no tools.
               const CompactionStrategyRegistry* compaction_strategies = nullptr);
 
     // Appends `seed_message`, then runs to a natural stop. A subagent's task
@@ -224,6 +225,18 @@ public:
         request_.InvalidateSystemAndTools();  // the cached system/tools came from the old one
     }
     const AgentPreset& preset() const { return preset_; }
+    // The settings-level compaction strategy's name (/reload takes the one
+    // /config set): the next compaction uses it, and the next request
+    // declares its tools. WORKER THREAD ONLY, like SetPreset.
+    void SetCompactionStrategy(std::string name) {
+        config_.compaction_strategy = std::move(name);
+        request_.InvalidateSystemAndTools();
+    }
+    // The name of the strategy this session compacts with (the preset's, else
+    // the settings-level one); "" for the built-in. WORKER THREAD ONLY.
+    std::string EffectiveCompactionStrategy() const {
+        return std::string(config_.EffectiveStrategyName(preset_, compaction_strategies_));
+    }
     // The session's prefix and context tail around the preset body
     // (RequestBuilder). WORKER THREAD ONLY, like SetPreset.
     void SetSystemPrefix(std::string prefix) { request_.SetSystemPrefix(std::move(prefix)); }
@@ -349,6 +362,8 @@ private:
     // billing fields in failed_turn_ and rethrows.
     void RunTurnLoopKeepingBilling(TurnResult& result, bool flush_first);
     LoopConfig config_;
+    // See the constructor's `compaction_strategies`. Borrowed.
+    const CompactionStrategyRegistry* compaction_strategies_;
     SessionContext session_;
 
     // --- the per-turn model fallback (StreamWithFallback). Worker-only. ----

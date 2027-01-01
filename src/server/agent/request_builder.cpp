@@ -112,13 +112,15 @@ RequestBuilder::SystemAndTools RequestBuilder::ComputeSystemAndTools() const {
         });
     }
     out.tools.insert(out.tools.end(), group_defs.begin(), group_defs.end());
-    // Compaction strategies' tools ride every request, whatever the preset
-    // allows: a summarizer request reuses this exact tools array (plus one
-    // appended instruction), so the tool must already be in it for the
-    // prompt cache to cover the history. A stray call outside compaction
-    // is answered in RunToolRound, never executed.
-    out.tools.insert(out.tools.end(), config_.strategy_tools.begin(),
-                     config_.strategy_tools.end());
+    // The session's compaction strategy's tools ride every request, whatever
+    // the preset allows: a summarizer request reuses this exact tools array
+    // (plus one appended instruction), so the tool must already be in it for
+    // the prompt cache to cover the history. Only the strategy this session
+    // compacts with: another's tool would cost every request its tokens for
+    // nothing. A stray call outside compaction is answered in RunToolRound,
+    // never executed.
+    const auto& strategy_tools = config_.EffectiveStrategy(preset_, compaction_strategies_).request_tools;
+    out.tools.insert(out.tools.end(), strategy_tools.begin(), strategy_tools.end());
     std::sort(out.tools.begin(), out.tools.end(),
               [](const llm::ToolDefinition& a, const llm::ToolDefinition& b) {
                   return a.name < b.name;

@@ -127,3 +127,15 @@ TEST_CASE("CompactionStrategyRegistry: request tools are claimed once per owner 
     CHECK(registry.RequestToolOwners() ==
           std::vector<Claim>{{"compaction-structured", "record_summary"}});
 }
+
+TEST_CASE("UnregisteredStrategyError names the strategy and the registered ones",
+          "[compaction_strategy]") {
+    // /config's refusal of an unregistered compaction.compaction_strategy.
+    CompactionStrategyRegistry registry;
+    REQUIRE(registry.Register("summarize", MakeSummarizeCompactionStrategy()));
+    REQUIRE(registry.Register("structured", DummyStrategy()));
+    const std::string error = UnregisteredStrategyError(registry, "drop-oldest");
+    CHECK(error.find("'drop-oldest' is not registered") != std::string::npos);
+    CHECK(error.find("summarize") != std::string::npos);
+    CHECK(error.find("structured") != std::string::npos);
+}

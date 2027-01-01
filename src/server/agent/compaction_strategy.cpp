@@ -10,19 +10,6 @@ bool CompactionStrategyRegistry::Register(std::string kind, CompactionStrategy s
     return AttributedRegistry::Register(std::move(kind), std::move(strategy));
 }
 
-std::vector<llm::ToolDefinition> CompactionStrategyRegistry::RequestTools() const {
-    std::vector<llm::ToolDefinition> out;
-    for (const auto& kind : kinds()) {
-        for (const auto& tool : Find(kind)->request_tools) {
-            const bool seen = std::any_of(out.begin(), out.end(), [&](const llm::ToolDefinition& t) {
-                return t.name == tool.name;
-            });
-            if (!seen) out.push_back(tool);
-        }
-    }
-    return out;
-}
-
 std::vector<std::pair<std::string, std::string>> CompactionStrategyRegistry::RequestToolOwners()
     const {
     std::vector<std::pair<std::string, std::string>> out;
@@ -45,6 +32,16 @@ std::map<std::string, std::string> CompactionStrategyRegistry::StrayCallReplies(
         }
     }
     return out;
+}
+
+std::string UnregisteredStrategyError(const CompactionStrategyRegistry& registry,
+                                      std::string_view kind) {
+    std::string registered;
+    for (const auto& name : registry.kinds()) {
+        registered += (registered.empty() ? "" : ", ") + name;
+    }
+    return "compaction strategy '" + std::string(kind) + "' is not registered (registered: " +
+           (registered.empty() ? std::string("none") : registered) + ")";
 }
 
 std::size_t ProposeSummarizeCut(const std::vector<llm::Message>& history,

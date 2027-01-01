@@ -198,6 +198,8 @@ struct Harness {
     std::function<void()> before_running_poll;
     std::function<void(const std::vector<tools::RunningBackgroundTask>&)> on_running_poll;
     std::shared_ptr<const void> lifetime = std::make_shared<char>(0);
+    // UseCut's strategy; declared before the loop, which resolves against it.
+    agent::CompactionStrategyRegistry own_strategies;
     std::unique_ptr<tools::ToolExecutor> executor;
     std::unique_ptr<agent::AgentLoop> loop;
     std::vector<llm::StreamEvent> seen_events;
@@ -218,6 +220,18 @@ struct Harness {
     // The pause probe the loop polls at its top; tests raise it to model
     // Session::SetPaused.
     std::atomic<bool> pause_flag{false};
+
+    // A strategy cutting with `cut` (and the built-in summarizer), named as
+    // `config`'s settings-level one -- how main.cpp selects settings.json's.
+    // Call before Build().
+    void UseCut(agent::LoopConfig& config, agent::CutSelector cut) {
+        agent::CompactionStrategy strategy;
+        strategy.cut_selector = std::move(cut);
+        strategy.summarize = agent::compact_messages;
+        REQUIRE(own_strategies.Register("test-cut", std::move(strategy)));
+        compaction_strategies = &own_strategies;
+        config.compaction_strategy = "test-cut";
+    }
 
     FakeTool& AddTool(std::string name) {
         auto owned = std::make_unique<FakeTool>(std::move(name));
@@ -5069,9 +5083,9 @@ TEST_CASE("LoopConfig.cut_selector is consulted instead of the default summarize
     // A cut_selector that always proposes 1, regardless of history size --
     // the opposite of history.size()/2, so the test fails if Compact() ever
     // falls back to the legacy default while a selector is set.
-    config.compaction_strategy.cut_selector = [](const std::vector<llm::Message>&, std::int64_t) {
+    h.UseCut(config, [](const std::vector<llm::Message>&, std::int64_t) {
         return std::size_t{1};
-    };
+    });
     h.Build({}, config, compactor,
             agent::ResumeSeed{.history = {UserText("a"), UserText("b"), UserText("c"),
                                           UserText("d")}});
@@ -5113,9 +5127,9 @@ TEST_CASE("a proposed cut is still snapped to a safe tool-call boundary, never t
     result.content = {llm::TextBlock{"ok"}};
 
     agent::LoopConfig config;
-    config.compaction_strategy.cut_selector = [](const std::vector<llm::Message>&, std::int64_t) {
+    h.UseCut(config, [](const std::vector<llm::Message>&, std::int64_t) {
         return std::size_t{1};  // between the tool_use and its own result -- unsafe
-    };
+    });
     h.Build({}, config, compactor,
             agent::ResumeSeed{.history = {llm::Message{llm::Role::Assistant, {use}},
                                           llm::Message{llm::Role::User, {result}}, UserText("c"),
@@ -5158,9 +5172,9 @@ TEST_CASE("a cut_selector declining to cut (candidate 0) is 'nothing to compact'
     agent::LoopConfig config;
     // The exact shape ProposeSummarizeCut takes when keep_recent_tokens
     // covers everything: 0, unconditionally, before any boundary reasoning.
-    config.compaction_strategy.cut_selector = [](const std::vector<llm::Message>&, std::int64_t) {
+    h.UseCut(config, [](const std::vector<llm::Message>&, std::int64_t) {
         return std::size_t{0};
-    };
+    });
     h.Build({}, config, compactor,
             agent::ResumeSeed{.history = {UserText("a"), result_message, UserText("c")}});
 
@@ -5204,11 +5218,15 @@ TEST_CASE("a preset's compaction strategy cuts where it summarizes",
     h.compaction_strategies = &strategies;
     agent::LoopConfig config;
     std::size_t settings_cut_calls = 0;
-    config.compaction_strategy.cut_selector = [&settings_cut_calls](
-                                                  const std::vector<llm::Message>&, std::int64_t) {
+    agent::CompactionStrategy settings_strategy;
+    settings_strategy.cut_selector = [&settings_cut_calls](const std::vector<llm::Message>&,
+                                                           std::int64_t) {
         ++settings_cut_calls;
         return std::size_t{1};
     };
+    settings_strategy.summarize = agent::compact_messages;
+    REQUIRE(strategies.Register("settings-level", settings_strategy));
+    config.compaction_strategy = "settings-level";
     agent::AgentPreset preset;
     preset.compaction_strategy = "preset-only";
     h.Build(preset, config, {},
@@ -5237,10 +5255,9 @@ TEST_CASE("a throwing cut selector still emits post_compact", "[agent_loop][comp
     Harness h;
     agent::LoopConfig config;
     config.hooks = &dispatcher;
-    config.compaction_strategy.cut_selector = [](const std::vector<llm::Message>&,
-                                                 std::int64_t) -> std::size_t {
+    h.UseCut(config, [](const std::vector<llm::Message>&, std::int64_t) -> std::size_t {
         throw std::runtime_error("selector bug");
-    };
+    });
     h.Build({}, config, {},
             agent::ResumeSeed{.history = {UserText("a"), UserText("b"), UserText("c")}});
 
@@ -5547,11 +5564,14 @@ TEST_CASE("the production cut selector honors compaction_replace_percent too",
           "[agent_loop][compaction]") {
     // main.cpp always sets the strategy's cut_selector (ProposeSummarizeCut);
     // the percent must reach it as a keep budget, not only the fallback path.
+    agent::CompactionStrategyRegistry strategies;
+    REQUIRE(strategies.Register("summarize", agent::MakeSummarizeCompactionStrategy()));
     Harness h;
     std::size_t seen_size = 0;
     agent::LoopConfig config;
     config.compaction_replace_percent = 50;
-    config.compaction_strategy = agent::MakeSummarizeCompactionStrategy();
+    h.compaction_strategies = &strategies;
+    config.compaction_strategy = "summarize";
     h.Build({}, config, RecordingCompactor(seen_size),
             agent::ResumeSeed{.history = {UserText(std::string(400, 'a')),
                                           AssistantText(std::string(400, 'b')),
@@ -5586,8 +5606,8 @@ TEST_CASE("the kept tail loses its thinking blocks when the provider binds them 
     h.provider.binds_thinking = true;
     std::size_t seen_size = 0;
     agent::LoopConfig config;
-    config.compaction_strategy.cut_selector = [](const std::vector<llm::Message>&,
-                                                 std::int64_t) { return std::size_t{2}; };
+    h.UseCut(config,
+             [](const std::vector<llm::Message>&, std::int64_t) { return std::size_t{2}; });
     llm::Message thought{llm::Role::Assistant,
                          {llm::ThinkingBlock{"reasoning", "", std::string("sig")},
                           llm::TextBlock{"answer"}}};
@@ -5669,18 +5689,36 @@ TEST_CASE("post_compact's payload carries the estimates and the backend's count"
     CHECK(payload.at("reported_tokens_before") == 10);
 }
 
-TEST_CASE("a strategy's request tools ride main requests; a stray call gets its reply",
+namespace {
+
+// What main.cpp registers: core's summarize and the structured plugin's
+// strategy, with the registry-wide stray-call replies on `config`.
+void RegisterSummarizeAndStructured(agent::CompactionStrategyRegistry& strategies,
+                                    agent::LoopConfig& config) {
+    REQUIRE(strategies.Register("summarize", agent::MakeSummarizeCompactionStrategy()));
+    REQUIRE(strategies.Register(
+        "structured", compaction_structured::MakeStructuredCompactionStrategy(
+                          std::make_shared<common::LiveValue<std::string>>("instruction"))));
+    config.strategy_tool_replies = strategies.StrayCallReplies();
+}
+
+std::vector<std::string> RequestToolNames(const llm::ChatRequest& request) {
+    std::vector<std::string> names;
+    for (const auto& tool : request.tools) names.push_back(tool.name);
+    return names;
+}
+
+}  // namespace
+
+TEST_CASE("the session's strategy's request tools ride main requests; a stray call gets its reply",
           "[agent_loop][compaction]") {
+    agent::LoopConfig config;
+    agent::CompactionStrategyRegistry strategies;
+    RegisterSummarizeAndStructured(strategies, config);
     Harness h;
     h.AddTool("read");
-    agent::LoopConfig config;
-    // What main.cpp copies from CompactionStrategyRegistry: the structured
-    // plugin's record_summary and its stray-call reply.
-    const auto structured =
-        compaction_structured::MakeStructuredCompactionStrategy(
-            std::make_shared<common::LiveValue<std::string>>("instruction"));
-    config.strategy_tools = structured.request_tools;
-    config.strategy_tool_replies = {{"record_summary", structured.stray_call_reply}};
+    h.compaction_strategies = &strategies;
+    config.compaction_strategy = "structured";
     h.provider.PushResponse(ToolUseResponse("rs1", "record_summary"));
     h.provider.PushResponse(TextResponse("done"));
     h.Build({}, config);
@@ -5701,6 +5739,101 @@ TEST_CASE("a strategy's request tools ride main requests; a stray call gets its 
     CHECK(answered->is_error);
     CHECK(std::get<llm::TextBlock>(answered->content.front()).text.find("only used") !=
           std::string::npos);
+}
+
+TEST_CASE("a summarize session declares no record_summary, and still answers a stray call to it",
+          "[agent_loop][compaction]") {
+    // Another strategy's tool would cost every request its tokens; a call to
+    // it (the session offered it before a /reload) is still answered.
+    agent::LoopConfig config;
+    agent::CompactionStrategyRegistry strategies;
+    RegisterSummarizeAndStructured(strategies, config);
+    Harness h;
+    h.AddTool("read");
+    h.compaction_strategies = &strategies;
+    config.compaction_strategy = "summarize";
+    h.provider.PushResponse(ToolUseResponse("rs1", "record_summary"));
+    h.provider.PushResponse(TextResponse("done"));
+    h.Build({}, config);
+
+    const auto result = h.loop->RunTurn(UserText("go"));
+    CHECK(result.stop_reason == llm::StopReason::EndTurn);
+    CHECK(RequestToolNames(h.provider.requests().front()) == std::vector<std::string>{"read"});
+    REQUIRE(h.store.messages.size() == 4);
+    const auto* answered = std::get_if<llm::ToolResultBlock>(&h.store.messages[2].content.front());
+    REQUIRE(answered != nullptr);
+    CHECK(answered->is_error);
+    CHECK(std::get<llm::TextBlock>(answered->content.front()).text.find("only used") !=
+          std::string::npos);
+}
+
+TEST_CASE("a preset's strategy decides the declared tools over the settings-level one",
+          "[agent_loop][compaction]") {
+    agent::LoopConfig config;
+    agent::CompactionStrategyRegistry strategies;
+    RegisterSummarizeAndStructured(strategies, config);
+    Harness h;
+    h.AddTool("read");
+    h.compaction_strategies = &strategies;
+    config.compaction_strategy = "summarize";
+    agent::AgentPreset preset;
+    preset.compaction_strategy = "structured";
+    h.provider.PushResponse(TextResponse("done"));
+    h.Build(preset, config);
+
+    (void)h.loop->RunTurn(UserText("go"));
+    CHECK(RequestToolNames(h.provider.requests().front()) ==
+          std::vector<std::string>{"read", "record_summary"});
+    CHECK(h.loop->EffectiveCompactionStrategy() == "structured");
+}
+
+TEST_CASE("a changed settings-level strategy moves the next request's tools",
+          "[agent_loop][compaction][hot_reload]") {
+    // What /reload applies (AgentLoop::SetCompactionStrategy): the cached
+    // system-and-tools is rebuilt, so the next request declares the new
+    // strategy's tools and the next compaction uses it.
+    agent::LoopConfig config;
+    agent::CompactionStrategyRegistry strategies;
+    RegisterSummarizeAndStructured(strategies, config);
+    Harness h;
+    h.AddTool("read");
+    h.compaction_strategies = &strategies;
+    config.compaction_strategy = "summarize";
+    h.provider.PushResponse(TextResponse("one"));
+    h.provider.PushResponse(TextResponse("two"));
+    h.provider.PushResponse(TextResponse("three"));
+    h.Build({}, config);
+
+    (void)h.loop->RunTurn(UserText("go"));
+    CHECK(h.loop->EffectiveCompactionStrategy() == "summarize");
+    h.loop->SetCompactionStrategy("structured");
+    CHECK(h.loop->EffectiveCompactionStrategy() == "structured");
+    (void)h.loop->RunTurn(UserText("again"));
+    h.loop->SetCompactionStrategy("summarize");
+    (void)h.loop->RunTurn(UserText("and again"));
+
+    const auto& requests = h.provider.requests();
+    REQUIRE(requests.size() == 3);
+    CHECK(RequestToolNames(requests[0]) == std::vector<std::string>{"read"});
+    CHECK(RequestToolNames(requests[1]) == std::vector<std::string>{"read", "record_summary"});
+    CHECK(RequestToolNames(requests[2]) == std::vector<std::string>{"read"});
+}
+
+TEST_CASE("an unregistered settings-level strategy compacts with the built-in and declares nothing",
+          "[agent_loop][compaction]") {
+    agent::LoopConfig config;
+    agent::CompactionStrategyRegistry strategies;
+    RegisterSummarizeAndStructured(strategies, config);
+    Harness h;
+    h.AddTool("read");
+    h.compaction_strategies = &strategies;
+    config.compaction_strategy = "drop-oldest";
+    h.provider.PushResponse(TextResponse("done"));
+    h.Build({}, config);
+
+    (void)h.loop->RunTurn(UserText("go"));
+    CHECK(RequestToolNames(h.provider.requests().front()) == std::vector<std::string>{"read"});
+    CHECK(h.loop->EffectiveCompactionStrategy().empty());
 }
 
 TEST_CASE("an over-limit tool input is refused with the limit, never the setting's name",
@@ -5752,8 +5885,8 @@ TEST_CASE("a provider that does not bind thinking keeps the tail's thinking",
     Harness h;   // binds_thinking = false: every chat-completions backend
     std::size_t seen_size = 0;
     agent::LoopConfig config;
-    config.compaction_strategy.cut_selector = [](const std::vector<llm::Message>&,
-                                                 std::int64_t) { return std::size_t{2}; };
+    h.UseCut(config,
+             [](const std::vector<llm::Message>&, std::int64_t) { return std::size_t{2}; });
     // Unsigned, with a producer: chat-completions reasoning, which the
     // provider replays to its model -- DeepSeek refuses a tool round whose
     // retained assistant turn lost it.
@@ -5897,8 +6030,8 @@ TEST_CASE("a compaction that barely shrinks the history carries a warning",
         return agent::CompactionResult{UserText(std::string(800, 'x')), 0};
     };
     agent::LoopConfig config;
-    config.compaction_strategy.cut_selector = [](const std::vector<llm::Message>&,
-                                                 std::int64_t) { return std::size_t{2}; };
+    h.UseCut(config,
+             [](const std::vector<llm::Message>&, std::int64_t) { return std::size_t{2}; });
     h.Build({}, config, compactor,
             agent::ResumeSeed{.history = {UserText(std::string(400, 'a')),
                                           AssistantText(std::string(400, 'b')),

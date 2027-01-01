@@ -39,6 +39,7 @@
 #include "minimal/agent/session.hpp"
 #include "minimal/agent/session_observer_registry.hpp"
 #include "minimal/agent/session_status_hub.hpp"
+#include "minimal/common/live_value.hpp"
 #include "minimal/common/logger.hpp"
 #include "minimal/common/periodic_task.hpp"
 #include "minimal/common/model_ref.hpp"
@@ -222,6 +223,12 @@ public:
     // shared instances. The registry outlives every session and service call.
     ProviderResolver& resolver() { return resolver_; }
     const AgentPresetRegistry& presets() const { return presets_; }
+
+    // settings.json compaction.compaction_strategy, saved from /config: every
+    // session created from now on -- a new tab, a resume, a child -- starts
+    // with it, and a running one takes it at its /reload. The caller checked
+    // that it names a registered strategy. Any thread.
+    void SetCompactionStrategy(std::string name) { compaction_strategy_.Set(std::move(name)); }
 
     // The live sessions `owner_id` OWNS now (Session::owned): their task is
     // running for it -- the ones that keep it from being idle. A child whose
@@ -460,6 +467,10 @@ private:
     // a fresh one per session plus a second stack-local one for resume.
     std::shared_ptr<session::SessionReader> history_reader_;
     LoopConfig loop_config_;
+    // The settings-level compaction strategy name, replaced by
+    // SetCompactionStrategy; each session copies it at creation over
+    // loop_config_'s, and borrows it (SessionEnvironment) for /reload.
+    common::LiveValue<std::string> compaction_strategy_;
     std::chrono::milliseconds prompt_timeout_{0};
     common::Logger& logger_;
     std::chrono::milliseconds initial_attach_guard_;
