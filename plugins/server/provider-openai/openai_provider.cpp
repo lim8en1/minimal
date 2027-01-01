@@ -48,6 +48,8 @@ std::string GuardedBuildRequestBody(const llm::ChatRequest& request, bool stream
     try {
         return BuildRequestBody(request, stream, MaxTokensField(config), dialect,
                                 ReplaysReasoning(config));
+    } catch (const llm::LlmError&) {
+        throw;  // already classified (the n>1 refusal, a dialect's own): kept as is
     } catch (const std::exception& error) {
         throw llm::LlmError(llm::LlmErrorCategory::RequestError,
                             "failed to build request body: " + std::string(error.what()));
@@ -65,8 +67,19 @@ net::HttpRequest OpenAiProvider::BuildHttpRequest(std::string body, bool streami
     if (const auto key = llm::RequestApiKey(config_)) {
         request.headers.push_back({"Authorization", "Bearer " + *key});
     }
-    for (const auto& [name, value] : EntryHeaders(config_, *dialect_)) {
-        request.headers.push_back({name, value});
+    // The dialect's hook runs here, outside the transport's classification:
+    // whatever it throws is a request that cannot be built, like the body.
+    std::vector<std::pair<std::string, std::string>> headers;
+    try {
+        headers = EntryHeaders(config_, *dialect_);
+    } catch (const llm::LlmError&) {
+        throw;
+    } catch (const std::exception& error) {
+        throw llm::LlmError(llm::LlmErrorCategory::RequestError,
+                            "failed to build request headers: " + std::string(error.what()));
+    }
+    for (auto& [name, value] : headers) {
+        request.headers.push_back({std::move(name), std::move(value)});
     }
     request.body = std::move(body);
     request.connect_timeout = config_.connect_timeout;
@@ -275,6 +288,7 @@ llm::ChatResponse OpenAiProvider::StreamComplete(const llm::ChatRequest& request
         if (reassembler.completed()) {
             return ClassifiedFinish([&] {
                 reassembler.CloseOpenBlocks(sink);
+                (void)reassembler.EndMessage(sink);
                 return reassembler.Finalize();
             });
         }
@@ -312,6 +326,7 @@ llm::ChatResponse OpenAiProvider::StreamComplete(const llm::ChatRequest& request
         // A stream that stopped without a finish_reason still owes the client a
         // stop for every block it opened.
         reassembler.CloseOpenBlocks(sink);
+        (void)reassembler.EndMessage(sink);  // nothing follows it: a refusal needs no answer
         return reassembler.Finalize();
     });
 }

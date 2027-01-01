@@ -7,6 +7,7 @@
 
 #include "minimal/agent/retry_policy.hpp"
 #include "minimal/common/policy.hpp"
+#include "minimal/common/utf8.hpp"
 #include "minimal/llm/policy.hpp"
 
 using namespace minimal;
@@ -385,6 +386,20 @@ TEST_CASE("a dialect's upstream detail, bounded by the host", "[openai_error_map
                             {}, dialect)
             .what();
     CHECK(both.size() <= bound);
+    // A long server text leaves room for the detail: capped whole first,
+    // the detail fell past the final cap.
+    const std::string long_text =
+        ClassifyHttpFailure(502, nlohmann::json{{"error", {{"message", huge}, {"origin", "up"}}}}.dump(),
+                            {}, dialect)
+            .what();
+    CHECK(long_text.size() <= bound);
+    CHECK(long_text.find("(origin: up)") != std::string::npos);
+    // Bytes that are no UTF-8, from a raw frame, do not ride into the message.
+    std::string raw = "bad ";
+    raw += '\xff';
+    raw += " frame";
+    CHECK(common::ScrubUtf8(ClassifyErrorEventData(raw, dialect).what()) ==
+          ClassifyErrorEventData(raw, dialect).what());
     // The server's own text is one line too.
     CHECK(std::string(ClassifyHttpFailure(500, nlohmann::json{{"error", {{"message", "line1\nline2"}}}}.dump(),
                                           {}, dialect)

@@ -89,8 +89,9 @@ std::vector<llm::DiscoveredModel> ParseModelList(const std::string& body, const 
         throw std::runtime_error("model list: expected an object with a \"data\" array");
     }
 
+    // Not reserved for the array's length: a remote's body of skipped rows
+    // reserved hundreds of MB for an empty result. It grows with kept models.
     std::vector<llm::DiscoveredModel> out;
-    out.reserve(doc.at("data").size());
     for (auto& entry : doc.at("data")) {
         if (!entry.is_object()) continue;
         if (!entry.contains("id") || !entry.at("id").is_string() ||

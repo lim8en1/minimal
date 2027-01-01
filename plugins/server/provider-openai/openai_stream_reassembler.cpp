@@ -76,7 +76,7 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
                 return false;
             }
         }
-        return !sink || sink(llm::MessageStopEvent{});
+        return EndMessage(sink);
     }
 
     nlohmann::json chunk;
@@ -117,7 +117,10 @@ bool OpenAiStreamReassembler::FeedFrame(std::string_view data, const llm::Stream
         if (sink && !sink(llm::MessageStartEvent{id_, model_})) return false;
     }
 
-    if (chunk.contains("choices") && !chunk.at("choices").empty()) {
+    // Once the message ended (finish_reason) its blocks are closed and its
+    // MessageDelta sent: a later chunk's content would land in closed blocks
+    // or open new ones behind the end. Only its usage still counts.
+    if (!finished_ && chunk.contains("choices") && !chunk.at("choices").empty()) {
         const auto& choice = chunk.at("choices").at(0);
         // Read in place: a copy of every delta was an allocation per frame.
         static const nlohmann::json kNoDelta = nlohmann::json::object();
@@ -306,7 +309,10 @@ bool OpenAiStreamReassembler::ApplyToolCallDelta(std::size_t block_index,
     Block& block = blocks_[block_index];
     if (id) block.id = *id;
     std::string arguments_fragment;
-    if (function.contains("name") && function.at("name").is_string()) {
+    // The first non-empty name is the call's: a later empty one blanked it
+    // (and Finalize dropped the call the sink was told had started), and a
+    // changed one would contradict the ToolUseStartEvent already sent.
+    if (function.contains("name") && function.at("name").is_string() && block.name.empty()) {
         block.name = function.at("name").get<std::string>();
     }
     if (function.contains("arguments") && function.at("arguments").is_string()) {
@@ -355,6 +361,12 @@ bool OpenAiStreamReassembler::CloseBlocks(const llm::StreamEventSink& sink) {
         if (sink && !sink(llm::ContentBlockStopEvent{static_cast<int>(i)})) return false;
     }
     return true;
+}
+
+bool OpenAiStreamReassembler::EndMessage(const llm::StreamEventSink& sink) {
+    if (!completed_ || message_stopped_) return true;
+    message_stopped_ = true;
+    return !sink || sink(llm::MessageStopEvent{});
 }
 
 void OpenAiStreamReassembler::CloseOpenBlocks(const llm::StreamEventSink& sink) {
