@@ -20,7 +20,17 @@ bool NoticeTagAt(std::string_view text, std::size_t at) {
             if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
             same = c == name[i];
         }
-        if (same) return true;
+        // A whole tag name, as IsServerNoticeText reads one: "<task-results>"
+        // is other markup, left as written.
+        if (same) {
+            const std::size_t after = at + name.size();
+            if (after == text.size()) return true;
+            const char next = text[after];
+            if (next == '>' || next == '/' || next == ' ' || next == '\t' || next == '\n' ||
+                next == '\r') {
+                return true;
+            }
+        }
     }
     return false;
 }

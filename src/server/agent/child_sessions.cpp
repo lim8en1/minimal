@@ -530,11 +530,16 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
     // a child Start returned. Gone from the registry counts too: a
     // terminate erases the parent before it sets terminated().
     if (parent->terminated() || sessions->Find(parent_id) != parent) {
+        // Contained, a non-standard throw included: the start's answer is
+        // kParentGone whatever the teardown meets.
         try {
             sessions->Terminate(child_id);
         } catch (const std::exception& e) {
             logger_.error("session {}: ending child {} after its parent ended threw: {}",
                           parent_id, child_id, e.what());
+        } catch (...) {
+            logger_.error("session {}: ending child {} after its parent ended threw", parent_id,
+                          child_id);
         }
         bool deleted = false;
         try {
@@ -543,6 +548,8 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
         } catch (const std::exception& rollback_error) {
             logger_.warn("session {}: child rollback delete failed: {}", child_id,
                          rollback_error.what());
+        } catch (...) {
+            logger_.warn("session {}: child rollback delete failed", child_id);
         }
         // Its row is gone for good, and the session it was is out of the
         // registry: what the status hub and plugins keep goes too.
@@ -552,6 +559,9 @@ ChildStart ChildSessions::Start(ChildSpec spec) {
             } catch (const std::exception& e) {
                 logger_.warn("session {}: telling the observers it was deleted failed: {}",
                              child_id, e.what());
+            } catch (...) {
+                logger_.warn("session {}: telling the observers it was deleted failed",
+                             child_id);
             }
         }
         return fail(ChildStartError::kParentGone, "the parent session ended during the start");

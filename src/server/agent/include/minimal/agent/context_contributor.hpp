@@ -4,8 +4,8 @@
 //
 // A contributor is asked when a session is built, in the SessionRegistry
 // funnel every session passes through (top-level creation, resume, subagent
-// spawn), and again when the session's preset changes (an /agent switch, a
-// child's task switch, /reload): its sections describe the preset. Its
+// spawn), and again when the session's preset changes (an /agent or /model
+// switch, a child's task switch, /reload): its sections describe the preset. Its
 // section joins the system-prompt tail with every other one -- AGENTS.md is
 // itself a contributor (project-context, priority 0), and core adds the
 // signal-channel section at kSignalContextPriority -- ordered by priority, and

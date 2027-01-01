@@ -247,9 +247,10 @@ void ResolveRetention(const LaunchContext& context, const LaunchRequest& request
     agent::AgentPresetRegistry::DeclaredRetention declared;
     try {
         declared = context.sessions.presets().PresetRetention(agent_preset, project_root);
-    } catch (const std::exception&) {
+    } catch (...) {
         // An unknown preset is Create's own error to report, with its own
-        // words, once construction resolves it.
+        // words, once construction resolves it (any throw: construction
+        // meets the same preset again).
     }
     if (!declared.retention_class.empty()) {
         if (declared.from_project) {
