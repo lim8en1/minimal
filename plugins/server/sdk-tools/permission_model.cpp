@@ -128,22 +128,26 @@ public:
     tools::PermissionLayer BuildLayer(const nlohmann::json& operator_slice,
                                       const nlohmann::json& preset_slice,
                                       bool preset_trusted) const override {
-        RequireKnownKeys(operator_slice, {"default", "toolsets", "tools"},
-                         "plugins.d/sdk-tools.json: permissions");
-        RequireKnownKeys(preset_slice, {"toolsets", "tools"}, "plugins: sdk-tools");
+        // Each error names the side it is written on: the operator's file or
+        // the preset's sdk-tools entry.
+        const std::string from_operator = "plugins.d/sdk-tools.json: permissions";
+        const std::string from_preset = "plugins: sdk-tools: permissions";
+        RequireKnownKeys(operator_slice, {"default", "toolsets", "tools"}, from_operator);
+        RequireKnownKeys(preset_slice, {"toolsets", "tools"}, from_preset);
         Policy policy;
         if (operator_slice.is_object() && operator_slice.contains("default")) {
-            policy.default_mode = ParseMode(operator_slice.at("default"), "sdk-tools default");
+            policy.default_mode = ParseMode(operator_slice.at("default"), from_operator + ".default");
         }
         constexpr const char* kToolset = "a toolset name";
         constexpr const char* kTool = "an sdk__<toolset>__<tool> name";
-        policy.operator_toolsets =
-            ParseModeMap(operator_slice, "toolsets", "sdk-tools toolsets", IsValidName, kToolset);
+        policy.operator_toolsets = ParseModeMap(operator_slice, "toolsets",
+                                                from_operator + ".toolsets", IsValidName, kToolset);
         policy.operator_tools =
-            ParseModeMap(operator_slice, "tools", "sdk-tools tools", IsToolKey, kTool);
-        policy.preset_toolsets =
-            ParseModeMap(preset_slice, "toolsets", "sdk-tools toolsets", IsValidName, kToolset);
-        policy.preset_tools = ParseModeMap(preset_slice, "tools", "sdk-tools tools", IsToolKey, kTool);
+            ParseModeMap(operator_slice, "tools", from_operator + ".tools", IsToolKey, kTool);
+        policy.preset_toolsets = ParseModeMap(preset_slice, "toolsets", from_preset + ".toolsets",
+                                              IsValidName, kToolset);
+        policy.preset_tools =
+            ParseModeMap(preset_slice, "tools", from_preset + ".tools", IsToolKey, kTool);
         policy.preset_trusted = preset_trusted;
         return std::make_shared<const Policy>(std::move(policy));
     }

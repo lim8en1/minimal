@@ -169,6 +169,7 @@ TEST_CASE("sdk-tools: serve publishes, a call round-trips through the client", "
 
     const json ready = sink->Next("ready");
     CHECK(ready["token"] == token);
+    CHECK(ready["protocol"] == 1);
     auto tool = f.registry.Find("sdk__calc__add");
     REQUIRE(tool);
     CHECK(tool->spec().definition.description == "adds two numbers");
@@ -198,6 +199,27 @@ TEST_CASE("sdk-tools: serve publishes, a call round-trips through the client", "
     // Answered once: a second answer has no call to land on.
     CHECK_THROWS_AS(f.hub->Result(json{{"token", token}, {"call_id", call["call_id"]}}),
                     plugins::PluginRefusal);
+}
+
+TEST_CASE("sdk-tools: a protocol refusal names what the client sent", "[sdk-tools]") {
+    Fixture f;
+    const auto refusal = [&](const json& request) {
+        try {
+            f.hub->Serve(request, std::make_shared<FakeSink>());
+        } catch (const plugins::PluginRefusal& e) {
+            return std::string(e.what());
+        }
+        return std::string("served");
+    };
+    const std::string expected = "\"protocol\" must be 1, the version this server speaks";
+    const std::string wrong = refusal(json{{"protocol", 2}});
+    CHECK(wrong.find(expected) != std::string::npos);
+    CHECK(wrong.find("(got 2)") != std::string::npos);
+    CHECK(refusal(json{{"protocol", 1.5}}).find("(got 1.5)") != std::string::npos);
+    CHECK(refusal(json{{"protocol", "1"}}).find("(got a JSON string)") != std::string::npos);
+    CHECK(refusal(json{{"toolsets", json::array()}}).find("(missing)") != std::string::npos);
+    CHECK(refusal(json::array()).find("(the request is not a JSON object)") != std::string::npos);
+    CHECK_FALSE(f.hub->IsServed("calc"));
 }
 
 TEST_CASE("sdk-tools: an error result and non-string content", "[sdk-tools]") {
@@ -237,6 +259,8 @@ TEST_CASE("sdk-tools: input that is not UTF-8 is sent replaced, not thrown",
     auto result = f.Call("s1", json{{"a", std::string("\xff")}});
     const json call = sink->Next("call");
     REQUIRE_FALSE(call.is_null());
+    // The invalid byte reached the client as U+FFFD.
+    CHECK(call["input"]["a"].get<std::string>() == "\xEF\xBF\xBD");
     f.hub->Result(json{{"token", token}, {"call_id", call["call_id"]}, {"content", "ok"}});
     CHECK(result.get().content_text == "ok");
 }
@@ -409,9 +433,30 @@ TEST_CASE("sdk-tools endpoint and tool source", "[sdk-tools]") {
     REQUIRE(endpoint.Subscribe("serve", CalcToolsets().dump(), sink));
     CHECK(source.Activate("calc", error));
     CHECK(source.Members() == std::vector<std::string>{"calc"});
+    const std::string token = sink->Next("ready")["token"].get<std::string>();
+    CHECK(endpoint.Call("bind", json{{"token", token}, {"session_id", "s1"}}.dump()) == "{}");
+
+    // A call in flight, answered through the endpoint as a client would.
+    auto result = f.Call("s1", json{{"a", 2}, {"b", 3}});
+    const json call = sink->Next("call");
+    REQUIRE_FALSE(call.is_null());
+    // The documented status shape, with the call pending.
     const json status = json::parse(endpoint.Call("status", ""));
-    CHECK(status["toolsets"]["calc"]["servers"] == 1);
-    CHECK(status["toolsets"]["calc"]["tools"] == json{"sdk__calc__add"});
+    CHECK(status["protocol"] == 1);
+    REQUIRE(status["connections"].size() == 1);
+    CHECK(status["connections"][0] == json{{"toolsets", json::array({"calc"})},
+                                           {"pending_calls", 1},
+                                           {"bound_sessions", 1}});
+    CHECK(status["toolsets"] ==
+          json{{"calc", {{"servers", 1}, {"tools", json::array({"sdk__calc__add"})}}}});
+    CHECK(status["remembered"] == json::array({"calc"}));
+
+    CHECK(endpoint.Call("result", json{{"token", token},
+                                       {"call_id", call["call_id"]},
+                                       {"content", "5"}}.dump()) == "{}");
+    CHECK(result.get().content_text == "5");
+    const json after = json::parse(endpoint.Call("status", ""));
+    CHECK(after["connections"][0]["pending_calls"] == 0);
 }
 
 TEST_CASE("sdk-tools: a preset's options name its toolsets", "[sdk-tools][preset_plugins]") {
@@ -552,9 +597,20 @@ TEST_CASE("sdk-tools: an untrusted preset never widens the operator's answer", "
           PermissionMode::AlwaysAllow);
     CHECK(Resolve(*model, *tool, nullptr, nullptr, true, &why) == sdk_tools::kDefaultToolsetMode);
     CHECK(why.text.find("sdk-tools default") != std::string::npos);
-    // Slices that cannot be built are refused.
-    CHECK_THROWS(model->BuildLayer(nullptr, json{{"default", "allow"}}, true));
-    CHECK_THROWS(model->BuildLayer(json{{"toolsets", "calc"}}, nullptr, true));
+    // Slices that cannot be built are refused, naming the side that is wrong.
+    CHECK_THROWS_WITH(model->BuildLayer(nullptr, json{{"default", "allow"}}, true),
+                      "plugins: sdk-tools: permissions: unknown key 'default'");
+    CHECK_THROWS_WITH(model->BuildLayer(json{{"toolsets", "calc"}}, nullptr, true),
+                      "plugins.d/sdk-tools.json: permissions.toolsets must be a map of "
+                      "{name: mode}");
+    CHECK_THROWS_WITH(model->BuildLayer(nullptr, json{{"toolsets", "calc"}}, true),
+                      "plugins: sdk-tools: permissions.toolsets must be a map of {name: mode}");
+    CHECK_THROWS_WITH(model->BuildLayer(json{{"default", "maybe"}}, nullptr, true),
+                      "plugins.d/sdk-tools.json: permissions.default must be \"allow\", "
+                      "\"ask\" or \"deny\"");
+    CHECK_THROWS_WITH(model->BuildLayer(nullptr, json{{"tools", {{"sdk__calc__add", "yes"}}}}, true),
+                      "plugins: sdk-tools: permissions.tools 'sdk__calc__add' must be "
+                      "\"allow\", \"ask\" or \"deny\"");
     // Rules match whole names: a glob or a non-sdk key would govern nothing
     // at the gate while the brief showed it to the model.
     CHECK_THROWS_WITH(model->BuildLayer(json{{"tools", {{"sdk__calc__*", "allow"}}}}, nullptr, true),
