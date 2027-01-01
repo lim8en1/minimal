@@ -165,11 +165,21 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
     // is still to come -- or while Start still runs seams of a task that
     // failed. Shared with the watcher, which gives it back as its very last
     // act; otherwise it goes when Start returns.
-    const auto slot = std::make_shared<common::InFlight::Hold>(watchers_);
-
+    const auto run_cleanup = [&args] {
+        if (!args.cleanup) return;
+        try {
+            args.cleanup();
+        } catch (...) {
+        }
+    };
+    std::shared_ptr<common::InFlight::Hold> slot;
     std::shared_ptr<TaskState> task;
     bool refused = false;
-    {
+    // Everything up to the registration allocates, and a throw out of it
+    // would leave the launched child with no owner -- the refusal's residue
+    // below -- so it is contained the same way before propagating.
+    try {
+        slot = std::make_shared<common::InFlight::Hold>(watchers_);
         std::lock_guard<std::mutex> start_lock(start_mutex_);
         if (args.max_running > 0 && CountRunning(args.session_id) >= args.max_running) {
             if (error != nullptr) {
@@ -190,6 +200,9 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
             tasks_[args.session_id].push_back(task);
             PruneFinishedLocked(tasks_[args.session_id]);
         }
+    } catch (...) {
+        run_cleanup();
+        throw;
     }
     if (refused) {
         // The caller launches the real process BEFORE this cap check (the
@@ -203,12 +216,7 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
         // shared start gate across that would wedge every OTHER session's
         // Start (refusals included) behind this one, contradicting the
         // lock's own documented "check + registration only" scope.
-        if (args.cleanup) {
-            try {
-                args.cleanup();
-            } catch (...) {
-            }
-        }
+        run_cleanup();
         return std::nullopt;
     }
 
@@ -302,12 +310,7 @@ std::optional<std::string> TaskRegistry::Start(StartArgs args, std::string* erro
             slot->Release();
         }).detach();
     } catch (...) {
-        if (args.cleanup) {
-            try {
-                args.cleanup();
-            } catch (...) {
-            }
-        }
+        run_cleanup();
         // The log and the event before the terminal state, as everywhere:
         // once the state reads terminal, nothing touches the handles again.
         try {

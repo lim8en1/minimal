@@ -51,8 +51,15 @@ std::string CappedBuffer::Render() {
     const std::size_t head_end = head_.size() - common::IncompleteUtf8Tail(head_);
     const std::size_t tail_start = common::Utf8CeilToBoundary(tail_, 0);
     const std::size_t omitted = dropped_ + (head_.size() - head_end) + tail_start;
-    return head_.substr(0, head_end) + "\n[" + std::to_string(omitted) + " bytes omitted]\n" +
-           tail_.substr(tail_start);
+    // Built in one reserved string: the pieces are up to the cap each, and
+    // substr-and-concatenate temporaries copied them twice.
+    const std::string marker = "\n[" + std::to_string(omitted) + " bytes omitted]\n";
+    std::string out;
+    out.reserve(head_end + marker.size() + (tail_.size() - tail_start));
+    out.append(head_, 0, head_end);
+    out.append(marker);
+    out.append(tail_, tail_start);
+    return out;
 }
 
 void CappedBuffer::Compact() {

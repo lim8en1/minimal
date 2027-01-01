@@ -112,7 +112,7 @@ ShellActionResult RunShellAction(const std::string& command, std::string_view st
         } else if (outcome.timed_out) {
             result.fail_reason = "timed out after " + std::to_string(effective.count()) + " ms";
         } else if (outcome.io_error) {
-            result.fail_reason = "poll: " + outcome.io_error_message;
+            result.fail_reason = outcome.io_error_message;
         } else {
             result.fail_reason = "exit status undetermined";
         }
