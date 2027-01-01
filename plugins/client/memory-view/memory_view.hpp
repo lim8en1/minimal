@@ -51,9 +51,12 @@ public:
     void Delete(const EntryKey& key);    // then refreshes the list
 
     std::uint64_t generation() const;    // bumped per landed list
+    std::uint64_t opens() const;         // bumped per Refresh: each open of the view
     std::optional<Listing> listing() const;
     std::optional<EntryDetail> entry() const;
-    std::string status() const;          // "" | "loading" | an error line
+    std::string status() const;          // the list's: "" | "loading" | an error line
+    // Why the opened entry is not there: "" while its get is out.
+    std::string entry_status() const;
 
 private:
     // Writes only while `seq` is the newest list request; a failed delete's
@@ -69,11 +72,15 @@ private:
     std::optional<Listing> listing_;
     std::optional<EntryDetail> entry_;
     std::uint64_t generation_ = 0;
+    std::uint64_t opens_ = 0;
     // The newest list / get request: an answer to an older one is dropped.
     std::uint64_t list_seq_ = 0;
     std::uint64_t entry_seq_ = 0;
     std::string delete_error_;  // a failed delete's, for the next list written
     std::string status_;
+    // The entry's own: an open that failed is no state of the list's (the
+    // list's menu bakes its status in, and kept the entry's error).
+    std::string entry_status_;
     // Last: destroyed first, while everything its tasks touch still exists.
     // Its thread starts with the first task -- the modal's first open -- not
     // at plugin load.

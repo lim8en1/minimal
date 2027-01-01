@@ -54,8 +54,8 @@ std::optional<EntryDetail> ParseEntry(const std::string& json);
 std::string RowId(const EntrySummary& entry);
 std::optional<EntryKey> KeyFromRowId(const std::string& id);
 
-// One row per entry: "fact   project  pin name -- description", with
-// "N tok · preview" as the muted detail. A non-empty filter matches name,
+// One row per entry, all in the label: "fact   project    12 tok  pin name
+// -- description  · preview" (no muted detail). A non-empty filter matches name,
 // description, type and scope, case-insensitively. Server order (by name).
 std::vector<client::MenuRow> BuildRows(const Listing& listing, const std::string& filter);
 

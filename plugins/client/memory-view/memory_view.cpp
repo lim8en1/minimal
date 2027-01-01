@@ -2,12 +2,17 @@
 
 #include <algorithm>
 #include <filesystem>
+#include <memory>
 #include <system_error>
 #include <sstream>
 #include <string>
 #include <utility>
 
+#include <ftxui/dom/node.hpp>
+#include <ftxui/screen/box.hpp>
+#include <ftxui/screen/screen.hpp>
 #include <ftxui/screen/terminal.hpp>
+#include <ftxui/util/autoreset.hpp>
 #include <nlohmann/json.hpp>
 
 #include "minimal/client/sdk/json_fields.hpp"
@@ -21,6 +26,43 @@ namespace {
 constexpr const char* kServerPlugin = "memory";
 
 enum class Mode { kList, kEntry, kConfirm };
+
+// A body line drawn from its `skip`th wrapped row on (clamped to its last),
+// reporting in `rows` how many rows it wraps into at the width it got. The
+// body scrolls by source line; a line taller than the window -- a long
+// paragraph -- would otherwise keep its tail out of reach.
+class SkipRows final : public ftxui::Node {
+public:
+    SkipRows(ftxui::Element line, int skip, std::shared_ptr<int> rows)
+        : ftxui::Node(ftxui::unpack(std::move(line))), skip_(skip), rows_(std::move(rows)) {}
+
+    void ComputeRequirement() override {
+        Node::ComputeRequirement();
+        requirement_ = children_[0]->requirement();
+        const int total = std::max(1, requirement_.min_y);
+        *rows_ = total;
+        shown_skip_ = std::clamp(skip_, 0, total - 1);
+        requirement_.min_y = total - shown_skip_;
+    }
+
+    void SetBox(ftxui::Box box) override {
+        Node::SetBox(box);
+        ftxui::Box child = box;
+        child.y_min = box.y_min - shown_skip_;
+        children_[0]->SetBox(child);
+    }
+
+    void Render(ftxui::Screen& screen) override {
+        const ftxui::AutoReset<ftxui::Box> stencil(&screen.stencil,
+                                                   ftxui::Box::Intersection(box_, screen.stencil));
+        children_[0]->Render(screen);
+    }
+
+private:
+    int skip_;
+    int shown_skip_ = 0;
+    std::shared_ptr<int> rows_;
+};
 
 // One component, three modes. The list is the kit's filterable menu, rebuilt
 // in place when the feed has a newer snapshot (render-time rebuild keeps the
@@ -63,6 +105,14 @@ public:
 
 private:
     void RebuildIfStale() {
+        // Reopened: back to the list. The component outlives a close, and a
+        // reopen landed in the entry -- or the delete confirmation -- left up.
+        if (const auto opens = feed_->opens(); opens != seen_opens_) {
+            seen_opens_ = opens;
+            mode_ = Mode::kList;
+            scroll_ = 0;
+            row_skip_ = 0;
+        }
         const auto generation = feed_->generation();
         if (menu_ && generation == built_generation_) return;
         built_generation_ = generation;
@@ -90,6 +140,7 @@ private:
                     if (const auto key = KeyFromRowId(row.id)) {
                         key_ = *key;
                         scroll_ = 0;
+                        row_skip_ = 0;
                         feed_->Open(*key);
                         mode_ = Mode::kEntry;
                     }
@@ -102,7 +153,7 @@ private:
                 [this](const ftxui::Event& event, const client::MenuContext& ctx,
                        const std::function<void()>&) {
                     if (event != ftxui::Event::CtrlD) return false;
-                    if (ctx.rows.empty()) return true;
+                    if (ctx.selected < 0) return true;   // nothing selectable
                     if (const auto key = KeyFromRowId(ctx.rows[ctx.selected].id)) {
                         key_ = *key;
                         back_ = Mode::kList;
@@ -135,8 +186,11 @@ private:
         Elements rows;
         Elements pinned;
         if (!entry) {
-            const std::string status = feed_->status();
-            rows.push_back(text(status.empty() ? " (loading...)" : " " + status) | muted);
+            // A failure in the error role: muted, it read as still loading.
+            const std::string status = feed_->entry_status();
+            rows.push_back(status.empty()
+                               ? text(" (loading...)") | muted
+                               : paragraph(" " + status) | color(theme.ColorFor("error")));
         } else {
             const EntrySummary& s = entry->summary;
             title = client::StripControlChars(s.name) + " · " + s.type + ", " + s.scope +
@@ -153,8 +207,10 @@ private:
                 // Split first, then strip each line: stripping drops the
                 // newlines too, and the whole body became one line.
                 std::istringstream lines(entry->body);
+                // Tabs expanded first: stripped as control characters, the
+                // indentation of saved code or markdown was lost.
                 for (std::string line; std::getline(lines, line);) {
-                    split_lines_.push_back(client::StripControlChars(line));
+                    split_lines_.push_back(client::StripControlChars(client::ExpandTabs(line)));
                 }
             }
             const auto& body = split_lines_;
@@ -164,7 +220,11 @@ private:
                 static_cast<std::size_t>(std::max(1, ftxui::Terminal::Size().dimy));
             const std::size_t first = static_cast<std::size_t>(scroll_);
             for (std::size_t i = first; i < body.size() && i - first < visible; ++i) {
-                rows.push_back(paragraph(body[i].empty() ? " " : body[i]));
+                Element line = paragraph(body[i].empty() ? " " : body[i]);
+                if (i == first) {
+                    line = std::make_shared<SkipRows>(std::move(line), row_skip_, top_line_rows_);
+                }
+                rows.push_back(std::move(line));
             }
             pinned.push_back(text(client::StripControlChars(entry->path)) | muted);
         }
@@ -187,12 +247,32 @@ private:
             mode_ = Mode::kConfirm;
             return true;
         }
-        if (event == Event::ArrowDown) scroll_ = std::min(scroll_ + 1, std::max(0, line_count_ - 1));
-        if (event == Event::ArrowUp) scroll_ = std::max(0, scroll_ - 1);
-        if (event == Event::PageDown) {
-            scroll_ = std::min(scroll_ + kPageLines, std::max(0, line_count_ - 1));
+        // A row at a time through the top line's wrapped rows, then on to
+        // the next line; pages step whole lines.
+        const int last_line = std::max(0, line_count_ - 1);
+        if (event == Event::ArrowDown) {
+            if (row_skip_ + 1 < *top_line_rows_) {
+                ++row_skip_;
+            } else if (scroll_ < last_line) {
+                ++scroll_;
+                row_skip_ = 0;
+            }
         }
-        if (event == Event::PageUp) scroll_ = std::max(0, scroll_ - kPageLines);
+        if (event == Event::ArrowUp) {
+            if (row_skip_ > 0) {
+                row_skip_ = std::min(row_skip_, *top_line_rows_) - 1;
+            } else {
+                scroll_ = std::max(0, scroll_ - 1);
+            }
+        }
+        if (event == Event::PageDown) {
+            scroll_ = std::min(scroll_ + kPageLines, last_line);
+            row_skip_ = 0;
+        }
+        if (event == Event::PageUp) {
+            scroll_ = std::max(0, scroll_ - kPageLines);
+            row_skip_ = 0;
+        }
         return !event.is_mouse();  // a modal: keys go nowhere else
     }
 
@@ -231,12 +311,16 @@ private:
     plugins::HostUi* ui_;
     ftxui::Component menu_;
     std::uint64_t built_generation_ = 0;
+    std::uint64_t seen_opens_ = 0;
     // The filter and selection survive a rebuild (a delete's refresh).
     std::shared_ptr<client::MenuMemory> memory_ = std::make_shared<client::MenuMemory>();
     Mode mode_ = Mode::kList;
     Mode back_ = Mode::kList;  // where a cancelled confirmation returns
     EntryKey key_;
     int scroll_ = 0;
+    int row_skip_ = 0;   // rows of the top line scrolled past (SkipRows)
+    // How many rows the top line wrapped into, as last drawn.
+    std::shared_ptr<int> top_line_rows_ = std::make_shared<int>(1);
     int line_count_ = 0;
     // The open entry's body split into lines, and the body it was split from.
     std::string split_source_;
@@ -281,12 +365,14 @@ void MemoryFeed::Refresh() {
         if (session != session_id_) {
             listing_.reset();
             entry_.reset();
+            entry_status_.clear();
             ++entry_seq_;
             delete_error_.clear();
         }
         session_id_ = session;
         if (!listing_) status_ = "loading";
         ++generation_;
+        ++opens_;
         seq = ++list_seq_;
     }
     worker_.Post([this, session, seq] { FetchList(session, seq); });
@@ -299,7 +385,7 @@ void MemoryFeed::Open(const EntryKey& key) {
         std::lock_guard<std::mutex> lock(mu_);
         session = session_id_;
         entry_.reset();
-        status_.clear();
+        entry_status_.clear();
         seq = ++entry_seq_;
     }
     worker_.Post([this, session, key, seq] {
@@ -325,7 +411,7 @@ void MemoryFeed::Open(const EntryKey& key) {
             // screen.
             if (seq != entry_seq_) return;
             entry_ = std::move(entry);
-            if (!entry_) status_ = failure;
+            if (!entry_) entry_status_ = failure;
         }
         if (ui_ != nullptr) ui_->RequestRedraw();
     });
@@ -357,7 +443,9 @@ void MemoryFeed::Delete(const EntryKey& key) {
         // refresh first dropped it.
         {
             std::lock_guard<std::mutex> lock(mu_);
-            if (session == session_id_) delete_error_ = error;
+            // A success clears nothing: an earlier delete's failure may be
+            // waiting for the list this one's refetch writes.
+            if (session == session_id_ && !error.empty()) delete_error_ = error;
         }
         FetchList(session, seq);
     });
@@ -406,6 +494,16 @@ std::optional<EntryDetail> MemoryFeed::entry() const {
 std::string MemoryFeed::status() const {
     std::lock_guard<std::mutex> lock(mu_);
     return status_;
+}
+
+std::uint64_t MemoryFeed::opens() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return opens_;
+}
+
+std::string MemoryFeed::entry_status() const {
+    std::lock_guard<std::mutex> lock(mu_);
+    return entry_status_;
 }
 
 // --- view -----------------------------------------------------------------------

@@ -143,7 +143,7 @@ public:
             return json{{"entry",
                          {{"name", "ci"}, {"type", "fact"}, {"scope", "project"}, {"tokens", 12},
                           {"description", "CI runs on buildkite"},
-                          {"body", "Not GitHub Actions.\nBuildkite since 2025.\n"},
+                          {"body", body},
                           {"path", "/p/.minimal/memory/ci.md"}}}}
                 .dump();
         }
@@ -171,6 +171,7 @@ public:
     }
 
     std::atomic<bool> unavailable{false};   // every call answers nothing
+    std::string body = "Not GitHub Actions.\nBuildkite since 2025.\n";   // set before the get
 
     std::vector<std::string> WaitFor(std::size_t count) {
         std::unique_lock<std::mutex> lock(mtx_);
@@ -252,6 +253,77 @@ TEST_CASE("memory-view: the component lists, opens an entry and deletes after co
     CHECK(calls[2] == R"(memory delete {"name":"ci","scope":"project","session_id":"s1","type":"fact"})");
     CHECK(FrameWith(component, "nothing saved").find("nothing saved") != std::string::npos);
     CHECK_FALSE(aware->WantsEscape());
+}
+
+TEST_CASE("memory-view: a reopen starts at the list, not a confirmation left up",
+          "[memory_view]") {
+    FakeApi api;
+    FakeFocus focus;
+    minimal::client::Theme theme;
+    auto feed = std::make_shared<MemoryFeed>(&api, &focus, nullptr);
+    auto component = MemoryView::MakeComponent(feed, &minimal_test::CoreWidgetKit(), &theme, nullptr);
+    feed->Refresh();
+    FrameWith(component, "house-style");
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
+    FrameWith(component, "Buildkite since 2025.");
+    minimal::testing::SendEvent(component, ftxui::Event::Character('d'));
+    REQUIRE(minimal::testing::RenderFrame(component, 120, 30).find("delete memory entry?") !=
+            std::string::npos);
+    feed->Refresh();   // the view closed and opened again (OnShow)
+    const std::string frame = minimal::testing::RenderFrame(component, 120, 30);
+    CHECK(frame.find("delete memory entry?") == std::string::npos);
+    minimal::testing::SendEvent(component, ftxui::Event::Character('y'));   // no delete
+    // One worker, in order: a delete 'y' sent would come before this list.
+    feed->Refresh();
+    const auto calls = api.WaitFor(4);
+    REQUIRE(calls.size() >= 4);
+    for (const auto& call : calls) CHECK(call.find("memory delete") == std::string::npos);
+}
+
+TEST_CASE("memory-view: a body line taller than the window scrolls a row at a time",
+          "[memory_view]") {
+    FakeApi api;
+    std::string line;
+    for (int i = 0; i < 400; ++i) {
+        const std::string n = std::to_string(i);
+        line += "w" + std::string(3 - n.size(), '0');
+        line += n;
+        line += ' ';
+    }
+    api.body = line;
+    api.body += "\n\tindented\n";
+    FakeFocus focus;
+    minimal::client::Theme theme;
+    auto feed = std::make_shared<MemoryFeed>(&api, &focus, nullptr);
+    auto component = MemoryView::MakeComponent(feed, &minimal_test::CoreWidgetKit(), &theme, nullptr);
+    feed->Refresh();
+    FrameWith(component, "house-style");
+    minimal::testing::SendEvent(component, ftxui::Event::Return);
+    std::string frame = FrameWith(component, "w000");
+    REQUIRE(frame.find("w000") != std::string::npos);
+    REQUIRE(frame.find("w399") == std::string::npos);
+    // Down walks the long line's rows: its tail comes into view before the
+    // line after it takes the top.
+    bool tail = false;
+    for (int i = 0; i < 60 && !tail; ++i) {
+        minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
+        frame = minimal::testing::RenderFrame(component, 120, 30);
+        tail = frame.find("w399") != std::string::npos;
+    }
+    INFO(frame);
+    CHECK(tail);
+    CHECK(frame.find("w000") == std::string::npos);
+    // A tab in the body is expanded, not dropped (the line after, further down).
+    bool indented = false;
+    for (int i = 0; i < 60 && !indented; ++i) {
+        indented = frame.find("    indented") != std::string::npos;
+        minimal::testing::SendEvent(component, ftxui::Event::ArrowDown);
+        frame = minimal::testing::RenderFrame(component, 120, 30);
+    }
+    CHECK(indented);
+    // Up walks back to the line's first row.
+    for (int i = 0; i < 200; ++i) minimal::testing::SendEvent(component, ftxui::Event::ArrowUp);
+    CHECK(minimal::testing::RenderFrame(component, 120, 30).find("w000") != std::string::npos);
 }
 
 // A tab whose list fails must not show the previous tab's entries as its own.
@@ -360,7 +432,11 @@ public:
                           {"body", "body of " + session}, {"path", "/p/ci.md"}}}}
                 .dump();
         }
-        if (method == "delete") return R"({"ok": false, "error": "locked"})";
+        if (method == "delete") {
+            // The first `failing_deletes` fail; the rest succeed.
+            if (failing_deletes-- > 0) return R"({"ok": false, "error": "locked"})";
+            return R"({"ok": true})";
+        }
         return std::nullopt;
     }
     std::optional<minimal::v1::ListModelsResponse> ListModels(bool, std::string*) override {
@@ -393,6 +469,7 @@ public:
     }
 
     std::atomic<bool> get_error{false};
+    std::atomic<int> failing_deletes{1 << 20};   // every delete fails unless set
 
 private:
     std::mutex mtx_;
@@ -468,7 +545,7 @@ TEST_CASE("memory-view: an entry answer for an older open is dropped", "[memory_
     api.Release(1);
     REQUIRE(api.WaitCalled(2));  // s1's get answer has been handled
     CHECK_FALSE(feed.entry().has_value());
-    CHECK(feed.status().empty());
+    CHECK(feed.entry_status().empty());
     api.Release(3);
     REQUIRE(WaitUntil([&] { return feed.entry().has_value(); }));
     CHECK(feed.entry()->body == "body of s2");
@@ -508,8 +585,10 @@ TEST_CASE("memory-view: an entry the endpoint refuses shows the endpoint's reaso
     api.Release(10);
     feed.Refresh();
     feed.Open({"ci", "fact", "project"});
-    REQUIRE(WaitUntil([&] { return !feed.status().empty() && feed.status() != "loading"; }));
-    CHECK(feed.status() == "could not open: no such entry");
+    REQUIRE(WaitUntil([&] { return !feed.entry_status().empty(); }));
+    CHECK(feed.entry_status() == "could not open: no such entry");
+    // The list's status is the list's: the entry's failure is not on it.
+    CHECK(feed.status().empty());
 }
 
 TEST_CASE("memory-view: a list still loading claims no project facts", "[memory_view]") {
@@ -556,5 +635,21 @@ TEST_CASE("memory-view: a failed delete's reason survives a refresh that superse
     feed.Refresh();                         // queued behind the delete and its refetch
     api.Release(10);
     REQUIRE(api.WaitCalled(3));             // delete, its refetch, the refresh's list
+    CHECK(WaitUntil([&] { return feed.status() == "delete failed: locked"; }));
+}
+
+TEST_CASE("memory-view: a later delete that succeeds keeps an earlier one's failure",
+          "[memory_view]") {
+    GatedApi api;
+    api.failing_deletes = 1;
+    FakeFocus focus;
+    MemoryFeed feed(&api, &focus, nullptr);
+    api.Release(0);
+    feed.Refresh();                          // call 0
+    REQUIRE(WaitUntil([&] { return feed.listing().has_value(); }));
+    feed.Delete({"ci", "fact", "project"});   // call 1 fails; call 2, its refetch, is superseded
+    feed.Delete({"ci", "fact", "project"});   // call 3 succeeds; call 4 its refetch
+    api.Release(10);
+    REQUIRE(api.WaitCalled(4));
     CHECK(WaitUntil([&] { return feed.status() == "delete failed: locked"; }));
 }
