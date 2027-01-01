@@ -33,9 +33,9 @@ std::string RenderModelRules(const tools::ModelRules& rules);
 // variation. Tools a permission model claims are left to `models` (one per
 // model, its DescribeForModel); `undescribed`, the keys of a model that lists
 // nothing, get a line saying so. Each listed rule's brief note
-// (tools::BriefNote::allow_only) follows the lines, once, for a rule whose
-// allow patterns gate it (a mode that is not allow). `narrowed`: an
-// operator-only floor may deny more than these say.
+// (tools::BriefNote::allow_only) follows the lines, once. Empty when there
+// is nothing to list. `narrowed`: an operator-only floor may deny more than
+// these say.
 std::string DescribeAllowOnly(const tools::PermissionPolicy& policy,
                               const std::vector<std::string>& keys,
                               const std::vector<tools::ModelRules>& models, bool narrowed,
