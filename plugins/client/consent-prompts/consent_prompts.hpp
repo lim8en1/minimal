@@ -31,14 +31,22 @@
 
 #include <memory>
 
+#include "minimal/client/sdk/host.hpp"
 #include "minimal/client/sdk/views.hpp"
 #include "minimal/client/sdk/widgets.hpp"
+#include "typing_guard.hpp"
 
 namespace minimal::client::consent_prompts {
 
 // The three renderers, drawing with `widgets` (the host's kit; host-owned);
 // the batched list matches its keys through `keys` (null: the defaults).
+// `timing`: their typing guard's (null: no guard).
 std::vector<std::unique_ptr<plugins::PromptRenderer>> MakeRenderers(
-    const plugins::WidgetKit* widgets, const plugins::ActionKeys* keys = nullptr);
+    const plugins::WidgetKit* widgets, const plugins::ActionKeys* keys = nullptr,
+    std::shared_ptr<const KeyTiming> timing = nullptr);
+
+// The guard's timing in the TUI: the configured window, the steady clock,
+// and the host's last key and frame timer (`ui` null: its own keys only).
+std::shared_ptr<const KeyTiming> HostTiming(const ConsentConfig& config, plugins::HostUi* ui);
 
 }  // namespace minimal::client::consent_prompts

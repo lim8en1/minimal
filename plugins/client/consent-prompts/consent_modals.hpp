@@ -38,6 +38,7 @@
 #include "minimal/client/sdk/theme.hpp"
 #include "minimal/client/sdk/views.hpp"
 #include "minimal/client/sdk/widgets.hpp"
+#include "typing_guard.hpp"
 
 namespace minimal::client::consent_prompts {
 
@@ -94,26 +95,31 @@ struct PermissionVerdict {
 // picked -- immediately, with no separate confirm step (a click is a
 // deliberate, aimed action). Grants sent only ride an Allow. "deny with
 // message" opens an inline input: Enter sends it (an empty message degrades
-// to a plain Deny), Escape backs out to the list. For every KEYBOARD path
-// (not clicks -- see above), nothing but Escape answers or toggles a grant
-// until the modal is armed, so a stray key landing in the same input batch
-// as the request's own arrival cannot act on an unread prompt. THE TYPING
-// RULE: a character before it is armed, or one that is none of its keys, is
-// text meant elsewhere; from then on every key but Escape is too, until an
-// arrow or Tab. Only an arrow, Tab or a first Return (which itself answers
-// nothing) arms it; a character or an editing key never does. Ctrl+C always
-// falls through to the root dispatch's turn-cancel branch.
+// to a plain Deny), Escape backs out to the list. THE TYPING GUARD
+// (typing_guard.hpp): a prompt that appears while the user is typing takes
+// every key but Escape as typing -- its digits and the sentence's Enter
+// included -- until the keys stop for the quiet window, or an arrow, Tab or
+// a click anywhere in the modal arms it; so does a key that is none of its
+// own (a letter, a space on an answer row). One that appears while they are
+// not answers its first key. Ctrl+C always falls through to the root
+// dispatch's turn-cancel branch.
 // `asker`/`origin`: who asks (PromptView's); marked when it is another
-// member than the one the chat shows.
+// member than the one the chat shows. `timing`: the guard's clock and the
+// host's last key (null: no guard).
 ftxui::Component MakePermissionModal(const PendingPermission& request, GrantToggles& toggles,
                                      const plugins::WidgetKit& widgets, const Theme& theme,
                                      std::function<void(PermissionVerdict verdict)> on_answer,
-                                     std::string asker = {}, plugins::PromptOrigin origin = {});
+                                     std::string asker = {}, plugins::PromptOrigin origin = {},
+                                     std::shared_ptr<const KeyTiming> timing = nullptr);
 
+// The guard as above; ←/→ and Tab move between the options and arm it, a
+// click on one answers. With no safe option the first Enter on a modal
+// nothing touched yet only arms it.
 ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
                                        const plugins::WidgetKit& widgets, const Theme& theme,
                                        std::function<void(std::string chosen)> on_answer,
-                                       std::string asker = {}, plugins::PromptOrigin origin = {});
+                                       std::string asker = {}, plugins::PromptOrigin origin = {},
+                                       std::shared_ptr<const KeyTiming> timing = nullptr);
 
 // The marking of a question another member of the unit asks: the
 // `⤷ from <asker> › "<its title>"` badge in the tool color, reversed, and the
@@ -167,14 +173,13 @@ std::vector<plugins::DeclaredAction> BatchActions();
 // for this run" for the item's offers; open hands the item to its own
 // permission prompt (deny with a message, deny and stop, its whole
 // preview) -- the list has no text field. Escape denies every item still
-// waiting. The arming and typing rules are the permission modal's: a
-// character before the list is armed, or one that is none of its keys, is
-// typing, and only a navigation key resumes answering; only a navigation key
-// or a Return arms it (the Return only arms). `keys` null: the defaults.
+// waiting. The typing guard is the permission modal's: while the user is
+// typing, an action key is typing too; an arrow, Tab or a click in the list
+// arms it. `keys` null: the defaults.
 //
 // What a list leaves the list that replaces it: the item its cursor is on
 // (its id), whether the user has armed it, whether their last key was text
-// meant elsewhere (the typing rule), and the items still waiting whose
+// meant elsewhere (the typing guard), and the items still waiting whose
 // offers they ticked (item id -> the offers' keys). Kept current as keys
 // arrive.
 struct BatchCarry {
@@ -187,11 +192,12 @@ struct BatchCarry {
 // `carry`: this list's, written as it changes (null: not kept). `from`: what
 // this list takes from the one it follows (null: nothing) -- all of its
 // carry when the user was answering in that one up to now (the payload's
-// `engaged`), else only its ticks. The new list keeps the typing rule where
+// `engaged`), else only its ticks. The new list keeps the typing guard where
 // the old one stood, and it starts armed on the old cursor's item only if
-// the old list was armed and that item is still listed: a key meant for the
-// old list must not be spent re-arming, and no key lands on an item the
-// user was not on. Otherwise it starts unarmed at the top. Ticks follow
+// the old list was armed and that item is still listed: no key lands on an
+// item the user was not on. Otherwise it starts at the top, armed only if
+// the keys have stopped (the guard), so the next key of a user who was
+// answering the old one is not spent on the new one unread. Ticks follow
 // their items by id, armed or not: an item still listed with the same offers
 // keeps its tick (a tick is never read as one for offers the user did not
 // see), a new one arrives unticked, and a gone one's tick goes with it.
@@ -200,6 +206,7 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
                                           const plugins::WidgetKit& widgets, const Theme& theme,
                                           std::function<void(BatchReply reply)> on_reply,
                                           std::shared_ptr<BatchCarry> carry = nullptr,
-                                          const BatchCarry* from = nullptr);
+                                          const BatchCarry* from = nullptr,
+                                          std::shared_ptr<const KeyTiming> timing = nullptr);
 
 }  // namespace minimal::client::consent_prompts

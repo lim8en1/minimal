@@ -33,4 +33,14 @@ inline constexpr std::size_t kBatchPreviewLines = 6;
 // 80-column modal, so a single long line cannot take the screen instead.
 inline constexpr std::size_t kBatchPreviewBytes = 480;
 
+// THE TYPING GUARD: a prompt that appears while the user is typing takes
+// their keys as typing (never as answers) until the keys stop this long; one
+// that appears while they are not takes its keys at once. Longer than the
+// pause between two words of a sentence, short enough that a user who
+// stopped to read is not kept waiting. config: typing_guard_ms (0: no guard).
+inline constexpr std::chrono::milliseconds kDefaultTypingGuard{600};
+// Its ceiling: past a few seconds a prompt that ignores its keys reads as
+// hung, and nobody pauses that long mid-sentence.
+inline constexpr std::chrono::milliseconds kMaxTypingGuard{5000};
+
 }  // namespace minimal::client::consent_prompts

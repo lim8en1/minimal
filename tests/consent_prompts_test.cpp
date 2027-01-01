@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
@@ -47,6 +48,44 @@ Theme TestTheme() {
 
 const plugins::WidgetKit& Kit() { return CoreWidgetKit(); }
 
+using std::chrono::milliseconds;
+
+// The typing guard's time, driven by hand: the clock, and the last key the
+// host took (one typed into the prompt editor). Frozen unless a test moves
+// it: keys sent back to back are typed together. Outlives the modals built
+// on it.
+class FakeKeys {
+public:
+    explicit FakeKeys(milliseconds quiet = kDefaultTypingGuard) {
+        auto made = std::make_shared<KeyTiming>();
+        made->quiet = quiet;
+        made->now = [this] { return now; };
+        made->last_key = [this] { return host_key; };
+        made->redraw_after = [this](milliseconds delay) { redraws.push_back(delay); };
+        timing = std::move(made);
+    }
+    FakeKeys(const FakeKeys&) = delete;
+    FakeKeys& operator=(const FakeKeys&) = delete;
+
+    // The user typed into the prompt editor just now.
+    void TypedElsewhere() { host_key = now; }
+    void Wait(milliseconds delay) { now += delay; }
+
+    KeyClock::time_point now = KeyClock::time_point{} + std::chrono::hours(1);
+    std::optional<KeyClock::time_point> host_key;
+    std::vector<milliseconds> redraws;
+    std::shared_ptr<const KeyTiming> timing;
+};
+
+ftx::Event LeftClick(int x, int y) {
+    ftx::Mouse click;
+    click.button = ftx::Mouse::Left;
+    click.motion = ftx::Mouse::Pressed;
+    click.x = x;
+    click.y = y;
+    return ftx::Event::Mouse("", click);
+}
+
 v1::GrantOffer MakeGrant(const std::string& key, const std::string& label) {
     v1::GrantOffer offer;
     offer.set_key(key);
@@ -75,13 +114,24 @@ client::PendingPermission CorePermissionRequest() {
     return request;
 }
 
-// The registered renderer for `kind`, the way core finds it.
+// The registered renderer for `kind`, the way core finds it. `timing`: the
+// typing guard's, when this call registers them (null: no guard). No
+// defaulted shared_ptr: a temporary argument to a call returning a reference
+// trips GCC's -Wdangling-reference.
 const plugins::PromptRenderer& Renderer(plugins::PromptRendererRegistry& registry,
-                                        std::string_view kind) {
+                                        std::string_view kind,
+                                        const std::shared_ptr<const KeyTiming>& timing) {
     if (registry.Find(kind) == nullptr) {
-        for (auto& renderer : MakeRenderers(&Kit())) registry.Register(std::move(renderer));
+        for (auto& renderer : MakeRenderers(&Kit(), nullptr, timing)) {
+            registry.Register(std::move(renderer));
+        }
     }
     return *registry.Find(kind);
+}
+const plugins::PromptRenderer& Renderer(plugins::PromptRendererRegistry& registry,
+                                        std::string_view kind) {
+    static const std::shared_ptr<const KeyTiming> kNoGuard;
+    return Renderer(registry, kind, kNoGuard);
 }
 
 }  // namespace
@@ -140,8 +190,11 @@ TEST_CASE("permission modal: typing meant for the prompt never answers it",
     GrantToggles toggles;
     const auto request = MakePermissionRequest();
     std::optional<PermissionVerdict> answered;
-    auto modal = MakePermissionModal(request, toggles, Kit(), theme,
-                                     [&](PermissionVerdict verdict) { answered = verdict; });
+    FakeKeys keys;
+    keys.TypedElsewhere();   // it appears mid-sentence
+    auto modal = MakePermissionModal(
+        request, toggles, Kit(), theme, [&](PermissionVerdict verdict) { answered = verdict; }, {},
+        {}, keys.timing);
     RenderFrame(modal);
 
     SECTION("space on an answer row picks nothing, armed or not") {
@@ -169,9 +222,9 @@ TEST_CASE("permission modal: typing meant for the prompt never answers it",
         CHECK(answered->choice == PermissionChoice::Allow);
     }
 
-    SECTION("the host's frame wake-ups do not arm it") {
+    SECTION("the host's frame wake-ups do not arm it before the pause") {
         SendEvent(modal, ftx::Event::Custom);
-        REQUIRE(SendEvent(modal, ftx::Event::Return));   // first key: arms only
+        REQUIRE(SendEvent(modal, ftx::Event::Return));   // the sentence's Enter
         CHECK_FALSE(answered.has_value());
     }
 
@@ -195,10 +248,11 @@ TEST_CASE("permission modal: typing meant for the prompt never answers it",
         CHECK(answered->choice == PermissionChoice::DenyAndStop);
     }
 
-    SECTION("an editing key arms nothing: the digit after it is typing") {
+    SECTION("an editing key is typing: the digit after it is too") {
         // A Backspace (or ctrl+w) fixing a typo armed the modal, and the
         // sentence's next digit answered.
-        SendEvent(modal, ftx::Event::Backspace);
+        keys.Wait(kDefaultTypingGuard);   // armed by the pause ...
+        SendEvent(modal, ftx::Event::Backspace);   // ... and typing again
         REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
         CHECK_FALSE(answered.has_value());
         CHECK(RenderFrame(modal).find("typing went here") != std::string::npos);
@@ -268,21 +322,29 @@ TEST_CASE("permission modal: with no grants offered, the footer omits the dead "
     CHECK(frame.find("tab:") == std::string::npos);
 }
 
-TEST_CASE("permission modal: a Return as the FIRST event arms but does not "
-          "approve; a second Return does") {
-    // Regression: a Return landing in the same input batch as the request's
-    // own arrival (a fast typist's unrelated keystroke, a paste's trailing
-    // newline) used to approve a tool call the user had not read yet.
+TEST_CASE("permission modal: Enter while the user is typing answers nothing; after the pause "
+          "it picks",
+          "[consent_prompts][type_ahead]") {
+    // A Return landing as the request arrives (a paste's trailing newline,
+    // the end of the sentence being typed) must not approve a tool call the
+    // user has not read.
     const auto theme = TestTheme();
     GrantToggles toggles;
     const auto request = MakePermissionRequest();
     std::optional<PermissionVerdict> answered;
-    auto modal = MakePermissionModal(request, toggles, Kit(), theme,
-                                     [&](PermissionVerdict verdict) { answered = verdict; });
+    FakeKeys keys;
+    keys.TypedElsewhere();
+    auto modal = MakePermissionModal(
+        request, toggles, Kit(), theme, [&](PermissionVerdict verdict) { answered = verdict; }, {},
+        {}, keys.timing);
+    RenderFrame(modal);
 
-    SendEvent(modal, ftx::Event::Return);   // arms, does not approve
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    keys.Wait(milliseconds(300));
+    REQUIRE(SendEvent(modal, ftx::Event::Return));   // still within the window of the last
     CHECK_FALSE(answered.has_value());
 
+    keys.Wait(kDefaultTypingGuard);
     REQUIRE(SendEvent(modal, ftx::Event::Return));   // the user's real answer
     REQUIRE(answered.has_value());
     CHECK(answered->choice == PermissionChoice::Allow);
@@ -302,23 +364,119 @@ TEST_CASE("permission modal: Escape still denies as the very first event") {
     CHECK(answered->choice == PermissionChoice::Deny);
 }
 
-TEST_CASE("permission modal: a digit as the FIRST event is typing; it neither picks nor arms") {
-    // The arming rule covers the deny answers too: a stray '4' must not stop
-    // the turn behind a prompt nobody has read -- nor pick it for the next
-    // Enter to send.
+TEST_CASE("permission modal: nobody typing as it appears: a digit answers at once",
+          "[consent_prompts][type_ahead]") {
+    // THE BUG: every first character counted as typing, so 1-4 never
+    // answered until an arrow was pressed.
     const auto theme = TestTheme();
     GrantToggles toggles;
     const auto request = MakePermissionRequest();
     std::optional<PermissionVerdict> answered;
-    auto modal = MakePermissionModal(request, toggles, Kit(), theme,
-                                     [&](PermissionVerdict verdict) { answered = verdict; });
+    FakeKeys keys;
+    SECTION("no key at all") {}
+    SECTION("the last key a window ago") {
+        keys.TypedElsewhere();
+        keys.Wait(kDefaultTypingGuard);
+    }
+    auto modal = MakePermissionModal(
+        request, toggles, Kit(), theme, [&](PermissionVerdict verdict) { answered = verdict; }, {},
+        {}, keys.timing);
+    const std::string frame = RenderFrame(modal);
+    CHECK(frame.find("typing went here") == std::string::npos);
+    CHECK(frame.find("1-4: choose") != std::string::npos);
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+    REQUIRE(answered.has_value());
+    CHECK(answered->choice == PermissionChoice::Deny);
+}
+
+TEST_CASE("permission modal: typing as it appears: digits are typing until the keys stop",
+          "[consent_prompts][type_ahead]") {
+    const auto theme = TestTheme();
+    GrantToggles toggles;
+    const auto request = MakePermissionRequest();
+    std::optional<PermissionVerdict> answered;
+    FakeKeys keys;
+    keys.TypedElsewhere();
+    keys.Wait(milliseconds(100));   // it appears 100 ms after the last key
+    auto modal = MakePermissionModal(
+        request, toggles, Kit(), theme, [&](PermissionVerdict verdict) { answered = verdict; }, {},
+        {}, keys.timing);
+    RenderFrame(modal);
 
     REQUIRE(SendEvent(modal, ftx::Event::Character("4")));
     CHECK_FALSE(answered.has_value());
-    CHECK(RenderFrame(modal).find("❯ 4. deny and stop") == std::string::npos);
+    std::string frame = RenderFrame(modal);
+    CHECK(frame.find("typing went here") != std::string::npos);
+    CHECK(frame.find("❯ 4. deny and stop") == std::string::npos);   // it picked nothing
+    // A frame is booked for when it arms by itself: the footer changes then.
+    REQUIRE_FALSE(keys.redraws.empty());
+    CHECK(keys.redraws.back() == kDefaultTypingGuard);
 
-    REQUIRE(SendEvent(modal, ftx::Event::Return));   // the sentence's Enter
+    // Continuous typing keeps it from arming: each key starts the window again.
+    for (int i = 0; i < 5; ++i) {
+        keys.Wait(kDefaultTypingGuard - milliseconds(1));
+        REQUIRE(SendEvent(modal, ftx::Event::Character("1")));
+        CHECK_FALSE(answered.has_value());
+    }
+
+    // The pause: the next frame drops the typing footer, and a digit answers.
+    keys.Wait(kDefaultTypingGuard);
+    frame = RenderFrame(modal);
+    CHECK(frame.find("typing went here") == std::string::npos);
+    CHECK(frame.find("1-4: choose") != std::string::npos);
+    REQUIRE(SendEvent(modal, ftx::Event::Character("1")));
+    REQUIRE(answered.has_value());
+    CHECK(answered->choice == PermissionChoice::Allow);
+}
+
+TEST_CASE("permission modal: a click anywhere in it arms it; one outside does not",
+          "[consent_prompts][type_ahead]") {
+    const auto theme = TestTheme();
+    GrantToggles toggles;
+    const auto request = MakePermissionRequest();
+    std::optional<PermissionVerdict> answered;
+    FakeKeys keys;
+    keys.TypedElsewhere();
+    auto modal = MakePermissionModal(
+        request, toggles, Kit(), theme, [&](PermissionVerdict verdict) { answered = verdict; }, {},
+        {}, keys.timing);
+    const std::string frame = RenderFrame(modal);
+    REQUIRE(SendEvent(modal, ftx::Event::Character("1")));   // typing
+    CHECK(RenderFrame(modal).find("typing went here") != std::string::npos);
+
+    CHECK_FALSE(SendEvent(modal, LeftClick(500, 500)));   // not on it
+    REQUIRE(SendEvent(modal, ftx::Event::Character("1")));
     CHECK_FALSE(answered.has_value());
+
+    // The summary line: no row of its own, but the modal's.
+    const int y = ScreenLineOf(frame, "run make");
+    REQUIRE(y >= 0);
+    REQUIRE(SendEvent(modal, LeftClick(5, y)));
+    CHECK_FALSE(answered.has_value());   // the click only arms
+    CHECK(RenderFrame(modal).find("typing went here") == std::string::npos);
+    REQUIRE(SendEvent(modal, ftx::Event::Character("1")));
+    REQUIRE(answered.has_value());
+    CHECK(answered->choice == PermissionChoice::Allow);
+}
+
+TEST_CASE("permission modal: typing_guard_ms 0 -- every key is its own at once",
+          "[consent_prompts][type_ahead]") {
+    const auto theme = TestTheme();
+    GrantToggles toggles;
+    const auto request = MakePermissionRequest();
+    std::optional<PermissionVerdict> answered;
+    FakeKeys keys(milliseconds(0));
+    keys.TypedElsewhere();
+    auto modal = MakePermissionModal(
+        request, toggles, Kit(), theme, [&](PermissionVerdict verdict) { answered = verdict; }, {},
+        {}, keys.timing);
+    RenderFrame(modal);
+    REQUIRE(SendEvent(modal, ftx::Event::Character("x")));   // none of its keys: still nothing
+    CHECK_FALSE(answered.has_value());
+    CHECK(RenderFrame(modal).find("typing went here") == std::string::npos);
+    REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+    REQUIRE(answered.has_value());
+    CHECK(answered->choice == PermissionChoice::Deny);
 }
 
 TEST_CASE("permission modal: once armed, a digit answers directly") {
@@ -431,26 +589,31 @@ TEST_CASE("permission modal: clicking a grant checkbox toggles it without "
 
 TEST_CASE("permission modal: a passive mouse move does not arm it") {
     // THE BUG this replaces: any mouse event -- including a hover with no
-    // click at all -- used to satisfy the arming rule, so a Return arriving
+    // click at all -- used to arm the modal, so a Return arriving
     // right after could answer a request the user had not deliberately
     // acted on yet.
     const auto theme = TestTheme();
     GrantToggles toggles;
     const auto request = MakePermissionRequest();
     std::optional<PermissionVerdict> answered;
-    auto modal = MakePermissionModal(request, toggles, Kit(), theme,
-                                     [&](PermissionVerdict verdict) { answered = verdict; });
+    FakeKeys keys;
+    keys.TypedElsewhere();
+    auto modal = MakePermissionModal(
+        request, toggles, Kit(), theme, [&](PermissionVerdict verdict) { answered = verdict; }, {},
+        {}, keys.timing);
+    const std::string frame = RenderFrame(modal);
 
     ftx::Mouse move;
     move.button = ftx::Mouse::None;
     move.motion = ftx::Mouse::Moved;
     move.x = 5;
-    move.y = 5;
+    move.y = ScreenLineOf(frame, "run make");
     SendEvent(modal, ftx::Event::Mouse("", move));   // a hover, not a click
 
-    REQUIRE(SendEvent(modal, ftx::Event::Return));   // must still only ARM
+    REQUIRE(SendEvent(modal, ftx::Event::Return));   // still the sentence's
     CHECK_FALSE(answered.has_value());
-    REQUIRE(SendEvent(modal, ftx::Event::Return));   // the user's real answer
+    REQUIRE(SendEvent(modal, LeftClick(5, move.y)));   // a click arms it
+    REQUIRE(SendEvent(modal, ftx::Event::Return));     // the user's real answer
     REQUIRE(answered.has_value());
     CHECK(answered->choice == PermissionChoice::Allow);
 }
@@ -560,7 +723,7 @@ TEST_CASE("confirmation modal: default focus is the cancel option, not the "
     CHECK(answers[0] == "cancel");
 }
 
-TEST_CASE("confirmation modal: after stray text only a navigation key answers",
+TEST_CASE("confirmation modal: after stray text only a navigation key or a pause answers",
           "[consent_prompts][type_ahead]") {
     const auto theme = TestTheme();
     PendingConfirmation request;
@@ -568,8 +731,10 @@ TEST_CASE("confirmation modal: after stray text only a navigation key answers",
     request.title = "clear the conversation?";
     request.options = {"Yes", "No"};
     std::vector<std::string> answers;
+    FakeKeys keys;
     auto modal = MakeConfirmationModal(
-        request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); });
+        request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); }, {},
+        {}, keys.timing);
     RenderFrame(modal);
     SendEvent(modal, ftx::Event::ArrowRight);                   // arms
     SendEvent(modal, ftx::Event::ArrowLeft);
@@ -614,7 +779,7 @@ TEST_CASE("confirmation modal: with no cancel option, the first Enter only arms 
 
 TEST_CASE("confirmation modal: a sentence typed as it opens answers nothing",
           "[consent_prompts][type_ahead]") {
-    // As in the permission modal and the list: a character never arms, so
+    // As in the permission modal and the list: a character is typing, so
     // the sentence's Enters that follow cannot confirm the focused option.
     const auto theme = TestTheme();
     PendingConfirmation request;
@@ -622,8 +787,10 @@ TEST_CASE("confirmation modal: a sentence typed as it opens answers nothing",
     request.title = "clear the conversation?";
     request.options = {"Yes", "No"};
     std::vector<std::string> answers;
+    FakeKeys keys;
     auto modal = MakeConfirmationModal(
-        request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); });
+        request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); }, {},
+        {}, keys.timing);
     RenderFrame(modal);
     for (const char* key : {"y", "e", "s", " ", "1"}) {
         REQUIRE(SendEvent(modal, ftx::Event::Character(key)));
@@ -639,7 +806,7 @@ TEST_CASE("confirmation modal: a sentence typed as it opens answers nothing",
     CHECK(answers[0] == "Yes");
 }
 
-TEST_CASE("confirmation modal: an editing key arms nothing", "[consent_prompts][type_ahead]") {
+TEST_CASE("confirmation modal: an editing key is typing", "[consent_prompts][type_ahead]") {
     // A Backspace fixing a typo armed it, and the sentence's Enter then
     // confirmed the focused option.
     const auto theme = TestTheme();
@@ -648,15 +815,89 @@ TEST_CASE("confirmation modal: an editing key arms nothing", "[consent_prompts][
     request.title = "clear the conversation?";
     request.options = {"Yes", "No"};
     std::vector<std::string> answers;
+    FakeKeys keys;
     auto modal = MakeConfirmationModal(
-        request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); });
+        request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); }, {},
+        {}, keys.timing);
     RenderFrame(modal);
     SendEvent(modal, ftx::Event::Backspace);
-    SendEvent(modal, ftx::Event::Return);   // only arms
+    REQUIRE(SendEvent(modal, ftx::Event::Return));   // the sentence's
+    CHECK(answers.empty());
+    keys.Wait(kDefaultTypingGuard);
+    REQUIRE(SendEvent(modal, ftx::Event::Return));   // no safe option: the first only arms
     CHECK(answers.empty());
     REQUIRE(SendEvent(modal, ftx::Event::Return));
     REQUIRE(answers.size() == 1);
     CHECK(answers[0] == "Yes");
+}
+
+TEST_CASE("confirmation modal: the typing guard -- idle, typing, a click, no guard",
+          "[consent_prompts][type_ahead]") {
+    const auto theme = TestTheme();
+    PendingConfirmation request;
+    request.kind = "delete_session";
+    request.title = "delete this session?";
+    request.detail = "this cannot be undone";
+    request.options = {"delete", "cancel"};
+    request.safe_option = "cancel";
+    std::vector<std::string> answers;
+    const auto make = [&](const FakeKeys& keys) {
+        return MakeConfirmationModal(
+            request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); },
+            {}, {}, keys.timing);
+    };
+
+    SECTION("nobody typing as it appears: Enter answers at once") {
+        FakeKeys keys;
+        auto modal = make(keys);
+        CHECK(RenderFrame(modal).find("typing went here") == std::string::npos);
+        REQUIRE(SendEvent(modal, ftx::Event::Return));
+        REQUIRE(answers.size() == 1);
+        CHECK(answers[0] == "cancel");
+    }
+    SECTION("typing as it appears: Enter is the sentence's until the keys stop") {
+        FakeKeys keys;
+        keys.TypedElsewhere();
+        auto modal = make(keys);
+        RenderFrame(modal);
+        for (int i = 0; i < 4; ++i) {
+            REQUIRE(SendEvent(modal, ftx::Event::Return));
+            keys.Wait(kDefaultTypingGuard - milliseconds(1));
+        }
+        CHECK(answers.empty());
+        CHECK(RenderFrame(modal).find("typing went here") != std::string::npos);
+        REQUIRE_FALSE(keys.redraws.empty());
+        CHECK(keys.redraws.back() == milliseconds(1));   // the tick that arms it
+        keys.Wait(milliseconds(1));
+        CHECK(RenderFrame(modal).find("enter: confirm") != std::string::npos);
+        REQUIRE(SendEvent(modal, ftx::Event::Return));
+        REQUIRE(answers.size() == 1);
+        CHECK(answers[0] == "cancel");
+    }
+    SECTION("a click anywhere in it arms it") {
+        FakeKeys keys;
+        keys.TypedElsewhere();
+        auto modal = make(keys);
+        const std::string frame = RenderFrame(modal);
+        REQUIRE(SendEvent(modal, ftx::Event::Return));
+        CHECK(answers.empty());
+        const int y = ScreenLineOf(frame, "this cannot be undone");
+        REQUIRE(y >= 0);
+        SendEvent(modal, LeftClick(10, y));   // the detail line: no button there
+        CHECK(answers.empty());
+        REQUIRE(SendEvent(modal, ftx::Event::Return));
+        REQUIRE(answers.size() == 1);
+        CHECK(answers[0] == "cancel");
+    }
+    SECTION("typing_guard_ms 0: Enter answers while typing") {
+        FakeKeys keys(milliseconds(0));
+        keys.TypedElsewhere();
+        auto modal = make(keys);
+        RenderFrame(modal);
+        REQUIRE(SendEvent(modal, ftx::Event::Return));
+        REQUIRE(answers.size() == 1);
+        CHECK(answers[0] == "cancel");
+    }
 }
 
 TEST_CASE("confirmation modal: with a cancel option the footer names every answering key",
@@ -791,8 +1032,7 @@ TEST_CASE("consent prompts: core's permission payload renders and Allow answers 
     CHECK(frame.find("tools-bash") != std::string::npos);
     CHECK(frame.find("/usr/bin/make") != std::string::npos);
 
-    REQUIRE(SendEvent(modal, ftx::Event::Return));            // first event: arms only
-    CHECK_FALSE(reply.has_value());
+    // Nobody typing (the renderers without a guard): the first key answers.
     REQUIRE(SendEvent(modal, ftx::Event::Character('1')));   // allow
     REQUIRE(reply.has_value());
     CHECK(reply->outcome == v1::PROMPT_OUTCOME_ANSWERED);
@@ -922,7 +1162,7 @@ struct BatchHarness {
             UnitPermission("c2", "s-c2", "read docs", false)};
         for (const auto& prompt : prompts) batch.items.emplace(prompt.key(), prompt);
         payload = client::PermissionBatchPayload(prompts);
-        modal = Renderer(registry, "permission_batch")
+        modal = Renderer(registry, "permission_batch", keys.timing)
                     .Make({.kind = "permission_batch", .payload = payload, .asker = ""}, theme,
                           [this](plugins::PromptReply reply) {
                               replies.push_back(reply);
@@ -950,6 +1190,7 @@ struct BatchHarness {
         return true;
     }
 
+    FakeKeys keys;   // nobody typing: the list takes its keys at once
     std::map<std::string, std::pair<std::string, std::vector<std::string>>> sent;
     client::PermissionSend send;
     plugins::PromptRendererRegistry registry;
@@ -1284,6 +1525,75 @@ TEST_CASE("approvals: prose that starts with an action key answers nothing",
     CHECK(h.sent.at("r1").first == "deny");
 }
 
+TEST_CASE("approvals: the typing guard -- idle, typing, a click, Enter, no guard",
+          "[consent_prompts][unit][batch][type_ahead]") {
+    SECTION("nobody typing as it appears: a digit answers at once") {
+        BatchHarness h;
+        CHECK(RenderFrame(h.modal, 100, 40).find("typing went here") == std::string::npos);
+        REQUIRE(SendEvent(h.modal, ftx::Event::Character("1")));
+        REQUIRE(h.sent.size() == 1);
+        CHECK(h.sent.at("r1").first == "allow");
+    }
+    SECTION("typing as it appears: digits and Enter are typing until the keys stop") {
+        FakeKeys keys;
+        keys.TypedElsewhere();
+        std::vector<BatchReply> replies;
+        std::vector<BatchItem> items(2);
+        items[0].request.request_id = "i1";
+        items[1].request.request_id = "i2";
+        auto modal = MakePermissionBatchModal(
+            std::move(items), nullptr, Kit(), TestTheme(),
+            [&](BatchReply reply) { replies.push_back(std::move(reply)); }, nullptr, nullptr,
+            keys.timing);
+        RenderFrame(modal, 100, 40);
+        // allow, allow all, open -- every one typing
+        for (const auto& key :
+             {ftx::Event::Character("1"), ftx::Event::Character("3"), ftx::Event::Return}) {
+            keys.Wait(milliseconds(200));
+            REQUIRE(SendEvent(modal, key));
+        }
+        CHECK(replies.empty());   // nothing allowed, nothing opened
+        CHECK(RenderFrame(modal, 100, 40).find("typing went here") != std::string::npos);
+        keys.Wait(kDefaultTypingGuard);
+        CHECK(RenderFrame(modal, 100, 40).find("typing went here") == std::string::npos);
+        REQUIRE(SendEvent(modal, ftx::Event::Character("1")));
+        REQUIRE(replies.size() == 1);
+        REQUIRE(replies[0].answers.size() == 1);
+        CHECK(replies[0].answers[0].id == "i1");
+        CHECK(replies[0].answers[0].allow);
+    }
+    SECTION("a click anywhere in the list arms it") {
+        BatchHarness h;
+        h.keys.TypedElsewhere();
+        const std::string frame = RenderFrame(h.modal, 100, 40);   // it shows
+        REQUIRE(SendEvent(h.modal, ftx::Event::Character("1")));   // typing
+        CHECK(h.sent.empty());
+        const int y = ScreenLineOf(frame, "waiting --");   // the header: no item
+        REQUIRE(y >= 0);
+        REQUIRE(SendEvent(h.modal, LeftClick(10, y)));
+        CHECK(h.sent.empty());   // the click only arms
+        REQUIRE(SendEvent(h.modal, ftx::Event::Character("1")));
+        REQUIRE(h.sent.size() == 1);
+        CHECK(h.sent.at("r1").first == "allow");
+    }
+    SECTION("typing_guard_ms 0: an action key answers while typing") {
+        FakeKeys keys(milliseconds(0));
+        keys.TypedElsewhere();
+        std::vector<BatchReply> replies;
+        std::vector<BatchItem> items(1);
+        items[0].request.request_id = "i1";
+        auto modal = MakePermissionBatchModal(
+            std::move(items), nullptr, Kit(), TestTheme(),
+            [&](BatchReply reply) { replies.push_back(std::move(reply)); }, nullptr, nullptr,
+            keys.timing);
+        RenderFrame(modal, 100, 40);
+        REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+        REQUIRE(replies.size() == 1);
+        REQUIRE(replies[0].answers.size() == 1);
+        CHECK_FALSE(replies[0].answers[0].allow);
+    }
+}
+
 namespace {
 
 // A frame with the hint row's no-break spaces read as spaces.
@@ -1341,12 +1651,14 @@ TEST_CASE("approvals: a rebound key answers once armed; its default no longer do
     items[1].request.request_id = "i2";
     items[1].request.tool_name = "bash";
     std::vector<BatchAnswer> answers;
-    auto modal = MakePermissionBatchModal(std::move(items), &keys, Kit(), theme,
-                                          [&](BatchReply reply) {
-                                              for (auto& answer : reply.answers) {
-                                                  answers.push_back(std::move(answer));
-                                              }
-                                          });
+    FakeKeys timing;
+    timing.TypedElsewhere();   // it appears mid-sentence
+    auto modal = MakePermissionBatchModal(
+        std::move(items), &keys, Kit(), theme,
+        [&](BatchReply reply) {
+            for (auto& answer : reply.answers) answers.push_back(std::move(answer));
+        },
+        nullptr, nullptr, timing.timing);
     const std::string frame = Spaced(RenderFrame(modal, 100, 30));
     INFO(frame);
     CHECK(frame.find("y: allow  ·  n: deny") != std::string::npos);
@@ -1489,7 +1801,7 @@ struct LayerHarness {
             registry.Register(std::make_unique<ThrowingRenderer>(broken, *makes, at_render));
         }
         registry.Register(std::make_unique<PlainPromptRenderer>());
-        for (auto& renderer : MakeRenderers(&Kit())) {
+        for (auto& renderer : MakeRenderers(&Kit(), nullptr, keys.timing)) {
             if (renderer->kind() == broken) continue;
             registry.Register(std::move(renderer));
         }
@@ -1521,10 +1833,13 @@ struct LayerHarness {
         if (!show_permission || *permission_child == nullptr) return "";
         return RenderFrame(*permission_child, 100, 50);
     }
-    bool Send(const ftx::Event& event) const {
+    // As the TUI's root does, the host notes a key before the prompt takes it.
+    bool Send(const ftx::Event& event) {
+        if (event != ftx::Event::Custom && !event.is_mouse()) keys.TypedElsewhere();
         return *permission_child != nullptr && (*permission_child)->OnEvent(event);
     }
 
+    FakeKeys keys;
     client::AppState app{nullptr};
     plugins::ViewRegistry views;
     std::vector<plugins::PluginViewEntry> plugin_views;
@@ -1676,11 +1991,13 @@ TEST_CASE("approvals: a new request rebuilds a list the user is in still armed, 
     CHECK(mark > after.find("run r1"));
     CHECK(mark < after.find("run c2"));
 
-    // A list nobody touched is rebuilt as before, unarmed: a digit is typing.
+    // A list nobody touched is rebuilt as any list is: while the user types
+    // elsewhere, a digit is typing.
     LayerHarness fresh;
     std::vector<client::AppState::UnitPrompt> untouched = {
         UnitPermission("r1", "s-root", "", true), UnitPermission("c1", "s-c1", "find callers", false)};
     fresh.layer->MaintainModals(untouched);
+    fresh.keys.TypedElsewhere();
     untouched.push_back(UnitPermission("c2", "s-c2", "read docs", false));
     fresh.layer->MaintainModals(untouched);
     REQUIRE(fresh.Send(ftx::Event::Character("1")));
@@ -2304,4 +2621,69 @@ TEST_CASE("approvals: a batch that faults when drawn is denied once, then out of
     CHECK_FALSE(h.show_permission);
     REQUIRE(*h.prompt_child != nullptr);
     CHECK(RenderFrame(*h.prompt_child, 100, 20).find("PLAIN-PROMPT") != std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// The typing guard's config and its timing in the TUI
+// ---------------------------------------------------------------------------
+
+TEST_CASE("consent prompts: typing_guard_ms is read strictly and bounded",
+          "[consent_prompts][config]") {
+    using nlohmann::json;
+    CHECK(ParseConsentConfig(json::object()).typing_guard == kDefaultTypingGuard);
+    CHECK(ParseConsentConfig({{"typing_guard_ms", 0}}).typing_guard == milliseconds(0));
+    CHECK(ParseConsentConfig({{"typing_guard_ms", 250}}).typing_guard == milliseconds(250));
+    CHECK(ParseConsentConfig({{"typing_guard_ms", kMaxTypingGuard.count()}}).typing_guard ==
+          kMaxTypingGuard);
+    CHECK(ParseConsentConfig({{"// why", "comments are fine"}}).typing_guard ==
+          kDefaultTypingGuard);
+    for (const json& bad : {json{{"typing_guard_ms", -1}},
+                            json{{"typing_guard_ms", kMaxTypingGuard.count() + 1}},
+                            json{{"typing_guard_ms", "600"}}, json{{"typing_guard_ms", 600.5}},
+                            json{{"typing_guard", 600}}}) {
+        INFO(bad.dump());
+        std::string error;
+        try {
+            ParseConsentConfig(bad);
+        } catch (const std::exception& thrown) {
+            error = thrown.what();
+        }
+        // Named by file and field, like every bundled plugin's.
+        CHECK(error.find("client-plugins.d/consent-prompts.json") != std::string::npos);
+        CHECK(error.find("typing_guard") != std::string::npos);
+    }
+}
+
+TEST_CASE("consent prompts: the TUI's timing reads the host's last key and books its frames",
+          "[consent_prompts][config]") {
+    class KeyUi final : public plugins::HostUi {
+    public:
+        void RequestRedraw() override {}
+        void RequestRedrawAfter(milliseconds delay) override { booked.push_back(delay); }
+        void ShowView(const std::string&) override {}
+        void CloseView(const std::string&) override {}
+        void SetPanelVisible(const std::string&, bool) override {}
+        void FocusPanel(const std::string&) override {}
+        std::vector<plugins::KeyBindingInfo> KeyBindings() const override { return {}; }
+        std::vector<client::CommandCatalogEntry> CommandCatalog() const override { return {}; }
+        std::vector<std::string> ThemeNames() const override { return {}; }
+        std::optional<KeyClock::time_point> LastKeyAt() const override { return last_key; }
+        std::optional<KeyClock::time_point> last_key;
+        std::vector<milliseconds> booked;
+    };
+    KeyUi ui;
+    ui.last_key = KeyClock::time_point{} + std::chrono::hours(2);
+    const auto timing = HostTiming(ConsentConfig{.typing_guard = milliseconds(900)}, &ui);
+    CHECK(timing->quiet == milliseconds(900));
+    REQUIRE(timing->last_key);
+    CHECK(timing->last_key() == ui.last_key);
+    REQUIRE(timing->redraw_after);
+    timing->redraw_after(milliseconds(42));
+    CHECK(ui.booked == std::vector<milliseconds>{milliseconds(42)});
+
+    // No ui seam: the guard sees its own keys only.
+    const auto alone = HostTiming(ConsentConfig{}, nullptr);
+    CHECK(alone->quiet == kDefaultTypingGuard);
+    CHECK_FALSE(alone->last_key);
+    CHECK_FALSE(alone->redraw_after);
 }

@@ -2296,11 +2296,19 @@ keys (they act only while the list is up):
 | `approvals.grant` | `space` | ticks "allow what it offers · this run" for it: the allow (its own, or allow all) then covers the same ask anywhere in the run |
 | `approvals.open` | `enter` | opens it in its own permission prompt: deny with a message, deny and stop, its whole preview |
 
-Escape denies every one still waiting. As in every prompt, a key typed
-while you are typing never answers: a character before the list is armed,
-or one that is none of its keys, is typing, and only ↑/↓ or Tab answers
-again -- so a sentence that starts with `1` answers nothing. When you are
-not typing, only ↑/↓, Tab or Enter arms the list, and Enter only arms it. A request joining the
+Escape denies every one still waiting. As in every consent prompt, a key
+typed while you are typing never answers (the **typing guard**): a prompt
+that appears within `typing_guard_ms` (600 ms) of your last key -- typed
+into the prompt, say -- takes every key but Escape as typing, its digits and
+Enter included, until you stop typing for that long; then it takes its keys
+(the footer says `typing went here` until then). ↑/↓, Tab or a click
+anywhere in it arms it at once. A key that is none of its own (a letter, a
+space between words) is typing too, and the wait starts again -- so a
+sentence that starts with `1` answers nothing. A prompt that appears while
+you are not typing answers its first key: `1` allows. The window is the
+`consent-prompts` plugin's setting, in `client-plugins.d/consent-prompts.json`:
+`{"typing_guard_ms": 600}` (`0` to `5000`; `0` turns the guard off, and every
+key answers at once). A request joining the
 list keeps the cursor, the arming and the ticks of the ones already listed;
 the new one arrives unticked.
 
