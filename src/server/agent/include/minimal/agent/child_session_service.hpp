@@ -99,10 +99,12 @@ struct ChildSpec {
     std::string agent_preset;       // preset key; empty: the parent's own
 
     // The model: `model` wins. Without it, the preset's own `model:` stands
-    // when it declares one; else `fallback_model` when it resolves (one that
-    // does not is logged and skipped); else the parent's model.
+    // when it declares one; else `default_model` when it resolves (one that
+    // does not is logged and skipped); else the parent's model. Not the
+    // per-turn fallback (settings `fallback_models`), which the child's own
+    // preset or the settings give it.
     std::optional<common::ModelRef> model;
-    std::optional<common::ModelRef> fallback_model;
+    std::optional<common::ModelRef> default_model;
 
     std::string task;  // the seed turn's text (prepare may rewrite it)
     // A bound on the child's tool rounds, at least 1. The preset's own

@@ -221,9 +221,10 @@ ChildSessions::Plan ChildSessions::Prepare(Session& parent, ChildSpec& spec) {
     Plan plan;
     const std::string& parent_id = spec.parent_session_id;
     // The EFFECTIVE preset (loop_), not the sticky Session::preset(): the
-    // default child preset and the fallback model are what this turn runs
-    // (a per-turn borrow included). Stable while the parent's turn runs,
-    // which is where a start comes from (a tool call of the parent's).
+    // default child preset and the model are what this turn runs (a
+    // per-turn borrow and a fallback model included). Stable while the
+    // parent's turn runs, which is where a start comes from (a tool call of
+    // the parent's).
     const AgentPreset& parent_preset = parent.loop().preset();
     const std::filesystem::path& project_root = parent.info().project_root;
     // The parent's own preset is the default: the one this turn runs (a
@@ -241,8 +242,9 @@ ChildSessions::Plan ChildSessions::Prepare(Session& parent, ChildSpec& spec) {
     };
 
     // The model, by precedence (child_session_service.hpp): the caller's
-    // explicit choice; the preset's own `model:`; the caller's fallback when
-    // it resolves; the parent's model.
+    // explicit choice; the preset's own `model:`; the caller's default model
+    // when it resolves; the parent's model -- the one this turn runs on, a
+    // fallback model included.
     plan.model = spec.model;
     // Why a child cannot be built is the operator's (a preset file's error,
     // providers.json and the models it defines): logged here; the caller
@@ -266,21 +268,21 @@ ChildSessions::Plan ChildSessions::Prepare(Session& parent, ChildSpec& spec) {
             // real Resolve() is paid for: the preset's own choice stands.
             plan.preset = presets_->Resolve(plan.preset_key, project_root, true, std::nullopt);
         } else {
-            std::optional<common::ModelRef> fallback;
-            if (spec.fallback_model) {
+            std::optional<common::ModelRef> model;
+            if (spec.default_model) {
                 // Cached only, as a session start resolves: never a catalog
                 // fetch on the child-start path.
-                if (presets_->providers().ResolveCached(*spec.fallback_model) != nullptr) {
-                    fallback = spec.fallback_model;
+                if (presets_->providers().ResolveCached(*spec.default_model) != nullptr) {
+                    model = spec.default_model;
                 } else {
-                    logger_.warn("session {}: child fallback model '{}' resolves to nothing in "
+                    logger_.warn("session {}: child default model '{}' resolves to nothing in "
                                  "providers.json; the child runs on its parent's model",
-                                 parent_id, spec.fallback_model->str());
+                                 parent_id, spec.default_model->str());
                 }
             }
-            if (!fallback) fallback = parent_preset.model_ref;
-            plan.preset = presets_->Resolve(plan.preset_key, project_root, true, fallback);
-            plan.model = std::move(fallback);
+            if (!model) model = parent_preset.model_ref;
+            plan.preset = presets_->Resolve(plan.preset_key, project_root, true, model);
+            plan.model = std::move(model);
         }
     } catch (const std::exception& e) {
         return cannot_start(e.what());

@@ -413,7 +413,7 @@ public:
         // `model:`, default_model, the parent's model. The same for a
         // continue: the task runs on what a new child would.
         child.model = request.model ? request.model : deps_.choices->Get(ctx.session_id);
-        child.fallback_model = config->default_model;
+        child.default_model = config->default_model;
         if (request.max_turns > 0) child.max_turns = request.max_turns;
         child.system_prefix_prompt = kSystemPrefixPrompt;
         // At the deepest level allowed, the child is never offered the tool
