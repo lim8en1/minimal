@@ -497,14 +497,17 @@ const auto& VendoredTable() {
             GoLanguage(),
         });
         // The fence labels that mean each language. (Set here, not in each
-        // XLanguage(): TypescriptLanguage starts from javascript's.)
+        // XLanguage(): TypescriptLanguage starts from javascript's.) Only
+        // labels the grammar parses: "tsx" (JSX in TypeScript) and "json5"
+        // (unquoted keys, single quotes) misparsed into wrong colors, where
+        // an unknown label renders plain.
         const std::pair<std::string_view, std::vector<std::string_view>> kAliases[] = {
             {"cpp", {"c++", "cc", "cxx", "h", "hpp", "c", "hh", "hxx"}},
             {"python", {"py", "python3"}},
             {"javascript", {"js", "jsx", "node", "mjs", "cjs"}},
-            {"typescript", {"ts", "tsx"}},
+            {"typescript", {"ts"}},
             {"bash", {"sh", "shell", "zsh"}},
-            {"json", {"jsonc", "json5"}},
+            {"json", {"jsonc"}},
             {"yaml", {"yml"}},
             {"rust", {"rs"}},
             {"go", {"golang"}},

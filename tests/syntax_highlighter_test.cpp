@@ -378,6 +378,9 @@ TEST_CASE("function names highlight through the registry's table, as the TUI bui
     CHECK(highlighter.CanonicalLanguageFor("py") == "python");
     CHECK(highlighter.CanonicalLanguageFor("YML") == "yaml");
     CHECK(highlighter.CanonicalLanguageFor("cobol").empty());
+    // A label the grammar cannot parse is not an alias: it renders plain.
+    CHECK(highlighter.CanonicalLanguageFor("tsx").empty());
+    CHECK(highlighter.CanonicalLanguageFor("json5").empty());
 }
 
 TEST_CASE("a highlighted line wider than its box wraps behind a marker instead of losing its tail",
