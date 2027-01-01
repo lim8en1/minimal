@@ -88,19 +88,25 @@ SkillRegistry& EnsureRegistry(const minimal::plugins::PluginRegistrationContext&
     return *registry;
 }
 
-// The registry's FindFor, as the cross-plugin contract asks it.
+// The registry's FindFor as the preset sees it (FindSeen), as the
+// cross-plugin contract asks it.
 class RegistrySkillNames final : public minimal::skills::SkillNames {
 public:
-    explicit RegistrySkillNames(const SkillRegistry& registry) : registry_(registry) {}
-    std::optional<std::filesystem::path> Find(const std::filesystem::path& project_root,
-                                              std::string_view name) const override {
-        const auto meta = registry_.FindFor(project_root, name);
+    RegistrySkillNames(const SkillRegistry& registry,
+                       const minimal::plugins::ServiceRegistry* services)
+        : registry_(registry), services_(services) {}
+    std::optional<std::filesystem::path> Find(
+        const std::filesystem::path& project_root, std::string_view name,
+        const minimal::config::PresetStates* preset_states) const override {
+        const auto meta =
+            minimal::skills::FindSeen(registry_, services_, project_root, name, preset_states);
         if (!meta) return std::nullopt;
         return meta->body_path;
     }
 
 private:
     const SkillRegistry& registry_;
+    const minimal::plugins::ServiceRegistry* services_;
 };
 
 }  // namespace
@@ -158,7 +164,7 @@ void minimal_plugin_register_reloadables(
 void minimal_plugin_register_services(minimal::plugins::ServiceRegistry& services,
                                       const minimal::plugins::PluginRegistrationContext& context) {
     // Process lifetime, like the registry it reads.
-    static RegistrySkillNames names(EnsureRegistry(context));
+    static RegistrySkillNames names(EnsureRegistry(context), context.services);
     services.Provide(std::string(minimal::skills::kSkillNamesServiceName),
                      static_cast<minimal::skills::SkillNames*>(&names));
 }

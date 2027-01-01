@@ -25,7 +25,9 @@ SkillAccess ResolvedFor(const agent::PresetToolContext& ctx, const SkillRegistry
 // The skill `name` for `project_root` as a session on a preset whose plugin
 // states are `states` (null: none) sees it: FindFor, except that a learned
 // skill the writer says the preset does not see is no skill at all -- the
-// gate and the tool answer for it as for a name nothing has. The writer is
+// gate and the tool answer for it as for a name nothing has, its load error
+// unsaid (one that failed to load where learned skills are written is judged
+// as a learned one: SkillMeta::learned_root). The writer is
 // Found in `services` per call (null, or not provided: every skill is seen).
 std::optional<SkillMeta> FindSeen(const SkillRegistry& registry,
                                   const plugins::ServiceRegistry* services,
@@ -34,7 +36,8 @@ std::optional<SkillMeta> FindSeen(const SkillRegistry& registry,
 
 // The `skill` tool's per-preset definition: the base schema plus the preset's
 // listing, or an EMPTY-named definition (tool withheld) when nothing is
-// listed and a skill saved during the session would not load either.
+// listed and a skill saved during the session would not load either -- nor
+// be seen, when the writer says the preset sees no learned skill at all.
 agent::PresetToolDefinitionBuilder MakeSkillDefinitionBuilder(
     const SkillRegistry& registry, const plugins::ServiceRegistry* services = nullptr);
 

@@ -289,7 +289,8 @@ namespace {
 class FakeSkillNames final : public minimal::skills::SkillNames {
 public:
     std::map<std::string, fs::path> declared;
-    std::optional<fs::path> Find(const fs::path&, std::string_view name) const override {
+    std::optional<fs::path> Find(const fs::path&, std::string_view name,
+                                 const minimal::config::PresetStates*) const override {
         const auto it = declared.find(std::string(name));
         if (it == declared.end()) return std::nullopt;
         return it->second;

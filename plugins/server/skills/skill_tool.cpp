@@ -65,7 +65,8 @@ ToolResult SkillTool::execute(const nlohmann::json& input, ToolContext& ctx) {
     // the global library, the same view the preset's listing in this tool's
     // description was built from. A learned skill in a memory scope the
     // preset does not read is not the session's: refused as a name no skill
-    // has, so the answer says nothing of what lies in that scope.
+    // has, so the answer says nothing of what lies in that scope -- asked
+    // before the load status, so a broken one's error is not said either.
     const auto meta = FindSeen(registry_, services_, ctx.project_root, name, ctx.preset_states);
     if (!meta) {
         return Error("unknown skill: " + name);

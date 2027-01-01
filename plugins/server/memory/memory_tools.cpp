@@ -223,17 +223,46 @@ const ScopeRules& RulesOf(const tools::ToolContext& ctx) {
 // A tool no scope is left for is not offered; a direct call is refused here.
 constexpr const char* kNoScope = "this tool is not available in this session";
 
+// The refusal for a name that is taken where the session cannot say by
+// what: it names no scope and no file.
+std::string NameTaken(const Entry& entry) {
+    return std::string("a ") + TypeName(entry.type) + " named " + entry.name +
+           " already exists and was not saved to memory: choose another name";
+}
+
+// Whether writing `entry` would overwrite a file of a scope this session may
+// not write: the two scopes' directories can be one (a config directory
+// inside the project, or linked into it), and then the project's file IS the
+// global one. Scanned as the target scope's, it would pass for the very
+// entry being replaced. Only an existing file: equivalent() compares what is
+// there.
+bool OverwritesOtherScope(const Entry& entry, const Locations& where, const ScopeRules& rules) {
+    const Scope other = entry.scope == Scope::kGlobal ? Scope::kProject : Scope::kGlobal;
+    if (other == Scope::kProject && where.project_root.empty()) return false;
+    // A scope the session writes lists its entries too, and the scan's
+    // refusal below names them: nothing there is hidden.
+    if (rules.Writes(other) && (other == Scope::kGlobal || where.project_trusted)) return false;
+    const std::filesystem::path theirs =
+        entry.type == EntryType::kFact ? FactsDir(other, where) / (entry.name + ".md")
+                                       : SkillsDir(other, where) / entry.name / "SKILL.md";
+    std::error_code ec;
+    return std::filesystem::equivalent(entry.path, theirs, ec) && !ec;
+}
+
 // Why `entry`, a skill, may not be saved under its name: a skill already
-// declared there -- a curated one in any root or scope the skills plugin
-// reads (a project skill shadows a global one, so a learned one would take
-// a curated one's place and its access rule), or a directory of that name
-// memory does not own. nullopt when the name is free, or names the very
-// learned skill being replaced.
+// declared there as the session sees it -- a curated one in any root or
+// scope the skills plugin reads (a project skill shadows a global one, so a
+// learned one would take a curated one's place and its access rule), or a
+// directory of that name memory does not own. A learned skill in a scope the
+// preset does not read is no declaration of the session's (the skills
+// plugin answers for `preset_states`): a refusal for it would say what lies
+// there. nullopt when the name is free, or names the very learned skill
+// being replaced.
 std::optional<std::string> SkillNameTaken(const MemoryRuntime& rt, const Entry& entry,
                                           bool replaced,
-                                          const std::filesystem::path& session_root) {
-    const std::string taken = "a skill named " + entry.name +
-                              " already exists and was not saved to memory: choose another name";
+                                          const std::filesystem::path& session_root,
+                                          const config::PresetStates* preset_states) {
+    const std::string taken = NameTaken(entry);
     std::error_code ec;
     // The skill's directory, not only its SKILL.md: a directory of that name
     // without one (supporting files left behind) is not memory's to write
@@ -246,7 +275,7 @@ std::optional<std::string> SkillNameTaken(const MemoryRuntime& rt, const Entry& 
     if (names == nullptr) return std::nullopt;
     // The session's own root: the skills plugin walks up from it, and
     // applies project trust itself.
-    const auto found = names->Find(session_root, entry.name);
+    const auto found = names->Find(session_root, entry.name, preset_states);
     if (!found) return std::nullopt;
     if (replaced && std::filesystem::equivalent(*found, entry.path, ec)) return std::nullopt;
     return taken;
@@ -357,6 +386,9 @@ public:
         }
 
         std::lock_guard<std::mutex> lock(rt.write_mu);
+        // First, and in words that say nothing of the other scope: one the
+        // preset does not read must not learn of its file from the refusal.
+        if (OverwritesOtherScope(entry, where, *rules)) return Error(NameTaken(entry));
         const std::vector<Entry> visible = ScanVisible(where, *rules);
         bool replaced = false;
         for (const auto& existing : visible) {
@@ -375,7 +407,8 @@ public:
                               : std::string()));
         }
         if (entry.type == EntryType::kSkill) {
-            if (auto taken = SkillNameTaken(rt, entry, replaced, ctx.project_root)) {
+            if (auto taken =
+                    SkillNameTaken(rt, entry, replaced, ctx.project_root, ctx.preset_states)) {
                 return Error(*taken);
             }
         }
