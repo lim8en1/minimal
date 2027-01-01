@@ -143,13 +143,13 @@ bool ListModel::Pump() {
 void ListModel::SetScope(const std::string& key) {
     if (key == scope_) return;
     remembered_[scope_] = Memory();
-    // What the top level holds -- unless nothing has landed yet (left while
-    // its restore, or a failed fetch, was all there was): then the count it
-    // was asked for stands.
-    if (const auto top = nodes_.find(""); top != nodes_.end() && !top->second.rows.empty()) {
-        remembered_[scope_].top_rows = static_cast<int>(top->second.rows.size());
-    } else if (restore_rows_ > 0) {
+    // What the top level holds (none included) once rows have landed; left
+    // while its restore was still on its way (or failed), the count it was
+    // asked for stands.
+    if (restore_rows_ > 0) {
         remembered_[scope_].top_rows = restore_rows_;
+    } else if (const auto top = nodes_.find(""); top != nodes_.end() && top->second.landed) {
+        remembered_[scope_].top_rows = static_cast<int>(top->second.rows.size());
     }
     const auto touch = [this](const std::string& scope) {
         recency_.erase(std::remove(recency_.begin(), recency_.end(), scope), recency_.end());

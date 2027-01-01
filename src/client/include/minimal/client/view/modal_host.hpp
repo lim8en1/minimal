@@ -38,8 +38,10 @@ ftxui::Element SealedEdges(ftxui::Element modal);
 // The plugin modal layer's host: MakeModalHost's focus behaviour (the shown
 // host is what ftxui::Modal() routes keys to) plus the two things plugin code
 // needs around it. A throw from the plugin's component -- render or event --
-// is contained and logged, never fatal (a throwing render draws nothing that
-// frame). And Escape is the HOST's: it calls `close` before the plugin sees
+// is contained and logged, never fatal. A render that throws is not asked
+// again: from that frame on the layer draws a line saying the view cannot
+// draw, takes every key, and closes on Escape without asking the view (no
+// EscapeAware below). And Escape is the HOST's: it calls `close` before the plugin sees
 // the key, because Modal() gives the layer exclusive input while it is shown,
 // so a plugin that never handles Escape would otherwise trap every key until
 // the terminal is killed.

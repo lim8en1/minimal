@@ -42,9 +42,9 @@
 // id it is asked for is dropped at the next heartbeat and not fetched again.
 //
 // REDRAW: on the stream, the host is asked for a frame only when the cache
-// changed -- a heartbeat that changes nothing repaints nothing. So does the
-// fallback poll: a frame for a poll that changed something, and one as soon
-// as a lost stream marks the cache stale (before the first poll answers).
+// changed -- a heartbeat that changes nothing repaints nothing. The fallback
+// poll asks for one per answered poll, and one as soon as a lost stream
+// marks the cache stale (before the first poll answers).
 //
 // STARTUP: the worker starts on the first SetFocus/Session call naming a
 // session. Until a tab has one there is nothing to show, and a segment hidden

@@ -112,8 +112,10 @@ std::vector<FormRow> PluginChecks(const nlohmann::json& describe);
 // "json_node" row that opens as a form of its own.
 nlohmann::json InferredDescribe(const nlohmann::json& value);
 // A map entry's draft back into `map` under its (possibly new) name. False,
-// with `error`, for an empty name, one starting with "//" (a comment key
-// every config reader skips), or one another entry already has.
+// with `error` and `map` untouched, for a draft that is not an object, an
+// empty (or non-string) name, one starting with "//" (a comment key every
+// config reader skips), or one another entry already has. A `map` that is
+// not an object becomes one only when the entry goes in.
 bool MapWithEntry(nlohmann::json& map, const std::string& old_key, nlohmann::json draft,
                   std::string& error);
 nlohmann::json MapWithout(const nlohmann::json& map, const std::string& key);
