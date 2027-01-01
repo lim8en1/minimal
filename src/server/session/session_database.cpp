@@ -2575,7 +2575,10 @@ std::optional<SessionSummary> SessionDatabase::GetSession(const std::string& ses
     SessionSummary summary = ReadSummaryRow(query.stmt);
     summary.last_result_json = ColumnTextOrEmpty(query.stmt, 26);
     summary.system_prefix_prompt = ColumnTextOrEmpty(query.stmt, 27);
-    summary.pause_state = PauseStateFromColumn(sqlite3_column_int(query.stmt, 28));
+    // A value SQLite could not keep as an integer is damaged too: paused.
+    summary.pause_state = sqlite3_column_type(query.stmt, 28) == SQLITE_INTEGER
+                              ? PauseStateFromColumn(sqlite3_column_int(query.stmt, 28))
+                              : PauseState::kPaused;
     return summary;
 }
 

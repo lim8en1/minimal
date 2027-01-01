@@ -1131,6 +1131,10 @@ private:
     // writes what is left. Never the reader, which must not block on the
     // store. Guarded by mutex_.
     PauseGate::State pause_saved_ = PauseGate::State::kNotPaused;
+    // The last pause write failed: pause_saved_ names what was tried, so the
+    // worker does not spin on a broken store, and Terminate tries it once
+    // more. Guarded by mutex_.
+    bool pause_save_failed_ = false;
     // Stores `state` (best effort: a failure is logged) and records it as
     // saved. Worker thread, or Terminate once the worker is done; never
     // under mutex_.

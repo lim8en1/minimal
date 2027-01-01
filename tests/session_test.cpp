@@ -3326,31 +3326,49 @@ TEST_CASE("an idle pause and resume are stored by the worker, with no provider c
     CHECK(fixture.store->PauseWrites() ==
           std::vector<session::PauseState>{session::PauseState::kPaused,
                                            session::PauseState::kNotPaused});
+    // The worker wrote them, never the reader (this thread).
+    for (const auto& writer : fixture.store->PauseWriters()) {
+        CHECK(writer != std::this_thread::get_id());
+    }
     CHECK(fixture.provider->call_count() == 0);
     CHECK(fixture.store->Outcomes().empty());
 }
 
 TEST_CASE("storing the pause runs no turn the pause holds", "[session][pause]") {
+    // The turn and a background result are queued while the worker is
+    // inside the pause's write: the write's wake must not turn into their
+    // pop or their wake.
     SessionFixture fixture;
     fixture.pause_auto_resume_on_submit = false;   // the turn is held
     fixture.wake_on_injection = true;              // and so is the wake
     fixture.Script(testing::TextResponse("held until resume"));
+    std::promise<void> in_write;
+    std::promise<void> release;
+    auto released = release.get_future().share();
+    bool first = true;
     fixture.Start();
+    fixture.store->during_pause_write = [&in_write, released, first]() mutable {
+        if (!std::exchange(first, false)) return;
+        in_write.set_value();
+        released.wait();
+    };
 
     fixture.session->SetPaused(true);
+    REQUIRE(in_write.get_future().wait_for(5s) == std::future_status::ready);
     REQUIRE(fixture.session->SubmitTurn("held"));
-    const auto deadline = std::chrono::steady_clock::now() + 5s;
-    while (fixture.store->PauseWrites().empty() && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(1ms);
-    }
-    REQUIRE(fixture.store->PauseWrites() ==
-            std::vector<session::PauseState>{session::PauseState::kPaused});
-    // A command behind the write still runs, and the turn is still held.
+    REQUIRE(fixture.session->QueueInjectedMessage(
+        llm::Message{llm::Role::User,
+                     {llm::ToolResultBlock{"bg-1", {llm::TextBlock{"task finished"}}, false}}}));
+    release.set_value();
+
+    // A command behind the write runs; the turn is still held, and nothing
+    // called the model.
     agent::QueuedCommand command;
     command.request_id = "after-write";
     command.name = "anything";
     REQUIRE(fixture.session->SubmitCommand(command));
     bool answered = false;
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
     while (!answered && std::chrono::steady_clock::now() < deadline) {
         for (const auto& event : fixture.DrainQueue()) {
             if (event.has_command_result() &&
@@ -3361,6 +3379,7 @@ TEST_CASE("storing the pause runs no turn the pause holds", "[session][pause]") 
         std::this_thread::sleep_for(1ms);
     }
     CHECK(answered);
+    CHECK(fixture.store->PauseWrites().front() == session::PauseState::kPaused);
     CHECK(fixture.provider->call_count() == 0);
     CHECK(fixture.session->QueuedWorkForTesting() == 1);
 }
@@ -3389,19 +3408,37 @@ TEST_CASE("a close stores the pause a turn left unstored", "[session][pause]") {
 
 TEST_CASE("a pause the store refuses is not retried until it changes", "[session][pause]") {
     SessionFixture fixture;
+    fixture.Script(testing::TextResponse("still works"));
     fixture.Start();
     fixture.store->fail_pause_writes = true;
 
     fixture.session->SetPaused(true);
-    // Returns: the failed write counts as done (logged), so the worker does
+    // Returns: the failed write counts as tried (logged), so the worker does
     // not spin on a broken store.
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
     CHECK(fixture.store->PauseWrites().size() == 1);
+    CHECK(fixture.store->StoredPause() == session::PauseState::kNotPaused);   // refused
     CHECK(fixture.session->paused());
-    fixture.session->SetPaused(false);
+    // The session goes on: a message auto-resumes it and runs its turn.
+    REQUIRE(fixture.session->SubmitTurn("hello"));
+    REQUIRE(WaitForCallCount(*fixture.provider, 1));
     REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    CHECK_FALSE(fixture.session->paused());
+}
+
+TEST_CASE("a close tries a refused pause write once more", "[session][pause]") {
+    SessionFixture fixture;
+    fixture.Start();
+    fixture.store->fail_pause_writes = true;
+    fixture.session->SetPaused(true);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+    REQUIRE(fixture.store->PauseWrites().size() == 1);
+    REQUIRE(fixture.store->StoredPause() == session::PauseState::kNotPaused);
+
+    fixture.store->fail_pause_writes = false;   // the worker is parked
+    fixture.session->Terminate();
     CHECK(fixture.store->PauseWrites().size() == 2);
-    CHECK(fixture.provider->call_count() == 0);
+    CHECK(fixture.store->StoredPause() == session::PauseState::kPaused);
 }
 
 TEST_CASE("a session started from a stored pause is paused, and owes what was stored",

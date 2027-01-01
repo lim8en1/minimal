@@ -1710,7 +1710,7 @@ void Session::Terminate() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             state = pause_.state();
-            if (state == pause_saved_) return;
+            if (state == pause_saved_ && !pause_save_failed_) return;
         }
         SavePauseState(state);
     });
@@ -2097,19 +2097,24 @@ void Session::WorkerMain() {
 }
 
 void Session::SavePauseState(PauseGate::State state) {
+    bool failed = false;
     try {
         store_->PersistPauseState(state);
     } catch (const std::exception& e) {
+        failed = true;
         logger_.warn("session {}: storing the pause state failed: {}", params_.session_id,
                      e.what());
     } catch (...) {
+        failed = true;
         logger_.warn("session {}: storing the pause state failed", params_.session_id);
     }
     {
-        // Saved even when the write failed: retrying a broken store on every
-        // wake would spin the worker. The next change tries again.
+        // Taken even when the write failed: retrying a broken store on every
+        // wake would spin the worker. The next change tries again, and so
+        // does Terminate.
         std::lock_guard<std::mutex> lock(mutex_);
         pause_saved_ = state;
+        pause_save_failed_ = failed;
     }
     turn_cv_.notify_all();   // WaitForIdleForTesting waits for the write
 }
@@ -2498,6 +2503,7 @@ void Session::FinishTurn(TurnResult result, bool vetoed, bool seeded, std::int64
                                   pause_state);
             std::lock_guard<std::mutex> lock(mutex_);
             pause_saved_ = pause_state;
+            pause_save_failed_ = false;
         }
     } catch (const std::exception& e) {
         logger_.warn("session {}: recording the turn outcome failed: {}", params_.session_id,

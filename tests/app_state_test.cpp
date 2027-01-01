@@ -1582,6 +1582,31 @@ TEST_CASE("RequestPaused toggles the focused session's pause state", "[app_state
 }
 
 
+TEST_CASE("/pause during a running turn says it stops after the tool call",
+          "[app_state][pause]") {
+    // The turn parks on a permission prompt (no rule governs the fake bash):
+    // a turn is running, so the pause has a tool-call return to stop at.
+    ClientFixture fixture;
+    fixture.tools.Register(std::make_unique<testing::FakeTool>("bash", "ran it"));
+    fixture.ScriptSteps({testing::ToolUseResponse("call-1", "bash", {{"command", "make"}}),
+                         testing::TextResponse("done")});
+    fixture.Start();
+
+    AppState app(fixture.client);
+    const auto tab = app.OpenTab(fixture.Options("pause-busy"));
+    REQUIRE_FALSE(tab.empty());
+    app.SetFocusedTab(tab);
+    app.SubmitChatTurn(tab, "build it");
+    REQUIRE(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
+        return t.state == SessionStateKind::Waiting;
+    }));
+    CHECK(app.RequestPaused(true) == AppState::PauseToggle::SentPause);
+    app.SendCancel(SessionIdOf(app, tab));
+    CHECK(WaitFor(app, tab, [](const AppState::TabSnapshot& t) {
+        return t.state == SessionStateKind::Idle;
+    }));
+}
+
 TEST_CASE("a tab attached to a paused session reads it paused, and /resume sends",
           "[app_state][pause]") {
     // What a reopened paused session looks like to a client: the attach's
