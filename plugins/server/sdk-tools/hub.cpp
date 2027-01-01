@@ -29,10 +29,14 @@ std::string NewToken() {
 // A client-sent name as a refusal quotes it: cut to a tool name's length and
 // folded, so a long or odd name does not come back whole.
 std::string Quoted(std::string_view name) {
-    std::string out = common::TruncateUtf8Bytes(
-        common::FoldControls(common::TruncateUtf8Bytes(name, kMaxToolNameBytes)),
-        kMaxToolNameBytes);
-    if (name.size() > kMaxToolNameBytes) out += "…";
+    constexpr std::string_view kCut = "…";
+    std::string out = common::FoldControls(common::TruncateUtf8Bytes(name, kMaxToolNameBytes));
+    // Cut once folded (a bad byte's U+FFFD is three), the marker inside the
+    // bound.
+    if (name.size() > kMaxToolNameBytes || out.size() > kMaxToolNameBytes) {
+        out = common::TruncateUtf8Bytes(out, kMaxToolNameBytes - kCut.size());
+        out += kCut;
+    }
     return out;
 }
 
@@ -135,7 +139,7 @@ std::vector<ToolsetDecl> ParseToolsets(const json& request) {
         }
         // Checked for a toolset with no tools too: its tools' names are
         // checked one by one below, and it has none to check.
-        if (Group(decl.name).size() >= kMaxToolNameBytes) {
+        if (!FitsAToolName(decl.name)) {
             throw PluginRefusal("toolset name '" + Quoted(decl.name) +
                                 "' leaves no room for a tool name within " +
                                 std::to_string(kMaxToolNameBytes) + " characters");
@@ -416,7 +420,12 @@ std::string Hub::Serve(const json& request, std::shared_ptr<plugins::PluginSubsc
     {
         std::lock_guard<std::mutex> lock(mu_);
         const auto self = connections_.find(token);
-        if (self == connections_.end()) return token;  // dropped meanwhile
+        if (self == connections_.end()) {
+            // Dropped meanwhile: by a Shutdown, a refusal like the one at
+            // registration; else the client left, and its stream is ending.
+            if (shutting_down_) throw PluginRefusal("the server is shutting down");
+            return token;
+        }
         // Re-checked: another client may have served a name, with different
         // tools, between the check above and here. Refused as the check
         // above refuses -- whole: serving the rest would leave this client

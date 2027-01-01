@@ -143,6 +143,7 @@ TEST_CASE("sdk-tools naming", "[sdk-tools]") {
     // Only a full tool name has a toolset: not a group, not a second separator.
     CHECK(ToolsetOf("sdk__calc__").empty());
     CHECK(ToolsetOf("sdk__calc__a__b").empty());
+    CHECK(ToolsetOf(ToolName("calc", std::string(kMaxToolNameBytes, 'x'))).empty());  // too long
 }
 
 TEST_CASE("sdk-tools: toolset declarations are validated", "[sdk-tools]") {
@@ -166,7 +167,13 @@ TEST_CASE("sdk-tools: toolset declarations are validated", "[sdk-tools]") {
         (void)ParseToolsets(json{{"toolsets", {{{"name", std::string(4096, '.')}, {"tools", json::array()}}}}});
         FAIL("refused");
     } catch (const plugins::PluginRefusal& refusal) {
-        CHECK(std::string(refusal.what()).size() < 256);
+        // The quoted name, marker included, stays within a tool name's bound.
+        const std::string what = refusal.what();
+        const auto open = what.find('\'');
+        const auto close = what.find('\'', open + 1);
+        REQUIRE(close != std::string::npos);
+        CHECK(close - open - 1 <= sdk_tools::kMaxToolNameBytes);
+        CHECK(what.find("…") != std::string::npos);
     }
 
     const auto ok = ParseToolsets(json{{"toolsets", {{{"name", "a"}, {"tools", {{{"name", "t"}}}}}}}});
@@ -492,6 +499,9 @@ TEST_CASE("sdk-tools: a preset's options name its toolsets", "[sdk-tools][preset
     CHECK_THROWS_WITH(source.MembersFor({{"toolsets", {"calc__x"}}}),
                       "toolsets must contain toolset names");
     CHECK_THROWS_WITH(source.MembersFor({{"toolsets", {"*"}}}),
+                      "toolsets must contain toolset names");
+    // Nor one too long for any tool, which Serve refuses.
+    CHECK_THROWS_WITH(source.MembersFor({{"toolsets", {std::string(60, 'x')}}}),
                       "toolsets must contain toolset names");
     CHECK_THROWS_WITH(source.MembersFor({{"toolsets", json::array({1})}}),
                       "toolsets must contain toolset names");
@@ -929,6 +939,27 @@ TEST_CASE("sdk-tools: a serve after shutdown is refused", "[sdk-tools]") {
                       Catch::Matchers::ContainsSubstring("shutting down"));
     CHECK(sink->All().empty());
     CHECK(Connections(*f.hub) == 0);
+    CHECK_FALSE(f.hub->IsServed("calc"));
+}
+
+TEST_CASE("sdk-tools: a serve that Shutdown drops after ready is refused", "[sdk-tools]") {
+    // Shutdown dropping the connection between registration and the
+    // toolsets' publishing left Serve answering with a token for a dead sink.
+    Fixture f;
+    struct ShutdownOnReady final : plugins::PluginSubscriptionSink {
+        std::function<void()> on_ready;
+        bool Push(std::string payload) override {
+            if (on_ready && json::parse(payload).value("type", "") == "ready") {
+                auto hook = std::move(on_ready);
+                hook();
+            }
+            return true;
+        }
+    };
+    auto sink = std::make_shared<ShutdownOnReady>();
+    sink->on_ready = [&] { f.hub->Shutdown(); };
+    CHECK_THROWS_WITH(f.hub->Serve(CalcToolsets(), sink),
+                      Catch::Matchers::ContainsSubstring("shutting down"));
     CHECK_FALSE(f.hub->IsServed("calc"));
 }
 

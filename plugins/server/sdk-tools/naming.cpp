@@ -32,7 +32,13 @@ std::string ToolName(std::string_view toolset, std::string_view tool) {
     return out;
 }
 
+bool FitsAToolName(std::string_view toolset) {
+    return Group(toolset).size() < kMaxToolNameBytes;
+}
+
 std::string ToolsetOf(std::string_view tool_name) {
+    // No longer than a published tool name can be.
+    if (tool_name.size() > kMaxToolNameBytes) return {};
     if (tool_name.substr(0, kPrefix.size()) != kPrefix) return {};
     const auto rest = tool_name.substr(kPrefix.size());
     const auto separator = rest.find(kSeparator);
