@@ -140,7 +140,8 @@ struct CompactionRequest {
 //
 // Returns nullopt when no compaction should happen: empty prompt, provider error,
 // cancellation, a response with no usable text, a summary the model ran out of
-// output budget mid-way through, or one a content filter or a refusal stopped.
+// output budget mid-way through, one a content filter or a refusal stopped,
+// or a reply that calls a tool (its preamble is no summary).
 // Failure is a value, not an exception -- the
 // caller leaves history untouched, so a broken summarizer degrades to "no
 // compaction", never to a lost transcript.
