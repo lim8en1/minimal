@@ -166,9 +166,13 @@ skills plugin reads still takes its name.
 The two scopes' directories can be one: the config directory is the
 project's `.minimal/`, or a link to it. Then each file belongs to both
 scopes. A save that would replace such a file is refused when the session
-may not write the other scope ("a fact named ... already exists"), and so is
-a `memory_forget` of one ("... cannot be forgotten in this session"). Neither
-message names the other scope or the file. A new name saves as usual.
+may not write the other scope, and so is a `memory_forget` of one. Where the
+other scope is `read`, its entry is in the session's memory and the refusal
+names it, as for any name two scopes share. Where it is `off`, the refusal
+names neither that scope nor the file ("a fact named ... already exists",
+"... cannot be forgotten in this session"). A new name saves as usual. A
+learned skill in such a directory is judged as a global one by the skill
+tool, so `global: off` hides it there.
 
 The options are parsed once per preset, when it resolves: malformed ones (an
 unknown key or scope, a value other than the three) fail that preset's
