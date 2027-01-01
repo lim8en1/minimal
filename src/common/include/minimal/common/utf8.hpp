@@ -245,15 +245,24 @@ inline bool IsControlCodePoint(char32_t cp) {
 // Untrusted text safe to draw: every control code point (IsControlCodePoint)
 // a space -- a newline kept when `keep_newlines`, else it too is folded, so
 // the text stays on one line -- and ill-formed UTF-8 U+FFFD rather than raw
-// bytes (an encoded surrogate or a value past U+10FFFF included).
+// bytes (an encoded surrogate, an overlong form or a value past U+10FFFF
+// included), one per ill-formed subsequence as in ScrubUtf8. Checked before
+// decoding: the lenient decoder reads an overlong "\xC0\xAF" as '/'.
 inline std::string FoldControls(std::string_view text, bool keep_newlines = false) {
     std::string out;
     out.reserve(text.size());
     std::size_t i = 0;
     while (i < text.size()) {
+        std::size_t prefix = 0;
+        bool cut = false;
+        if (utf8_detail::SequenceAt(text, i, prefix, cut) == 0) {
+            out.append(kUtf8Replacement);
+            i += prefix;
+            continue;
+        }
         const char32_t cp = Utf8Decode(text, i);
         const bool fold = IsControlCodePoint(cp) && !(keep_newlines && cp == U'\n');
-        if (!AppendUtf8(out, fold ? U' ' : cp)) out.append(kUtf8Replacement);
+        AppendUtf8(out, fold ? U' ' : cp);
     }
     return out;
 }

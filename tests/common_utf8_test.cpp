@@ -203,3 +203,19 @@ TEST_CASE("FoldControls blanks C0, DEL and C1 and keeps text drawable", "[utf8]"
     CHECK(FoldControls("caf\xc3\xa9") == "caf\xc3\xa9");
     CHECK(FoldControls("a\xff" "b") == "a\xef\xbf\xbd" "b");
 }
+
+TEST_CASE("FoldControls turns an overlong form into U+FFFD", "[utf8][regression]") {
+    using minimal::common::FoldControls;
+    // The lenient decoder read C0 AF as '/': ill-formed text became ASCII.
+    CHECK(FoldControls("a\xc0\xaf" "b") == "a\xef\xbf\xbd\xef\xbf\xbd" "b");
+    // One U+FFFD per maximal subpart, as ScrubUtf8 gives.
+    CHECK(FoldControls("a\xe2\x82" "b") == minimal::common::ScrubUtf8("a\xe2\x82" "b"));
+}
+
+TEST_CASE("a group title refuses a C1 control", "[utf8][regression]") {
+    // The byte loop saw C2 9B (CSI) as two UTF-8 bytes, not a control.
+    std::string error;
+    CHECK_FALSE(minimal::common::NormalizeGroupTitle("run \xC2\x9B" "2J", error).has_value());
+    CHECK(error.find("control") != std::string::npos);
+    CHECK_FALSE(minimal::common::NormalizeGroupTitle("a\xC2\x85" "b", error).has_value());
+}

@@ -24,10 +24,10 @@ inline std::optional<std::string> NormalizeGroupTitle(std::string_view title,
     while (begin < end && IsAsciiSpace(title[begin])) ++begin;
     while (end > begin && IsAsciiSpace(title[end - 1])) --end;
     std::string trimmed(title.substr(begin, end - begin));
-    for (const char c : trimmed) {
-        const auto byte = static_cast<unsigned char>(c);
-        // C0 and DEL; bytes >= 0x80 are UTF-8, not controls.
-        if (byte < 0x20 || byte == 0x7F) {  // NOLINT(readability-magic-numbers): ASCII
+    // By code point, not byte: a C1 control (U+009B is a one-character CSI)
+    // is two UTF-8 bytes, both >= 0x80.
+    for (std::size_t i = 0; i < trimmed.size();) {
+        if (IsControlCodePoint(Utf8Decode(trimmed, i))) {
             error = "a group title is one line of text: no control characters";
             return std::nullopt;
         }
