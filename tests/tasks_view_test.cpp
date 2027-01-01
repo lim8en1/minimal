@@ -87,7 +87,8 @@ std::string TasksPush(const std::string& session_id, const std::vector<nlohmann:
 }
 
 // A scripted tasks server: PluginSubscribe delivers queued pushes plus a
-// heartbeat every 10 ms while idle; PluginCall answers "list" from a table.
+// heartbeat every 10 ms while idle, until EndStreamForGood (then it refuses);
+// PluginCall answers "list" from a table.
 class StreamApi final : public plugins::ClientApi {
 public:
     std::optional<MessagePage> GetMessages(const std::string&, std::optional<std::int64_t>,
@@ -126,10 +127,7 @@ public:
         last_plugin_ = plugin;
         for (;;) {
             cv_.wait_for(lock, 10ms, [this] { return end_ || !queue_.empty(); });
-            if (end_) {
-                end_ = false;
-                return minimal::client::SubscribeOutcome::kError;
-            }
+            if (end_) return minimal::client::SubscribeOutcome::kError;
             std::string payload = R"({"type":"heartbeat"})";
             if (!queue_.empty()) {
                 payload = std::move(queue_.front());
@@ -149,7 +147,9 @@ public:
         }
         cv_.notify_all();
     }
-    void EndStream() {
+    // The stream ends and stays down: a resubscribe is refused too (unlike
+    // the one-shot EndStream of the checklist and cost feeds' stubs).
+    void EndStreamForGood() {
         {
             std::lock_guard<std::mutex> lock(mtx_);
             end_ = true;
@@ -301,11 +301,20 @@ TEST_CASE("the feed seeds open tabs with a list call and polls once the stream i
     REQUIRE(WaitFor([&] { return feed.Session("s2").tasks.size() == 1; }));
     CHECK_FALSE(feed.Session("s2").stale);
 
-    // With the stream gone, only the fallback poll can see a change.
-    api.EndStream();
+    // A change no push announces: while the stream is live it is never
+    // asked for, and with the stream down for good no resubscribe seeds it
+    // either -- only the fallback poll can see it. Made before the stream
+    // goes: set after, a poll that ran first saw the old list, and the
+    // resubscribe after the fallback period had no reason to ask again
+    // (macOS CI).
     api.SetList("s2", {TaskJson("bg-5", "running"), TaskJson("bg-6", "running")});
+    api.EndStreamForGood();
     REQUIRE(WaitFor([&] { return feed.Session("s2").tasks.size() == 2; }));
-    CHECK(feed.SegmentText("s2") == "bg 2");
+    // The tasks, not the segment: each refused resubscribe marks the entry
+    // stale again until the next poll, so its text may carry the marker.
+    const auto snapshot = feed.Session("s2");
+    REQUIRE(snapshot.tasks.size() == 2);
+    CHECK(snapshot.tasks[1].id == "bg-6");
 }
 
 // --- the panel and its finder (on the kit's list widget) --------------------------
