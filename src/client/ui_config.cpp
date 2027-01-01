@@ -29,13 +29,11 @@ UiConfig LoadUiConfig(const std::filesystem::path& config_dir) {
     if (read.status == common::ReadFileResult::Status::kNotFound) {
         return config;  // fresh config dir: defaults
     }
-    // On stderr as well as in the log, like the field warnings below: this
-    // runs before the TUI takes the screen, and its logger is file-only --
-    // a broken ui.json started silently on defaults.
-    const auto say = [](const std::string& message) {
-        common::DefaultLogger().warn("{}", message);
-        std::fprintf(stderr, "minimal: warning: %s\n", message.c_str());
-    };
+    // Logged: this runs under the startup hold (startup_warnings.hpp), which
+    // puts the log's warnings on the terminal before the TUI takes it -- a
+    // broken ui.json never starts silently on defaults. Printed here as
+    // well, each showed twice.
+    const auto say = [](const std::string& message) { common::DefaultLogger().warn("{}", message); };
     if (!read.ok()) {
         say("ui.json cannot be read (" + read.error + ") -- using defaults");
         return config;
@@ -51,12 +49,11 @@ UiConfig LoadUiConfig(const std::filesystem::path& config_dir) {
     // keeps its default, through the same strict reader every config uses --
     // so an unknown or misspelled key is named rather than silently ignored.
     // The reader's unknown-key warning already says it is ignored.
-    // stderr, like the bootstrap's other diagnostics (this runs before the
-    // TUI takes the screen): the TUI's logger is file-only, so a typo in a
-    // cosmetic key was ignored with no word but a line in client.log.
+    // Logged like `say`: on the terminal through the startup hold, and in
+    // client.log too (stderr alone left the log without them).
     const auto warn = [](const std::string& message) {
         const bool said = message.size() >= 7 && message.compare(message.size() - 7, 7, "ignored") == 0;
-        std::fprintf(stderr, "minimal: warning: %s%s\n", message.c_str(), said ? "" : " -- ignored");
+        common::DefaultLogger().warn("{}{}", message, said ? "" : " -- ignored");
     };
     config::Reader reader(parsed, "ui.json", "", warn);
     const auto lenient = [&warn](const std::function<void()>& read) {
@@ -165,6 +162,7 @@ bool UpdateUiJson(const std::filesystem::path& config_dir, const char* what,
             return false;
         }
     }
+    // An empty file holds nothing to lose: written like a missing one.
     if (!existing.empty()) {
         auto parsed = nlohmann::json::parse(existing, nullptr, /*allow_exceptions=*/false);
         if (parsed.is_discarded() || !parsed.is_object()) {

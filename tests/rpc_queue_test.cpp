@@ -242,6 +242,38 @@ TEST_CASE("RpcQueue: destruction joins the worker without hanging") {
     SUCCEED("RpcQueue destructor returned");
 }
 
+TEST_CASE("RpcQueue: a second Stop() waits for the worker too", "[rpc_queue]") {
+    // It returned at once when another caller had set stopping_, before that
+    // caller's join -- the queue could be destroyed with a job still running.
+    Gate gate;
+    std::atomic<bool> running{false};
+    std::atomic<bool> second_returned{false};
+    std::thread first;
+    std::thread second;
+    {
+        RpcQueue queue;
+        OpenOnExit open{gate};
+        queue.Submit([&] {
+            running = true;
+            gate.Wait();
+        });
+        REQUIRE(WaitForDeadline(2s, [&] { return running.load(); }));
+        first = std::thread([&queue] { queue.Stop(); });
+        // Stopping once Submit is refused: the first Stop() is in.
+        REQUIRE(WaitForDeadline(2s, [&queue] { return !queue.Submit([] {}); }));
+        second = std::thread([&] {
+            queue.Stop();
+            second_returned = true;
+        });
+        // With the job still held, the second Stop() has not returned.
+        CHECK_FALSE(WaitForDeadline(200ms, [&] { return second_returned.load(); }));
+        gate.Open();
+        first.join();
+        second.join();
+        CHECK(second_returned.load());
+    }
+}
+
 TEST_CASE("a draining queue runs every queued job on Stop, then refuses more",
           "[rpc_queue]") {
     RpcQueue queue(16, /*drain_on_stop=*/true);

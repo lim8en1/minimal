@@ -83,6 +83,11 @@ ServerEdit CallRunningServer(const std::string& method, const nlohmann::json& re
                      check.message.c_str());
         return {};
     }
+    // Its build could not be told (a slow or refusing GetServerInfo): the
+    // edit goes ahead, said as a connect says it.
+    if (check.verdict == ServerBuildCheck::Verdict::kUnverified && !check.message.empty()) {
+        std::fprintf(stderr, "minimal: %s\n", check.message.c_str());
+    }
     // The CLI's deadline, not the UI's: the endpoint validates, writes and
     // reconfigures under its lock, and a cut-off call goes on running there.
     const auto result =
@@ -107,10 +112,13 @@ ServerEdit CallRunningServer(const std::string& method, const nlohmann::json& re
     }
     auto answer = nlohmann::json::parse(result.payload, nullptr, /*allow_exceptions=*/false);
     if (!answer.is_object()) {
+        // The call succeeded: its handler ran, and may have written and
+        // applied the edit. A second writer here would race it.
         std::fprintf(stderr,
-                     "minimal: the running server answered something unreadable -- editing the "
-                     "file directly; restart the server to apply it\n");
-        return {};
+                     "minimal: the running server answered the edit with something unreadable; "
+                     "the file was not edited here -- the server may have applied it, so check "
+                     "the plugin's config before trying again\n");
+        return {std::nullopt, /*failed=*/true};
     }
     return {std::move(answer)};
 }
@@ -121,6 +129,13 @@ ServerEdit CallRunningServer(const std::string& method, const nlohmann::json& re
 // variables, not this shell's), written, and applied. nullopt when there is
 // no server to ask, or it does not know the plugin (one installed since it
 // started): the local CLI handles those.
+// The answer's string member `key`, or `fallback` when absent or of another
+// type: json::value() threw type_error on a wrong-typed one (exit 70).
+std::string AnswerText(const nlohmann::json& answer, const char* key, std::string fallback = {}) {
+    const auto it = answer.find(key);
+    return it != answer.end() && it->is_string() ? it->get<std::string>() : std::move(fallback);
+}
+
 std::optional<int> EditThroughServer(const std::vector<std::string>& args) {
     const bool set = args.size() == 4 && args[0] == "set";
     const bool unset = args.size() == 3 && args[0] == "unset";
@@ -132,7 +147,7 @@ std::optional<int> EditThroughServer(const std::vector<std::string>& args) {
     const auto& answer = edit.answer;
     if (!answer) return std::nullopt;
     if (answer->contains("error")) {
-        const std::string error = answer->value("error", std::string());
+        const std::string error = AnswerText(*answer, "error", answer->at("error").dump());
         if (error.rfind("no plugin '", 0) == 0) {
             // A disabled-at-start plugin is still listed; this one the
             // running server never saw (installed since it started).
@@ -147,25 +162,27 @@ std::optional<int> EditThroughServer(const std::vector<std::string>& args) {
     }
     // The server names the file (a core file is not under plugins.d/).
     const std::string label =
-        answer->value("file", common::PluginConfigLabel(common::kPluginConfigDirName, args[1])) +
+        AnswerText(*answer, "file",
+                   common::PluginConfigLabel(common::kPluginConfigDirName, args[1])) +
         ": " + args[2];
     const std::string what = label + (set ? " set" : " back to its default");
-    const std::string applied = answer->value("applied", "");
+    const std::string applied = AnswerText(*answer, "applied");
     if (applied == "live") {
         std::printf("%s (applied by the running server, no restart needed)\n", what.c_str());
     } else if (applied == "restart") {
         std::string why;
         if (answer->contains("reconfigure_error")) {
-            why = "; the plugin refused it live: " + answer->value("reconfigure_error", std::string());
+            why = "; the plugin refused it live: " + AnswerText(*answer, "reconfigure_error");
         }
         std::printf("%s (restart the server to apply%s)\n", what.c_str(), why.c_str());
     } else if (applied == "not_running") {
         std::printf("%s (saved; %s -- it takes effect when it starts)\n", what.c_str(),
-                    answer->value("reason", std::string("the plugin is not running")).c_str());
-    } else if (const auto unused = answer->value("unused", nlohmann::json::object());
-               unused.contains(args[2])) {
+                    AnswerText(*answer, "reason", "the plugin is not running").c_str());
+    } else if (const auto unused = answer->find("unused");
+               unused != answer->end() && unused->is_object() && unused->contains(args[2]) &&
+               unused->at(args[2]).is_string()) {
         std::printf("%s (saved; not used while %s)\n", what.c_str(),
-                    unused.at(args[2]).get<std::string>().c_str());
+                    unused->at(args[2]).get<std::string>().c_str());
     } else {
         std::printf("%s (no change)\n", what.c_str());
     }

@@ -25,6 +25,7 @@
 #include "minimal/client/keybindings.hpp"
 #include "minimal/client/sdk/key_event_parser.hpp"
 #include "minimal/client/state.hpp"
+#include "minimal/client/view/tab_activity.hpp"
 
 using minimal::client::AnyWorkInFlight;
 using minimal::client::AppState;
@@ -131,6 +132,14 @@ TEST_CASE("NextMemberWhere: a plugin's raise is attention as a waiting member is
     CHECK(next->session_id == "p");
 }
 
+TEST_CASE("a member's plugin raise reaches the views listing the unit", "[keybinding_dispatch]") {
+    // TabActivity::attention said a tab had one; no UnitMember said which.
+    auto raised = Member("p", "r1");
+    raised.raised = true;
+    CHECK(minimal::client::UnitMemberOf(raised).raised);
+    CHECK_FALSE(minimal::client::UnitMemberOf(Member("q", "r1")).raised);
+}
+
 TEST_CASE("NextMemberWhere answers nothing when the shown member is the only match",
           "[keybinding_dispatch]") {
     const auto failed = [](const MemberRow& row) { return row.failed; };
@@ -216,6 +225,38 @@ TEST_CASE("AnyWorkInFlight counts a silent in-flight turn, so closing its tab co
     };
     CHECK(AnyWorkInFlight(tabs, {"silent"}));
     CHECK_FALSE(AnyWorkInFlight(tabs, {"idle"}));
+}
+
+TEST_CASE("NextMemberWhere: a member shown here is not the answer in another tab listing it",
+          "[keybinding_dispatch]") {
+    // A popped-out member sits in its unit's tab and its own: jumping from one
+    // to the other showed the same chat, and the next press jumped back.
+    const auto failed = [](const MemberRow& row) { return row.failed; };
+    const auto x = Member("x", "r1", MemberState::kDone, /*failed=*/true);
+    const std::vector<AppState::TabSnapshot> tabs = {
+        UnitTab("unit", {Member("r1"), x}, "x"),
+        UnitTab("own", {x}, "x"),
+    };
+    CHECK_FALSE(NextMemberWhere(tabs, "unit", failed));
+    CHECK_FALSE(NextMemberWhere(tabs, "own", failed));
+}
+
+TEST_CASE("CloseAskFor: a watched unit may be left running, never stopped",
+          "[keybinding_dispatch][close]") {
+    // "stop all" sent TERMINATE to a session another client drives.
+    auto watched = Tab("w");
+    watched.unit_busy = true;
+    watched.watching = true;
+    CHECK(CloseAskFor(watched) == CloseAsk::kDetachOnly);
+}
+
+TEST_CASE("IsCtrlC: the reserved key in every encoding a terminal sends it in",
+          "[keybinding_dispatch]") {
+    CHECK(minimal::client::IsCtrlC(ftxui::Event::CtrlC));
+    CHECK(minimal::client::IsCtrlC(ftxui::Event::Special("\x1b[99;5u")));       // kitty
+    CHECK(minimal::client::IsCtrlC(ftxui::Event::Special("\x1b[27;5;99~")));    // modifyOtherKeys
+    CHECK_FALSE(minimal::client::IsCtrlC(ftxui::Event::Character("c")));
+    CHECK_FALSE(minimal::client::IsCtrlC(ftxui::Event::CtrlD));
 }
 
 TEST_CASE("CloseAskFor: an idle unit closes; a busy one asks what its kind may do",

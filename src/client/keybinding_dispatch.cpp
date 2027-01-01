@@ -63,8 +63,13 @@ std::optional<MemberJump> NextMemberWhere(const std::vector<AppState::TabSnapsho
     }
     for (std::size_t i = 0; i < order.size(); ++i) {
         const auto& candidate = order[(start + i) % order.size()];
-        // The member already shown is never the answer.
-        if (candidate.tab_id == focused && candidate.session_id == shown) continue;
+        // The member already shown is never the answer -- in whichever tab
+        // lists it: a popped-out member is in its unit's tab and its own,
+        // and jumping to the other showed the same chat (and back again).
+        if (candidate.session_id == shown &&
+            (candidate.tab_id == focused || !shown.empty())) {
+            continue;
+        }
         return candidate;
     }
     return std::nullopt;
@@ -72,7 +77,18 @@ std::optional<MemberJump> NextMemberWhere(const std::vector<AppState::TabSnapsho
 
 CloseAsk CloseAskFor(const AppState::TabSnapshot& tab) {
     if (tab.popped_out || !tab.unit_busy) return CloseAsk::kNone;
-    return tab.unit_kind == UnitKind::kGroup ? CloseAsk::kDetachOnly : CloseAsk::kStopOrDetach;
+    // A watched unit is another client's: this tab may leave it running,
+    // never stop it.
+    return tab.unit_kind == UnitKind::kGroup || tab.watching ? CloseAsk::kDetachOnly
+                                                             : CloseAsk::kStopOrDetach;
+}
+
+bool IsCtrlC(const ftxui::Event& event) {
+    if (event == ftxui::Event::CtrlC) return true;
+    // The extended encodings too (kitty, modifyOtherKeys): a terminal that
+    // sends one for ctrl+c reached the keymap, where nothing is bound to it.
+    static const std::vector<ftxui::Event> kForms = ParseKeySpec("ctrl+c");
+    return std::find(kForms.begin(), kForms.end(), event) != kForms.end();
 }
 
 // --- Panel focus rules (see the header for the contract) ---------------------
@@ -440,7 +456,7 @@ bool Interrupt(KeyContext& ctx, const ftxui::Event& event) {
     // closes the innermost transient thing" ladder the modals already
     // follow. Only consumed when there WAS a notice to drop: with
     // nothing to do, the key still falls through unchanged.
-    if (event == Event::CtrlC) {
+    if (IsCtrlC(event)) {
         ctx.request_quit();
         return true;
     }
@@ -454,7 +470,7 @@ bool Interrupt(KeyContext& ctx, const ftxui::Event& event) {
 bool DispatchAppKeys(KeyContext& ctx, const ftxui::Event& event) {
     // ctrl+c first: reserved (keybindings.cpp's ReservedKeys), so no binding
     // on it may run instead of the cancel / quit.
-    if (event == ftxui::Event::CtrlC) return Interrupt(ctx, event);
+    if (IsCtrlC(event)) return Interrupt(ctx, event);
     if (ctx.keymap.Matches("app.quit", event)) {
         ctx.request_quit();
         return true;

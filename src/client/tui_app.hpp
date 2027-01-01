@@ -179,6 +179,9 @@ private:
     void AnswerTrust(const std::string& root, const std::string& chosen);
     KeyContext MakeKeyContext();
     void RunPump();
+    // Ends the pump and joins it; before the loop ends (quit_) and again in
+    // Shutdown (idempotent).
+    void StopPump();
 
     // --- members, in dependency (= declaration) order ---
     const ParsedArgs& args_;

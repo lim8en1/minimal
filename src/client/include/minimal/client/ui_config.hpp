@@ -32,7 +32,8 @@
 // by the client -- the exception is SaveThemePreference (which /theme uses to
 // persist a runtime switch). It round-trips the whole document (every other
 // key survives verbatim) and refuses to touch a file it cannot parse, the
-// same rule client-plugins.json's writer follows.
+// same rule client-plugins.json's writer follows. An empty file holds
+// nothing to lose, and is written like a missing one.
 
 #include <filesystem>
 #include <map>

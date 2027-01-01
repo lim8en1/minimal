@@ -143,7 +143,11 @@ Keybindings Keybindings::Parse(std::string_view json) {
         // FTXUI even though their specs differ, and a user who binds one while
         // another action owns the other gets a binding that never fires.
         // An empty key is unbound on purpose: two unbound actions share no key.
+        // A removed action fires nothing, so it fights no key (it is named
+        // below).
+        const bool removed_action = IsRemovedAction(it.key());
         for (const auto& [other_key, other_action] : seen) {
+            if (removed_action) break;
             if (!KeysCollide(key, other_key)) continue;
             // NOT "the first wins": bindings_ keeps every action's own key
             // independently (below), so both actions stay configured to this
@@ -157,7 +161,7 @@ Keybindings Keybindings::Parse(std::string_view json) {
                 "keybinding_dispatch.cpp's dispatch order, not by this file");
             break;
         }
-        if (!key.empty()) seen.emplace_back(key, it.key());
+        if (!key.empty() && !removed_action) seen.emplace_back(key, it.key());
         // Unknown action names are KEPT: a client plugin (E5) registers views
         // addressable from here by runtime-chosen ids, and this file may predate
         // or postdate any given build. See the header comment.
@@ -194,7 +198,7 @@ Keybindings Keybindings::Load(const std::filesystem::path& config_dir) {
     // oversized file whole, and ended an I/O error like end of file (a
     // directory read as an empty, malformed file).
     auto read = common::ReadFile(path);
-    if (!read.ok()) throw std::runtime_error("keybindings.json cannot be read: " + read.error);
+    if (!read.ok()) throw std::runtime_error(path.string() + " cannot be read: " + read.error);
     const std::string contents = std::move(read.contents);
     // Parse names only "keybindings.json"; say which one.
     Keybindings parsed = [&] {
@@ -223,6 +227,9 @@ void Keybindings::ApplyDefaults() {
     // emplace, not assignment: the user's own binding always wins over the
     // default for the same action.
     for (const auto& [action, key] : DefaultBindings()) {
+        // Bound already (the user's own key, or an earlier call): the default
+        // is not applied, so it collides with nothing.
+        if (bindings_.count(action) != 0) continue;
         // CROSS-SOURCE collision warning: Parse only sees the user's file, so
         // a user key that fights a DEFAULT over the same physical key was
         // invisible -- the dispatch order (user table built first, defaults
@@ -240,7 +247,7 @@ void Keybindings::ApplyDefaults() {
                 // order, not by which table this loop happened to insert from.
                 warnings_.push_back(
                     "keybindings.json: default '" + key + "' for '" + action +
-                    "' collides with user binding for '" + existing_action +
+                    "' collides with the binding for '" + existing_action +
                     "' on the same key -- only one can fire at runtime, decided by "
                     "keybinding_dispatch.cpp's dispatch order, not by this file");
             }
