@@ -2942,7 +2942,7 @@ TEST_CASE("an item opened from a batch stays open when the batch is rebuilt; a n
     CHECK(Lists(frame, "second"));
 
     // Answered (deny), the opened item goes; the rest are one new batch.
-    REQUIRE(layer.Send(ftxui::Event::Character('2')));
+    REQUIRE(layer.Send(ftxui::Event::ArrowDown));   // arms; onto deny
     REQUIRE(layer.Send(ftxui::Event::Return));
     REQUIRE(layer.WaitPrompts(3));
     layer.Passes();

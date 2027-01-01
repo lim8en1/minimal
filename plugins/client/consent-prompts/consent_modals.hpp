@@ -88,20 +88,21 @@ struct PermissionVerdict {
 
 // ONE unified cursor walks every row: the grant checkboxes (if any), then the
 // four answers. ↑/↓ move it; Enter acts on whatever it currently points at
-// (toggle a grant, or pick an answer); Space only toggles a grant -- on an
-// answer row it is text meant elsewhere (the typing rule: only a navigation
-// key answers after it); 1-4 pick an answer directly; Tab
-// jumps between the grants and the answers. Clicking a row does what
-// activating it would -- a grant toggles, an answer is picked -- immediately,
-// with no separate confirm step (a click is a deliberate, aimed action).
-// Grants sent only ride an Allow. "deny with message" opens an inline input:
-// Enter sends it (an empty message degrades to a plain Deny), Escape backs
-// out to the list. For every KEYBOARD path (not clicks -- see above), the
-// FIRST event only arms the modal -- nothing but Escape answers or toggles a
-// grant until the user has touched a key, so a stray Return, space or digit
-// landing in the same input batch as the request's own arrival cannot answer
-// or toggle anything on an unread prompt. Ctrl+C always falls through to the
-// root dispatch's turn-cancel branch.
+// (toggle a grant, or pick an answer); Space only toggles a grant; 1-4 pick
+// an answer directly; Tab jumps between the grants and the answers. Clicking
+// a row does what activating it would -- a grant toggles, an answer is
+// picked -- immediately, with no separate confirm step (a click is a
+// deliberate, aimed action). Grants sent only ride an Allow. "deny with
+// message" opens an inline input: Enter sends it (an empty message degrades
+// to a plain Deny), Escape backs out to the list. For every KEYBOARD path
+// (not clicks -- see above), nothing but Escape answers or toggles a grant
+// until the modal is armed, so a stray key landing in the same input batch
+// as the request's own arrival cannot act on an unread prompt. THE TYPING
+// RULE: a character before it is armed, or one that is none of its keys, is
+// text meant elsewhere; from then on every key but Escape is too, until an
+// arrow or Tab. Only an arrow, Tab or a first Return (which itself answers
+// nothing) arms it; a character or an editing key never does. Ctrl+C always
+// falls through to the root dispatch's turn-cancel branch.
 // `asker`/`origin`: who asks (PromptView's); marked when it is another
 // member than the one the chat shows.
 ftxui::Component MakePermissionModal(const PendingPermission& request, GrantToggles& toggles,
@@ -166,10 +167,10 @@ std::vector<plugins::DeclaredAction> BatchActions();
 // for this run" for the item's offers; open hands the item to its own
 // permission prompt (deny with a message, deny and stop, its whole
 // preview) -- the list has no text field. Escape denies every item still
-// waiting. The arming and typing rules are the permission modal's: the
-// first key only arms (Escape excepted), and after a printable key that is
-// none of the list's only a navigation key resumes answering. `keys` null:
-// the defaults.
+// waiting. The arming and typing rules are the permission modal's: a
+// character before the list is armed, or one that is none of its keys, is
+// typing, and only a navigation key resumes answering; only a navigation key
+// or a Return arms it (the Return only arms). `keys` null: the defaults.
 //
 // What a list leaves the list that replaces it: the item its cursor is on
 // (its id), whether the user has armed it, whether their last key was text

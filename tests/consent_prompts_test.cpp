@@ -171,8 +171,37 @@ TEST_CASE("permission modal: typing meant for the prompt never answers it",
 
     SECTION("the host's frame wake-ups do not arm it") {
         SendEvent(modal, ftx::Event::Custom);
-        REQUIRE(SendEvent(modal, ftx::Event::Character("1")));   // first key: arms only
+        REQUIRE(SendEvent(modal, ftx::Event::Return));   // first key: arms only
         CHECK_FALSE(answered.has_value());
+    }
+
+    SECTION("a sentence that starts with a digit answers nothing") {
+        // A digit used to arm the modal and the next one to answer: "12
+        // files" denied the call on its '2'.
+        for (const char* key : {"1", "2", " ", "f", "i", "l", "e", "s"}) {
+            REQUIRE(SendEvent(modal, ftx::Event::Character(key)));
+        }
+        REQUIRE(SendEvent(modal, ftx::Event::Return));
+        CHECK_FALSE(answered.has_value());
+        const std::string frame = RenderFrame(modal);
+        CHECK(frame.find("typing went here") != std::string::npos);
+        CHECK(frame.find("❯ 1. allow") != std::string::npos);   // the cursor never moved
+        REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+        CHECK_FALSE(answered.has_value());
+        REQUIRE(SendEvent(modal, ftx::Event::ArrowDown));   // deliberate: arms, onto deny
+        CHECK_FALSE(answered.has_value());
+        REQUIRE(SendEvent(modal, ftx::Event::Character("4")));   // armed: a digit answers
+        REQUIRE(answered.has_value());
+        CHECK(answered->choice == PermissionChoice::DenyAndStop);
+    }
+
+    SECTION("an editing key arms nothing: the digit after it is typing") {
+        // A Backspace (or ctrl+w) fixing a typo armed the modal, and the
+        // sentence's next digit answered.
+        SendEvent(modal, ftx::Event::Backspace);
+        REQUIRE(SendEvent(modal, ftx::Event::Character("2")));
+        CHECK_FALSE(answered.has_value());
+        CHECK(RenderFrame(modal).find("typing went here") != std::string::npos);
     }
 
     SECTION("space still toggles a grant") {
@@ -273,10 +302,10 @@ TEST_CASE("permission modal: Escape still denies as the very first event") {
     CHECK(answered->choice == PermissionChoice::Deny);
 }
 
-TEST_CASE("permission modal: a digit as the FIRST event only selects; Return then "
-          "answers the selection") {
+TEST_CASE("permission modal: a digit as the FIRST event is typing; it neither picks nor arms") {
     // The arming rule covers the deny answers too: a stray '4' must not stop
-    // the turn behind a prompt nobody has read.
+    // the turn behind a prompt nobody has read -- nor pick it for the next
+    // Enter to send.
     const auto theme = TestTheme();
     GrantToggles toggles;
     const auto request = MakePermissionRequest();
@@ -286,11 +315,10 @@ TEST_CASE("permission modal: a digit as the FIRST event only selects; Return the
 
     REQUIRE(SendEvent(modal, ftx::Event::Character("4")));
     CHECK_FALSE(answered.has_value());
-    CHECK(RenderFrame(modal).find("❯ 4. deny and stop") != std::string::npos);
+    CHECK(RenderFrame(modal).find("❯ 4. deny and stop") == std::string::npos);
 
-    REQUIRE(SendEvent(modal, ftx::Event::Return));
-    REQUIRE(answered.has_value());
-    CHECK(answered->choice == PermissionChoice::DenyAndStop);
+    REQUIRE(SendEvent(modal, ftx::Event::Return));   // the sentence's Enter
+    CHECK_FALSE(answered.has_value());
 }
 
 TEST_CASE("permission modal: once armed, a digit answers directly") {
@@ -435,7 +463,7 @@ TEST_CASE("permission modal: deny with message collects typed text and sends it"
     auto modal = MakePermissionModal(request, toggles, Kit(), theme,
                                      [&](PermissionVerdict verdict) { answered = verdict; });
 
-    REQUIRE(SendEvent(modal, ftx::Event::Character("3")));   // arms + selects
+    REQUIRE(SendEvent(modal, ftx::Event::ArrowDown));        // arms
     REQUIRE(SendEvent(modal, ftx::Event::Character("3")));   // opens the input
     CHECK_FALSE(answered.has_value());
     CHECK(RenderFrame(modal).find("message:") != std::string::npos);
@@ -584,6 +612,53 @@ TEST_CASE("confirmation modal: with no cancel option, the first Enter only arms 
     CHECK(answers[0] == "Yes");
 }
 
+TEST_CASE("confirmation modal: a sentence typed as it opens answers nothing",
+          "[consent_prompts][type_ahead]") {
+    // As in the permission modal and the list: a character never arms, so
+    // the sentence's Enters that follow cannot confirm the focused option.
+    const auto theme = TestTheme();
+    PendingConfirmation request;
+    request.kind = "wire_confirm";
+    request.title = "clear the conversation?";
+    request.options = {"Yes", "No"};
+    std::vector<std::string> answers;
+    auto modal = MakeConfirmationModal(
+        request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); });
+    RenderFrame(modal);
+    for (const char* key : {"y", "e", "s", " ", "1"}) {
+        REQUIRE(SendEvent(modal, ftx::Event::Character(key)));
+    }
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    CHECK(answers.empty());
+    CHECK(RenderFrame(modal).find("typing went here") != std::string::npos);
+    SendEvent(modal, ftx::Event::ArrowRight);   // deliberate: arms
+    SendEvent(modal, ftx::Event::ArrowLeft);
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    REQUIRE(answers.size() == 1);
+    CHECK(answers[0] == "Yes");
+}
+
+TEST_CASE("confirmation modal: an editing key arms nothing", "[consent_prompts][type_ahead]") {
+    // A Backspace fixing a typo armed it, and the sentence's Enter then
+    // confirmed the focused option.
+    const auto theme = TestTheme();
+    PendingConfirmation request;
+    request.kind = "wire_confirm";
+    request.title = "clear the conversation?";
+    request.options = {"Yes", "No"};
+    std::vector<std::string> answers;
+    auto modal = MakeConfirmationModal(
+        request, Kit(), theme, [&](const std::string& chosen) { answers.push_back(chosen); });
+    RenderFrame(modal);
+    SendEvent(modal, ftx::Event::Backspace);
+    SendEvent(modal, ftx::Event::Return);   // only arms
+    CHECK(answers.empty());
+    REQUIRE(SendEvent(modal, ftx::Event::Return));
+    REQUIRE(answers.size() == 1);
+    CHECK(answers[0] == "Yes");
+}
+
 TEST_CASE("confirmation modal: with a cancel option the footer names every answering key",
           "[consent_prompts]") {
     const auto theme = TestTheme();
@@ -716,9 +791,9 @@ TEST_CASE("consent prompts: core's permission payload renders and Allow answers 
     CHECK(frame.find("tools-bash") != std::string::npos);
     CHECK(frame.find("/usr/bin/make") != std::string::npos);
 
-    REQUIRE(SendEvent(modal, ftx::Event::Character('1')));   // first event: selects only
+    REQUIRE(SendEvent(modal, ftx::Event::Return));            // first event: arms only
     CHECK_FALSE(reply.has_value());
-    REQUIRE(SendEvent(modal, ftx::Event::Return));            // allow
+    REQUIRE(SendEvent(modal, ftx::Event::Character('1')));   // allow
     REQUIRE(reply.has_value());
     CHECK(reply->outcome == v1::PROMPT_OUTCOME_ANSWERED);
     CHECK(reply->answer.value("decision", "") == "allow");
@@ -1069,20 +1144,20 @@ TEST_CASE("approvals: the batch lists every waiting permission, children's marke
 TEST_CASE("approvals: each item is answered on its own -- a mix of allow and deny",
           "[consent_prompts][unit][batch]") {
     BatchHarness h;
-    REQUIRE(SendEvent(h.modal, ftx::Event::Character('a')));   // first key: arms only
+    REQUIRE(SendEvent(h.modal, ftx::Event::ArrowUp));          // arms; stays on r1
     CHECK(h.replies.empty());
-    REQUIRE(SendEvent(h.modal, ftx::Event::Character('a')));   // allow r1
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('1')));   // allow r1
     REQUIRE(h.sent.size() == 1);
     CHECK(h.sent.at("r1").first == "allow");
     // The cursor moved on to the next waiting item: c1, denied.
-    REQUIRE(SendEvent(h.modal, ftx::Event::Character('d')));
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('2')));
     CHECK(h.sent.at("c1").first == "deny");
-    REQUIRE(SendEvent(h.modal, ftx::Event::Character('a')));   // c2
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('1')));   // c2
     CHECK(h.sent.at("c2").first == "allow");
     CHECK(h.batch.answered == std::set<std::string>{"s-root/r1", "s-c1/c1", "s-c2/c2"});
     // An item answered is never answered again, whatever the keys say.
     REQUIRE(SendEvent(h.modal, ftx::Event::ArrowUp));
-    REQUIRE(SendEvent(h.modal, ftx::Event::Character('d')));
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('2')));
     CHECK(h.sent.at("c1").first == "deny");
     CHECK(h.sent.size() == 3);
     const auto frame = RenderFrame(h.modal, 100, 40);
@@ -1094,8 +1169,8 @@ TEST_CASE("approvals: allow all and deny all answer every item still waiting",
     SECTION("allow all, after one was denied") {
         BatchHarness h;
         REQUIRE(SendEvent(h.modal, ftx::Event::ArrowDown));        // arms; to c1
-        REQUIRE(SendEvent(h.modal, ftx::Event::Character('d')));   // deny c1
-        REQUIRE(SendEvent(h.modal, ftx::Event::Character('A')));   // the rest
+        REQUIRE(SendEvent(h.modal, ftx::Event::Character('2')));   // deny c1
+        REQUIRE(SendEvent(h.modal, ftx::Event::Character('3')));   // the rest
         CHECK(h.sent.at("c1").first == "deny");
         CHECK(h.sent.at("r1").first == "allow");
         CHECK(h.sent.at("c2").first == "allow");
@@ -1103,7 +1178,7 @@ TEST_CASE("approvals: allow all and deny all answer every item still waiting",
     SECTION("deny all") {
         BatchHarness h;
         REQUIRE(SendEvent(h.modal, ftx::Event::ArrowDown));
-        REQUIRE(SendEvent(h.modal, ftx::Event::Character('D')));
+        REQUIRE(SendEvent(h.modal, ftx::Event::Character('4')));
         REQUIRE(h.sent.size() == 3);
         for (const auto& [id, answer] : h.sent) CHECK(answer.first == "deny");
     }
@@ -1123,7 +1198,7 @@ TEST_CASE("approvals: an item's grant for the run rides only its allow, only wha
     const auto frame = RenderFrame(h.modal, 100, 40);
     INFO(frame);
     CHECK(frame.find("[x] allow /usr/bin/rg * · this run") != std::string::npos);
-    REQUIRE(SendEvent(h.modal, ftx::Event::Character('A')));   // allow all
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('3')));   // allow all
     CHECK(h.sent.at("c1").second == std::vector<std::string>{"bash:/usr/bin/rg"});
     CHECK(h.sent.at("r1").second.empty());
     CHECK(h.sent.at("c2").second.empty());
@@ -1141,10 +1216,10 @@ TEST_CASE("approvals: open hands an item to its own prompt; the list has no text
     // Text typed into the list is typing, not answers: until a navigation
     // key, nothing is sent.
     REQUIRE(SendEvent(h.modal, ftx::Event::Character('x')));
-    REQUIRE(SendEvent(h.modal, ftx::Event::Character('a')));
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('1')));
     CHECK(h.sent.empty());
     REQUIRE(SendEvent(h.modal, ftx::Event::ArrowDown));
-    REQUIRE(SendEvent(h.modal, ftx::Event::Character('a')));
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('1')));
     CHECK(h.sent.size() == 1);
 }
 
@@ -1152,7 +1227,7 @@ TEST_CASE("approvals: a batch's fault or dismissal denies every item not answere
           "[consent_prompts][unit][batch]") {
     BatchHarness h;
     REQUIRE(SendEvent(h.modal, ftx::Event::ArrowDown));
-    REQUIRE(SendEvent(h.modal, ftx::Event::Character('a')));   // c1 allowed
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('1')));   // c1 allowed
     CHECK_FALSE(client::ApplyPermissionBatchReply(
         h.send, h.batch, plugins::PromptReply{v1::PROMPT_OUTCOME_UNAVAILABLE, nullptr}));
     CHECK(h.sent.at("c1").first == "allow");
@@ -1185,6 +1260,114 @@ TEST_CASE("approvals: the batch's keys are declared, rebindable actions",
                                        kBatchGrant, kBatchOpen});
     // The single prompts declare none.
     CHECK(Renderer(registry, "permission").Actions().empty());
+}
+
+TEST_CASE("approvals: prose that starts with an action key answers nothing",
+          "[consent_prompts][unit][batch][type_ahead][regression]") {
+    // The first action key armed the list and the second answered: "12
+    // files" denied the item on its '2' (with the old letter keys, "add
+    // tests" did on its 'd').
+    BatchHarness h;
+    SendEvent(h.modal, ftx::Event::Backspace);   // an editing key arms nothing
+    for (const char c : std::string("12 files")) {
+        REQUIRE(SendEvent(h.modal, ftx::Event::Character(std::string(1, c))));
+    }
+    REQUIRE(SendEvent(h.modal, ftx::Event::Return));   // the sentence's Enter
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character("3")));
+    CHECK(h.sent.empty());
+    CHECK(h.opened == 0);
+    CHECK(RenderFrame(h.modal, 100, 40).find("typing went here") != std::string::npos);
+    REQUIRE(SendEvent(h.modal, ftx::Event::ArrowUp));   // deliberate: arms, on r1
+    CHECK(h.sent.empty());
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character("2")));
+    REQUIRE(h.sent.size() == 1);
+    CHECK(h.sent.at("r1").first == "deny");
+}
+
+namespace {
+
+// A frame with the hint row's no-break spaces read as spaces.
+std::string Spaced(std::string frame) {
+    for (auto at = frame.find("\u00a0"); at != std::string::npos; at = frame.find("\u00a0", at)) {
+        frame.replace(at, 2, " ");
+    }
+    return frame;
+}
+
+}  // namespace
+
+TEST_CASE("approvals: the hint row names the digits, and wraps only between two hints",
+          "[consent_prompts][unit][batch]") {
+    BatchHarness h;
+    const std::string frame = Spaced(RenderFrame(h.modal, 120, 40));
+    INFO(frame);
+    CHECK(frame.find("1: allow  ·  2: deny  ·  3: allow all  ·  4: deny all") !=
+          std::string::npos);
+    // The row is wider than the modal: "space: grant" wrapped whole.
+    CHECK(frame.find("space: grant") != std::string::npos);
+    CHECK(frame.find("esc: deny all") != std::string::npos);
+}
+
+namespace {
+
+// keybindings.json as the list reads it: each action on one plain key.
+class FixedKeys final : public plugins::ActionKeys {
+public:
+    explicit FixedKeys(std::map<std::string, std::string, std::less<>> keys)
+        : keys_(std::move(keys)) {}
+    bool Matches(std::string_view action, const ftx::Event& event) const override {
+        const auto at = keys_.find(action);
+        return at != keys_.end() && !at->second.empty() &&
+               event == ftx::Event::Character(at->second);
+    }
+    std::string KeyFor(std::string_view action) const override {
+        const auto at = keys_.find(action);
+        return at == keys_.end() ? std::string() : at->second;
+    }
+
+private:
+    std::map<std::string, std::string, std::less<>> keys_;
+};
+
+}  // namespace
+
+TEST_CASE("approvals: a rebound key answers once armed; its default no longer does",
+          "[consent_prompts][batch]") {
+    const FixedKeys keys({{kBatchAllow, "y"}, {kBatchDeny, "n"}});
+    const auto theme = TestTheme();
+    std::vector<BatchItem> items(2);
+    items[0].request.request_id = "i1";
+    items[0].request.tool_name = "bash";
+    items[1].request.request_id = "i2";
+    items[1].request.tool_name = "bash";
+    std::vector<BatchAnswer> answers;
+    auto modal = MakePermissionBatchModal(std::move(items), &keys, Kit(), theme,
+                                          [&](BatchReply reply) {
+                                              for (auto& answer : reply.answers) {
+                                                  answers.push_back(std::move(answer));
+                                              }
+                                          });
+    const std::string frame = Spaced(RenderFrame(modal, 100, 30));
+    INFO(frame);
+    CHECK(frame.find("y: allow  ·  n: deny") != std::string::npos);
+    CHECK(frame.find("3: allow all") == std::string::npos);   // unbound: not listed
+    // Prose that starts with the rebound key is typing too.
+    for (const char* key : {"n", "o", "p", "e"}) {
+        REQUIRE(SendEvent(modal, ftx::Event::Character(key)));
+    }
+    CHECK(answers.empty());
+    REQUIRE(SendEvent(modal, ftx::Event::ArrowUp));   // arms, on i1
+    REQUIRE(SendEvent(modal, ftx::Event::Character("1")));   // the default, unbound: typing
+    CHECK(answers.empty());
+    REQUIRE(SendEvent(modal, ftx::Event::ArrowUp));
+    REQUIRE(SendEvent(modal, ftx::Event::Character("n")));
+    REQUIRE(answers.size() == 1);
+    CHECK(answers[0].id == "i1");
+    CHECK_FALSE(answers[0].allow);
+    REQUIRE(SendEvent(modal, ftx::Event::Character("y")));   // the cursor moved on to i2
+    REQUIRE(answers.size() == 2);
+    CHECK(answers[1].id == "i2");
+    CHECK(answers[1].allow);
 }
 
 TEST_CASE("approvals: a reply of neither shape fails closed; a refused send is retried in a new list",
@@ -1229,7 +1412,7 @@ TEST_CASE("approvals: each child's item says where it sits; a deny carries no gr
     CHECK(frame.find("in auth-refactor › read docs") != std::string::npos);
     REQUIRE(SendEvent(h.modal, ftx::Event::ArrowDown));        // arms; to c1
     REQUIRE(SendEvent(h.modal, ftx::Event::Character(" ")));   // tick its grant
-    REQUIRE(SendEvent(h.modal, ftx::Event::Character('d')));   // but deny it
+    REQUIRE(SendEvent(h.modal, ftx::Event::Character('2')));   // but deny it
     CHECK(h.sent.at("c1").first == "deny");
     CHECK(h.sent.at("c1").second.empty());
     REQUIRE(h.replies.size() == 1);
@@ -1484,7 +1667,7 @@ TEST_CASE("approvals: a new request rebuilds a list the user is in still armed, 
     h.layer->MaintainModals(prompts);
     REQUIRE(*h.permission_child != first);
     REQUIRE(h.Shown().find("3 of 3 waiting") != std::string::npos);
-    REQUIRE(h.Send(ftx::Event::Character("a")));
+    REQUIRE(h.Send(ftx::Event::Character("1")));
     const std::string after = h.Shown();
     CHECK(after.find("2 of 3 waiting") != std::string::npos);
     // The mark is c1's: after r1's lines, before c2's.
@@ -1493,14 +1676,14 @@ TEST_CASE("approvals: a new request rebuilds a list the user is in still armed, 
     CHECK(mark > after.find("run r1"));
     CHECK(mark < after.find("run c2"));
 
-    // A list nobody touched is rebuilt as before: its first key only arms.
+    // A list nobody touched is rebuilt as before, unarmed: a digit is typing.
     LayerHarness fresh;
     std::vector<client::AppState::UnitPrompt> untouched = {
         UnitPermission("r1", "s-root", "", true), UnitPermission("c1", "s-c1", "find callers", false)};
     fresh.layer->MaintainModals(untouched);
     untouched.push_back(UnitPermission("c2", "s-c2", "read docs", false));
     fresh.layer->MaintainModals(untouched);
-    REQUIRE(fresh.Send(ftx::Event::Character("a")));
+    REQUIRE(fresh.Send(ftx::Event::Character("1")));
     CHECK(fresh.Shown().find("3 of 3 waiting") != std::string::npos);
 
     // The item the cursor was on went (answered elsewhere): the new list
@@ -1515,7 +1698,7 @@ TEST_CASE("approvals: a new request rebuilds a list the user is in still armed, 
     three.push_back(UnitPermission("c3", "s-c3", "write docs", false));
     gone.layer->MaintainModals(three);
     REQUIRE(gone.Shown().find("3 of 3 waiting") != std::string::npos);
-    REQUIRE(gone.Send(ftx::Event::Character("a")));
+    REQUIRE(gone.Send(ftx::Event::Character("1")));
     CHECK(gone.Shown().find("3 of 3 waiting") != std::string::npos);
 }
 
@@ -1530,14 +1713,15 @@ TEST_CASE("approvals: a rebuild carries the old list's typing and arming as they
             UnitPermission("r1", "s-root", "", true),
             UnitPermission("c1", "s-c1", "find callers", false)};
         h.layer->MaintainModals(prompts);
-        REQUIRE(h.Send(ftx::Event::Character("x")));   // arms, and is text meant elsewhere
+        REQUIRE(h.Send(ftx::Event::ArrowDown));        // arms; onto c1
+        REQUIRE(h.Send(ftx::Event::Character("x")));   // text meant elsewhere
         prompts.push_back(UnitPermission("c2", "s-c2", "read docs", false));
         h.layer->MaintainModals(prompts);
         REQUIRE(h.Shown().find("3 of 3 waiting") != std::string::npos);
-        REQUIRE(h.Send(ftx::Event::Character("a")));   // still typing: answers nothing
+        REQUIRE(h.Send(ftx::Event::Character("1")));   // still typing: answers nothing
         CHECK(h.Shown().find("3 of 3 waiting") != std::string::npos);
         REQUIRE(h.Send(ftx::Event::ArrowDown));        // navigation resumes answering
-        REQUIRE(h.Send(ftx::Event::Character("a")));
+        REQUIRE(h.Send(ftx::Event::Character("1")));
         CHECK(h.Shown().find("2 of 3 waiting") != std::string::npos);
     }
     SECTION("an unarmed rebuild stays unarmed") {
@@ -1554,8 +1738,8 @@ TEST_CASE("approvals: a rebuild carries the old list's typing and arming as they
         prompts.push_back(UnitPermission("c4", "s-c4", "list docs", false));
         h.layer->MaintainModals(prompts);         // no key between the two
         REQUIRE(h.Shown().find("4 of 4 waiting") != std::string::npos);
-        REQUIRE(h.Send(ftx::Event::Character("a")));
-        CHECK(h.Shown().find("4 of 4 waiting") != std::string::npos);   // only armed
+        REQUIRE(h.Send(ftx::Event::Character("1")));   // typing, on an unarmed list
+        CHECK(h.Shown().find("4 of 4 waiting") != std::string::npos);
     }
 }
 
@@ -1582,7 +1766,7 @@ TEST_CASE("approvals: one tab's list does not take another's cursor",
     const auto tab_b = make({b1, b2}, false);
     REQUIRE(tab_b->OnEvent(ftx::Event::ArrowDown));   // the other tab's list, onto b2
     const auto rebuilt = make({a1, a2, UnitPermission("a3", "s-a3", "write docs", false)}, true);
-    REQUIRE(rebuilt->OnEvent(ftx::Event::Character("a")));
+    REQUIRE(rebuilt->OnEvent(ftx::Event::Character("1")));
     const std::string after = RenderFrame(rebuilt, 100, 50);
     CHECK(after.find("2 of 3 waiting") != std::string::npos);
     const auto mark = after.find("✓ ");
@@ -1642,8 +1826,8 @@ TEST_CASE("approvals: a rebuild keeps the ticks of the items still listed",
         CHECK(frame.find("[x] allow /usr/bin/a1 *") != std::string::npos);
         CHECK(frame.find("[x] allow /usr/bin/a2 *") != std::string::npos);
         CHECK(frame.find("allow /usr/bin/a4 *") == std::string::npos);
-        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("d")));   // still armed, on a2: deny it
-        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("A")));   // allow the rest
+        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("2")));   // still armed, on a2: deny it
+        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("3")));   // allow the rest
         const auto out = answered();
         REQUIRE(out.size() == 4);
         CHECK(out.at(a2.key()) == std::pair<std::string, std::vector<std::string>>{"deny", {}});
@@ -1658,7 +1842,7 @@ TEST_CASE("approvals: a rebuild keeps the ticks of the items still listed",
         // a2 listed again: the list that dropped it had no tick for it.
         const auto again = make({a1, a2, a3, a4}, true);
         REQUIRE(again->OnEvent(ftx::Event::ArrowUp));          // arms (the cursor's item went)
-        REQUIRE(again->OnEvent(ftx::Event::Character("A")));   // allow all
+        REQUIRE(again->OnEvent(ftx::Event::Character("3")));   // allow all
         const auto out = answered();
         REQUIRE(out.size() == 4);
         CHECK(out.at(a1.key()).second == std::vector<std::string>{"bash:a1"});
@@ -1667,11 +1851,11 @@ TEST_CASE("approvals: a rebuild keeps the ticks of the items still listed",
         CHECK(out.at(a4.key()).second.empty());
     }
     SECTION("an item answered in the old list leaves no tick") {
-        REQUIRE(first->OnEvent(ftx::Event::Character("a")));   // allow a2, its grant sent
+        REQUIRE(first->OnEvent(ftx::Event::Character("1")));   // allow a2, its grant sent
         replies.clear();
         // a2 listed again: asked anew, unticked.
         const auto rebuilt = make({a1, a2, a3}, true);
-        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("A")));   // armed on a3, still listed
+        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("3")));   // armed on a3, still listed
         const auto out = answered();
         REQUIRE(out.size() == 3);
         CHECK(out.at(a1.key()).second == std::vector<std::string>{"bash:a1"});
@@ -1682,7 +1866,7 @@ TEST_CASE("approvals: a rebuild keeps the ticks of the items still listed",
         std::get<client::PendingPermission>(changed.request).grants =
             offered("a1-other");
         const auto rebuilt = make({changed, a2, a3}, true);
-        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("A")));   // armed on a2, still listed
+        REQUIRE(rebuilt->OnEvent(ftx::Event::Character("3")));   // armed on a2, still listed
         const auto out = answered();
         REQUIRE(out.size() == 3);
         CHECK(out.at(a1.key()).second.empty());
@@ -1766,10 +1950,10 @@ TEST_CASE("approvals: ticks outlast a prompt shown between two lists; arming doe
     REQUIRE(ticked != std::string::npos);
     CHECK(ticked < shown.find("run c3"));
     CHECK(shown.find("[x] ", ticked + 1) == std::string::npos);
-    // Unarmed: the first key only arms, answering nothing.
+    // Unarmed: a digit is typing, answering nothing.
     const std::string count = prompts.size() == 3 ? "3 of 3 waiting" : "2 of 2 waiting";
     REQUIRE(shown.find(count) != std::string::npos);
-    REQUIRE(h.Send(ftx::Event::Character("a")));
+    REQUIRE(h.Send(ftx::Event::Character("1")));
     CHECK(h.Shown().find(count) != std::string::npos);
 }
 
@@ -1797,7 +1981,7 @@ TEST_CASE("approvals: a list back from an opened item keeps its ticks, not its a
     REQUIRE(ticked != std::string::npos);
     CHECK(ticked < shown.find("run c2"));
     REQUIRE(shown.find("2 of 2 waiting") != std::string::npos);
-    REQUIRE(h.Send(ftx::Event::Character("a")));     // only arms
+    REQUIRE(h.Send(ftx::Event::Character("1")));     // unarmed: typing
     CHECK(h.Shown().find("2 of 2 waiting") != std::string::npos);
 }
 

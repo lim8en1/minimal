@@ -443,28 +443,36 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
             return false;   // click missed every row
         }
 
-        // THE ARMING RULE, keyboard only: the first key this modal ever sees
-        // only arms it -- it never itself answers or toggles a grant. Escape
-        // is the one exception (denying on an unseen prompt is always the
-        // safe outcome). A Return, digit or space that lands in the same
-        // input batch as the request's own arrival must not read as an
-        // answer to a prompt the user has not seen yet.
-        const bool armed = state->interacted;
-        state->interacted = true;
-
+        // Escape denies, even as the first key: denying an unseen prompt is
+        // always the safe outcome.
         if (event == Event::Escape) {
             on_answer({PermissionChoice::Deny, {}});
             return true;
         }
-        // Still typing (see below): a digit or the Enter that ends the
-        // sentence is part of it. Nobody types an arrow or Tab into a
-        // sentence, so those -- and only those -- resume answering.
-        if (state->typing) {
-            const bool navigation = event == Event::ArrowUp || event == Event::ArrowDown ||
-                                    event == Event::Tab || event == Event::TabReverse;
-            if (!navigation) return true;
+        // THE TYPING RULE: a character is text meant for somewhere else
+        // while the user is typing, and before the modal is armed -- a
+        // sentence that starts with a digit or a space must not pick or
+        // tick. From then on the Enter that ends the sentence is part of it
+        // too. Nobody types an arrow or Tab into a sentence, so those -- and
+        // only those -- resume answering.
+        const bool navigation = event == Event::ArrowUp || event == Event::ArrowDown ||
+                                event == Event::Tab || event == Event::TabReverse;
+        if (state->typing || (!state->interacted && event.is_character())) {
+            if (!navigation) {
+                if (event.is_character()) state->typing = true;
+                return true;
+            }
             state->typing = false;
         }
+        // THE ARMING RULE, keyboard only: only a navigation key or a Return
+        // arms it, and the Return only arms -- it never itself answers or
+        // toggles a grant: one landing in the same input batch as the
+        // request's own arrival must not answer a prompt the user has not
+        // seen yet. Any other key (a Backspace, a ctrl+w) is not the user's
+        // to this prompt: it arms nothing.
+        if (!state->interacted && !navigation && event != Event::Return) return false;
+        const bool armed = state->interacted;
+        state->interacted = true;
         if (event == Event::ArrowUp || event == Event::ArrowDown) {
             const int step = event == Event::ArrowUp ? -1 : 1;
             state->cursor = std::clamp(state->cursor + step, 0, total - 1);
@@ -484,7 +492,8 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
         // Enter acts on whatever the cursor points at: toggle a grant, or
         // pick an answer. Space only ever toggles a grant -- between words it
         // is the likeliest key to land here unread, so it never answers.
-        // Digits pick an answer directly, moving the cursor onto it first.
+        // Digits pick an answer directly. Only an armed modal gets here with
+        // a character (the typing rule above).
         int pick = -1;             // an answer index, once resolved below
         bool toggle_grant = false;
         if (event == Event::Return) {
@@ -513,9 +522,8 @@ ftxui::Component MakePermissionModal(const PendingPermission& request, GrantTogg
             return true;
         }
         if (pick < 0) return false;   // an unrecognized key -- nothing left to forward it to
-
+        if (!armed) return true;      // a Return: arms, never answers
         state->cursor = grant_count + pick;
-        if (!armed) return true;   // arms (and shows the pick), never answers
 
         switch (kPermissionChoices[pick].choice) {
             case PermissionChoice::Allow:
@@ -628,11 +636,16 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
             *typing = true;
             return true;
         }
-        if (*typing && event != Event::Escape && event != Event::CtrlC) {
-            const bool navigation = event == Event::ArrowLeft || event == Event::ArrowRight ||
-                                    event == Event::Tab || event == Event::TabReverse;
+        const bool navigation = event == Event::ArrowLeft || event == Event::ArrowRight ||
+                                event == Event::Tab || event == Event::TabReverse;
+        if (*typing && event != Event::Escape) {
             if (!navigation) return true;
             *typing = false;
+        }
+        // Only a navigation key, a Return or Escape arms it: an editing key
+        // (a Backspace, a ctrl+w) armed it for the sentence's Return.
+        if (!*interacted && !navigation && event != Event::Return && event != Event::Escape) {
+            return false;
         }
         const bool armed = *interacted;
         *interacted = true;
@@ -651,16 +664,20 @@ ftxui::Component MakeConfirmationModal(const PendingConfirmation& request,
 
 std::vector<plugins::DeclaredAction> BatchActions() {
     return {
-        {kBatchAllow, "a", "approvals: allow the one under the cursor"},
-        {kBatchDeny, "d", "approvals: deny the one under the cursor"},
-        {kBatchAllowAll, "shift+a", "approvals: allow every one still waiting"},
-        {kBatchDenyAll, "shift+d", "approvals: deny every one still waiting"},
+        // Digits, as the permission modal's answers: 1 allows, 2 denies.
+        {kBatchAllow, "1", "approvals: allow the one under the cursor"},
+        {kBatchDeny, "2", "approvals: deny the one under the cursor"},
+        {kBatchAllowAll, "3", "approvals: allow every one still waiting"},
+        {kBatchDenyAll, "4", "approvals: deny every one still waiting"},
         {kBatchGrant, "space", "approvals: also allow what it offers for this run"},
         {kBatchOpen, "enter", "approvals: open it in its own prompt"},
     };
 }
 
 namespace {
+
+// U+00A0: wraps as a letter, draws as a space.
+constexpr const char* kNoBreakSpace = "\u00a0";
 
 struct BatchModalState {
     std::vector<BatchItem> items;
@@ -794,20 +811,30 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
         }
         return false;
     };
+    // The row runs past the modal's width and wraps: each "key: words" is
+    // held together by no-break spaces, so it wraps only between two hints
+    // ("space:" at a line's end, "grant" at the next one's start, otherwise).
     std::string footer;
-    const auto hint = [&footer, &key_for](const char* action, const char* words) {
-        const std::string key = key_for(action);
+    const auto hint = [&footer](const std::string& key, std::string_view words) {
         if (key.empty()) return;
-        footer += (footer.empty() ? "" : "  ·  ") + key + ": " + words;
+        std::string joined = key + ":" + kNoBreakSpace;
+        for (const char c : words) {
+            if (c == ' ') {
+                joined += kNoBreakSpace;
+            } else {
+                joined += c;
+            }
+        }
+        footer += (footer.empty() ? "" : "  ·  ") + joined;
     };
-    footer = "↑/↓: move";
-    hint(kBatchAllow, "allow");
-    hint(kBatchDeny, "deny");
-    hint(kBatchAllowAll, "allow all");
-    hint(kBatchDenyAll, "deny all");
-    hint(kBatchGrant, "grant");
-    hint(kBatchOpen, "open");
-    footer += "  ·  esc: deny all";
+    hint("↑/↓", "move");
+    hint(key_for(kBatchAllow), "allow");
+    hint(key_for(kBatchDeny), "deny");
+    hint(key_for(kBatchAllowAll), "allow all");
+    hint(key_for(kBatchDenyAll), "deny all");
+    hint(key_for(kBatchGrant), "grant");
+    hint(key_for(kBatchOpen), "open");
+    hint("esc", "deny all");
 
     auto body = Renderer([state, footer, &widgets, &theme] {
         const int count = static_cast<int>(state->items.size());
@@ -933,20 +960,29 @@ ftxui::Component MakePermissionBatchModal(std::vector<BatchItem> items,
             return false;
         }
 
-        // THE ARMING RULE (the permission modal's): the first key only arms,
-        // Escape excepted -- denying what was never read is the safe outcome.
-        const bool armed = state->interacted;
-        state->interacted = true;
+        // Escape denies every item, even as the first key: denying what was
+        // never read is the safe outcome.
         if (event == Event::Escape) {
             answer(all(), /*allow=*/false);
             return true;
         }
+        // THE TYPING AND ARMING RULES (the permission modal's): a character
+        // before the list is armed, or while the user is typing, is typing --
+        // an action key too, so prose that starts with one answers nothing --
+        // and only a navigation key resumes. A navigation key or a Return
+        // arms it (the Return only arms); no other key does.
         const bool navigation = event == Event::ArrowUp || event == Event::ArrowDown ||
                                 event == Event::Tab || event == Event::TabReverse;
-        if (state->typing) {
-            if (!navigation) return true;
+        if (state->typing || (!state->interacted && event.is_character())) {
+            if (!navigation) {
+                if (event.is_character()) state->typing = true;
+                return true;
+            }
             state->typing = false;
         }
+        if (!state->interacted && !navigation && event != Event::Return) return false;
+        const bool armed = state->interacted;
+        state->interacted = true;
         if (event == Event::ArrowUp || event == Event::TabReverse) {
             state->cursor = std::max(0, state->cursor - 1);
             return true;
