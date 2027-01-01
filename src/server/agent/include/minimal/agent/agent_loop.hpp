@@ -121,8 +121,9 @@ public:
     // appends and persists what arrived -- a signal, a task's result, a
     // steered message -- through the gates a turn-start flush runs, with no
     // provider call. The model sees it at the continuation the resume runs.
-    // Worker thread only.
-    FlushedArrivals FlushArrivals() { return FlushInjectedMessages(); }
+    // Fills `flushed` as it appends, so a store failure part-way still says
+    // what reached the transcript. Worker thread only.
+    void FlushArrivals(FlushedArrivals& flushed) { FlushInjectedMessages(flushed); }
 
     const std::vector<llm::Message>& history() const { return working_.messages(); }
 
@@ -305,7 +306,11 @@ private:
     // and, if a tail was discarded, drop queued completions that answered turns
     // that no longer happened.
     void AfterWorkingSetReplaced(bool discarded_tail);
-    FlushedArrivals FlushInjectedMessages();
+    void FlushInjectedMessages() {
+        FlushedArrivals ignored;
+        FlushInjectedMessages(ignored);
+    }
+    void FlushInjectedMessages(FlushedArrivals& flushed);
     // The while(true) body both RunTurn overloads share. Takes `result` by
     // reference so the two entry points can differ only in seeding. The wake
     // path (no seed) does its initial injection flush here; the seeded path

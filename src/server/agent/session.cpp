@@ -1949,6 +1949,8 @@ void Session::WorkerMain() {
         bool wake_turn = false;
         // Paused, with something staged: write it down, run nothing.
         bool arrivals_flush = false;
+        // The cancel generation the flush-only item was chosen under.
+        std::uint64_t arrivals_cancel_base = 0;
         // The seedless turn below continues a paused one (the resume kick, or
         // the wake a pending continuation owes): it runs under that turn's
         // borrow.
@@ -2020,6 +2022,7 @@ void Session::WorkerMain() {
                 // Paused with nothing runnable: the predicate woke for what
                 // arrived (injections), which is written down, not answered.
                 arrivals_flush = true;
+                arrivals_cancel_base = cancel_gen_.load(std::memory_order_acquire);
             } else {
                 // Only reachable when a wake condition fired: an out-of-band
                 // message (WorkerShouldProceed, with the wake setting on)
@@ -2071,7 +2074,7 @@ void Session::WorkerMain() {
             const QueuedTurn* continued =
                 continuing && paused_borrow_ ? &*paused_borrow_ : nullptr;
             if (arrivals_flush) {
-                RunArrivalsFlush();
+                RunArrivalsFlush(arrivals_cancel_base);
             } else if (wake_turn) {
                 RunOneTurn(std::nullopt, continued);
             } else if (auto* turn = std::get_if<QueuedTurn>(&item)) {
@@ -2126,22 +2129,36 @@ void Session::SavePauseState(PauseGate::State state) {
     turn_cv_.notify_all();   // WaitForIdleForTesting waits for the write
 }
 
-void Session::RunArrivalsFlush() {
+void Session::RunArrivalsFlush(std::uint64_t cancel_base) {
     // Written down while paused, so nothing the session holds is in memory
     // only: the server may exit, the reaper collect it, and the reopen still
     // finds it -- and answers it at the resume. The flush runs the gates a
     // turn-start flush runs; the model sees nothing until the continuation.
-    const AgentLoop::FlushedArrivals flushed = loop_->FlushArrivals();
+    //
     // Owed what the session would have woken for unpaused: a person's text
     // (a delivered signal, a steered message), or any arrival with the wake
     // setting on. A result the setting leaves for the next turn waits for it
-    // here too. Marked even when a resume landed meanwhile: owed-not-paused
-    // is what runs the continuation then. Not after a cancel, which halts
-    // what was owed (InterruptRunningLocked).
-    if (flushed.user_text || (params_.wake_on_injection && flushed.any)) {
+    // here too. Marked even when a resume landed meanwhile (owed-not-paused
+    // is what runs the continuation then) and when the session is closing
+    // (Terminate stores it once the worker is done). Not after a cancel that
+    // landed during the flush: it halted what was owed, and cleared the
+    // pause (InterruptRunningLocked). Marked for what was appended before a
+    // store failure too -- that much is in the transcript.
+    AgentLoop::FlushedArrivals flushed;
+    const auto mark_owed = [&] {
+        if (!flushed.user_text && !(params_.wake_on_injection && flushed.any)) return;
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!IsCancelled()) pause_.MarkContinuationPending();
+        if (cancel_gen_.load(std::memory_order_acquire) == cancel_base) {
+            pause_.MarkContinuationPending();
+        }
+    };
+    try {
+        loop_->FlushArrivals(flushed);
+    } catch (...) {
+        mark_owed();
+        throw;
     }
+    mark_owed();
 }
 
 WakeInputs Session::WakeSnapshot() const {
@@ -2671,7 +2688,9 @@ bool Session::settled() const {
     // down as it comes (RunArrivalsFlush). So it may let the server exit
     // once nothing is staged. A turn queued behind the pause (auto-resume
     // off) is in memory only, and holds it (the work_ check above).
-    if (pause_.paused()) return channels_->injections.empty();
+    // Stored means stored: a pause or an owed continuation the worker has
+    // not written yet holds too (WakeInputs::pause_unsaved).
+    if (pause_.paused()) return channels_->injections.empty() && pause_.state() == pause_saved_;
     // The wake paths of WorkerShouldProceed that come from outside the worker.
     // The history-based ones are worker-only reads and only ever hold for the
     // instant between a turn's end and the worker's next wait.

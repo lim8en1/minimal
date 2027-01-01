@@ -3574,6 +3574,30 @@ TEST_CASE("a result background_wake leaves for the next turn is written down, an
     }
 }
 
+TEST_CASE("a cancel before the pause does not stop what arrives later from being owed",
+          "[session][pause]") {
+    // The flush compares against the cancel generation it started under,
+    // not the last turn's: an earlier /cancel must not make every later
+    // arrival look cancelled.
+    SessionFixture fixture;
+    fixture.Start();
+    fixture.session->SetPaused(true);
+    fixture.session->Cancel();   // clears the pause
+    REQUIRE_FALSE(fixture.session->paused());
+    fixture.session->SetPaused(true);
+    REQUIRE(fixture.session->WaitForIdleForTesting(5s));
+
+    REQUIRE(fixture.session->QueueInjectedMessage(llm::Message{
+        llm::Role::User, {llm::TextBlock{"<signal source=\"test\">after</signal>"}}}));
+    const auto deadline = std::chrono::steady_clock::now() + 5s;
+    while (fixture.store->StoredPause() != session::PauseState::kPausedWithContinuation &&
+           std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(1ms);
+    }
+    CHECK(fixture.store->StoredPause() == session::PauseState::kPausedWithContinuation);
+    CHECK(fixture.provider->call_count() == 0);
+}
+
 TEST_CASE("a queued turn announces when it starts running, by its queued id",
           "[session][turn_started]") {
     SessionFixture fixture;

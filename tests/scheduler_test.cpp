@@ -1337,8 +1337,22 @@ TEST_CASE("a fire into a paused session is written down, and answered at the res
     CHECK_FALSE(f.TranscriptHas(id, "done", 0ms));   // not answered while paused
     CHECK(f.db->GetSession(id)->pause_state == session::PauseState::kPausedWithContinuation);
 
-    live->SetPaused(false);
-    CHECK(f.TranscriptHas(id, "done"));
+    SECTION("resumed live") {
+        live->SetPaused(false);
+        CHECK(f.TranscriptHas(id, "done"));
+    }
+    SECTION("closed first -- the server exited -- and resumed after the reopen") {
+        f.registry->Terminate(id);
+        REQUIRE(f.registry->Find(id) == nullptr);
+        REQUIRE(f.support.ReopenSession(id).outcome == agent::SessionReopenOutcome::kOpen);
+        const auto reopened = f.registry->Find(id);
+        REQUIRE(reopened != nullptr);
+        CHECK(reopened->paused());
+        REQUIRE(reopened->WaitForIdleForTesting(5s));
+        CHECK_FALSE(f.TranscriptHas(id, "done", 0ms));
+        reopened->SetPaused(false);
+        CHECK(f.TranscriptHas(id, "done"));
+    }
 }
 
 TEST_CASE("a fire into a session closed while paused reopens it paused, and waits for the resume",

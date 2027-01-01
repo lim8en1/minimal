@@ -174,8 +174,7 @@ bool AgentLoop::PushInjectedMessage(llm::Message message) {
     return injections_->Push(std::move(message));
 }
 
-AgentLoop::FlushedArrivals AgentLoop::FlushInjectedMessages() {
-    FlushedArrivals flushed;
+void AgentLoop::FlushInjectedMessages(FlushedArrivals& flushed) {
     // DrainAll runs the sink outside the queue's mutex; AppendAndPersist
     // touches the store and must not hold it.
     injections_->DrainAll([this, &flushed](llm::Message message, const InjectionGate* gate,
@@ -215,7 +214,6 @@ AgentLoop::FlushedArrivals AgentLoop::FlushInjectedMessages() {
         flushed.any = true;
         flushed.user_text = flushed.user_text || user_text;
     });
-    return flushed;
 }
 
 // Request building lives in RequestBuilder; these keep the loop's own call sites

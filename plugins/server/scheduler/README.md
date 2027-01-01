@@ -46,8 +46,8 @@ as your message: `↯ scheduler · prompt  schedule sch-3`, the prompt under it
 
 It takes the path every signal takes: an idle session wakes for a turn of
 its own; a busy one reads it between its model rounds; a paused one writes
-it into the transcript at once (you see the notice) and answers it when it
-is resumed -- kept through a server exit or a reopen, which is paused too.
+it into the transcript at once and answers it when it is resumed -- kept
+through a server exit or a reopen, which is paused too.
 The turn runs under the session's own permission mode,
 and a permission prompt nobody answers waits as it would for any unattended
 turn (`sessions.unattended_prompt_timeout_seconds`).
@@ -95,7 +95,7 @@ scheduler holds one pending task (`scheduler: pending schedules`) for as long
 as a schedule exists -- the same hold a starting server's wait for its first
 client is. A schedule an hour or a week away keeps the server waiting that
 long. When the last one fires, the session it woke holds the server while
-it works. (When the last schedule goes any other way -- cancelled, or
+it works (a paused one only until the prompt is in its transcript). (When the last schedule goes any other way -- cancelled, or
 dropped with its session -- the hold goes with it.) After that the server
 exits by the normal idle rules
 (`server.idle_grace_ms`). `minimal run` can schedule and exit: the server it
