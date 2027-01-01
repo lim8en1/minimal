@@ -825,7 +825,7 @@ message ProviderRetry {
 message ProviderFallback {
   ErrorEvent error = 1;   // why from_model failed
   string from_model = 2;  // "<provider>/<model>"
-  string to_model = 3;    // the model the turn continues on
+  string to_model = 3;    // "<provider>/<model>": the model the turn continues on
   int32 index = 4;        // 1-based: fallback `index` of `count`
   int32 count = 5;
 }

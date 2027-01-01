@@ -369,12 +369,15 @@ std::vector<CheckResult> StartupSanityCheck::check_presets() {
 
     for (const auto& [preset_name, raw] : presets_) {
         // A preset's `model:` applies when it runs as a child session:
-        // unresolvable here, a child of it runs on its fallback model.
+        // unresolvable here, a child of it runs on the caller's default
+        // model, else its parent's.
         if (!raw.model.empty()) {
             if (auto problem = model_problem(raw.model)) {
-                results.push_back(Warning("presets", "agent preset '" + preset_name +
-                                                         "': its child-session model " + *problem +
-                                                         "; children of it use their fallback model"));
+                results.push_back(Warning(
+                    "presets", "agent preset '" + preset_name + "': its child-session model " +
+                                   *problem +
+                                   "; children of it use the subagents default model, else "
+                                   "their parent's"));
             }
         }
         // The shape AgentPresetRegistry::LoadCompressionPromptFile enforces:

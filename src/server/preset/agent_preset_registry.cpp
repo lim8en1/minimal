@@ -602,7 +602,7 @@ bool AgentPresetRegistry::PresetDeclaresModel(const std::string& preset_name,
     if (!ref || providers_.ResolveCached(*ref) == nullptr) {
         common::DefaultLogger().warn(
             "agent preset '{}' declares model '{}', which providers.json does not define; the "
-            "subagent runs on its fallback model",
+            "subagent runs on the subagents default model, else its parent's",
             preset_name, model);
         return false;
     }

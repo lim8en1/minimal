@@ -295,9 +295,12 @@ TEST_CASE("when every model fails the turn fails with its own model's error",
         CHECK(message.find("overloaded") == 0);
         CHECK(message.find("fallback models tried: fb/one, fb/two") != std::string::npos);
     }
-    // What the failed turn billed stays on the session's model's record.
+    // What the failed turn billed: a floor, under the last model it sent to,
+    // and its turn says a fallback ran.
     const auto billed = h.loop->TakeFailedTurn();
     CHECK_FALSE(billed.turn_usage_fully_reported);
+    CHECK(billed.model == "two");
+    CHECK(billed.fallback_model == "fb/two");
 }
 
 TEST_CASE("fallback entries that cannot take the turn are skipped", "[agent_loop][fallback]") {
@@ -349,7 +352,10 @@ TEST_CASE("fallback entries that cannot take the turn are skipped", "[agent_loop
     CHECK(h.fallbacks[0].index == 6);
     CHECK(h.fallbacks[0].count == 6);
     // The gate refusal put the turn back on its own preset before moving on:
-    // the fallback that answered carried the turn's prompt, not a stale one.
+    // the fallback that answered was asked for its own model, not the
+    // refused one's.
+    REQUIRE(h.Model("fb/ok").requests().size() == 1);
+    CHECK(h.Model("fb/ok").requests()[0].model == "ok");
     CHECK(h.loop->preset().model_ref.str() == "main/m");
 }
 
@@ -390,7 +396,8 @@ TEST_CASE("a fallback lasts for its turn only", "[agent_loop][fallback]") {
         FallbackHarness h;
         h.settings_list = {{"fb", "one"}, {"fb", "two"}};
         h.main.PushError(Failure(llm::LlmErrorCategory::ModelUnavailable));
-        // The user cancels while the first fallback is failing.
+        // The user cancels as the first fallback takes over; it fails, and
+        // the cancel stops the walk before the next one.
         h.on_fallback = [&h](const agent::ProviderFallback&) { h.cancel_flag = true; };
         h.Model("fb/one").PushError(Failure(llm::LlmErrorCategory::RequestError, "refused"));
         h.Model("fb/two").PushResponse(TextResponse("never"));

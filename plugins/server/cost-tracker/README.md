@@ -10,7 +10,7 @@ only writer).
 - **SessionObserver**: records every completed turn that sent a request
   (model, the provider that served it, usage) per session -- one a gate refused before its first request
   billed nothing and is not recorded; a turn a fallback model took over
-  mid-turn (settings.json `fallback_models`) is one record per model that
+  mid-turn (settings.json or a preset's `fallback_models`) is one record per model that
   served it, each priced at its own rate and counted as a turn of that model,
   so an unpriced fallback leaves the priced share priced --
   and each compaction's summarizer call as its own record (`OnBilledCall`) at

@@ -439,6 +439,7 @@ void AgentLoop::RunTurnLoopKeepingBilling(TurnResult& result, bool flush_first) 
         billed.turn = result.turn;
         billed.model = result.model;
         billed.provider = result.provider;
+        billed.fallback_model = result.fallback_model;
         billed.provider_calls = result.provider_calls;
         billed.turn_usage = result.turn_usage;
         billed.turn_usage_fully_reported = false;
@@ -582,7 +583,16 @@ std::optional<llm::ChatResponse> AgentLoop::StreamWithFallback(
         // budget prices it at the fallback's rate, and a dearer model must
         // not slip past it.
         AgentPreset previous = std::exchange(preset_, std::move(target.preset));
-        if (const auto refusal = CheckRoundGates(round, turn_rounds)) {
+        std::optional<RoundGateRegistry::Refusal> refusal;
+        try {
+            refusal = CheckRoundGates(round, turn_rounds);
+        } catch (...) {
+            // Not yet stashed as the turn's base: EndFallback could not
+            // restore it.
+            preset_ = std::move(previous);
+            throw;
+        }
+        if (refusal) {
             preset_ = std::move(previous);
             skip("refused by round gate '" + refusal->plugin + "': " + refusal->reason);
             continue;
