@@ -35,6 +35,7 @@ Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled 
 | `provider-anthropic` | Provider kind `anthropic` (Messages API, prompt caching) |
 | `metadata-modelsdev` | A metadata catalog over [models.dev](https://models.dev) for every backend kind: a model's missing context window, output cap and `@effort` ladder, after its config and its backend's listing (CONFIGURATION.md "Metadata enrichment"). Downloaded at the first lookup, never at startup or a session's start; stored in the plugin's data dir (`catalog.json`) and refreshed in the background (`plugins.d/metadata-modelsdev.json`: `refresh_hours`, `fetch_timeout_ms`). Offline, no answer, never a failed listing. Disabled, models get only what config and listings say |
 | `metadata-huggingface` | A metadata catalog over [Hugging Face](https://huggingface.co), asked after `metadata-modelsdev`, for a model whose listing names its weights (the `llamacpp` dialect's `--model` file or `--hf-repo`): the upstream repository of exactly that name, and from its chat template the `@effort` ladder -- `@none` when it switches thinking off on `enable_thinking`, the `reasoning_effort` values it compares (also by membership in a named list or dict, or through an alias); an upstream without a template read through its GGUF copy's extracted metadata from the API, never a model file; never a guessed one (CONFIGURATION.md "Metadata enrichment"). Looked up at a listing fetch, never at startup or a session's start; answers stored in the plugin's data dir (`answers.json`) and checked again by ETag (`plugins.d/metadata-huggingface.json`: `refresh_hours`, `fetch_timeout_ms`). Offline, no answer, never a failed listing. Disabled, nothing is asked |
+| `tokens-estimate` | The token counter `estimate`, the one settings.json's `tokens.counter` names by default: a request's serialized bytes -- text, tool inputs, tool definitions -- over `bytes_per_token` (`plugins.d/tokens-estimate.json`, default `4`). A guess, not a tokenizer: code and non-Latin scripts run denser. Disabled, a model with no counter of its own is sized only by what its backend reports (CONFIGURATION.md `tokens.*`) |
 | `commands-core` | Commands `/help`, `/clear`, `/compact`, `/reload`, `/agent`, `/model`, `/sessions`, `/secret` (named secrets in `<data dir>/secrets.json`, referenced as `secret:<name>`; `/secret import` reads a key file in a format a plugin's `SecretImporter` provides) — `/mcp` is the `mcp` plugin's, `/subagent-model` the `subagents` plugin's |
 | `commands-md` | Turns `commands/*.md` files into `/`-commands (config dir and project `.minimal/commands/` — see CONFIGURATION.md, how-to in COMMANDS_HOWTO.md). An edited file runs at its next invocation; the global files are its replaceable command set, rescanned by its reloadable `commands` at a session start or `/reload` when the directory changed (a name a built-in or plugin command holds is left out, with a warning) |
 | `checklist` | Tools `checklist_set`, `checklist_update`, `checklist_view` + cross-plugin RPC endpoint `checklist.rpc`, and the `checklist.endpoint` whose push stream `checklist-view` subscribes to. A session's list outlives its end (a resume keeps it) and goes when the session is deleted or purged (`OnSessionDeleted`) |
@@ -451,6 +452,8 @@ registry it fills, and `plugin_context.hpp` comes with it):
 - `minimal_plugin_register_metadata_catalogs` — windows, caps and effort
   ladders for models the config addresses, after config and listing
   (`minimal/llm/metadata_catalog.hpp`)
+- `minimal_plugin_register_token_counters` — token counters by name
+  (`minimal/llm/token_counter.hpp`); see "Token counters" below
 - `minimal_plugin_register_compaction_strategies` — a strategy by name
   (`minimal/agent/compaction_strategy.hpp`): its `request_tools` ride every
   request of a session compacting with it, and a stray call to one is
@@ -674,7 +677,9 @@ refuses to start without them -- and the markdown engine, the tab bar and
 the notice line, optional (none: plain text, no bar, no notice rows).
 A status-bar segment reading `TabStatus::tokens_used` gets what the model
 received in the last request (input + cache read + cache creation, no
-output), `tokens_estimated` set while it is a bytes/4 estimate; a renderer
+output), `tokens_estimated` set while it is a figure the server counted
+rather than the backend reported (`0` with `tokens_estimated` when nothing
+counted it: show no size); a renderer
 showing a compaction's figures words them through `CompactionTokenFigures`
 (`sdk/chat_model.hpp`), as the chat row and session-export do.
 `TabStatus` also carries the focused session's retention (`retention_class`,
@@ -1087,6 +1092,62 @@ void minimal_plugin_register_reloadables(minimal::agent::ReloadRegistry& registr
 The bundled consumers are `compaction-structured` (its instruction),
 `commands-md` (rescans its global command files) and `skills` (what does
 not load).
+
+### Token counters: `minimal_plugin_register_token_counters`
+
+A plugin that can tell how many tokens a request is -- a backend's count
+endpoint, a tokenizer, a guess -- registers a counter by name. The operator
+picks one per providers.json entry or model (`token_counter`) and a default
+(settings.json `tokens.counter`); core asks the model's counter, then the
+default, and otherwise knows a context only from what the backend reports.
+Every counter is the same to core:
+
+```cpp
+#include "minimal/llm/token_counter.hpp"
+
+class MyCounter final : public minimal::llm::TokenCounter {
+public:
+    minimal::llm::CountBasis Basis() const override {
+        return minimal::llm::CountBasis::Additive;
+    }
+    std::optional<std::int64_t> Count(const minimal::llm::TokenCountInput& input) const override {
+        // input.system, input.tools and input.messages: any of them may be
+        // empty -- an Additive counter is asked for one message at a time.
+        // input.backend and input.connection: the model the count is for.
+        return /* the count */;
+    }
+};
+
+void minimal_plugin_register_token_counters(minimal::llm::TokenCounterRegistry& registry,
+                                            const minimal::plugins::PluginRegistrationContext&) {
+    registry.Register("my-counter", std::make_shared<MyCounter>());
+}
+```
+
+- **The basis**: `Additive` says the parts of a request sum to its count, so
+  core counts each message once, caches it, and counts the fixed part
+  (system prompt and tools) apart. `WholeRequest` says only the whole
+  request counts (a chat template adds tokens between the parts); core asks
+  it for whole requests only, once per working set and fixed part, and takes
+  per-message figures from the next additive counter in the chain.
+- **Can't, failed, slow**: return `nullopt` for a request the counter cannot
+  count (another backend, a model it does not know): core asks the next one,
+  and that is not a failure. A throw is one, and so is a count that takes
+  past `input.deadline` (2 s): poll `input.should_abort()` in a long wait
+  and give up when it says so. After three failures in a row core leaves the
+  counter alone for a minute; its first failure is logged once per session.
+- **Thread-safe**: every session's worker calls `Count`, sometimes at once.
+- **`CheckModel(backend, connection)`** (optional): a reason the counter
+  cannot count for a providers.json entry, printed as a startup warning
+  (`minimal-server --check`) for each entry and model that names it. Never a
+  refusal: at run time the counter returns `nullopt` and the next one counts.
+- **What the figure feeds**: the compaction trigger, the compaction's cut,
+  the output cap clamped to the window, the room a tool round's results get,
+  round gates' input estimate, `/reload`'s figure, the status bar after a
+  fold and for a round the backend reports no usage for. A counted figure is
+  never billed.
+
+The bundled counter is `tokens-estimate`'s `estimate`.
 
 ### Background work: `core.pending_tasks`
 
