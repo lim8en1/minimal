@@ -156,6 +156,10 @@ TEST_CASE("the SearXNG importer stores user:password or the token, bound to the 
     CHECK(Importer().Import(Basic("https://searx.example.com/search//")).next_steps[2] ==
           "  minimal plugin set tools-web search.api_url "
           "'https://searx.example.com/search?format=json'");
+    // Regression: the test looked at the whole URL, so a host named
+    // `search` ("...//search") lost the path.
+    CHECK(Importer().Import(Basic("https://search")).next_steps[2] ==
+          "  minimal plugin set tools-web search.api_url 'https://search/search?format=json'");
     // A password may hold ':' -- basic auth splits at the first one.
     CHECK(Importer().Import(With(Basic(), "SEARXNG_PASSWORD", "a:b:c")).value ==
           std::string(kFakeUser) + ":a:b:c");
@@ -253,7 +257,8 @@ TEST_CASE("the SearXNG importer takes a plain http(s) URL, http only on a privat
                             "http://192.168.1.10:8080/searx", "http://169.254.1.1",
                             "http://100.64.0.1", "http://100.127.255.255", "http://0.0.0.0:8888",
                             "http://searxng:8080", "http://searx.localhost", "http://searx.local",
-                            "http://searx.home.arpa", "http://searx.corp.internal"}) {
+                            "http://searx.home.arpa", "http://home.arpa:8888",
+                            "http://searx.corp.internal"}) {
         CAPTURE(own);
         CHECK(ErrorOf(Basic(own)).empty());
     }
