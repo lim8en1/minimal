@@ -53,6 +53,10 @@ public:
     // Whether some registration's stable identity is `qualified_key`.
     bool Claims(std::string_view qualified_key) const;
 
+    // The plugins whose registrations compose `qualified_key`, each once:
+    // what RouteAliases compares across tables.
+    std::vector<std::string> PluginsClaiming(std::string_view qualified_key) const;
+
     // kName only; ignored (with a warning) on a slot table. Applied before
     // collision checking, so aliasing is itself a way to resolve a collision.
     void SetAlias(std::string qualified_key, std::string alias);
@@ -94,11 +98,17 @@ private:
 // claim lands in `targets_slot`; a key nothing claims in `dangling`; a key
 // naming a core registration (empty plugin: ".spawn_subagent") in
 // `targets_core` -- never applied, since renaming core's reservation would
-// hide the collision it exists to show. All sorted.
+// hide the collision it exists to show. A key two DIFFERENT plugins compose
+// across the tables (a dotted plugin name: tool ("a.b","c") and command
+// ("a","b.c")) lands in `ambiguous`, never applied either: each table alone
+// sees one registration, so Resolve() cannot report it, and the alias would
+// rename both unrelated names. The host treats it as a fatal ambiguous
+// identity. All sorted.
 struct AliasRouting {
     std::vector<std::string> dangling;
     std::vector<std::string> targets_slot;
     std::vector<std::string> targets_core;
+    std::vector<std::string> ambiguous;
 };
 AliasRouting RouteAliases(const std::map<std::string, std::string>& aliases,
                           std::span<NameTable* const> tables);
