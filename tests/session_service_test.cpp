@@ -5989,6 +5989,17 @@ TEST_CASE("a resume names its group: a member no-ops, another group is refused",
     CHECK(resumed.session().retention_class() == planner.session().retention_class());
     fixture.sessions->Terminate(id);
 
+    // A child is no group member: refused before the session is opened, not
+    // by the join after it.
+    const std::string child = fixture.db
+                                  ->CreateSession("", Canonical(fixture.dir / "work"), "main",
+                                                  std::nullopt, testing::ChildOf(id))
+                                  .session_id;
+    resume(child, [](auto& r) { r.set_group("review"); }, &status);
+    CHECK(status.error_code() == grpc::StatusCode::FAILED_PRECONDITION);
+    CHECK(status.error_message().find("is a child session") != std::string::npos);
+    CHECK(fixture.sessions->Find(child) == nullptr);
+
     // A session in no group joins the named one -- but not a deleted one.
     const std::string loner = fixture.CreateSession();
     fixture.sessions->Terminate(loner);
@@ -6021,6 +6032,26 @@ TEST_CASE("a refused resume leaves the group membership as it was",
     const auto status = fixture.stub->CreateSession(&context, request, &response);
     CHECK_FALSE(status.ok());
     CHECK_FALSE(fixture.db->GetSession(id)->group_id);
+}
+
+TEST_CASE("a resume of a session whose group was deleted runs under no group",
+          "[session_service][groups][regression]") {
+    // The group's record and options were dropped but its id kept: the run
+    // carried a group that every group lookup treats as absent.
+    ServiceFixture fixture;
+    fixture.Start();
+    const auto member = CreateWith(fixture, [](auto& r) { r.set_group("new:gone"); });
+    const std::string id = member.session().session_id();
+    fixture.sessions->Terminate(id);
+    REQUIRE(fixture.db->MarkGroupDeleted(member.session().group_id()));
+    grpc::ClientContext context;
+    v1::CreateSessionRequest request;
+    request.set_session_id(id);
+    v1::CreateSessionResponse response;
+    REQUIRE(fixture.stub->CreateSession(&context, request, &response).ok());
+    const auto live = fixture.sessions->Find(id);
+    REQUIRE(live != nullptr);
+    CHECK(live->group_id().empty());
 }
 
 TEST_CASE("a run record refuses resume and fork and pages as pruned",

@@ -291,10 +291,20 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
     // No preset named: settings.json default_agent_preset when it resolves,
     // else the only one there is; several and no usable setting, the user
     // picks.
+    // Both read the preset directories: a failure there is reported as a
+    // LaunchError like every other (the header's contract).
+    const auto read_presets = [&](const auto& read) {
+        try {
+            return read();
+        } catch (const std::exception& e) {
+            throw LaunchError(Code::kInternal, e.what());
+        }
+    };
     params.agent_preset =
-        request.agent_preset.empty()
-            ? context.sessions.presets().DefaultAgentPreset(params.project_root).value_or("")
-            : request.agent_preset;
+        request.agent_preset.empty() ? read_presets([&] {
+            return context.sessions.presets().DefaultAgentPreset(params.project_root).value_or("");
+        })
+                                     : request.agent_preset;
     // Unset means "the client did not ask": the run-mode default is applied
     // with the rest of the permission settings, in AgentPresetRegistry.
     params.run_mode_override = request.run_mode;
@@ -302,9 +312,10 @@ session::SessionSummary Create(const LaunchContext& context, const LaunchRequest
     params.model_override = RequestedModel(request.model);
 
     if (params.agent_preset.empty()) {
+        const std::string available = read_presets(
+            [&] { return context.sessions.presets().DescribeAgentPresets(params.project_root); });
         throw LaunchError(Code::kFailedPrecondition,
-                          "no agent preset chosen: available are " +
-                              context.sessions.presets().DescribeAgentPresets(params.project_root) +
+                          "no agent preset chosen: available are " + available +
                               " -- pick one (/agent, --agent) or set settings.json "
                               "default_agent_preset");
     }
@@ -496,6 +507,13 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
                               "a resumed session can only join an existing group, not create "
                               "one ('" + request.group + "')");
         }
+        // AddToGroup's rule, checked before the session is opened under a
+        // group it could never join.
+        if (stored->root_session_id) {
+            throw LaunchError(Code::kFailedPrecondition,
+                              "session " + request.session_id +
+                                  " is a child session; only a top-level session joins a group");
+        }
         std::string error;
         std::optional<session::GroupRecord> group;
         try {
@@ -526,8 +544,12 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
         } catch (const std::exception& e) {
             throw LaunchError(Code::kInternal, e.what());
         }
-        // A deleted group's options are no longer anyone's to inherit.
-        if (group_record && group_record->deleted_at_unix_ms) group_record.reset();
+        // A deleted group's options are no longer anyone's to inherit, nor
+        // its id anyone's to run under: group lookups treat it as absent.
+        if (group_record && group_record->deleted_at_unix_ms) {
+            group_record.reset();
+            group_id.clear();
+        }
     }
 
     SessionParams params;
@@ -558,7 +580,10 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
             }
             if (!params.group_id.empty() && !group_record) {
                 group_record = context.db.GetGroup(params.group_id);
-                if (group_record && group_record->deleted_at_unix_ms) group_record.reset();
+                if (group_record && group_record->deleted_at_unix_ms) {
+                    group_record.reset();
+                    params.group_id.clear();
+                }
             }
         } catch (const std::exception& e) {
             throw LaunchError(Code::kInternal, e.what());
@@ -576,6 +601,13 @@ session::SessionSummary Resume(const LaunchContext& context, const LaunchRequest
     params.model_override = request_model;
     if (!params.model_override && stored->model) {
         params.model_override = common::SplitModelRef(*stored->model);
+        // Not a refusal -- the transcript must stay openable -- but never a
+        // silent switch to the preset's model either.
+        if (!params.model_override) {
+            context.logger.warn("resume of session {}: stored model '{}' is not a model "
+                                "reference; running on the preset's model",
+                                stored->session_id, *stored->model);
+        }
     }
     // Signals on resume follow the creation rules; never persisted from the
     // previous stream. Same for the step ceiling. Plugin and producer code
@@ -832,6 +864,9 @@ session::SessionSummary Fork(const LaunchContext& context, const ForkRequest& re
         context.logger.warn("ForkSession failed: {}", e.what());
         throw LaunchError(ResolutionFailure(e, agent_preset.has_value(), model.has_value()),
                           e.what());
+    } catch (...) {
+        context.logger.warn("ForkSession failed: a non-standard exception");
+        throw LaunchError(Code::kInternal, "forking the session threw a non-standard exception");
     }
     // The persisted row carries message_count and fork provenance the
     // in-memory info does not.
