@@ -94,7 +94,15 @@ CommandResult Dispatch(const CommandRegistry& registry, const std::string& name,
         request.options = {"Yes", "No"};
         request.safe_option = "No";
 
-        const auto answer = context.confirmations().RequestConfirmation(request);
+        // Contained like Execute: a throwing broker must still answer the
+        // client's request id with a CommandResult, not leave it in flight.
+        ConfirmationResponse answer;
+        try {
+            answer = context.confirmations().RequestConfirmation(request);
+        } catch (...) {
+            context.logger().warn("session {}: /{} confirmation threw",
+                                  context.session().session_id(), name);
+        }
         if (!answer.answered()) {
             // No answer at all -- cancelled, or the session is going away. Not a
             // choice the user made, so it is reported rather than treated as a

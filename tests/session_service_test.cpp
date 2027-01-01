@@ -3934,6 +3934,71 @@ TEST_CASE("a mutating command lands at a turn boundary, never mid-tool-cycle",
     CHECK(finish < completed);
 }
 
+namespace {
+
+// Claims beside-turn for every invocation while it also confirms -- the pair
+// the registry can refuse only in its static form.
+class ConfirmingBesideClaimCommand : public commands::HarnessCommand {
+public:
+    std::string_view Name() const override { return "askbeside"; }
+    std::string_view Summary() const override { return "confirms, claims beside-turn"; }
+    std::string_view Usage() const override { return "/askbeside"; }
+    bool RequiresConfirmation() const override { return true; }
+    bool RunsBesideTurnFor(const commands::CommandArgs&) const override { return true; }
+    commands::CommandResult Execute(commands::CommandContext&,
+                                     const commands::CommandArgs&) override {
+        return commands::CommandResult::Ok("asked");
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a confirming command waits for the turn boundary whatever RunsBesideTurnFor says",
+          "[session_service][commands]") {
+    // On the command pool its question would park a bounded slot on a human;
+    // queued for the worker, it is asked only once the turn has ended.
+    ServiceFixture fixture;
+    fixture.commands.Register(std::make_unique<ConfirmingBesideClaimCommand>());
+    REQUIRE(fixture.commands.Find("askbeside") != nullptr);
+    fixture.tools.Register(
+        std::make_unique<testing::FakeTool>("read", "contents"));
+    fixture.Script(testing::ToolUseResponse("call-1", "read", {{"path", "a.txt"}}));
+    fixture.Script(testing::TextResponse("done"));
+    fixture.Start();
+
+    const std::string session_id = fixture.CreateSession();
+    grpc::ClientContext context;
+    auto stream = fixture.stub->OpenSession(&context);
+    REQUIRE(stream->Write(ChatTurn(session_id, "read it")));
+    v1::ClientEvent invocation;
+    invocation.set_session_id(session_id);
+    invocation.mutable_command()->set_request_id("cmd-1");
+    invocation.mutable_command()->set_name("askbeside");
+    REQUIRE(stream->Write(invocation));
+
+    std::vector<std::string> order;
+    v1::ServerEvent event;
+    while (stream->Read(&event)) {
+        if (event.has_turn_completed()) {
+            order.push_back("turn_completed");
+        } else if (event.has_confirmation_request()) {
+            order.push_back("confirm");
+            v1::ClientEvent answer;
+            answer.set_session_id(session_id);
+            answer.mutable_confirmation_response()->set_request_id(
+                event.confirmation_request().request_id());
+            answer.mutable_confirmation_response()->set_chosen_option("No");
+            REQUIRE(stream->Write(answer));
+        } else if (event.has_command_result() && event.command_result().request_id() == "cmd-1") {
+            order.push_back("command");
+            break;
+        }
+    }
+    (void)DrainAndFinish(stream);
+
+    CHECK(order == std::vector<std::string>{"turn_completed", "confirm", "command"});
+}
+
 // --- Resume -------------------------------------------------------------------
 
 namespace {

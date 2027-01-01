@@ -71,11 +71,11 @@ public:
     const std::vector<Attribution>& attributions() const { return attributions_; }
 
     // Rollback for a plugin whose registration threw: removes every command
-    // -- and its attribution entries -- attributed to `plugin_name`. Valid
-    // only while the map is still keyed by original attribution names: at
-    // startup before the collision check and the aliases (they run after ALL
-    // plugin loading, in main.cpp), or on a fresh per-project registry, which
-    // has no aliases. First-wins means the map slot holds the FIRST
+    // -- and its attribution entries -- attributed to `plugin_name`. The map
+    // is keyed by surface name from the start (Register applies an alias as
+    // it inserts, and main.cpp sets the aliases before plugin loading), the
+    // same name each attribution records, so an aliased command rolls back
+    // like any other. First-wins means the map slot holds the FIRST
     // registrant of a surface name, so a surface is erased exactly when the
     // removed plugin was that first registrant; a losing attribution never
     // erases or keeps it.
