@@ -173,7 +173,9 @@ void ModelsDevCatalog::LoadStoredLocked() const {
         // would otherwise keep the copy "fresh" -- never refreshed -- until
         // the clock caught up.
         fetched_at_ = at != stored.end() && at->is_number_integer() ? at->get<std::int64_t>() : 0;
-        if (fetched_at_ > now_()) fetched_at_ = 0;
+        // A negative one likewise: near INT64_MIN, now - fetched_at_
+        // overflowed and the copy could read as fresh for good.
+        if (fetched_at_ > now_() || fetched_at_ < 0) fetched_at_ = 0;
         validators_.etag = StoredValidator(stored, "etag");
         validators_.last_modified = StoredValidator(stored, "last_modified");
         index_ = std::move(index);

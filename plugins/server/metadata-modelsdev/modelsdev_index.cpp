@@ -98,8 +98,12 @@ struct UrlParts {
 };
 
 UrlParts SplitUrl(std::string_view url) {
-    if (const auto scheme = url.find("://"); scheme != std::string_view::npos) {
-        url.remove_prefix(scheme + 3);
+    std::string scheme;
+    if (const auto end = url.find("://"); end != std::string_view::npos) {
+        scheme = std::string(url.substr(0, end));
+        std::transform(scheme.begin(), scheme.end(), scheme.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        url.remove_prefix(end + 3);
     }
     if (const auto end = url.find_first_of("?#"); end != std::string_view::npos) {
         url = url.substr(0, end);
@@ -111,8 +115,12 @@ UrlParts SplitUrl(std::string_view url) {
     if (const auto at = authority.rfind('@'); at != std::string_view::npos) {
         authority.remove_prefix(at + 1);
     }
-    for (const std::string_view port : {":443", ":80"}) {
-        if (authority.ends_with(port)) authority.remove_suffix(port.size());
+    // Only the url's own scheme's default: https://host:80 is another
+    // origin than https://host. No scheme, either default.
+    if ((scheme.empty() || scheme == "https") && authority.ends_with(":443")) {
+        authority.remove_suffix(std::string_view(":443").size());
+    } else if ((scheme.empty() || scheme == "http") && authority.ends_with(":80")) {
+        authority.remove_suffix(std::string_view(":80").size());
     }
     parts.host = std::string(authority);
     std::transform(parts.host.begin(), parts.host.end(), parts.host.begin(),
@@ -163,7 +171,9 @@ std::string ForNote(std::string_view name) {
         const char32_t cp = common::Utf8Decode(name, i);
         // NOLINTNEXTLINE(readability-magic-numbers) -- C0, DEL and C1 controls
         const bool control = cp < 0x20 || (cp >= 0x7f && cp <= 0x9f);
-        (void)common::AppendUtf8(out, control ? U'?' : cp);
+        // A code point AppendUtf8 refuses (a surrogate) appends nothing, so
+        // the size bound below never came for a name of them: U+FFFD instead.
+        if (!common::AppendUtf8(out, control ? U'?' : cp)) out.append(common::kUtf8Replacement);
         if (out.size() > kMaxNotedNameBytes) break;
     }
     return common::TruncateUtf8Bytes(out, kMaxNotedNameBytes);
