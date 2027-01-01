@@ -69,9 +69,15 @@ std::string LocateServerBinary();
 //
 // A socket file that refuses connections is a dead server's leftover: it is
 // spawned over at once (the new server replaces the file).
+//
+// `liveness`, when given, receives the read end of a spawned server's
+// liveness pipe (-1 when none was spawned) for the caller to close once it
+// holds the server or gives up; otherwise it is closed here. The server reads
+// it closed before any call as its spawner gone, and stops waiting for its
+// first client (common/server_handover.hpp).
 bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
                          const std::function<void(const std::string&)>& progress = {},
-                         bool* spawned = nullptr);
+                         bool* spawned = nullptr, int* liveness = nullptr);
 
 // Whether `status` is a draining server's refusal (common::kServerDrainingDetail
 // in its details): that server is on its way out, and the next one is the one

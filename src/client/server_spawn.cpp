@@ -447,8 +447,9 @@ std::string LocateServerBinary() {
 
 bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
                          const std::function<void(const std::string&)>& progress,
-                         bool* spawned) {
+                         bool* spawned, int* liveness) {
     if (spawned != nullptr) *spawned = false;
+    if (liveness != nullptr) *liveness = -1;
     const auto say = [&progress](const std::string& line) {
         if (progress) progress(line);
     };
@@ -553,7 +554,9 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
     if (spawned != nullptr) *spawned = true;
     struct CloseFd {
         int fd;
-        ~CloseFd() { ::close(fd); }
+        ~CloseFd() {
+            if (fd >= 0) ::close(fd);
+        }
     } close_status{status_fd};
 
     // The socket appears only once the server has finished config load, plugin
@@ -569,6 +572,7 @@ bool EnsureServerRunning(const std::string& target, const SpawnOptions& options,
             // what is left of the budget -- none left, none tried.
             const auto left = left_of(deadline);
             if (left.count() > 0 && Reachable(target, std::min(left, kServerProbeTimeout))) {
+                if (liveness != nullptr) *liveness = std::exchange(close_status.fd, -1);
                 return true;
             }
         }
@@ -662,7 +666,16 @@ HeldConnection ConnectAndHold(const std::string& target, const SpawnOptions& opt
     for (int handovers = 0;; ++handovers) {
         SpawnOptions attempt = options;
         attempt.startup_timeout = left();
-        out.reachable = EnsureServerRunning(target, attempt, progress, &out.spawned);
+        // Kept until the hold below is in (or failed), then closed: the
+        // server then knows this client is done with its first-client wait.
+        struct CloseFd {
+            int fd = -1;
+            ~CloseFd() {
+                if (fd >= 0) ::close(fd);
+            }
+        } liveness;
+        out.reachable =
+            EnsureServerRunning(target, attempt, progress, &out.spawned, &liveness.fd);
         // Which server the channel below can reach: the socket file as it is
         // BEFORE the channel exists, so a server that turns the hold away is
         // this one or a later one -- never one older than the snapshot. Taken

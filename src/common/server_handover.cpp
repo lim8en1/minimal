@@ -1,6 +1,7 @@
 #include "minimal/common/server_handover.hpp"
 
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -28,6 +29,15 @@ int OpenLockFile(const std::filesystem::path& path) {
 }
 
 }  // namespace
+
+bool PipeReaderClosed(int write_fd) {
+    // POLLOUT asked for: macOS reports the closed reader (POLLHUP) only then,
+    // Linux as POLLERR either way. An open pipe with room answers POLLOUT
+    // alone.
+    pollfd entry{write_fd, POLLOUT, 0};
+    if (::poll(&entry, 1, 0) <= 0) return false;
+    return (entry.revents & (POLLHUP | POLLERR)) != 0;
+}
 
 SpawnLock::SpawnLock(const std::filesystem::path& socket_path)
     : fd_(OpenLockFile(SpawnLockPath(socket_path))) {}

@@ -32,6 +32,15 @@ inline constexpr std::string_view kServerDrainingDetail = "minimal.server.draini
 
 std::filesystem::path SpawnLockPath(const std::filesystem::path& socket_path);
 
+// THE LIVENESS PIPE (--spawn-status-fd). A client that spawns a server keeps
+// the read end; the server holds the write end and never writes. Its exit is
+// the client's EOF; the other way, the client keeps its end until the server
+// is held by its call, so a closed read end with no call in yet says the
+// client quit before it called (rpc::ServerHousekeeping::Config::spawner_gone).
+// Whether the read end of the pipe `write_fd` writes to is closed. Never
+// blocks; false for a descriptor that is not open.
+bool PipeReaderClosed(int write_fd);
+
 class SpawnLock {
 public:
     // Opens (creating) the lock file beside `socket_path`; takes nothing yet.

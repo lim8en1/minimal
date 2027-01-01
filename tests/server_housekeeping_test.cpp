@@ -5,6 +5,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <unistd.h>
+
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -190,6 +192,56 @@ TEST_CASE("a model-metadata fetch does not keep the server once its client quit"
     housekeeping.Tick(h.At(1100ms));
     CHECK(h.exits == 1);
     CHECK(h.tasks.Count() == 1);  // still running; the teardown cancels it
+}
+
+TEST_CASE("a spawner gone before its first call ends the first-client wait",
+          "[server_housekeeping][pending_tasks]") {
+    // The client that started the server quit before it called (ctrl+c
+    // while the server was still starting): the wait for it held the
+    // server kFirstClientWait.
+    Harness h;
+    bool spawner_gone = false;
+    auto config = h.Config(/*with_tasks=*/true);
+    config.spawner_gone = [&] { return spawner_gone; };
+    ServerHousekeeping housekeeping(std::move(config));
+    housekeeping.Tick(h.At(0ms));
+    CHECK(h.tasks.Count() == 1);  // the spawner is still on its way
+    spawner_gone = true;
+    housekeeping.Tick(h.At(500ms));
+    CHECK(h.tasks.Count() == 0);
+    CHECK(h.exits == 0);  // the grace starts now
+    housekeeping.Tick(h.At(1600ms));
+    CHECK(h.exits == 1);
+}
+
+TEST_CASE("a spawner that lets go once its hold is in leaves the server to the hold",
+          "[server_housekeeping][pending_tasks]") {
+    Harness h;
+    bool spawner_gone = false;
+    auto config = h.Config(/*with_tasks=*/true);
+    config.spawner_gone = [&] { return spawner_gone; };
+    ServerHousekeeping housekeeping(std::move(config));
+    {
+        const auto presence = h.gate.Admit();  // the spawner's hold
+        REQUIRE(presence.ok());
+        spawner_gone = true;  // its end of the pipe closes after that
+        for (int i = 0; i < 10; ++i) housekeeping.Tick(h.At(i * 1s));
+        CHECK(h.tasks.Count() == 0);
+        CHECK(h.exits == 0);
+    }
+    housekeeping.Tick(h.At(10s));
+    housekeeping.Tick(h.At(11100ms));
+    CHECK(h.exits == 1);
+}
+
+TEST_CASE("the liveness pipe tells a spawner gone by its read end closing",
+          "[server_housekeeping]") {
+    int fds[2] = {-1, -1};
+    REQUIRE(::pipe(fds) == 0);
+    CHECK_FALSE(minimal::common::PipeReaderClosed(fds[1]));  // the spawner holds it
+    ::close(fds[0]);
+    CHECK(minimal::common::PipeReaderClosed(fds[1]));
+    ::close(fds[1]);
 }
 
 TEST_CASE("a call arriving once the drain has begun cancels it and is served",
