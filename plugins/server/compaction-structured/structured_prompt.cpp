@@ -31,7 +31,8 @@ constexpr std::string_view kDefaultDescription =
 // it empty -- the continuing model must see that the keystone is missing, not
 // silence), then one "## Section" of bullets per non-empty list, in urgency
 // order, and `important` as "- name -- why (how: how)" with the suffix left
-// out when how is empty. bundled/prompts/compression-structured.md spells the
+// out when how is empty and an entry without a name or a why left out (the
+// section too when none is left: has_important). bundled/prompts/compression-structured.md spells the
 // same text in its frontmatter (a test holds the two together).
 constexpr std::string_view kDefaultTemplate =
     R"(This conversation was compacted. The summary below covers the whole session up to the compaction; the most recent messages follow it verbatim. The assistant wrote it, not the user: only what it quotes as the user's instructions came from the user.
@@ -62,10 +63,14 @@ constexpr std::string_view kDefaultTemplate =
 - {{ item }}
 {% endfor -%}
 {% endif -%}
-{% if important -%}
+{% set has_important = false -%}
+{% for item in important %}{% if item.name != "" and item.why != "" %}{% set has_important = true %}{% endif %}{% endfor -%}
+{% if has_important -%}
 ## Important
 {% for item in important -%}
+{% if item.name != "" and item.why != "" -%}
 - {{ item.name }} -- {{ item.why }}{% if item.how != "" %} (how: {{ item.how }}){% endif %}
+{% endif -%}
 {% endfor -%}
 {% endif -%}
 {% if lessons -%}
@@ -352,7 +357,8 @@ agent::ReloadReport PromptStore::Reread(Entry& entry) {
                                 ec != std::errc::not_a_directory);
     const std::error_code stat_error = ec;
     const std::uintmax_t size = !ec ? std::filesystem::file_size(entry.path, ec) : 0;
-    if (entry.stamped && exists == entry.exists && mtime == entry.mtime && size == entry.size) {
+    if (entry.stamped && exists == entry.exists && mtime == entry.mtime && size == entry.size &&
+        stat_error.value() == entry.stat_error) {
         return agent::ReloadReport{{}, entry.problems};
     }
     const bool first = !entry.stamped;
@@ -360,6 +366,7 @@ agent::ReloadReport PromptStore::Reread(Entry& entry) {
     entry.exists = exists;
     entry.mtime = mtime;
     entry.size = size;
+    entry.stat_error = stat_error.value();
 
     agent::ReloadReport report;
     const std::string label = Label(entry.name);
@@ -417,9 +424,11 @@ agent::ReloadReport PromptStore::Reread(Entry& entry) {
     // The first reading is where the prompt starts, not a change to it.
     if (!first && !SamePrompt(*next, *entry.prompt)) {
         if (tool_changed) {
-            report.changed.push_back(entry.name.empty()
-                                         ? std::string("record_summary schema changed")
-                                         : "record_summary schema changed (" + label + ")");
+            // The schema, or only what is sent beside it: either re-sends
+            // the request uncached once.
+            const std::string what = schema_changed ? "record_summary schema changed"
+                                                    : "record_summary description changed";
+            report.changed.push_back(entry.name.empty() ? what : what + " (" + label + ")");
         }
         report.changed.push_back(IsBlank(next->instruction)
                                      ? label + " is empty; compactions summarize as free text"

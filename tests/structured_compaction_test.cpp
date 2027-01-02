@@ -122,7 +122,8 @@ std::string SummaryText(const std::optional<CompactionResult>& result) {
 // RenderStructuredSummary and its parse as they were before the template, kept
 // here as the oracle the built-in template must match byte for byte, for the
 // well-formed inputs a strict schema admits: a blank string was empty, a blank
-// list item no entry, and an `important` entry's blank how no suffix.
+// list item no entry, an `important` entry's blank how no suffix, and one
+// with a blank name or why no entry.
 
 struct OldImportant {
     std::string name, why, how;
@@ -264,6 +265,14 @@ TEST_CASE("structured: the built-in template renders exactly what the old render
         Full({{"current_task", "t"},
               {"done", Arr({" ", "kept", ""})},
               {"important", Arr({Item("b.txt", "named", " ")})}}),
+        // An entry without a name or a why is left out, and the section with
+        // it when none is left.
+        Full({{"current_task", "t"},
+              {"important", Arr({Item("", "no name", "h"), Item("kept", "why", ""),
+                                 Item("no why", " ", "")})}}),
+        Full({{"current_task", "t"},
+              {"important", Arr({Item(" ", "no name", ""), Item("no why", "", "h")})},
+              {"lessons", Arr({"l"})}}),
         // Template syntax, Markdown and non-ASCII in values are text.
         Full({{"current_task", "render {{ current_task }} and {% if x %} literally"},
               {"topics", Arr({"## not a heading", "{# not a comment #}", "ünïcödé — ✓"})},
@@ -276,6 +285,8 @@ TEST_CASE("structured: the built-in template renders exactly what the old render
 
     // And one pinned as text, independent of the oracle.
     CHECK(NewRender(inputs[1]) == std::string(kSummaryFraming) + "## Current task\nthe task\n");
+    CHECK(NewRender(inputs[5]) ==
+          std::string(kSummaryFraming) + "## Current task\nt\n## Lessons\n- l\n");
     CHECK(NewRender(Full({{"current_task", "t"},
                           {"important", Arr({Item("a", "b", "c")})},
                           {"future_tasks", Arr({"f"})}})) ==
@@ -359,6 +370,24 @@ TEST_CASE("structured: a schema is sent strict only when strict mode can take it
         "extra: {type: string}}}\nrender: '{{ goal }}'\n---\nb\n");
     CHECK_FALSE(open.tool.strict);
     CHECK(open.tool.input_schema["required"] == nlohmann::json::array({"goal"}));
+
+    // Logged once per schema: an edit of the rest does not say it again,
+    // though it does change the declared tool.
+    TempDir dir;
+    const auto path = dir.path() / "compression-structured.md";
+    const std::string schema =
+        "schema: {type: object, required: [goal], properties: {goal: {type: string}, "
+        "extra: {type: string}}}\nrender: '{{ goal }}'\n";
+    Write(path, "---\n" + schema + "---\nb\n", 1);
+    LogCapture log;
+    PromptStore store(dir.path());
+    CHECK_FALSE(store.Get({})->tool.strict);
+    CHECK(log.Count("record_summary is sent non-strict") == 1);
+    Write(path, "---\ndescription: Another.\n" + schema + "---\nb\n", 2);
+    CHECK(store.Refresh().changed ==
+          std::vector<std::string>{"record_summary description changed",
+                                   "structured compaction prompt re-read"});
+    CHECK(log.Count("record_summary is sent non-strict") == 1);
 }
 
 // --- the compaction ----------------------------------------------------------

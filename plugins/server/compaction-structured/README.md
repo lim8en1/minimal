@@ -130,8 +130,8 @@ evaluated again.
 
 The file is re-read, frontmatter and body together, at every session start
 and `/reload`. A changed schema or description changes the declared tool:
-`/reload` reports `record_summary schema changed`, and the next request is a
-prompt-cache miss once. A session's own reading is frozen with its preset,
+`/reload` reports `record_summary schema changed` (or `description
+changed`), and the next request is a prompt-cache miss once. A session's own reading is frozen with its preset,
 so another session's start does not change the schema under it.
 
 A file that no longer loads (a schema that does not compile, a root that is

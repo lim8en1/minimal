@@ -589,9 +589,9 @@ README](../plugins/server/compaction-structured/README.md#the-prompt-file) has
 the reference and a full example.
 
 The file is re-read at each session start and `/reload`, frontmatter and body
-together. A changed schema changes the declared tool, which `/reload` reports
-as `record_summary schema changed` (the next request is a prompt-cache miss
-once). A file that no longer loads (a schema that does not compile, a
+together. A changed schema or description changes the declared tool, which
+`/reload` reports as `record_summary schema changed` (or `description
+changed`; the next request is a prompt-cache miss once). A file that no longer loads (a schema that does not compile, a
 template with a syntax error) keeps the last good reading and logs why; one
 that never loaded, like a missing or blank one, makes the strategy summarize
 as free text, with `record_summary` still declared. `minimal-server --check`
@@ -3098,8 +3098,9 @@ Prompt content is read when it is used, so editing it needs no restart:
   edit never changes a running conversation's request behind your back (it
   would re-send the whole context uncached). What is read only when used
   reaches every session at its next use: a skill's body, a command file.
-  The structured compaction prompt is held with the preset (its schema is
-  part of the request), so it follows the same rule. `/reload`
+  The structured compaction prompt is not one of those: its schema is part
+  of the request, so a session keeps the reading it started with, like its
+  preset. `/reload`
   re-reads everything above for that session and applies it at once —
   typed mid-turn, at the next tool-call return, then the turn continues;
   the model is not told. The answer lists what changed and about how many
