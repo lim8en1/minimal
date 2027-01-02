@@ -486,43 +486,67 @@ TEST_CASE("two detached quiescent sessions are both reaped by the idle TTL, on s
           "[session_registry]") {
     // The bug: erasing session A from sessions_ advances `it` to session B (the
     // only other live entry), and the old code then erased B's quiescent_since_
-    // entry instead of A's. B's clock resets to "now", so B is NOT reaped on
-    // schedule -- it needs a second full detached_idle_ttl before it is finally
-    // reaped. The 1.6s deadline below cleanly separates "both reaped within
-    // ~1.1s" (fixed) from "one needs a second full TTL, ~2s" (buggy).
-    RegistryFixture fixture(200ms);
+    // entry instead of A's. B's clock restarted at A's reap, so B outlived A by
+    // a whole detached_idle_ttl. Detached with no sweep between them, the two
+    // are stamped by the same sweep and fall due at the same sweep, which
+    // erases both under one hold of the registry lock: size() goes from 2 to
+    // 0 and never reads 1. An order, not a deadline -- a slow runner delays
+    // that sweep, it never splits it.
+    constexpr auto kGuard = 50ms;   // the sweeps still run kMinReapInterval apart
+    RegistryFixture fixture(kGuard);
     fixture.config.WriteDefaults();
-    fixture.options.reaper.initial_attach_guard = 200ms;
     fixture.options.reaper.detached_idle_ttl = std::chrono::seconds(1);
     fixture.Build();
 
     auto first = fixture.registry->Create(Params("s1"));
     auto second = fixture.registry->Create(Params("s2"));
+    // Attached once, ever_attached() latches; detached, has_subscribers()
+    // drops: exactly the detached-quiescent state the reaper reaps.
+    auto first_sub = Subscribe(*first);
+    auto second_sub = Subscribe(*second);
 
-    // Attach then detach both -- ever_attached() latches true, has_subscribers()
-    // drops back to false: exactly the detached-quiescent state the reaper
-    // reaps.
-    {
-        const auto first_sub = Subscribe(*first);
+    // A sweep between the two detaches would stamp them a sweep apart. A
+    // never-attached session past the guard is reaped by whichever sweep
+    // comes next, so one still there after both detaches shows none ran
+    // between them; the pair is attached again and retried when one did.
+    int probes = 0;
+    const auto probe = [&] {
+        const std::string id = "probe-" + std::to_string(probes++);
+        (void)fixture.registry->Create(Params(id));
+        return id;
+    };
+    const auto gone = [&](const std::string& id) { return fixture.registry->Find(id) == nullptr; };
+    bool together = false;
+    const auto deadline = std::chrono::steady_clock::now() + 30s;
+    while (!together && std::chrono::steady_clock::now() < deadline) {
+        // A sweep that saw the pair attached: neither holds a stamp.
+        const auto seen = probe();
+        REQUIRE(testing::WaitForDeadline(30s, [&] { return gone(seen); }));
+        const auto next = probe();
+        std::this_thread::sleep_for(2 * kGuard);   // past the guard
+        if (gone(next)) continue;
         Unsubscribe(*first, first_sub);
-        const auto second_sub = Subscribe(*second);
         Unsubscribe(*second, second_sub);
+        together = !gone(next);
+        if (!together) {
+            first_sub = Subscribe(*first);
+            second_sub = Subscribe(*second);
+        }
     }
-    CHECK(fixture.registry->size() == 2);
+    REQUIRE(together);
 
-    // size() drops to 0 as soon as a doomed session is erased from the
-    // registry's map, but Terminate() (which sets terminated()) runs
-    // afterward, outside the registry lock -- so the deadline loop must wait
-    // on terminated() too, not just size(), or this races against Terminate()
-    // completing (visible under asan/tsan's slower execution).
-    const auto deadline = std::chrono::steady_clock::now() + 1600ms;
-    while ((fixture.registry->size() > 0 || !first->terminated() || !second->terminated()) &&
-           std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(20ms);
-    }
-    CHECK(fixture.registry->size() == 0);
-    CHECK(first->terminated());
-    CHECK(second->terminated());
+    // The probe left is reaped by the sweep that stamps the pair, a TTL before
+    // the pair falls due, so size() reads 1 only with one of the pair left.
+    // It drops as soon as a doomed session is erased from the map, but
+    // Terminate() (which sets terminated()) runs afterward, outside the
+    // registry lock -- so the wait is on terminated() too.
+    bool apart = false;   // one left the registry a sweep before the other
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        const auto size = fixture.registry->size();
+        apart = apart || size == 1;
+        return size == 0 && first->terminated() && second->terminated();
+    }));
+    CHECK_FALSE(apart);
 }
 
 TEST_CASE("a brief attach between sweeps restarts the detached-idle TTL",
