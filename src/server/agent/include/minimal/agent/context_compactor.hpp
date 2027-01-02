@@ -120,6 +120,13 @@ struct CompactionRequest {
 
     std::function<bool()> is_cancelled;
 
+    // The state the session's preset bound for the plugin that registered
+    // the session's compaction strategy (config/preset_state.hpp) -- what its
+    // summarizer reads of the preset (compaction-structured: the schema and
+    // template the session declared). Borrowed for the call; null when that
+    // plugin bound none, and for core's own summarizer.
+    const void* preset_state = nullptr;
+
     // The summarizer call's usage, reported by EVERY compactor (core's and a
     // strategy plugin's) right after the provider answers -- before it
     // decides whether the summary is usable: a truncated or unparsable

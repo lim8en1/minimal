@@ -129,9 +129,17 @@ RequestBuilder::SystemAndTools RequestBuilder::ComputeSystemAndTools() const {
     // the prompt cache to cover the history. Only the strategy this session
     // compacts with: another's tool would cost every request its tokens for
     // nothing. A stray call outside compaction is answered in RunToolRound,
-    // never executed.
+    // never executed. A preset-scoped definition of one (a definition
+    // builder of the same name, frozen at resolve) replaces it, as it does a
+    // registered tool's: a strategy whose schema follows the preset declares
+    // the one its session summarizes with.
     const auto& strategy_tools = config_.EffectiveStrategy(preset_, compaction_strategies_).request_tools;
-    out.tools.insert(out.tools.end(), strategy_tools.begin(), strategy_tools.end());
+    for (const auto& tool : strategy_tools) {
+        const auto it = preset_.tool_definition_overrides.find(tool.name);
+        const bool scoped =
+            it != preset_.tool_definition_overrides.end() && !it->second.name.empty();
+        out.tools.push_back(scoped ? it->second : tool);
+    }
     std::sort(out.tools.begin(), out.tools.end(),
               [](const llm::ToolDefinition& a, const llm::ToolDefinition& b) {
                   return a.name < b.name;

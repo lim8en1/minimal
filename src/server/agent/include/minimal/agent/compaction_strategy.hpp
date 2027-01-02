@@ -38,6 +38,10 @@ struct CompactionStrategy {
     // compacting with this strategy -- the summarizer reuses the main tools
     // array, so the prompt cache covers the history -- and a model call to one
     // outside a compaction is answered with `stray_call_reply`, never executed.
+    // A preset-scoped definition of the same name (PresetToolDefinitionBuilder,
+    // frozen on the preset at resolve) replaces one for that preset's
+    // sessions; the summarizer reads the matching state through
+    // CompactionRequest::preset_state.
     std::vector<llm::ToolDefinition> request_tools;
     std::string stray_call_reply;
 };
