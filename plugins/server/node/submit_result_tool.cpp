@@ -133,7 +133,7 @@ public:
         if (state == nullptr || !state->output_schema) {
             return unavailable("the active agent declares no plugins: node: options: output_schema");
         }
-        const std::shared_ptr<const CompiledSchema>& schema = state->output_schema;
+        const std::shared_ptr<const common::CompiledSchema>& schema = state->output_schema;
 
         // Not on the last round: the loop waited for this turn's background
         // work before it, so whatever still runs there was started in an
@@ -153,7 +153,7 @@ public:
             result.content_text =
                 "The result does not match the required schema; nothing was submitted. "
                 "Fix these and call submit_result again:\n" +
-                FormatViolations(violations);
+                common::FormatViolations(violations);
             return result;
         }
         result.content_text = "Result accepted.";
@@ -186,7 +186,7 @@ llm::ToolDefinition BuildSubmitResultDefinition(const agent::PresetToolContext& 
     definition.input_schema = *state->config.output_schema;
     // Constrained decoding where the provider can do it; submit_result's own
     // validation enforces the contract either way.
-    definition.strict = IsStrictCompatible(*state->config.output_schema);
+    definition.strict = common::IsStrictCompatible(*state->config.output_schema);
     return definition;
 }
 

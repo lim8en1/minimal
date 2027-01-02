@@ -35,7 +35,7 @@ public:
         const auto violations = state->input_schema->Validate(input);
         if (!violations.empty()) {
             return "input does not match the agent's input schema:\n" +
-                   FormatViolations(violations);
+                   common::FormatViolations(violations);
         }
         return std::nullopt;
     }

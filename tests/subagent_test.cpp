@@ -68,7 +68,7 @@
 #include "../plugins/server/node/node_config.hpp"
 #include "../plugins/server/node/permission.hpp"
 #include "../plugins/server/node/report_failure_tool.hpp"
-#include "../plugins/server/node/schema_cache.hpp"
+#include "minimal/common/json_schema.hpp"
 #include "../plugins/server/node/submit_result_tool.hpp"
 #include "../plugins/server/node/contract_service.hpp"
 
@@ -1360,7 +1360,7 @@ TEST_CASE("a node child has its implied tools under a parent whose tools lack th
                   "required: [answer], additionalProperties: false, "
                   "properties: {answer: {type: integer}}}}}\n---\nAnswer the task.\n");
     // The node plugin, as the loader registers it.
-    auto schemas = std::make_shared<node::SchemaCache>();
+    auto schemas = std::make_shared<common::SchemaCache>();
     fixture.tools.SetAttribution(node::kPluginName);
     fixture.tools.Register(node::MakeSubmitResultTool());
     fixture.tools.Register(node::MakeReportFailureTool());
@@ -2836,7 +2836,7 @@ namespace {
 
 // The node plugin, as the loader registers it: its tools, their spec, the
 // builders and implied tools, and its contract service.
-void RegisterNodePlugin(SubagentFixture& fixture, std::shared_ptr<node::SchemaCache> schemas,
+void RegisterNodePlugin(SubagentFixture& fixture, std::shared_ptr<common::SchemaCache> schemas,
                         std::unique_ptr<node::ContractService>& contracts) {
     fixture.tools.SetAttribution(node::kPluginName);
     fixture.tools.Register(node::MakeSubmitResultTool());
@@ -2878,7 +2878,7 @@ TEST_CASE("a node child takes its checked JSON task and returns its submitted re
                   "properties: {ok: {type: boolean}}}}}\ntool_choice: required\n---\n"
                   "Review the file named by the input.\n");
     std::unique_ptr<node::ContractService> contracts;
-    RegisterNodePlugin(fixture, std::make_shared<node::SchemaCache>(), contracts);
+    RegisterNodePlugin(fixture, std::make_shared<common::SchemaCache>(), contracts);
     fixture.Build();
     auto parent = fixture.CreateParent();
     auto* parent_script = fixture.scripts["parent-script"].get();

@@ -51,7 +51,7 @@
 #include "python_settings.hpp"
 #include "node/permission.hpp"
 #include "../plugins/server/node/node_config.hpp"
-#include "../plugins/server/node/schema_cache.hpp"
+#include "minimal/common/json_schema.hpp"
 #include "search_tool.hpp"
 #include "signals-message/permission.hpp"
 #include "skill_registry.hpp"
@@ -156,7 +156,7 @@ public:
         RegisterPermissions();
         // The preset extensions the shipped plugins register, as they do.
         extensions_.SetAttribution("node");
-        extensions_.SetStateBinder(node::MakeNodeBinder(std::make_shared<node::SchemaCache>()));
+        extensions_.SetStateBinder(node::MakeNodeBinder(std::make_shared<common::SchemaCache>()));
         extensions_.AddImpliedTools([](const agent::PresetToolContext& preset) {
             return node::ImpliedTools(node::NodeStateOf(preset.preset_state));
         });
@@ -953,7 +953,7 @@ TEST_CASE("review-node: its result keeps paths and the review's limits apart",
     const node::NodeConfig& config = state->config;
     REQUIRE(config.output_schema);
     const nlohmann::json& schema = *config.output_schema;
-    CHECK(node::IsStrictCompatible(schema));
+    CHECK(common::IsStrictCompatible(schema));
     const auto& required = schema.at("required");
     for (const char* field : {"not_covered", "limits"}) {
         INFO(field);
@@ -968,7 +968,7 @@ TEST_CASE("review-node: its result keeps paths and the review's limits apart",
               .get<std::string>()
               .find("never prose") != std::string::npos);
 
-    node::SchemaCache schemas;
+    common::SchemaCache schemas;
     const auto compiled = schemas.Get(schema);
     nlohmann::json result = {{"scope", "src/a.cpp, main..HEAD, bugs"},
                              {"checked", {"the loop's bounds"}},

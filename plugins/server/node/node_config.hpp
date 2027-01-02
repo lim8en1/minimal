@@ -22,7 +22,7 @@
 
 #include "minimal/agent/preset_extensions.hpp"
 
-#include "schema_cache.hpp"
+#include "minimal/common/json_schema.hpp"
 
 namespace minimal::node {
 
@@ -47,8 +47,8 @@ NodeConfig ParseNodeConfig(const nlohmann::json& options);
 // config/preset_state.hpp): the options parsed, each schema compiled once.
 struct NodeState {
     NodeConfig config;
-    std::shared_ptr<const CompiledSchema> input_schema;   // null: none declared
-    std::shared_ptr<const CompiledSchema> output_schema;  // null: none declared
+    std::shared_ptr<const common::CompiledSchema> input_schema;   // null: none declared
+    std::shared_ptr<const common::CompiledSchema> output_schema;  // null: none declared
 };
 
 // The plugin's state binder (agent::PresetStateBinder): a NodeState for a
@@ -56,7 +56,7 @@ struct NodeState {
 // schemas compile HERE, so a broken contract fails the preset when it
 // resolves, not on the first turn or the first submit: malformed options or
 // a schema that does not compile throw, naming the key.
-agent::PresetStateBinder MakeNodeBinder(std::shared_ptr<SchemaCache> schemas);
+agent::PresetStateBinder MakeNodeBinder(std::shared_ptr<common::SchemaCache> schemas);
 
 // The state a preset bound (ToolContext::preset_state and its siblings), or
 // null when it is no node.

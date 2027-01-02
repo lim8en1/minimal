@@ -44,6 +44,8 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     compaction_trigger_test.cpp
     context_compactor_test.cpp
     structured_compaction_test.cpp
+    json_schema_test.cpp
+    template_test.cpp
     node_plugin_test.cpp
     bundled_assets_test.cpp
     bundled_presets_acceptance_test.cpp

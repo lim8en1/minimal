@@ -21,7 +21,7 @@
 
 #include "../plugins/server/node/contract_service.hpp"
 #include "../plugins/server/node/node_config.hpp"
-#include "../plugins/server/node/schema_cache.hpp"
+#include "minimal/common/json_schema.hpp"
 #include "../plugins/server/subagents/model_choices.hpp"
 #include "../plugins/server/subagents/spawn_permission_model.hpp"
 #include "../plugins/server/subagents/spawn_tool.hpp"
@@ -85,7 +85,7 @@ struct BuilderFixture {
     TempConfigDir config;
     plugins::ServiceRegistry services;
     std::unique_ptr<node::ContractService> contracts =
-        node::MakeContractService(std::make_shared<node::SchemaCache>());
+        node::MakeContractService(std::make_shared<common::SchemaCache>());
     agent::PresetExtensionRegistry extensions;
     tools::PermissionModelRegistry models;
     std::unique_ptr<agent::AgentPresetRegistry> registry;
@@ -98,7 +98,7 @@ struct BuilderFixture {
             // it through node's contract service.
             services.Provide(std::string(node::kContractServiceName), contracts.get());
             extensions.SetAttribution("node");
-            extensions.SetStateBinder(node::MakeNodeBinder(std::make_shared<node::SchemaCache>()));
+            extensions.SetStateBinder(node::MakeNodeBinder(std::make_shared<common::SchemaCache>()));
             extensions.ClearAttribution();
         }
         // Attributed as the loader does: the builder reads the preset's
@@ -213,7 +213,7 @@ struct ToolFixture {
     plugins::ServiceRegistry services;
     ScriptedChildSessions children;
     std::unique_ptr<node::ContractService> contracts =
-        node::MakeContractService(std::make_shared<node::SchemaCache>());
+        node::MakeContractService(std::make_shared<common::SchemaCache>());
     std::shared_ptr<common::LiveValue<subagents::SubagentsConfig>> config =
         std::make_shared<common::LiveValue<subagents::SubagentsConfig>>(
             subagents::SubagentsConfig{});
@@ -1032,7 +1032,7 @@ TEST_CASE("spawn_subagent's task: a node preset whose schema is not an object ta
     const nlohmann::json node_options = {
         {"input_schema", {{"type", "array"}, {"items", {{"type", "string"}}}}}};
     fx.children.plan_preset.plugin_states["node"] =
-        node::MakeNodeBinder(std::make_shared<node::SchemaCache>())(
+        node::MakeNodeBinder(std::make_shared<common::SchemaCache>())(
             agent::PresetStateContext{"list-node", &node_options});
     const auto run = [&fx](nlohmann::json task) {
         return fx.Run({{"agent_preset", "list-node"}, {"task", std::move(task)}});
@@ -1066,7 +1066,7 @@ TEST_CASE("spawn_subagent's task: a node preset whose schema takes a string take
     ToolFixture fx;
     const nlohmann::json node_options = {{"input_schema", {{"type", "string"}}}};
     fx.children.plan_preset.plugin_states["node"] =
-        node::MakeNodeBinder(std::make_shared<node::SchemaCache>())(
+        node::MakeNodeBinder(std::make_shared<common::SchemaCache>())(
             agent::PresetStateContext{"text-node", &node_options});
     const auto run = [&fx](const std::string& task) {
         return fx.Run({{"agent_preset", "text-node"}, {"task", task}});
@@ -1094,7 +1094,7 @@ TEST_CASE("spawn_subagent's task: a JSON object for a node preset, checked; a br
           {"properties", {{"path", {{"type", "string"}}}}}}}};
     const std::string child_key = "review-node";
     fx.children.plan_preset.plugin_states["node"] =
-        node::MakeNodeBinder(std::make_shared<node::SchemaCache>())(
+        node::MakeNodeBinder(std::make_shared<common::SchemaCache>())(
             agent::PresetStateContext{child_key, &node_options});
     const auto run = [&fx](nlohmann::json task) {
         return fx.Run({{"agent_preset", "review-node"}, {"task", std::move(task)}});

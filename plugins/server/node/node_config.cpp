@@ -41,14 +41,14 @@ NodeConfig ParseNodeConfig(const nlohmann::json& options) {
     return config;
 }
 
-agent::PresetStateBinder MakeNodeBinder(std::shared_ptr<SchemaCache> schemas) {
+agent::PresetStateBinder MakeNodeBinder(std::shared_ptr<common::SchemaCache> schemas) {
     return [schemas = std::move(schemas)](const agent::PresetStateContext& ctx)
                -> config::PresetState {
         if (ctx.options == nullptr) return nullptr;
         auto state = std::make_shared<NodeState>();
         state->config = ParseNodeConfig(*ctx.options);
         const auto compile = [&](const std::optional<nlohmann::json>& schema, const char* key) {
-            if (!schema) return std::shared_ptr<const CompiledSchema>();
+            if (!schema) return std::shared_ptr<const common::CompiledSchema>();
             try {
                 return schemas->Get(*schema);
             } catch (const std::exception& error) {

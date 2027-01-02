@@ -23,6 +23,7 @@
 #include "minimal/agent/agent_preset.hpp"
 #include "minimal/agent/preset_extensions.hpp"
 #include "minimal/agent/turn_gate.hpp"
+#include "minimal/common/json_schema.hpp"
 #include "minimal/plugins/plugin_abi.h"
 #include "minimal/plugins/service_registry.hpp"
 #include "minimal/tools/permission_model.hpp"
@@ -36,15 +37,14 @@
 #include "input_gate.hpp"
 #include "node_config.hpp"
 #include "report_failure_tool.hpp"
-#include "schema_cache.hpp"
 #include "submit_result_tool.hpp"
 
 namespace {
 
 // One cache for the state binder and the contract service: a schema two
 // presets share compiles once.
-std::shared_ptr<minimal::node::SchemaCache> Schemas() {
-    static const auto schemas = std::make_shared<minimal::node::SchemaCache>();
+std::shared_ptr<minimal::common::SchemaCache> Schemas() {
+    static const auto schemas = std::make_shared<minimal::common::SchemaCache>();
     return schemas;
 }
 

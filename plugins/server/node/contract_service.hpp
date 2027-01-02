@@ -5,11 +5,12 @@
 
 #include <memory>
 
+#include "minimal/common/json_schema.hpp"
 #include "minimal/ext/node/contracts.hpp"
-#include "schema_cache.hpp"
 
 namespace minimal::node {
 
-std::unique_ptr<ContractService> MakeContractService(std::shared_ptr<SchemaCache> schemas);
+std::unique_ptr<ContractService> MakeContractService(
+    std::shared_ptr<common::SchemaCache> schemas);
 
 }  // namespace minimal::node

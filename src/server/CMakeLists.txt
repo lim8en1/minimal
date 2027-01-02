@@ -83,6 +83,7 @@ target_include_directories(minimal_server_core PUBLIC
 target_link_libraries(minimal_server_core
     PUBLIC
         minimal::common
+        minimal::json_tools
         minimal::proto
         nlohmann_json::nlohmann_json
         yaml-cpp::yaml-cpp

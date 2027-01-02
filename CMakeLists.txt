@@ -411,9 +411,12 @@ find_package(re2 CONFIG REQUIRED)
 add_library(minimal_re2 INTERFACE)
 target_link_libraries(minimal_re2 INTERFACE re2::re2)
 
-# JSON Schema validation backs the node plugin's input/output contracts
-# (plugins/server/node). Built on nlohmann-json; linked into that plugin only.
+# The SDK's JSON tools (src/common, minimal_json_tools): JSON Schema
+# validation (the node plugin's contracts, the structured compaction schema)
+# and inja, the template engine (header-only; included by one TU, behind an
+# opaque handle, so no SDK header exposes it). Both built on nlohmann-json.
 find_package(nlohmann_json_schema_validator CONFIG REQUIRED)
+find_package(inja CONFIG REQUIRED)
 
 if(MINIMAL_BUILD_CLIENT)
     find_package(ftxui CONFIG REQUIRED)

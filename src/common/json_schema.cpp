@@ -1,4 +1,4 @@
-#include "schema_cache.hpp"
+#include "minimal/common/json_schema.hpp"
 
 #include <algorithm>
 #include <iterator>
@@ -7,7 +7,7 @@
 
 #include <nlohmann/json-schema.hpp>
 
-namespace minimal::node {
+namespace minimal::common {
 namespace {
 
 class CollectingHandler final : public nlohmann::json_schema::basic_error_handler {
@@ -28,8 +28,8 @@ CompiledSchema::CompiledSchema(const nlohmann::json& schema)
           nlohmann::json_schema::default_string_format_check)) {
     // set_root_schema compiles what it understands and skips the rest, so a
     // typo (`type: strng`) would compile to a schema that accepts anything.
-    // Checked against the draft-7 meta-schema first: a contract that is not a
-    // schema fails here, not by silently accepting every result.
+    // Checked against the draft-7 meta-schema first: a schema that is not
+    // one fails here, not by silently accepting every value.
     // Its `format` keywords (uri-reference, regex) are not checked: the
     // structural errors are the point, and the default checker knows neither.
     static const nlohmann::json_schema::json_validator meta(
@@ -68,7 +68,7 @@ std::shared_ptr<const CompiledSchema> SchemaCache::Get(const nlohmann::json& sch
     // the first insert wins and the other copy is dropped.
     auto compiled = std::make_shared<const CompiledSchema>(schema);
     std::lock_guard<std::mutex> lock(mutex_);
-    // Bounded: every edited preset's old schema stayed compiled for the
+    // Bounded: every edited schema's old version would stay compiled for the
     // server's life. Full, the cache starts over -- the schemas in use
     // recompile once; a caller holding one keeps it alive.
     if (compiled_.size() >= kMaxCachedSchemas) compiled_.clear();
@@ -176,4 +176,4 @@ bool IsStrictCompatible(const nlohmann::json& schema) {
            !schema.contains("anyOf") && StrictNode(schema);
 }
 
-}  // namespace minimal::node
+}  // namespace minimal::common

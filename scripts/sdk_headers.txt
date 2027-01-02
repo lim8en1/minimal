@@ -128,6 +128,10 @@ minimal/common/model_ref.hpp
 minimal/common/notice_tags.hpp     # the server-written notice tags turn_notices.hpp builds on
 minimal/common/signal_frame.hpp    # the signal name rule channels validate against
 minimal/common/read_file.hpp
+minimal/common/json_schema.hpp     # JSON Schema (draft-7): compile, validate, the strict-mode check
+minimal/common/json_schema_policy.hpp   # json_schema.hpp's reporting and cache bounds
+minimal/common/template.hpp        # text templates (inja) over JSON: compile once, render, capped
+minimal/common/template_policy.hpp # template.hpp's output cap
 minimal/common/utf8.hpp
 minimal/common/units.hpp
 minimal/config/frontmatter.hpp
