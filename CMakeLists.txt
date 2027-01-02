@@ -109,7 +109,7 @@ if(NOT MINIMAL_TRIPLET_MIGRATED)
 endif()
 
 project(minimal
-    VERSION 1.2.0
+    VERSION 1.3.0
     DESCRIPTION "Extensible, plugin-based agent harness"
     LANGUAGES C CXX)  # C for the vendored tree-sitter grammar sources
 
