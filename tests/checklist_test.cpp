@@ -507,7 +507,10 @@ public:
     bool Push(std::string json_payload) override {
         std::lock_guard<std::mutex> lock(mtx_);
         ++pushes_;
-        if (!alive_) return false;
+        if (!alive_) {
+            ++refused_;
+            return false;
+        }
         payloads_.push_back(nlohmann::json::parse(json_payload));
         return true;
     }
@@ -518,6 +521,11 @@ public:
     int PushCount() {
         std::lock_guard<std::mutex> lock(mtx_);
         return pushes_;
+    }
+    // The pushes made after Kill().
+    int RefusedCount() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        return refused_;
     }
     // The latest "checklist" push for `session_id`, if any.
     std::optional<nlohmann::json> Latest(const std::string& session_id) {
@@ -541,6 +549,7 @@ private:
     std::mutex mtx_;
     bool alive_ = true;
     int pushes_ = 0;
+    int refused_ = 0;
     std::vector<nlohmann::json> payloads_;
 };
 
@@ -585,12 +594,18 @@ TEST_CASE("every successful write pushes the session's list; a clear pushes []",
     // Idle: heartbeats keep the stream stoppable.
     CHECK(WaitUntil([&] { return sink->SawHeartbeat(); }));
 
-    // A subscriber that went away is dropped, not pushed to forever.
+    // A subscriber that went away is dropped, not pushed to forever: the push
+    // it refuses is its last. A live witness shows the worker went on after
+    // it -- waiting on rounds, not on sleeps a slow runner outlasts.
+    auto witness = std::make_shared<RecordingSink>();
+    hub.AddSink(witness);
     sink->Kill();
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    const int after_drop = sink->PushCount();
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    CHECK(sink->PushCount() == after_drop);
+    REQUIRE(WaitUntil([&] { return sink->RefusedCount() >= 1; }));
+    // Two more witness pushes: one round at least wholly after the refused
+    // one, whether or not the refusing round had reached the witness yet.
+    const int witnessed = witness->PushCount();
+    REQUIRE(WaitUntil([&] { return witness->PushCount() >= witnessed + 2; }));
+    CHECK(sink->RefusedCount() == 1);
     hub.Shutdown();
 }
 
