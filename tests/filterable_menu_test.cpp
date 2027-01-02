@@ -173,6 +173,26 @@ TEST_CASE("filterable menu: MenuMemory carries filter and cursor into a rebuilt 
     CHECK(fx.selected.front() == "apricot");            // so did the cursor
 }
 
+TEST_CASE("filterable menu: a key's move survives a rebuild before the next frame",
+          "[filterable_menu][regression]") {
+    // Data landing between a key and the frame after it rebuilds the picker
+    // from MenuMemory: the memory was written at render only, so the rebuild
+    // put the cursor back where it was before the key.
+    MenuFixture fx;
+    auto memory = std::make_shared<MenuMemory>();
+    const std::vector<MenuRow> rows = {Item("alpha"), Header("h"), Item("beta"), Item("gamma")};
+    auto first = fx.Make(rows, MenuStatus{.loading = false, .error = {}, .memory = memory});
+    (void)minimal::testing::RenderFrame(first);
+    REQUIRE(memory->selected_id == "alpha");
+    minimal::testing::SendEvent(first, ftxui::Event::ArrowDown);  // onto the header: past it
+    CHECK(memory->selected_id == "beta");
+
+    auto rebuilt = fx.Make(rows, MenuStatus{.loading = false, .error = {}, .memory = memory});
+    minimal::testing::SendEvent(rebuilt, ftxui::Event::Return);
+    REQUIRE(fx.selected.size() == 1);
+    CHECK(fx.selected.front() == "beta");
+}
+
 TEST_CASE("filterable menu: a filter that drops the highlighted row lands on its first match",
           "[filterable_menu][regression]") {
     // The old index used to be clamped into the shorter list: its LAST row.

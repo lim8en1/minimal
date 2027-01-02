@@ -23,16 +23,25 @@ namespace {
 
 // The menu as the host sees it: it claims Escape while a filter is typed, so
 // the menu clears the filter (its hint says "esc: clear filter") before the
-// host may close the modal.
+// host may close the modal. `settle` runs after each event the menu takes:
+// Menu moves the cursor inside its own OnEvent, past every hook of ours.
 class EscapeWhile final : public ftxui::ComponentBase, public EscapeAware {
 public:
-    EscapeWhile(ftxui::Component child, std::function<bool()> wants) : wants_(std::move(wants)) {
+    EscapeWhile(ftxui::Component child, std::function<bool()> wants, std::function<void()> settle)
+        : wants_(std::move(wants)), settle_(std::move(settle)) {
         Add(std::move(child));
     }
     bool WantsEscape() const override { return wants_(); }
 
 private:
+    bool OnEvent(ftxui::Event event) override {
+        const bool handled = ComponentBase::OnEvent(std::move(event));
+        settle_();
+        return handled;
+    }
+
     std::function<bool()> wants_;
+    std::function<void()> settle_;
 };
 
 // A row's "#rrggbb"/"#rgb" tint -> Color, tolerant: anything malformed yields
@@ -298,19 +307,24 @@ ftxui::Component MakeFilterableMenuModal(
         return false;   // arrow keys go to Menu
     });
 
-    auto rendered = Renderer(interactive, [interactive, state, spec, theme_ptr, memory] {
-        using namespace ftxui;
-        const Theme& theme = *theme_ptr;
-        // The cursor never rests on a header. Menu's own navigation clamps
-        // into bounds but knows nothing of headers (it walks labels), so a
-        // move can END on one -- and the transform renders headers with no
-        // cursor or highlight, which read as "the selection vanished".
-        // Normalizing here (after Menu has applied the move, before the
-        // frame is drawn) covers every path that lands on a header: arrows,
-        // page/home/end, a mouse-wheel-driven rebuild, and the very first
-        // render of a list whose row 0 is a header (the model picker's
-        // provider groups). rebuild()'s own call (above) covers the
-        // filter-keystroke paths; both read the same last-travel direction.
+    // Where a move left the cursor, made final: off a header, and into
+    // MenuMemory. Run after each event and at each render.
+    //
+    // The cursor never rests on a header. Menu's own navigation clamps into
+    // bounds but knows nothing of headers (it walks labels), so a move can
+    // END on one -- and the transform renders headers with no cursor or
+    // highlight, which read as "the selection vanished". Normalizing after
+    // Menu has applied the move covers every path that lands on a header:
+    // arrows, page/home/end, a mouse-wheel-driven rebuild, and the very first
+    // render of a list whose row 0 is a header (the model picker's provider
+    // groups). rebuild()'s own call (above) covers the filter-keystroke
+    // paths; both read the same last-travel direction.
+    //
+    // The memory is written here, not only at render: a picker rebuilds its
+    // component when fetched data lands, and data landing between a key and
+    // the next frame rebuilt from the cursor before the key -- the move was
+    // lost, and the next key acted on the row the user had left.
+    auto settle = [state, memory] {
         if (state->selected >= 0 && state->selected < static_cast<int>(state->rows.size()) &&
             state->rows[state->selected].header) {
             const int resolved =
@@ -324,6 +338,17 @@ ftxui::Component MakeFilterableMenuModal(
                 // on_extra_key handlers already make through rebuild().
             }
         }
+        if (memory && state->selected >= 0 &&
+            state->selected < static_cast<int>(state->rows.size()) &&
+            !state->rows[state->selected].header) {
+            memory->selected_id = state->rows[state->selected].id;
+        }
+    };
+
+    auto rendered = Renderer(interactive, [interactive, state, spec, theme_ptr, settle] {
+        using namespace ftxui;
+        const Theme& theme = *theme_ptr;
+        settle();
         Elements rows;
         // No separate header row here: it used to repeat window_title's own
         // text right below it ("resume a session" / " sessions ") -- the
@@ -351,13 +376,6 @@ ftxui::Component MakeFilterableMenuModal(
         }
         rows.push_back(hbox(std::move(top)));
         rows.push_back(separator() | color(theme.ColorFor("border_unfocused")));
-        // Remember the highlight for the next rebuild (MenuMemory): Menu
-        // moves `selected` itself on arrow keys, so this is where it lands.
-        if (memory && state->selected >= 0 &&
-            state->selected < static_cast<int>(state->rows.size()) &&
-            !state->rows[state->selected].header) {
-            memory->selected_id = state->rows[state->selected].id;
-        }
         if (state->rows.size() <= spec.empty_threshold) {
             if (!spec.status.error.empty()) {
                 rows.push_back(paragraph(" could not load: " + spec.status.error) |
@@ -410,7 +428,8 @@ ftxui::Component MakeFilterableMenuModal(
                           size(HEIGHT, LESS_THAN, ModalInnerHeight(kMenuMaxHeight))) |
                color(theme.ColorFor("border_focused"));
     });
-    return Make<EscapeWhile>(std::move(rendered), [state] { return !state->filter.empty(); });
+    return Make<EscapeWhile>(std::move(rendered), [state] { return !state->filter.empty(); },
+                             std::move(settle));
 }
 
 }  // namespace minimal::client::ui_kit
