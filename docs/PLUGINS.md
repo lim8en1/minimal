@@ -1202,8 +1202,9 @@ through `minimal::server_core`.
   again; output stops at `max_bytes` (`kMaxTemplateOutputBytes` by
   default). A line starting `##` is text: there are no line statements.
 
-The bundled consumers are `node` (its contracts) and `compaction-structured`
-(the `record_summary` schema and its summary template).
+The bundled consumers are `node` (its contracts and `input_template`),
+`compaction-structured` (the `record_summary` schema and its summary
+template) and `commands-md` (its command bodies).
 
 ### Background work: `core.pending_tasks`
 

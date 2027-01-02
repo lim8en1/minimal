@@ -167,6 +167,22 @@ std::vector<Spot> OldPlaceholders(const std::string& body, const OldNames& names
     return spots;
 }
 
+// Where `close` ends the tag whose body starts at `from`: past a quoted
+// string (a template's "..." or '...', backslash escapes in it), as the
+// template reads it -- `{{ "}}" }}` is one tag. A comment holds no strings.
+std::size_t TagEnd(const std::string& body, std::size_t from, std::string_view close,
+                   bool strings) {
+    for (std::size_t i = from; i < body.size(); ++i) {
+        if (body.compare(i, close.size(), close) == 0) return i;
+        if (!strings || (body[i] != '"' && body[i] != '\'')) continue;
+        const char quote = body[i];
+        for (++i; i < body.size() && body[i] != quote; ++i) {
+            if (body[i] == '\\') ++i;
+        }
+    }
+    return std::string::npos;
+}
+
 // Where `body`'s template tags are, as [begin, end) spans: what a body
 // written as a template already holds.
 std::vector<std::pair<std::size_t, std::size_t>> TagSpans(const std::string& body) {
@@ -179,7 +195,7 @@ std::vector<std::pair<std::size_t, std::size_t>> TagSpans(const std::string& bod
             ++i;
             continue;
         }
-        const auto end = body.find(close, i + 2);
+        const auto end = TagEnd(body, i + 2, close, kind != '#');
         if (end == std::string::npos) break;
         spans.emplace_back(i, end + close.size());
         i = end + close.size();
@@ -192,13 +208,20 @@ bool OpensTag(char next) { return next == '{' || next == '%' || next == '#'; }
 
 // `text` written as literal template text: each '{' that would open a tag
 // with what follows it -- in the text, or the tag written next to it
-// (`tag_follows`) -- as {{ "{" }}.
-std::string Literal(std::string_view text, bool tag_follows) {
+// (`tag_follows`) -- as {{ "{" }}. So is one opening what the old syntax
+// would fill in (`{1}`, left when a `{0}` between its pieces rendered
+// nothing): a second run must not take the text for a placeholder.
+std::string Literal(const std::string& text, bool tag_follows, const OldNames& names) {
     std::string out;
     out.reserve(text.size());
     for (std::size_t i = 0; i < text.size(); ++i) {
         const bool last = i + 1 == text.size();
-        if (text[i] == '{' && (last ? tag_follows : OpensTag(text[i + 1]))) {
+        const auto placeholder = [&] {
+            const auto close = TokenClose(text, i);
+            return close != std::string::npos &&
+                   Translate(text.substr(i + 1, close - i - 1), names).has_value();
+        };
+        if (text[i] == '{' && ((last ? tag_follows : OpensTag(text[i + 1])) || placeholder())) {
             out += "{{ \"{\" }}";
         } else {
             out += text[i];
@@ -238,9 +261,15 @@ void NoteNames(const YAML::Node& frontmatter, const std::string& file, const std
 }  // namespace
 
 std::optional<std::string> TemplateCommandBody(const std::string& text, const std::string& file) {
-    const auto parsed = config::parse_frontmatter_markdown(text);
+    config::ParsedFrontmatter parsed;
+    try {
+        parsed = config::parse_frontmatter_markdown(text);
+    } catch (const std::exception& error) {
+        throw std::runtime_error(file + ": its frontmatter does not parse (" + error.what() + ")");
+    }
     const std::string& body = parsed.body;
-    const std::vector<Spot> spots = OldPlaceholders(body, NamesOf(parsed.frontmatter));
+    const OldNames names = NamesOf(parsed.frontmatter);
+    const std::vector<Spot> spots = OldPlaceholders(body, names);
 
     std::optional<std::string> compile_error;
     try {
@@ -282,8 +311,14 @@ std::optional<std::string> TemplateCommandBody(const std::string& text, const st
     out.reserve(body.size());
     for (std::size_t i = 0; i < pieces.size(); ++i) {
         const auto& [tag, piece] = pieces[i];
-        out += tag ? piece : Literal(piece, i + 1 < pieces.size());
+        out += tag ? piece : Literal(piece, i + 1 < pieces.size(), names);
     }
+    // A body of placeholders that all rendered nothing stays a body (its
+    // empty prompt an error, as before), not the no-body mode a blank one is.
+    const auto blank = [](const std::string& text) {
+        return text.find_first_not_of(" \t\r\n") == std::string::npos;
+    };
+    if (blank(out) && !blank(body)) out = "{{ \"\" }}" + out;
     // What it wrote must load: a rewrite that does not compile is this
     // step's mistake, reported, never written.
     try {

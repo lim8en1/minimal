@@ -1625,7 +1625,16 @@ void NoteOpencodeProjectFiles(const std::filesystem::path& project_root,
                     notes.push_back(path.string() + ": uses opencode's command syntax ($ARGUMENTS, "
                                     "$1..$9, !`cmd`, subtask), no longer read; rewrite it by "
                                     "hand (project files are not rewritten)");
-                } else if (TemplateCommandBody(text, path.string())) {
+                }
+                // A rewrite that would not compile is the old syntax all the
+                // same: said, like one that would.
+                bool old_body = false;
+                try {
+                    old_body = TemplateCommandBody(text, path.string()).has_value();
+                } catch (const std::exception&) {
+                    old_body = true;
+                }
+                if (old_body) {
                     notes.push_back(path.string() + ": its body uses the placeholder syntax "
                                     "bodies had before they were templates ({name}, "
                                     "{output:s.f}, {x|json}), no longer read; rewrite it as a "
