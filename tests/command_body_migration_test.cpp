@@ -79,6 +79,11 @@ std::vector<Golden> Goldens() {
         {"meeting", "---\n---\n{{0}{\n", {{}}, {"{{\n"}},
         // No frontmatter at all.
         {"bare", "Fix {1} because {args}.\n", {{"it", "now"}}, {"Fix it because it now.\n"}},
+        // A placeholder that rendered nothing joining text into what looks
+        // like one ({1}), which a second run must not take for one; a name
+        // with a '-'.
+        {"joined", "---\noptional: [pr-number]\n---\n{1{0}} {{0}args} #{pr-number}\n",
+         {{"7"}}, {"{1} {args} #7\n"}},
     };
 }
 
@@ -149,6 +154,11 @@ TEST_CASE("the body rewrite writes the documented template for each old form",
     // The same alone compiles, its placeholder inside a tag: a template
     // already, which is the one reading this rewrite cannot tell apart.
     CHECK(body(head + "{{ \"{a}\" }}") == "<unchanged>");
+    // A placeholder inside a template's string is inside its tag.
+    CHECK(body(head + "{{ \"}}\" + \"{a}\" }}") == "<unchanged>");
+    // Placeholders that all rendered nothing keep a body: its empty prompt
+    // stays an error, not the no-body mode.
+    CHECK(body(head + "{0}\n") == "{{ \"\" }}\n");
     // Nothing the old body filled in: left as it is.
     CHECK(body(head + "{nope} {output:s.f} {output:j.g} {x|yaml}") == "<unchanged>");
 }
@@ -171,6 +181,10 @@ TEST_CASE("the body rewrite leaves a template alone, and what will not load is s
                                                      "template (expected expression close") &&
                              Catch::Matchers::EndsWith("fix it by hand (x)"));
     notes.clear();
+
+    // A frontmatter that does not parse is named.
+    CHECK_THROWS_WITH(startup::TemplateCommandBody("---\n[unclosed\n---\n{a}\n", "y.md"),
+                      Catch::Matchers::StartsWith("y.md: its frontmatter does not parse"));
 
     // A declared name the template cannot read is rewritten all the same,
     // and named.

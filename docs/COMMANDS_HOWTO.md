@@ -89,7 +89,8 @@ Greet {{ name }} in a sentence or two. Tone (warm when blank): {{ tone }}
 
 Only `{{ … }}`, `{% … %}` and `{# … #}` are template syntax; a single brace
 is text, so JSON, awk and `${var}` in the prose reach the model as written,
-and so does a line starting `##` (a Markdown heading). A body that does not
+and so does a line starting `##` (a Markdown heading); `{{ "{{" }}` writes
+a literal `{{`. A body that does not
 compile refuses the file at load, with its `file:line:col`. A name the
 invocation does not define (`{{ nane }}`) is an error when the command runs,
 naming where it is; nothing is submitted. So are an empty composed prompt, a
@@ -170,7 +171,7 @@ Every value the invocation has, by the time the body renders:
 | `{{ json.name }}` | any of the above as JSON text (below) |
 
 A value that is not a string (a JSON field holding a number or a list)
-renders as its JSON. A declared name must be one a template reads: a letter
+renders as its JSON; `null` renders as nothing. A declared name must be one a template reads: a letter
 or `_`, then letters, digits, `_` and `-`; `args`, `positional`, `output` and
 `json` are taken, and so are `true`, `false`, `null`, `and`, `or`, `in` and
 `not`.

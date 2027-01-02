@@ -2277,6 +2277,10 @@ TEST_CASE("a project's opencode-shaped files are reported, never rewritten",
     const auto braces = project.path() / ".minimal" / "commands" / "braces.md";
     WriteFile(braces, "Go {args}\n");
     WriteFile(project.path() / ".minimal" / "commands" / "template.md", "Go {{ args }}\n");
+    // One whose rewrite would not compile (a name no template reads): said
+    // all the same.
+    WriteFile(project.path() / ".minimal" / "commands" / "spaced.md",
+              "---\nargs: [first name]\n---\nHi {first name}\n");
 
     const auto report = startup::MigrateConfig(config.path(), models, false, project.path());
     CHECK(report.errors.empty());
@@ -2287,6 +2291,8 @@ TEST_CASE("a project's opencode-shaped files are reported, never rewritten",
     CHECK(AnyContains(report.notes, "braces.md: its body uses the placeholder syntax bodies had "
                                     "before they were templates"));
     CHECK_FALSE(AnyContains(report.notes, "template.md"));
+    CHECK(AnyContains(report.notes, "spaced.md: its body uses the placeholder syntax"));
+    CHECK(AnyContains(report.notes, "spaced.md: the name 'first name' cannot be read"));
     CHECK(common::ReadFile(braces).contents == "Go {args}\n");
     CHECK(AnyContains(report.notes, "opencode's command directory is no longer read"));
     CHECK(common::ReadFile(preset).contents == preset_text);

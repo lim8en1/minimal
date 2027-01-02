@@ -119,7 +119,9 @@ up, each listed as written):
 Only what the old body filled in is rewritten: a `{token}` naming nothing
 was literal and stays so. A literal `{` that would now open a tag (`{{`,
 `{%`, `{#`) becomes `{{ "{" }}`, so the rewritten file renders the prompt
-the old one did. A source's `run:`/`sh:` keep their `{name}`. A body with
+the old one did, but for a JSON field holding `null`, which the old syntax
+wrote as `null` and a template as nothing. A source's `run:`/`sh:` keep
+their `{name}`. A body with
 no old placeholder outside template tags that compiles is taken as a
 template already and left alone; one that does not compile is reported. A
 declared name a template cannot read (`output`, `json`, `positional`, `a.b`,
@@ -3227,12 +3229,12 @@ Deploy {{ env }} from {{ branch }} per {{ output.summary.plan }}.
   | `output.<source>` | a JSON source's parsed stdout (`output.<source>.<field>`) |
   | `json.<name>` | the JSON text of `args`, an argument or a source (a JSON source: its parsed output), `json.positional.<n>`, `json.output.<source>.<field>` -- for a body that is a JSON document, e.g. a node preset's input |
 
-  A string renders as itself, anything else as its JSON. A name the
+  A string renders as itself, null as nothing, anything else as its JSON. A name the
   invocation does not define is an error when the command runs (a position
   not typed included: `default(positional.2, "")`), naming its
   `file:line:col`, and nothing is submitted; so is a prompt past 4 MiB. An
   empty string is true (`{% if x != "" %}`). Single braces are text, and
-  so is a line starting `##`. Inserted values are never re-evaluated; a
+  so is a line starting `##`; `{{ "{{" }}` writes a literal `{{`. Inserted values are never re-evaluated; a
   template reads no file, no other template (`include`/`extends` are
   refused) and no environment. A declared name must start with a letter or
   `_` and hold only letters, digits, `_` and `-`; `args`, `positional`,
