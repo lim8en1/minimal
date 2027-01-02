@@ -134,8 +134,11 @@ TEST_CASE("every examples/commands file parses through ParseCommandFile", "[exam
             // A body in the placeholder syntax before templates would parse
             // too (single braces are text) and teach what no longer renders.
             CHECK_FALSE(startup::TemplateCommandBody(ReadFile(path), path.string()));
+            // And sources in the syntax before run: entries were templates.
             std::vector<std::string> notes;
-            startup::NoteCommandBody(ReadFile(path), path.string(), "", notes);
+            CHECK_FALSE(startup::TemplateCommandSources(ReadFile(path), path.string(),
+                                                        path.string(), notes));
+            startup::NoteCommandFile(ReadFile(path), path.string(), "", notes);
             CHECK(notes.empty());
             // The per-turn override example must actually carry both
             // overrides, or its README row is teaching a no-op.

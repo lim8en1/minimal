@@ -62,6 +62,7 @@ add_executable(minimal_tests EXCLUDE_FROM_ALL
     dotenv_test.cpp
     commands_md_test.cpp
     command_body_migration_test.cpp
+    command_source_migration_test.cpp
     token_accounting_test.cpp
     context_meter_test.cpp
     tokens_estimate_test.cpp

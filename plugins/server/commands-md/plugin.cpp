@@ -29,9 +29,9 @@
 //     the same name for sessions rooted there, never a harness/LLM command
 //     (commands::ProjectMayShadow, applied at lookup).
 //
-// Template logic is deliberately ALL here, plugin-local (consumer-first rule):
-// the argument split and shell handling promote to a shared
-// header only when a second real consumer appears.
+// What binds the arguments and runs a source is plugin-local (consumer-first
+// rule): it promotes to a shared header only when a second real consumer
+// appears. The templates are the SDK's (common/template.hpp).
 
 #include <filesystem>
 #include <memory>

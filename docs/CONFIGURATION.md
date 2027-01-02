@@ -37,6 +37,7 @@ migrates the config dir as it does for 1.2 (steps below); by hand it is
 | the approvals list answered with `a` / `d` / `shift+a` / `shift+d` | digits, as the single permission prompt: `1` allow, `2` deny, `3` allow all, `4` deny all; rebound keys in `keybindings.json` still apply | [keybindings.json](#keybindingsjson) |
 | the session store at v18 | the first 1.3 server migrates it to v20 (a paused session's state is kept); a 1.2 server refuses a database a newer one migrated, so copy the data dir's `sessions.db` first if you may go back | -- |
 | a command body's `{name}`, `{1}`, `{output:s.f}`, `{x\|json}` | a template: `{{ name }}`, `{{ positional.0 }}`, `{{ output.s.f }}`, `{{ json.x }}`; a name not defined is an error, not literal text | [Command bodies are templates](#command-bodies-are-templates) |
+| a command source's `sh: "<script>"`, and `{name}` in a `run:` entry | `run:` only, each entry a template: `run: ["/bin/sh", "-c", "<script reading \"$1\">", "--", "{{ name }}"]`; an entry that renders to `""` is left out, where an unfilled optional's entry was | [Sources are argv templates](#sources-are-argv-templates) |
 
 ### One `plugins:` map per preset
 
@@ -120,13 +121,53 @@ Only what the old body filled in is rewritten: a `{token}` naming nothing
 was literal and stays so. A literal `{` that would now open a tag (`{{`,
 `{%`, `{#`) becomes `{{ "{" }}`, so the rewritten file renders the prompt
 the old one did, but for a JSON field holding `null`, which the old syntax
-wrote as `null` and a template as nothing. A source's `run:`/`sh:` keep
-their `{name}`. A body with
+wrote as `null` and a template as nothing. A body with
 no old placeholder outside template tags that compiles is taken as a
 template already and left alone; one that does not compile is reported. A
 declared name a template cannot read (`output`, `json`, `positional`, `a.b`,
 `1`) is reported: rename it by hand. A project's `.minimal/commands/` files
 are reported, never rewritten.
+
+### Sources are argv templates
+
+A command's source is `run:` alone, each argv entry a template in the
+body's syntax ([commands/](#commands-custom-slash-commands-commands-md-plugin));
+`sh:` refuses the file. `--migrate-config` rewrites the config dir's
+command files, editing the frontmatter in its text (its comments stay;
+where the edit cannot be made, a YAML block scalar for one, the frontmatter
+is written out and a lost comment noted), each backed up and listed:
+
+| Before | Now |
+|---|---|
+| `{name}`, `{args}`, `{1}`, `{output:src.field}` in a `run:` entry | `{{ name }}`, `{{ args }}`, `{{ positional.0 }}` (past the required arguments `{{ default(positional.1, "") }}`), `{{ output.src.field }}` -- as in the body, where an entry saw only the sources before its own |
+| an entry naming an unfilled optional was left out | `"{% if o != \"\" %}--n={{ o }}{% endif %}"`: an entry that renders to `""` is left out (an entry of `{o}` alone becomes `"{{ o }}"`) |
+| `sh: "<script>"` | `run: ["/bin/sh", "-c", "<script>", "--", "{{ a }}", ...]`, each `{a}` in the script a `"$N"` reference written for where it sits -- `"$1"` bare, `$1` inside `"..."`, a heredoc body and `$((...))`, `'"$1"'` inside `'...'` -- and the values after `--` (no `--` for a script that names none), those never empty first; an empty script is `:` |
+
+Text the old syntax left literal stays so: a `{token}` naming nothing (a
+later source, a field not declared), a comment, and a `{` that would now
+open a tag (`{{ "{" }}`, as in a body; so `${#v}` in a script becomes
+`${{ "{" }}#v}`, which renders as written). A file whose sources hold no
+`sh:` and no old placeholder outside template tags is left alone (an entry
+that does not compile is reported), so a second run changes nothing. In one
+that does, an entry written as a template already -- it compiles, holds a
+`{{ }}` or `{% %}` tag and no old placeholder -- keeps its tags. What the new
+rules cannot keep is noted per file:
+
+- an entry that may fill in nothing -- `""` itself, or nothing but
+  placeholders that may be empty (a position past the required ones,
+  `{args}`, a source's output or field) -- passed an empty argument; now it
+  is left out;
+- an entry kept as written as a template already passed its text before;
+- a script naming an optional ran nothing when it was not given; now it
+  runs with that value empty;
+- with two or more values that may be empty, an empty one moves the values
+  after it down a parameter;
+- a placeholder in a quoted heredoc body (`<<'...'`) refused the script; it
+  is now the text itself;
+- a script reading or setting its own positional parameters (`$1`, `$@`,
+  `$#`, `shift`, `set --`) reads them in the new order, and `$0` is `--`.
+
+A project's `.minimal/commands/` files are reported, never rewritten.
 
 ## Upgrading to 1.2
 
@@ -3203,9 +3244,9 @@ args: [env]                            # required, bound to positionals in order
 optional: [namespace]
 sources:                               # execution lives HERE, not in the body
   branch:
-    run: ["/usr/bin/git", "branch", "--show-current"]   # argv; {name} per entry
+    run: ["/usr/bin/git", "branch", "--show-current"]   # argv, each entry a template
   summary:
-    sh: "make summary"                 # shell string; XOR with run
+    run: ["/bin/sh", "-c", "make summary \"$1\"", "--", "{{ env }}"]   # a shell, values after --
     output: {type: json, fields: [plan]}               # addressable fields
     timeout: 30                        # seconds; default 600; 0 = infinite
     output_cap: {max: 50000, on_exceed: confirm}       # token estimate; confirm|fail
@@ -3241,16 +3282,28 @@ Deploy {{ env }} from {{ branch }} per {{ output.summary.plan }}.
   `output`, `json`, `true`, `false`, `null`, `and`, `or`, `in` and `not` are
   taken. A truly empty composed prompt, a missing required argument, or a
   failed source is a hard error too.
-- **Sources are flat**, evaluated in declaration order, and name values as
-  `{name}` -- `{args}`, `{1}`.., an argument, a source -- which hands the
-  value to the program (a reference, not a template). A `run:` argv entry
-  sees every value so far -- the arguments and each EARLIER source's output
-  (`{name}`, `{output:src.field}`); a `sh:` string sees only the user's
-  arguments, never generator output. Substitution in argv/scripts is lenient
-  (only known names substitute; JSON and shell braces pass through). An
-  unfilled optional renders empty in the body and OMITS its argv entry (only
-  that entry: write `--max-count={n}`, not `"-n", "{n}"`); a script
-  referencing one errors.
+- **Sources are flat**, evaluated in declaration order. A source is `run:`,
+  an argv list whose every entry is a template -- the body's syntax and
+  values, compiled when the file loads (a `file:line:col` for one that does
+  not compile) -- rendered to exactly one argument each. An entry reads the
+  arguments and the sources declared BEFORE it (`{{ branch }}`,
+  `{{ output.src.field }}`, `{{ json.x }}`); its own and later sources are
+  not defined yet, and a name not defined is an error when the command
+  runs, as in the body. No shell parses an entry: the program gets the list
+  as rendered, each entry and the whole line at most 4 MiB.
+- **An entry that renders to exactly `""` is left out** of the command
+  line -- how an optional drops its argument:
+  `"{% if n != \"\" %}--max-count={{ n }}{% endif %}"`, or `"{{ n }}"` alone.
+  So an empty argument cannot be passed.
+- **A shell is a program like any other**, given its script as one fixed
+  entry and the values as entries after `--`:
+  `run: ["/bin/sh", "-c", "git log -n \"$1\" -- \"$2\"", "--", "{{ count }}", "{{ path }}"]`.
+  The shell takes `--` for `$0`, so the first value is `"$1"`. Values go
+  after `--`, never into the `-c` script: the shell would parse them as
+  code. An empty value is left out there too, moving the ones after it down
+  a parameter: give an optional a value that is never empty
+  (`"{% if n != \"\" %}{{ n }}{% else %}-{% endif %}"`) or branch in the
+  script on `$#`.
 - **No body** → the prompt is the sole text source's stdout (a CLI util that
   computes the whole prompt).
 - **Per-turn overrides**: frontmatter `model: <provider>/<model>` and
@@ -3260,8 +3313,11 @@ Deploy {{ env }} from {{ branch }} per {{ output.summary.plan }}.
   untouched; a malformed `model:` refuses to load, an unresolvable one fails
   the turn with a named error.
 - **Only these keys.** The frontmatter takes `description`, `args`,
-  `optional`, `model`, `agent` and `sources`, and a source `run`, `sh`,
-  `output`, `timeout` and `output_cap`. Any other key (a typo, another
+  `optional`, `model`, `agent` and `sources`, and a source `run`,
+  `output`, `timeout` and `output_cap`. A source's `sh:` (the shell string
+  before `run:` entries were templates) refuses the file, naming the
+  `run: ["/bin/sh", "-c", ...]` form; `--migrate-config` rewrites it
+  ([Sources are argv templates](#sources-are-argv-templates)). Any other key (a typo, another
   tool's `allowed-tools` or `argument-hint`) refuses the file at load, with a
   warning naming the key and the file; `minimal-server --migrate-config`
   lists such files.
@@ -3439,7 +3495,9 @@ original):
   reads `reasoning_effort`.
 - **`commands/*.md`**: `$ARGUMENTS` → `{{ args }}`, `$1`..`$9` → positions
   (`{{ default(positional.0, "") }}`, ...), each `` !`cmd` `` → a declared
-  `sh` source (`{{ cmd1 }}`, ...; a `$1` in it is `{1}`); `subtask: true`
+  source running it through a shell (`{{ cmd1 }}`, ...; `run: ["/bin/sh",
+  "-c", "<cmd>", "--", ...]`, a `$1` in it the script's `"$1"`, handed
+  `{{ positional.0 }}`); `subtask: true`
   is dropped (`subtask: false` is reported, as a key commands-md does not
   read). Files in the config dir's `.opencode/commands/` are written,
   converted, into `commands/` (new files, so no backup; the originals stay

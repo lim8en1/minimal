@@ -12,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -202,62 +203,11 @@ RunOutcome RunProcess(const std::vector<std::string>& argv, const std::filesyste
     return outcome;
 }
 
-// --- source placeholders -------------------------------------------------------
+// --- source argv ----------------------------------------------------------------
 
-// A `run:` entry's or `sh:` script's {name}: where the one opened at `open`
-// closes -- the next brace, when it is a '}'. Another '{' first means this one
-// is literal text (a token holds no brace), so a scan never runs past it, and
-// text of unmatched braces stays linear instead of rescanning to its end for
-// each one. (The body is a template instead: MdCommandSpec::body.)
-std::size_t TokenClose(const std::string& text, std::size_t open) {
-    const auto next = text.find_first_of("{}", open + 1);
-    return next != std::string::npos && text[next] == '}' ? next : std::string::npos;
-}
-
-// Where a placeholder sits in a `sh:` script, as far as quoting goes.
-enum class ShellQuoting { kNone, kSingle, kDouble };
-
-// Quotes `value` as one literal shell word, for display: every `'` as `'\''`.
-std::string ShellQuote(const std::string& value) {
-    std::string out = "'";
-    for (const char c : value) {
-        if (c == '\'') {
-            out += "'\\''";
-        } else {
-            out += c;
-        }
-    }
-    return out + "'";
-}
-
-// The shell variable a `sh:` script reads value `n` from. The script's
-// first line copies the positional parameters into these, so a `shift` or
-// `set --` in the script cannot change what a placeholder yields.
-std::string ShellVar(std::size_t n) { return "__minimal_arg" + std::to_string(n); }
-
-// A reference to value `n`, written for the quoting context the placeholder
-// sits in so the author's own quotes keep working: "${v}" bare, ${v} inside
-// "..." or an unquoted heredoc body, and inside '...' a close, the
-// double-quoted reference, a reopen.
-std::string ShellVarRef(std::size_t n, ShellQuoting context) {
-    const std::string ref = "${" + ShellVar(n) + "}";
-    switch (context) {
-        case ShellQuoting::kNone: return "\"" + ref + "\"";
-        case ShellQuoting::kDouble: return ref;
-        case ShellQuoting::kSingle: return "'\"" + ref + "\"'";
-    }
-    return ref;
-}
-
-// One line saying what a source runs, for its live row: the shell script
-// itself for `sh:` (argv is {"/bin/sh", "-c", script, "sh", values...}) with
-// the values it is handed, the argv joined for `run:`.
-std::string DescribeArgv(const std::vector<std::string>& argv, bool shell) {
-    if (shell && argv.size() >= 3) {
-        std::string out = "sh -c \"" + argv[2] + "\"";
-        for (std::size_t i = 4; i < argv.size(); ++i) out += " " + ShellQuote(argv[i]);
-        return out;
-    }
+// One line saying what a source runs, for its live row: the argv as
+// rendered, joined.
+std::string DescribeArgv(const std::vector<std::string>& argv) {
     std::string out;
     for (const auto& piece : argv) {
         if (!out.empty()) out += ' ';
@@ -266,325 +216,22 @@ std::string DescribeArgv(const std::vector<std::string>& argv, bool shell) {
     return out;
 }
 
-// Substitutes {name} into one `run:` argv entry. LENIENT by design: only
-// KNOWN names substitute; anything else in braces (JSON payloads, awk
-// programs, shell parameter expansion) passes through verbatim. An unknown
-// token gives up only its '{', and the scan resumes at the next character:
-// in `{"q": "{x}"}` the real {x} still substitutes. Returns false
-// when the entry names an unfilled optional -- the caller omits the whole
-// entry, which is what "optional" means on a command line. The entry
-// reaches execve() directly: no shell ever parses it, so the substituted
-// text cannot be reinterpreted regardless of its content.
-// `budget`: the bytes the whole argv may still take (kMaxPromptBytes in
-// all): a repeated {token} must not multiply a source's output unbounded.
-bool SubstituteEntry(const std::string& entry, const std::map<std::string, std::string>& values,
-                     const std::set<std::string>& omittable, std::size_t budget,
-                     std::string& out) {
-    std::size_t i = 0;
-    while (i < entry.size()) {
-        if (entry[i] != '{') {
-            out += entry[i++];
-            continue;
-        }
-        const auto close = TokenClose(entry, i);
-        if (close == std::string::npos) {
-            out += entry[i++];
-            continue;
-        }
-        const auto it = values.find(entry.substr(i + 1, close - i - 1));
-        if (it == values.end()) {
-            // Unknown token: literal, not a mistake. The BODY render is where a
-            // typo must fail loudly; an argv entry is more likely shell/JSON
-            // syntax than a mistyped parameter name.
-            out += entry[i++];
-            continue;
-        }
-        if (omittable.count(it->first) != 0 && it->second.empty()) {
-            return false;  // unfilled optional: the whole entry is omitted
-        }
-        if (out.size() + it->second.size() > budget) {
-            throw std::runtime_error("a source's command line would be larger than " +
-                                     std::to_string(kMaxPromptBytes / common::kMiB) +
-                                     " MiB; nothing was run");
-        }
-        out += it->second;
-        i = close + 1;
-    }
-    return true;
-}
-
-// A `sh:` script with its placeholders resolved: the text to run and the
-// values it reads (value n is "$n" to sh).
-struct ScriptSubstitution {
-    std::string script;
-    std::vector<std::string> values;
-    bool omitted = false;  // names an unfilled optional: a script cannot drop a piece
-    std::string error;     // a placeholder no reference can serve
-};
-
-// Separates words and operators: what may precede `#` for it to start a
-// comment, and what ends a heredoc delimiter word.
-bool IsShellBreak(char c) {
-    return c == ' ' || c == '\t' || c == '\n' || c == ';' || c == '&' || c == '|' || c == '(' ||
-           c == ')' || c == '<' || c == '>';
-}
-
-// Resolves a `sh:` script's placeholders. /bin/sh parses the script, so a
-// value written into it could supply shell syntax wherever the author placed
-// the placeholder -- true of a source's own STDOUT as much as a user-typed
-// argument, which is why the caller also restricts which values a script may
-// see (only user-supplied arguments, never another source's output -- see
-// the `use_shell` branch in Execute()). So no value enters the script: a
-// placeholder becomes a reference to a shell variable (ShellVarRef) the
-// script's first line fills from the positional parameters sh is handed,
-// and an expanded variable is never re-parsed. Quoting the value into the
-// text was escaping for contexts the scan could not see: in a heredoc body
-// or after `#` sh parses no quotes, and a newline in the value ran as script.
-//
-// The scan follows what decides a reference's form: '...', "..." and
-// backslash escapes; comments (left alone -- nothing there runs); heredocs
-// (`<<WORD`/`<<-WORD`: an unquoted body expands a bare ${v}, a quoted one
-// expands nothing, so a placeholder there is an error); and `$(...)`/`...`
-// command substitutions, each a fresh quoting context (a quote inside one
-// belongs to it, even within "..."), and `$((...))`, whose expression sh
-// reads as if double-quoted (and where `<<` is a shift). Unknown {tokens}
-// pass through verbatim, as in an argv entry. For a `sh:` script that ALSO
-// covers a {sourcename}/{output:...} reference: those keys are deliberately
-// absent from the restricted map Execute() passes in.
-ScriptSubstitution SubstituteScript(const std::string& script,
-                                    const std::map<std::string, std::string>& values,
-                                    const std::set<std::string>& omittable) {
-    ScriptSubstitution result;
-    std::string& out = result.script;
-    std::map<std::string, std::size_t> number_of;  // token -> its value number
-    // The value number of a known placeholder at `at`, and where it ends.
-    const auto placeholder = [&](std::size_t at, std::size_t& close) -> std::optional<std::size_t> {
-        if (script[at] != '{') return std::nullopt;
-        close = TokenClose(script, at);
-        if (close == std::string::npos) return std::nullopt;
-        const auto it = values.find(script.substr(at + 1, close - at - 1));
-        if (it == values.end()) return std::nullopt;
-        if (omittable.count(it->first) != 0 && it->second.empty()) result.omitted = true;
-        const auto [number, added] = number_of.emplace(it->first, result.values.size() + 1);
-        if (added) result.values.push_back(it->second);
-        return number->second;
-    };
-
-    struct Heredoc {
-        std::string delimiter;
-        bool quoted = false;
-        bool strip_tabs = false;
-    };
-    std::vector<Heredoc> pending;
-    // One quoting context per open substitution, the script's own (or an
-    // unquoted heredoc body's) first.
-    enum class Nest { kTop, kParen, kBacktick, kArith };
-    struct Context {
-        Nest nest = Nest::kTop;
-        ShellQuoting quoting = ShellQuoting::kNone;
-        int parens = 0;      // unquoted '(' open inside it
-        bool body = false;   // a heredoc body: read as if double-quoted, no quotes parsed
-    };
-    // One step of the scan at `at` in `stack`'s innermost context: an
-    // escape, a substitution opened or closed, a quote, a placeholder (one
-    // that closes before `limit`), or one byte. Returns where the next
-    // step starts.
-    const auto step = [&](std::vector<Context>& stack, std::size_t at,
-                          std::size_t limit) -> std::size_t {
-        Context& context = stack.back();
-        ShellQuoting& quoting = context.quoting;
-        const bool arith = context.nest == Nest::kArith;
-        const char c = script[at];
-        if (c == '\\' && quoting != ShellQuoting::kSingle && at + 1 < limit) {
-            out.append(script, at, 2);
-            return at + 2;
-        }
-        if (quoting != ShellQuoting::kSingle) {
-            std::size_t opened = 0;
-            Nest nest = Nest::kParen;
-            if (script.compare(at, 3, "$((") == 0) {
-                opened = 3;
-                nest = Nest::kArith;
-            } else if (script.compare(at, 2, "$(") == 0) {
-                opened = 2;
-            } else if (c == '`' && context.nest != Nest::kBacktick) {
-                opened = 1;
-                nest = Nest::kBacktick;
-            }
-            if (opened != 0) {
-                out.append(script, at, opened);
-                stack.push_back({nest, ShellQuoting::kNone, 0, false});
-                return at + opened;
-            }
-            // What closes the innermost substitution; a quote left open
-            // inside it does not survive it.
-            std::size_t closed = 0;
-            if (c == '`' && context.nest == Nest::kBacktick) {
-                closed = 1;
-            } else if (quoting == ShellQuoting::kNone && c == '(' && context.nest != Nest::kTop) {
-                ++context.parens;
-            } else if (quoting == ShellQuoting::kNone && c == ')' && context.parens > 0) {
-                --context.parens;
-            } else if (quoting == ShellQuoting::kNone && c == ')' && context.nest == Nest::kParen) {
-                closed = 1;
-            } else if (arith && script.compare(at, 2, "))") == 0) {
-                closed = 2;
-            }
-            if (closed != 0) {
-                out.append(script, at, closed);
-                stack.pop_back();
-                return at + closed;
-            }
-        }
-        std::size_t close = 0;
-        const bool quotes = !arith && !context.body;
-        if (c == '\'' && quoting != ShellQuoting::kDouble && quotes) {
-            quoting = quoting == ShellQuoting::kSingle ? ShellQuoting::kNone : ShellQuoting::kSingle;
-        } else if (c == '"' && quoting != ShellQuoting::kSingle && quotes) {
-            quoting = quoting == ShellQuoting::kDouble ? ShellQuoting::kNone : ShellQuoting::kDouble;
-        } else if (const auto n = placeholder(at, close); n && close < limit) {
-            // An arithmetic expression is read as if double-quoted.
-            out += ShellVarRef(*n, arith ? ShellQuoting::kDouble : quoting);
-            return close + 1;
-        }
-        out += c;
-        return at + 1;
-    };
-    std::vector<Context> contexts(1);
-    std::size_t i = 0;
-    while (i < script.size() && !result.omitted && result.error.empty()) {
-        const char c = script[i];
-        std::size_t close = 0;
-        const Context& context = contexts.back();
-        if (context.quoting == ShellQuoting::kNone && context.nest != Nest::kArith) {
-            if (c == '#' && (i == 0 || IsShellBreak(script[i - 1]))) {
-                const std::size_t end = std::min(script.find('\n', i), script.size());
-                out.append(script, i, end - i);
-                i = end;
-                continue;
-            }
-            if (script.compare(i, 2, "<<") == 0 && script.compare(i, 3, "<<<") != 0) {
-                Heredoc doc;
-                out += "<<";
-                i += 2;
-                if (i < script.size() && script[i] == '-') {
-                    doc.strip_tabs = true;
-                    out += script[i++];
-                }
-                while (i < script.size() && (script[i] == ' ' || script[i] == '\t')) {
-                    out += script[i++];
-                }
-                while (i < script.size() && !IsShellBreak(script[i])) {
-                    const char w = script[i];
-                    if (w == '\'' || w == '"') {
-                        // A quoted part: its text joins the delimiter, and
-                        // the body is not expanded.
-                        doc.quoted = true;
-                        const std::size_t end = std::min(script.find(w, i + 1), script.size());
-                        doc.delimiter.append(script, i + 1, end - i - 1);
-                        const std::size_t stop = std::min(end + 1, script.size());
-                        out.append(script, i, stop - i);
-                        i = stop;
-                        continue;
-                    }
-                    if (w == '\\') {
-                        doc.quoted = true;
-                        out += script[i++];
-                        if (i < script.size()) {
-                            doc.delimiter += script[i];
-                            out += script[i++];
-                        }
-                        continue;
-                    }
-                    doc.delimiter += w;
-                    out += script[i++];
-                }
-                pending.push_back(std::move(doc));
-                continue;
-            }
-            if (c == '\n' && !pending.empty()) {
-                out += script[i++];
-                // The bodies follow, one after another, each up to a line
-                // that is exactly its delimiter. An unquoted one expands
-                // substitutions too, each a context of its own.
-                for (const Heredoc& doc : pending) {
-                    std::vector<Context> body(1, Context{Nest::kTop, ShellQuoting::kDouble, 0,
-                                                         /*body=*/true});
-                    bool ended = false;
-                    while (i < script.size() && !ended) {
-                        const std::size_t nl = script.find('\n', i);
-                        const std::size_t end = nl == std::string::npos ? script.size() : nl;
-                        std::string_view line(script.data() + i, end - i);
-                        std::string_view bare = line;
-                        if (doc.strip_tabs) {
-                            while (!bare.empty() && bare.front() == '\t') bare.remove_prefix(1);
-                        }
-                        ended = bare == doc.delimiter;
-                        for (std::size_t at = i; at < end;) {
-                            if (ended) {
-                                out += script[at++];
-                            } else if (!doc.quoted) {
-                                // Inside a substitution a `#` starts a comment
-                                // as at the top: its quotes and parens are
-                                // nothing (the body's own text is no shell).
-                                const Context& inner = body.back();
-                                if (script[at] == '#' && !inner.body &&
-                                    inner.quoting == ShellQuoting::kNone &&
-                                    inner.nest != Nest::kArith && IsShellBreak(script[at - 1])) {
-                                    out.append(script, at, end - at);
-                                    at = end;
-                                } else {
-                                    at = step(body, at, end);
-                                }
-                            } else if (placeholder(at, close) && close < end) {
-                                result.error = "a placeholder in a quoted heredoc body "
-                                               "('<<\'" + doc.delimiter +
-                                               "\'') is never expanded; leave the delimiter "
-                                               "unquoted";
-                                return result;
-                            } else {
-                                out += script[at++];
-                            }
-                        }
-                        if (nl != std::string::npos) out += '\n';
-                        i = nl == std::string::npos ? script.size() : nl + 1;
-                    }
-                }
-                pending.clear();
-                continue;
-            }
-        }
-        i = step(contexts, i, script.size());
-    }
-    if (!result.values.empty()) {
-        std::string header;
-        for (std::size_t n = 1; n <= result.values.size(); ++n) {
-            header += (n == 1 ? "" : " ") + ShellVar(n) + "=\"${" + std::to_string(n) + "}\"";
-        }
-        out = header + "\n" + out;
-    }
-    return result;
-}
-
-std::string JsonValueToText(const nlohmann::json& value) {
-    if (value.is_string()) return value.get<std::string>();
-    return value.dump();
-}
-
 // A value as JSON text. replace, not throw: generator output need not be
 // UTF-8.
 std::string JsonText(const nlohmann::json& value) {
     return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
-// What the body renders against (docs/CONFIGURATION.md § commands/): every
-// value the invocation has once its sources ran. Strings, so each renders
-// as the text itself; `output` holds a JSON source's parsed value, and
-// `json` each value's JSON text -- a template has no function that writes
-// a string as JSON, and a body that is a JSON document needs one.
+// What a template renders against (docs/CONFIGURATION.md § commands/): the
+// arguments and the first `ran` sources' output -- every source for the
+// body, those before it for a source's `run:` entries. Strings, so each
+// renders as the text itself; `output` holds a JSON source's parsed value,
+// and `json` each value's JSON text -- a template has no function that
+// writes a string as JSON, and a body that is a JSON document needs one.
 nlohmann::json TemplateData(const MdCommandSpec& spec, const std::vector<std::string>& positional,
                             const std::map<std::string, std::string>& values,
-                            const nlohmann::json& outputs) {
+                            const nlohmann::json& outputs, std::size_t ran) {
+    const auto sources = std::span(spec.sources).first(ran);
     nlohmann::json data = nlohmann::json::object();
     nlohmann::json& json = data["json"] = nlohmann::json::object();
     const auto bind = [&](const std::string& name) {
@@ -598,10 +245,10 @@ nlohmann::json TemplateData(const MdCommandSpec& spec, const std::vector<std::st
     for (const auto& value : positional) json["positional"].push_back(JsonText(value));
     for (const auto& name : spec.args) bind(name);
     for (const auto& name : spec.optional) bind(name);
-    for (const auto& source : spec.sources) bind(source.name);
+    for (const auto& source : sources) bind(source.name);
     data["output"] = outputs;
     json["output"] = nlohmann::json::object();
-    for (const auto& source : spec.sources) {
+    for (const auto& source : sources) {
         if (source.output != SourceOutput::kJson) continue;
         const nlohmann::json& parsed = outputs.at(source.name);
         // A JSON source as its parsed value, as `output.<name>` renders it.
@@ -614,16 +261,28 @@ nlohmann::json TemplateData(const MdCommandSpec& spec, const std::vector<std::st
 
 }  // namespace
 
-std::string TemplateErrorText(const std::filesystem::path& file, std::size_t body_line,
+std::string TemplateErrorText(const std::filesystem::path& file, const TextPosition& at,
                               const common::TemplateError& error) {
     std::string message = error.what();
-    if (error.line() == 0) return file.string() + ": " + message;
+    const auto place = [&file](std::size_t line, std::size_t column) {
+        return file.string() + ":" + std::to_string(line) + ":" + std::to_string(column) + ": ";
+    };
+    if (error.line() == 0) {
+        // A body has no start worth naming beyond its file's; an entry does.
+        return at.column == 1 && at.verbatim ? file.string() + ": " + message
+                                             : place(at.line, at.column) + message;
+    }
     // what() leads with the template's own "line:col: ".
     const std::string own =
         std::to_string(error.line()) + ":" + std::to_string(error.column()) + ": ";
     if (message.starts_with(own)) message.erase(0, own.size());
-    return file.string() + ":" + std::to_string(body_line + error.line() - 1) + ":" +
-           std::to_string(error.column()) + ": " + message;
+    if (!at.verbatim) {
+        return place(at.line, at.column) + message + " (at " + own.substr(0, own.size() - 2) +
+               " in the entry)";
+    }
+    return place(at.line + error.line() - 1,
+                 error.line() == 1 ? at.column + error.column() - 1 : error.column()) +
+           message;
 }
 
 // --- the command ---------------------------------------------------------------
@@ -696,50 +355,17 @@ public:
         const std::shared_ptr<const Version> version = Current();
         const MdCommandSpec& spec = version->spec;
         // --- bind ---------------------------------------------------------------
-        // Unfilled optional names for THIS invocation (command objects are
-        // shared across sessions; per-invocation state stays local).
-        std::set<std::string> unfilled;
-        // What sources substitute ({name} in a `run:` entry or `sh:` script):
-        // args[x] -> positional x+1; optional fills after the required ones;
-        // {args} and {1}.. come along for free. The body renders from the
-        // same values (TemplateData).
+        // What the templates read (TemplateData): args[x] is positional x+1,
+        // the optional ones fill after the required; each source adds its
+        // stdout as it runs (command objects are shared across sessions, so
+        // per-invocation state stays local).
         std::map<std::string, std::string> values;
         std::string joined;
         for (std::size_t i = 0; i < args.positional.size(); ++i) {
             if (i > 0) joined += " ";
             joined += args.positional[i];
-            values[std::to_string(i + 1)] = args.positional[i];
         }
         values["args"] = joined;
-        // A position the invocation did not supply substitutes EMPTY: `{2}`
-        // left in a command line as a literal was neither the argument nor
-        // nothing. No declared name is all digits (a template could not read
-        // it), so every position a source writes is bound.
-        // One pass: each `}` closes the nearest `{` before it, as a token
-        // does.
-        const auto bind_positions = [&values](const std::string& text) {
-            std::size_t open = std::string::npos;
-            for (auto at = text.find_first_of("{}"); at != std::string::npos;
-                 at = text.find_first_of("{}", at + 1)) {
-                if (text[at] == '{') {
-                    open = at;
-                    continue;
-                }
-                if (open == std::string::npos) continue;
-                const std::string_view token(text.data() + open + 1, at - open - 1);
-                open = std::string::npos;
-                if (!token.empty() && std::all_of(token.begin(), token.end(), [](char c) {
-                        return c >= '0' && c <= '9';
-                    })) {
-                    values.emplace(std::string(token), "");
-                }
-            }
-        };
-        for (const auto& source : spec.sources) {
-            bind_positions(source.script);
-            for (const auto& entry : source.argv) bind_positions(entry);
-        }
-
         for (std::size_t i = 0; i < spec.args.size(); ++i) {
             if (i >= args.positional.size()) {
                 return CommandResult::Error("missing argument <" + spec.args[i] + ">: usage " +
@@ -749,39 +375,22 @@ public:
         }
         for (std::size_t i = 0; i < spec.optional.size(); ++i) {
             const std::size_t at = spec.args.size() + i;
-            // An unfilled optional binds as EMPTY for the body (rendering
-            // nothing) and is recorded unfilled for the argv rule below (its
-            // entry is omitted, not emptied).
-            if (at < args.positional.size()) {
-                values[spec.optional[i]] = args.positional[at];
-            } else {
-                values[spec.optional[i]] = "";
-                unfilled.insert(spec.optional[i]);
-            }
+            // An unfilled optional is EMPTY: it renders nothing, and an argv
+            // entry of nothing else is left out.
+            values[spec.optional[i]] = at < args.positional.size() ? args.positional[at] : "";
         }
-
-        // A `sh:` script may substitute ONLY these -- user-supplied arguments,
-        // frozen before any source has run. `values` keeps growing as sources
-        // execute (each adds its own name and, for JSON output, its fields),
-        // and none of THAT may reach a shell string unquoted-or-not: it is
-        // generator output, and generator output can be network data, git log
-        // text, anything the file's author does not control (see B8/the
-        // use_shell branch below). A `run:` argv entry is unaffected -- it
-        // still sees the full, growing `values` map, since it reaches
-        // execve() directly and no shell ever reinterprets it.
-        const std::map<std::string, std::string> arg_values = values;
-        // Each JSON source's parsed output, for the body's `output.<name>`;
-        // filled as sources run.
+        // Each JSON source's parsed output, for `output.<name>`; filled as
+        // sources run.
         nlohmann::json outputs = nlohmann::json::object();
 
         // --- evaluate sources, in declaration order ------------------------------
         try {
             // An UNTRUSTED command (project-local: see MdCommandSpec::trusted)
             // must never fork a process silently. Disclose every declared
-            // source's literal program/script (as authored -- {placeholder}
-            // tokens included, not yet substituted; that is a more honest
-            // disclosure than the resolved form, since it shows exactly what
-            // code path the file's author chose) and block on the operator's
+            // source's argv as authored -- its templates not yet rendered;
+            // that is a more honest disclosure than the rendered form, since
+            // it shows exactly what the file's author chose to run and where
+            // each value goes -- and block on the operator's
             // answer BEFORE any source runs. Asked on every invocation
             // (there is no session-scoped "always" grant here, unlike tool
             // permissions) -- repeated friction is the conservative default
@@ -799,16 +408,9 @@ public:
                 if (!spec.model.empty()) detail += "Its turn runs on model: " + spec.model + "\n";
                 if (!spec.sources.empty()) detail += "It will run:\n";
                 for (const auto& source : spec.sources) {
-                    detail += "  " + source.name + ": ";
-                    if (source.use_shell) {
-                        detail += "sh -c \"" + source.script + "\"\n";
-                    } else {
-                        for (std::size_t i = 0; i < source.argv.size(); ++i) {
-                            if (i > 0) detail += " ";
-                            detail += source.argv[i];
-                        }
-                        detail += "\n";
-                    }
+                    detail += "  " + source.name + ":";
+                    for (const auto& entry : source.argv) detail += " " + entry.text.source();
+                    detail += "\n";
                 }
                 commands::ConfirmationRequest request;
                 request.kind = "command_confirmation";
@@ -840,64 +442,57 @@ public:
             // the running generator and every source after it.
             const std::function<bool()> cancelled = context.session().CancelProbe();
 
-            for (const auto& source : spec.sources) {
+            for (std::size_t index = 0; index < spec.sources.size(); ++index) {
+                const Source& source = spec.sources[index];
                 if (cancelled()) {
                     return CommandResult::Cancelled("/" + spec.name +
                                                     " was cancelled; nothing was submitted");
                 }
+                // The sources before this one, never itself or a later one:
+                // those have not run.
+                const nlohmann::json data =
+                    TemplateData(spec, args.positional, values, outputs, index);
                 std::vector<std::string> argv;
-                if (source.use_shell) {
-                    // arg_values (not values): see the comment above the source
-                    // loop -- only user-supplied arguments may reach a `sh:`
-                    // script, and even those only as the arguments sh is
-                    // handed, never as script text.
-                    ScriptSubstitution substituted =
-                        SubstituteScript(source.script, arg_values, unfilled);
-                    // A shell string cannot omit pieces; an unfilled optional in
-                    // a script is an error rather than a silent gap.
-                    if (substituted.omitted) {
+                std::size_t argv_bytes = 0;
+                for (const auto& entry : source.argv) {
+                    std::string piece;
+                    try {
+                        piece = entry.text.Render(data, kMaxPromptBytes);
+                    } catch (const common::TemplateError& error) {
                         return CommandResult::Error(
-                            "source '" + source.name +
-                            "': an optional argument it references was not provided");
+                            "/" + spec.name + ": source '" + source.name + "': " +
+                            TemplateErrorText(spec.source_file, entry.at, error) +
+                            "; nothing was submitted");
                     }
-                    if (!substituted.error.empty()) {
-                        return CommandResult::Error("source '" + source.name + "': " +
-                                                    substituted.error);
+                    // Exactly nothing: left out, which is what an unfilled
+                    // optional means on a command line. So an empty argument
+                    // cannot be passed; documented.
+                    if (piece.empty()) continue;
+                    // A value repeated across entries must not multiply a
+                    // source's output unbounded.
+                    argv_bytes += piece.size();
+                    if (argv_bytes > kMaxPromptBytes) {
+                        return CommandResult::Error(
+                            "source '" + source.name + "': its command line would be larger than " +
+                            std::to_string(kMaxPromptBytes / common::kMiB) +
+                            " MiB; nothing was submitted");
                     }
-                    // `sh -c script name values...`: name is $0, the values $1...
-                    argv = {"/bin/sh", "-c", std::move(substituted.script), "sh"};
-                    for (auto& value : substituted.values) argv.push_back(std::move(value));
-                } else {
-                    std::size_t argv_bytes = 0;
-                    for (const auto& entry : source.argv) {
-                        std::string piece;
-                        // An entry naming an unfilled optional is OMITTED --
-                        // that is what "optional" means on a command line. A
-                        // {token} naming nothing known passes through as
-                        // literal text (SubstituteEntry's lenient rule).
-                        if (SubstituteEntry(entry, values, unfilled,
-                                            argv_bytes < kMaxPromptBytes
-                                                ? kMaxPromptBytes - argv_bytes
-                                                : 0,
-                                            piece)) {
-                            argv_bytes += piece.size();
-                            argv.push_back(std::move(piece));
-                        }
-                    }
-                    if (argv.empty()) {
-                        return CommandResult::Error("source '" + source.name +
-                                                    "': every argv entry was omitted");
-                    }
+                    argv.push_back(std::move(piece));
+                }
+                if (argv.empty()) {
+                    return CommandResult::Error("source '" + source.name +
+                                                "': every argv entry rendered empty; nothing was "
+                                                "submitted");
                 }
 
                 const std::size_t cap_bytes =
                     source.cap_tokens * kBytesPerToken;
                 // Shown live while it runs (a source can take minutes): the
                 // row names the command and source, and what actually runs --
-                // the argv after substitution, or the substituted script.
+                // the argv as rendered.
                 commands::RunReporter& runs = context.runs();
                 runs.Started(source.name, "/" + spec.name + " " + source.name,
-                             DescribeArgv(argv, source.use_shell));
+                             DescribeArgv(argv));
                 RunOutcome run = RunProcess(
                     argv, cwd, source.timeout_seconds, cap_bytes, cancelled,
                     [&runs, &source](std::string_view chunk) { runs.Output(source.name, chunk); });
@@ -969,8 +564,6 @@ public:
                                                         "' output is missing field '" + field +
                                                         "'");
                         }
-                        values["output:" + source.name + "." + field] =
-                            JsonValueToText(parsed.at(field));
                     }
                     outputs[source.name] = std::move(parsed);
                 }
@@ -1005,14 +598,15 @@ public:
                 prompt = values.at(text_source->name);
             } else {
                 try {
-                    prompt = spec.body->Render(
-                        TemplateData(spec, args.positional, values, outputs), kMaxPromptBytes);
+                    prompt = spec.body->Render(TemplateData(spec, args.positional, values,
+                                                            outputs, spec.sources.size()),
+                                               kMaxPromptBytes);
                 } catch (const common::TemplateError& error) {
                     // An undefined name, a function given the wrong type, a
                     // prompt past the cap: where in the file, for its author.
                     return CommandResult::Error(
                         "/" + spec.name + ": " +
-                        TemplateErrorText(spec.source_file, spec.body_line, error) +
+                        TemplateErrorText(spec.source_file, spec.body_at, error) +
                         "; nothing was submitted");
                 }
             }

@@ -80,7 +80,7 @@ std::vector<std::string> ScalarList(const YAML::Node& node, const std::string& w
 // would read as a tool grant this command does not have).
 constexpr std::array<std::string_view, 6> kCommandKeys = {"description", "args", "optional",
                                                           "model", "agent", "sources"};
-constexpr std::array<std::string_view, 5> kSourceKeys = {"run", "sh", "output", "timeout",
+constexpr std::array<std::string_view, 4> kSourceKeys = {"run", "output", "timeout",
                                                          "output_cap"};
 constexpr std::array<std::string_view, 2> kOutputKeys = {"type", "fields"};
 
@@ -111,34 +111,85 @@ void RefuseUnknownKeys(const YAML::Node& map, const std::array<std::string_view,
     }
 }
 
+// The frontmatter as the file holds it: the YAML's text, and the file line
+// it starts on, so a node's mark places it in the file.
+struct FrontmatterText {
+    std::string_view yaml;
+    std::size_t first_line = 1;
+};
+
+// Where a `run:` entry's text starts in the file: past the quote of a quoted
+// scalar. Verbatim when its value is the file's bytes from there, on one
+// line -- a plain scalar, or a quoted one with no escape or doubled quote
+// in it.
+TextPosition EntryPosition(const YAML::Node& item, const FrontmatterText& text) {
+    const YAML::Mark mark = item.Mark();
+    TextPosition at;
+    if (mark.is_null() || mark.pos < 0 || static_cast<std::size_t>(mark.pos) >= text.yaml.size()) {
+        at.verbatim = false;
+        return at;
+    }
+    std::size_t pos = static_cast<std::size_t>(mark.pos);
+    at.line = text.first_line + static_cast<std::size_t>(mark.line);
+    at.column = static_cast<std::size_t>(mark.column) + 1;
+    const char first = text.yaml[pos];
+    if (first == '"' || first == '\'') {
+        ++pos;
+        ++at.column;
+    }
+    const std::string& value = item.Scalar();
+    at.verbatim = value.find('\n') == std::string::npos &&
+                  text.yaml.substr(pos, value.size()) == value;
+    return at;
+}
+
 // `command` names the command and its file, for the unknown-key refusal.
 Source DecodeSourceFields(const std::string& name, const YAML::Node& node,
-                          const std::string& command) {
+                          const std::string& command, const FrontmatterText& text,
+                          const std::filesystem::path& path) {
     if (!node || !node.IsMap()) {
         throw std::runtime_error("command file: source '" + name + "' must be a map");
+    }
+    // The shell string a source once was: said with what it is now, not as
+    // an unknown key.
+    if (node["sh"]) {
+        throw std::runtime_error(
+            command + ": source '" + name +
+            "' key 'sh' is no longer read; write run: [\"/bin/sh\", \"-c\", \"<script>\", "
+            "\"--\", \"{{ name }}\"], the script reading each value after \"--\" as \"$1\".. "
+            "(`minimal-server --migrate-config` rewrites the config dir's commands)");
     }
     RefuseUnknownKeys(node, kSourceKeys, command + ": source '" + name + "'");
     Source source;
     source.name = name;
 
     const YAML::Node run = node["run"];
-    const YAML::Node sh = node["sh"];
-    if (run && sh) {
-        throw std::runtime_error("command file: source '" + name +
-                                 "' must declare run or sh, not both");
+    if (!run) {
+        throw std::runtime_error("command file: source '" + name + "' must declare run (argv)");
     }
-    if (run) {
-        if (!run.IsSequence() || run.size() == 0) {
-            throw std::runtime_error("command file: source '" + name +
-                                     "' run must be a non-empty argv list");
-        }
-        for (const auto& item : run) source.argv.push_back(item.as<std::string>());
-    } else if (sh) {
-        source.use_shell = true;
-        source.script = RequireScalar(sh, "source '" + name + "' sh");
-    } else {
+    if (!run.IsSequence() || run.size() == 0) {
         throw std::runtime_error("command file: source '" + name +
-                                 "' must declare run (argv) or sh (shell string)");
+                                 "' run must be a non-empty argv list");
+    }
+    std::size_t number = 0;
+    for (const auto& item : run) {
+        ++number;
+        if (!item.IsScalar()) {
+            throw std::runtime_error(command + ": source '" + name + "' run entry " +
+                                     std::to_string(number) + " must be a single value");
+        }
+        // Compiled here, as the body is: an entry that does not compile
+        // fails the file at load, never at first use.
+        ArgvEntry entry;
+        entry.at = EntryPosition(item, text);
+        try {
+            entry.text = common::Template::Compile(item.Scalar());
+        } catch (const common::TemplateError& error) {
+            throw std::runtime_error(command + ": source '" + name + "' run entry " +
+                                     std::to_string(number) + " does not compile: " +
+                                     TemplateErrorText(path, entry.at, error));
+        }
+        source.argv.push_back(std::move(entry));
     }
 
     const YAML::Node output = node["output"];
@@ -232,11 +283,12 @@ Source DecodeSourceFields(const std::string& name, const YAML::Node& node,
     return source;
 }
 
-// A field of the wrong type (`timeout: soon`, `run: [[a]]`) surfaces from
-// yaml-cpp as "bad conversion" with no field named: said per source here.
-Source DecodeSource(const std::string& name, const YAML::Node& node, const std::string& command) {
+// A field of the wrong type (`timeout: soon`) surfaces from yaml-cpp as
+// "bad conversion" with no field named: said per source here.
+Source DecodeSource(const std::string& name, const YAML::Node& node, const std::string& command,
+                    const FrontmatterText& text, const std::filesystem::path& path) {
     try {
-        return DecodeSourceFields(name, node, command);
+        return DecodeSourceFields(name, node, command, text, path);
     } catch (const YAML::Exception& error) {
         throw std::runtime_error("command file: source '" + name +
                                  "': a field has the wrong type (" + error.what() + ")");
@@ -250,9 +302,8 @@ Source DecodeSource(const std::string& name, const YAML::Node& node, const std::
 constexpr std::array<std::string_view, 11> kReservedNames = {
     "args", "positional", "output", "json", "true", "false", "null", "and", "or", "in", "not"};
 
-// A name the body reads as `{{ name }}`: a template reads a letter or '_',
-// then letters, digits, '_' and '-', as one name -- '.' and '/' would step
-// into a value. The same names are what `{name}` in a source can match.
+// A name a template reads as `{{ name }}`: a letter or '_', then letters,
+// digits, '_' and '-', as one name -- '.' and '/' would step into a value.
 bool TemplateName(const std::string& name) {
     const auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
     return !name.empty() && (std::isalpha(static_cast<unsigned char>(name.front())) != 0 ||
@@ -262,7 +313,7 @@ bool TemplateName(const std::string& name) {
 }
 
 // Every declared name must mean one thing. Arguments and sources share the
-// values the body and the sources read, beside the built-in ones
+// values the body and the `run:` entries read, beside the built-in ones
 // (kReservedNames) -- so a duplicate, or a declared name equal to a built-in
 // one, would silently overwrite one value with another.
 void CheckNames(const MdCommandSpec& spec) {
@@ -292,10 +343,11 @@ void CheckNames(const MdCommandSpec& spec) {
     for (const auto& source : spec.sources) claim(source.name, "source");
 }
 
-// `body_line`: the file's line the body starts on.
+// `text`: the frontmatter as the file holds it; `body_line`: the file's
+// line the body starts on.
 MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatter& parsed,
                          const std::filesystem::path& path, bool trusted,
-                         std::size_t body_line) {
+                         const FrontmatterText& text, std::size_t body_line) {
     MdCommandSpec spec;
     spec.name = stem;
     spec.source_file = path;
@@ -341,7 +393,7 @@ MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatte
                                              KeyText(entry.first) + ") is not a plain name");
                 }
                 spec.sources.push_back(
-                    DecodeSource(entry.first.as<std::string>(), entry.second, command));
+                    DecodeSource(entry.first.as<std::string>(), entry.second, command, text, path));
             }
         }
     }
@@ -360,12 +412,12 @@ MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatte
     // A body of nothing but whitespace is no body: whole-stdout mode, not a
     // template that renders to an empty prompt.
     if (parsed.body.find_first_not_of(" \t\r\n") != std::string::npos) {
-        spec.body_line = body_line;
+        spec.body_at.line = body_line;
         try {
             spec.body = common::Template::Compile(parsed.body);
         } catch (const common::TemplateError& error) {
             throw std::runtime_error("command '" + spec.name + "': its body does not compile: " +
-                                     TemplateErrorText(path, body_line, error));
+                                     TemplateErrorText(path, spec.body_at, error));
         }
     }
     return spec;
@@ -462,7 +514,17 @@ MdCommandSpec ParseCommandFile(const std::filesystem::path& path, bool trusted) 
     const auto body_line = static_cast<std::size_t>(
         1 + std::count(file.contents.begin(),
                        file.contents.begin() + static_cast<std::ptrdiff_t>(head), '\n'));
-    return DecodeSpec(stem, parsed, path, trusted, body_line);
+    // A frontmatter's YAML is the text between its "---" lines: from the
+    // file's second line.
+    FrontmatterText text;
+    if (head > 0) {
+        const std::size_t open = file.contents.find('\n');
+        if (open != std::string::npos && open + 1 <= head) {
+            text.yaml = std::string_view(file.contents).substr(open + 1, head - open - 1);
+            text.first_line = 2;
+        }
+    }
+    return DecodeSpec(stem, parsed, path, trusted, text, body_line);
 }
 
 std::vector<std::unique_ptr<commands::Command>> LoadCommands(

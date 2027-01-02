@@ -62,8 +62,8 @@ for sessions rooted there. It never shadows a built-in or plugin command
 project file with that name is neither listed nor run.
 
 Untrusted means: an invocation that runs a source or borrows an
-`agent:`/`model:` discloses each source's literal program/script and the
-override, and asks run/cancel before anything executes (a plain template
+`agent:`/`model:` discloses each source's argv as written (its templates
+not yet rendered) and the override, and asks run/cancel before anything executes (a plain template
 runs as is). Trusted commands run without that prompt, like
 every other command in the harness.
 
@@ -116,9 +116,9 @@ args: [focus]
 optional: [count]
 sources:
   branch:
-    run: ["/usr/bin/git", "branch", "--show-current"]   # argv form
+    run: ["/usr/bin/git", "branch", "--show-current"]
   changes:
-    run: ["/usr/bin/git", "diff", "--stat", "HEAD~{count}"]   # argv form
+    run: ["/usr/bin/git", "diff", "--stat", "{% if count != \"\" %}HEAD~{{ count }}{% endif %}"]
     output_cap: {max: 4000, on_exceed: fail}
 ---
 The current branch is {{ branch }}.
@@ -127,38 +127,38 @@ Review the uncommitted work with a focus on {{ focus }}:
 {{ changes }}
 ```
 
-Sources name values as `{name}` (`{1}`, `{args}`, an argument, an earlier
-source, `{output:src.field}`) — a reference, not a template: it hands the
-value to the program and nothing in it is evaluated.
+- **`run:` is an argv list, and each entry is a template** -- the body's
+  syntax and values (§5), compiled when the file loads, so an entry that
+  does not compile refuses the file with its `file:line:col`. Each entry
+  renders to exactly one argument and reaches `execve()` as it is: no shell
+  ever parses it, so a value's spaces, quotes and `$` are just text.
+- An entry reads the arguments and the sources declared **before** it
+  (`{{ branch }}` in a later source), never its own or a later one's: those
+  have not run, and a name that is not defined is an error when the command
+  runs, as in the body.
+- **An entry that renders to exactly nothing is left out** (§6).
+- Sources run **in declaration order**, in the session's project root.
 
-- **`run:` is an argv list** — each entry reaches `execve()` directly, no
-  shell ever parses it. Substituted values cannot be reinterpreted
-  regardless of their content — unless the program is itself a shell or
-  interpreter handed that entry as code (`run: [sh, -c, "... {x}"]`), which
-  is `sh:` without its protection: write `sh:` instead.
-- **`sh:` is a shell string** — run as `/bin/sh -c script sh value...`.
-  Values never become script text: the script gets a first line copying
-  each value from its positional parameter into a shell variable, and each
-  placeholder becomes a reference to that variable, written for where it
-  sits (quoted when bare, plain inside `"..."` and in a `<<EOF` heredoc
-  body, closed and reopened inside `'...'`), so `"{1}"` gets exactly the
-  value and a `shift` or `set --` in the script does not change it. The
-  shell never parses a value. A placeholder in a quoted heredoc body
-  (`<<'EOF'`), which expands nothing, is an error; one in a comment is
-  left alone. It may reference **only user-supplied arguments** — never
-  another source's output. Generator output (network
-  data, git log text) must not be spliced into a shell string.
-- A source declaring **both** `run:` and `sh:` fails to load.
-- Sources run **in declaration order**, and later sources can use earlier
-  ones' values in `run:` argv entries (`{branch}` in a later `run:`) — but
-  not in a `sh:` string (§4's shell restriction), and not in the
-  frontmatter of anything (sources are fixed at load).
-- Substitution in sources is **lenient**: only known names substitute; JSON
-  payloads, awk programs, and shell `${var}` braces pass through verbatim.
+### A shell, explicitly
+
+A pipeline, a redirect or a `||` needs a shell: run one, with the script as
+one fixed entry and each value an entry after `--`:
+
+```yaml
+sources:
+  log:
+    run: ["/bin/sh", "-c", "git log --oneline -n 20 -- \"$1\" | head -n 5", "--", "{{ path }}"]
+```
+
+The shell takes `--` for `$0`, so the first value is `"$1"`, the next
+`"$2"`. **Values go after `--`, never into the `-c` script**: the shell
+parses the script, so a value written into it would run as code. Quote each
+`"$1"` in the script as you would any shell variable.
 
 ## 5. Using outputs in the prompt
 
-Every value the invocation has, by the time the body renders:
+Every value the invocation has, by the time the body renders (a `run:`
+entry reads the same, up to the sources before its own):
 
 | In the body | Filled from |
 |---|---|
@@ -182,7 +182,7 @@ individually:
 ```yaml
 sources:
   summary:
-    sh: "make summary"
+    run: ["make", "summary"]
     output: {type: json, fields: [plan]}
 ```
 
@@ -205,7 +205,7 @@ args: [file]
 agent: node-extract                    # this command's turn runs as the node
 sources:
   doc:
-    run: ["cat", "{file}"]
+    run: ["cat", "{{ file }}"]
 ---
 {"text": {{ json.doc }}}
 ```
@@ -219,25 +219,32 @@ minimal run "/extract-total invoice.txt" --output-format result
 
 ## 6. Optional arguments and the command line
 
-An unfilled optional is **empty** in the body (`""`, which renders nothing)
-and drives one addition rule: a `run:` **argv entry** that references an unfilled
-optional is omitted **whole** — that is what "optional" means on a command
-line. With the §4 example saved as `branch-review.md`,
-`/branch-review x` runs `git diff --stat`; `/branch-review x 2` runs `git
-diff --stat HEAD~2`.
+An unfilled optional is **empty** (`""`, which renders nothing), and one
+rule carries it onto a command line: a `run:` **argv entry that renders to
+exactly `""` is left out**. So `"{{ count }}"` alone drops out when `count`
+was not given, and a flag goes with its value when the entry tests for it:
+with the §4 example saved as `branch-review.md`, `/branch-review x` runs
+`git diff --stat`; `/branch-review x 2` runs `git diff --stat HEAD~2`.
 
-Only the entry holding the placeholder goes, so keep a flag and its value in
-ONE entry. `["git", "log", "-n", "{count}"]` with `count` unfilled runs
-`git log -n`, which git refuses for its missing count (and with an entry
-after it, git would take that entry as the count); write
-`"--max-count={count}"` (or `"-n{count}"`) instead.
+Keep a flag and its value in ONE entry, or test both: `["git", "log", "-n",
+"{{ count }}"]` with `count` unfilled runs `git log -n`, which git refuses
+for its missing count; write `"{% if count != \"\" %}--max-count={{ count }}{% endif %}"`.
 
-A `sh:` script cannot omit pieces — an optional it references that was not
-provided is an error, not a silent gap.
+The rule has two costs:
+
+- **An empty argument cannot be passed.** An entry that renders nothing --
+  an optional not given, a source that printed nothing, `""` itself -- is
+  gone, not an empty string.
+- **In `sh -c` form an empty value moves the ones after it.** `"$2"` is the
+  second value that is there: with `{{ a }}` empty, it is what `{{ b }}`
+  gave. Give an optional a value that is never empty,
+  `"{% if a != \"\" %}{{ a }}{% else %}-{% endif %}"` (an empty string
+  is defined, so `default()` does not replace it), or branch in the script
+  on `$#`.
 
 ## 7. A shell pipeline as a source
 
-When the data comes from a pipeline, declare it as a `sh:` source and place
+When the data comes from a pipeline, run it through a shell (§4) and place
 it in the body like any other value:
 
 ```markdown
@@ -246,7 +253,7 @@ description: Draft release notes from recent commits (pass the version)
 args: [version]
 sources:
   commits:
-    sh: "tag=$(git describe --tags --abbrev=0) || exit 1; log=$(git log --oneline \"$tag\"..HEAD) || exit 1; printf '%s\\n' \"$log\" | head -n 40"
+    run: ["/bin/sh", "-c", "tag=$(git describe --tags --abbrev=0) || exit 1; log=$(git log --oneline \"$tag\"..HEAD) || exit 1; printf '%s\\n' \"$log\" | head -n 40"]
 ---
 Draft release notes for {{ version }}.
 
@@ -262,8 +269,8 @@ the body is prose.
 `` !`cmd` `` -- are converted by `minimal-server --migrate-config`: see
 CONFIGURATION.md, "Coming from opencode". A `$ARGUMENTS` left in a file
 fails to load, naming `{{ args }}`. So are bodies in the placeholder syntax
-before templates, `{name}` and `{x|json}`: see CONFIGURATION.md, "Upgrading
-from 1.2".)
+before templates, `{name}` and `{x|json}`, and a source's `sh:` script or
+`{name}` in a `run:` entry: see CONFIGURATION.md, "Upgrading from 1.2".)
 
 `@file` expansion is not implemented.
 
@@ -278,7 +285,7 @@ source with no body is a load/invocation error):
 description: Compose a review prompt from the repository's own state
 sources:
   composed:
-    sh: "./scripts/compose-review-prompt.sh"
+    run: ["/bin/sh", "-c", "./scripts/compose-review-prompt.sh"]
     output_cap: {max: 20000, on_exceed: confirm}
 ---
 ```

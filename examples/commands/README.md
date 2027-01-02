@@ -22,8 +22,8 @@ Files (walked through step by step in
 | File | Demonstrates |
 |---|---|
 | `greet.md` | Minimal command: a body template (`{{ name }}`) + required/optional args, no sources |
-| `branch-review.md` | `run:` argv sources, positional substitution, optional argv-entry omission, `output_cap: fail` |
-| `release-notes.md` | A `sh:` source (a shell pipeline), a required argument |
+| `branch-review.md` | `run:` argv sources, each entry a template; an entry left out when its optional is not given, `output_cap: fail` |
+| `release-notes.md` | A shell pipeline as a source (`run: ["/bin/sh", "-c", ...]`), a required argument |
 | `prompt-from-script.md` | No-body mode: a script whose stdout IS the whole prompt, `output_cap: confirm` |
 | `agent-override.md` | Per-turn `agent:`/`model:` overrides: the borrowed preset/model run one turn, the session's sticky choices untouched |
 | `extract-total.md` | A JSON body with `{{ json.doc }}` feeding a node preset (`examples/agents/node-extract.md`); headless: `minimal run "/extract-total invoice.txt" --output-format result` |
@@ -33,7 +33,7 @@ Notes:
 - Frontmatter must be the first line of the file, and **everything after it
   is prompt body**: a template, where `{# ... #}` is a comment (a YAML `#`
   comment inside the frontmatter is fine too). (The
-  `run:`/`sh:` examples assume a git repository; `release-notes.md` assumes
+  `run:` examples assume a git repository; `release-notes.md` assumes
   tags exist, since `git describe --tags` fails without one.)
 - `prompt-from-script.md` invokes `./scripts/compose-review-prompt.sh` from
   the session's project root — point it at any script that prints a

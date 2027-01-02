@@ -107,7 +107,7 @@ TEST_CASE("a body in the old placeholder syntax, rewritten, renders what it did"
         REQUIRE(rewritten);
         CAPTURE(*rewritten);
         std::vector<std::string> notes;
-        startup::NoteCommandBody(*rewritten, "f.md", "", notes);
+        startup::NoteCommandFile(*rewritten, "f.md", "", notes);
         CHECK(notes.empty());
         // The frontmatter is kept byte for byte.
         const auto head = golden.old_text.size() -
@@ -175,7 +175,7 @@ TEST_CASE("the body rewrite leaves a template alone, and what will not load is s
     const std::string broken = "---\ndescription: d\n---\nok\nBroken {{ here ) }}\n";
     CHECK_FALSE(startup::TemplateCommandBody(broken, "b.md"));
     std::vector<std::string> notes;
-    startup::NoteCommandBody(broken, "b.md", " (x)", notes);
+    startup::NoteCommandFile(broken, "b.md", " (x)", notes);
     REQUIRE(notes.size() == 1);
     CHECK_THAT(notes[0], Catch::Matchers::StartsWith("b.md:5:16: its body does not compile as a "
                                                      "template (expected expression close") &&
@@ -191,7 +191,7 @@ TEST_CASE("the body rewrite leaves a template alone, and what will not load is s
     const std::string names = "---\nargs: [output, a.b]\n---\n{output} {a.b}\n";
     const auto rewritten = startup::TemplateCommandBody(names, "n.md");
     REQUIRE(rewritten);
-    startup::NoteCommandBody(*rewritten, "n.md", "", notes);
+    startup::NoteCommandFile(*rewritten, "n.md", "", notes);
     REQUIRE(notes.size() == 2);
     CHECK_THAT(notes[0], Catch::Matchers::ContainsSubstring("n.md: the name 'output' is reserved"));
     CHECK_THAT(notes[1], Catch::Matchers::ContainsSubstring("the name 'a.b' cannot be read"));

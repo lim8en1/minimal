@@ -78,17 +78,34 @@ and `--check`. It renders against the invocation's values -- `args`,
 JSON source, `json.<name>` for JSON text (the table is CONFIGURATION.md
 § commands/) -- built per invocation; the template renders no more than
 `kMaxPromptBytes` (policy.hpp). A name the invocation does not define is an
-error at invocation, placed in the file, and nothing is submitted. A source's
-`run:`/`sh:` keep `{name}` references: those pass a value to a program, they
-are not templates. A body in the placeholder syntax before templates
-(`{name}`, `{output:s.f}`, `{x|json}`) is rewritten by
-`minimal-server --migrate-config`.
+error at invocation, placed in the file, and nothing is submitted. A body in
+the placeholder syntax before templates (`{name}`, `{output:s.f}`,
+`{x|json}`) is rewritten by `minimal-server --migrate-config`.
+
+## Sources
+
+A source is a `run:` argv list, each entry a template in the body's syntax,
+compiled with the body (a `file:line:col` for one that does not compile) and
+rendered per invocation to exactly one argument, against the same values
+minus the sources from its own on: an entry reads the arguments and the
+sources declared before it. No shell parses an entry; `execve()` gets the
+list as rendered, and `kMaxPromptBytes` bounds each entry and the whole
+command line. An entry that renders to exactly `""` is left out -- how an
+unfilled optional drops its argument (`{% if n != "" %}--max-count={{ n }}{%
+endif %}`) -- so an empty argument cannot be passed. A shell is a program
+like any other: `["/bin/sh", "-c", "<fixed script reading \"$1\"..>", "--",
+"{{ a }}"]`, the values after `--` (which the shell takes for `$0`, so the
+first value is `$1`), never in the script. The
+`sh:` key that was a shell string refuses the file at load, naming this form;
+`--migrate-config` rewrites a config dir's `sh:` scripts into it, and `run:`
+entries in the `{name}` syntax before templates
+(`src/server/startup/include/minimal/startup/command_body_migration.hpp`).
 
 ## Frontmatter
 
 `description`, `args`, `optional`, `model`, `agent` and `sources` (each
-source: `run` or `sh`, `output`, `timeout`, `output_cap`); the field
-reference is CONFIGURATION.md § commands/. Any other key refuses the file at
+source: `run`, `output`, `timeout`, `output_cap`); the field reference is
+CONFIGURATION.md § commands/. Any other key refuses the file at
 load -- a warning names the key and the file, and the other commands still
 load. A key ignored would be a setting its author believes applies: a typo,
 or another tool's (Claude Code's `allowed-tools` would read as a tool grant

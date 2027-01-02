@@ -1434,15 +1434,18 @@ std::optional<std::string> MigrateOpencodeCommand(const std::string& text, const
     return EmitFrontmatterFile(node, body, text, parsed.body, file, original_at, notes);
 }
 
-// A command file in today's syntax: opencode's converted, then the body in
-// the old placeholder syntax rewritten as a template. nullopt when neither
-// applies.
+// A command file in today's syntax: opencode's converted, then its sources
+// and its body in the old placeholder syntax rewritten as templates. nullopt
+// when none applies.
 std::optional<std::string> MigrateCommandText(const std::string& text, const std::string& file,
                                               const std::string& original_at,
                                               std::vector<std::string>& notes) {
-    std::optional<std::string> native = MigrateOpencodeCommand(text, file, original_at, notes);
-    std::optional<std::string> templated = TemplateCommandBody(native.value_or(text), file);
-    return templated ? std::move(templated) : std::move(native);
+    std::optional<std::string> out = MigrateOpencodeCommand(text, file, original_at, notes);
+    if (auto sourced = TemplateCommandSources(out.value_or(text), file, original_at, notes)) {
+        out = std::move(sourced);
+    }
+    if (auto templated = TemplateCommandBody(out.value_or(text), file)) out = std::move(templated);
+    return out;
 }
 
 // The keys commands-md reads in a command's frontmatter and in a source
@@ -1450,7 +1453,7 @@ std::optional<std::string> MigrateCommandText(const std::string& text, const std
 // the same files). Any other key makes the command fail to load.
 constexpr std::array<std::string_view, 6> kCommandFrontmatterKeys = {
     "description", "args", "optional", "model", "agent", "sources"};
-constexpr std::array<std::string_view, 5> kCommandSourceKeys = {"run", "sh", "output", "timeout",
+constexpr std::array<std::string_view, 4> kCommandSourceKeys = {"run", "output", "timeout",
                                                                 "output_cap"};
 
 // What to do about a key commands-md does not read: Claude Code's and
@@ -1474,6 +1477,25 @@ std::string UnknownCommandKeyAdvice(const std::string& key) {
 // does not read, which makes the command fail to load. Reported, never
 // rewritten: whether the setting is wanted is the author's call. `suffix`
 // follows each note (a project file's "(project files are not rewritten)").
+// A config-dir command file's `sh:` the rewrite left -- beside a `run:`, or
+// not one string: it never loaded as either form.
+void NoteLeftScripts(const std::string& text, const std::string& file,
+                     std::vector<std::string>& notes) {
+    const auto parsed = config::parse_frontmatter_markdown(text);
+    const YAML::Node& node = parsed.frontmatter;
+    const YAML::Node sources = node && node.IsMap() ? node["sources"] : YAML::Node();
+    if (!sources || !sources.IsMap()) return;
+    for (const auto& source : sources) {
+        if (!source.second.IsMap() || !source.second["sh"]) continue;
+        const std::string name =
+            source.first.IsScalar() ? source.first.Scalar() : YAML::Dump(source.first);
+        notes.push_back(file + ": source '" + name + "' key 'sh' is no longer read and the "
+                        "command does not load; write the script as run: [\"/bin/sh\", \"-c\", "
+                        "\"<script>\", \"--\", \"{{ name }}\"], where it reads each value after "
+                        "\"--\" as \"$1\"..");
+    }
+}
+
 void NoteUnknownCommandKeys(const std::string& text, const std::string& file,
                             const std::string& suffix, std::vector<std::string>& notes) {
     const auto parsed = config::parse_frontmatter_markdown(text);
@@ -1498,7 +1520,9 @@ void NoteUnknownCommandKeys(const std::string& text, const std::string& file,
         if (!source.second.IsMap()) continue;
         for (const auto& entry : source.second) {
             const std::string key = key_text(entry.first);
-            if (known(kCommandSourceKeys, key)) continue;
+            // A script is the old syntax: rewritten, or said as such
+            // (NoteLeftScripts, the project pass).
+            if (known(kCommandSourceKeys, key) || key == "sh") continue;
             std::string list;
             for (const auto name : kCommandSourceKeys) {
                 list += (list.empty() ? "" : ", ") + std::string(name);
@@ -1641,9 +1665,29 @@ void NoteOpencodeProjectFiles(const std::filesystem::path& project_root,
                                     "template by hand, e.g. {{ name }} (project files are not "
                                     "rewritten)");
                 }
+                bool old_sources = false;
+                try {
+                    std::vector<std::string> ignored;
+                    old_sources =
+                        TemplateCommandSources(text, path.string(), path.string(), ignored)
+                            .has_value();
+                } catch (const std::exception&) {
+                    old_sources = true;
+                }
+                if (old_sources) {
+                    notes.push_back(path.string() + ": its sources use the syntax before run: "
+                                    "entries were templates (a sh: script, {name} in a run: "
+                                    "entry), no longer read; rewrite them by hand: a script as "
+                                    "run: [\"/bin/sh\", \"-c\", \"<script>\", \"--\", "
+                                    "\"{{ name }}\"], where it reads each value after \"--\" as "
+                                    "\"$1\"..; an entry's {name} as {{ name }}, one naming an "
+                                    "optional argument as {% if name != \"\" %}..{% endif %}, "
+                                    "as an entry that renders nothing is left out (project "
+                                    "files are not rewritten)");
+                }
                 NoteUnknownCommandKeys(text, path.string(), " (project files are not rewritten)",
                                        notes);
-                NoteCommandBody(text, path.string(), " (project files are not rewritten)", notes);
+                NoteCommandFile(text, path.string(), " (project files are not rewritten)", notes);
             } catch (const std::exception&) {
                 // Unreadable here is commands-md's to report at load.
             }
@@ -2047,7 +2091,8 @@ void MigrateOpencode(const std::filesystem::path& config_dir,
                 pending != report.files.end() ? pending->second : ReadText(path);
             const std::string file = "commands/" + path.filename().string();
             NoteUnknownCommandKeys(text, file, "", report.notes);
-            NoteCommandBody(text, file, "", report.notes);
+            NoteLeftScripts(text, file, report.notes);
+            NoteCommandFile(text, file, "", report.notes);
         } catch (const std::exception&) {
             // Unreadable here is commands-md's to report at load.
         }
