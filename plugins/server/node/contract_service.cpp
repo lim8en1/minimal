@@ -12,7 +12,8 @@ namespace {
 
 class NodeContracts final : public ContractService {
 public:
-    explicit NodeContracts(std::shared_ptr<SchemaCache> schemas) : schemas_(std::move(schemas)) {}
+    explicit NodeContracts(std::shared_ptr<common::SchemaCache> schemas)
+        : schemas_(std::move(schemas)) {}
 
     std::optional<NodeContract> ContractOf(const config::PresetStates& states) const override {
         // This plugin's own state only.
@@ -26,19 +27,20 @@ public:
                            const nlohmann::json& input) const override {
         try {
             const auto violations = schemas_->Get(schema)->Validate(input);
-            return violations.empty() ? std::string() : FormatViolations(violations);
+            return violations.empty() ? std::string() : common::FormatViolations(violations);
         } catch (const std::exception& e) {
             return std::string("the input schema is not a valid draft-7 schema: ") + e.what();
         }
     }
 
 private:
-    std::shared_ptr<SchemaCache> schemas_;
+    std::shared_ptr<common::SchemaCache> schemas_;
 };
 
 }  // namespace
 
-std::unique_ptr<ContractService> MakeContractService(std::shared_ptr<SchemaCache> schemas) {
+std::unique_ptr<ContractService> MakeContractService(
+    std::shared_ptr<common::SchemaCache> schemas) {
     return std::make_unique<NodeContracts>(std::move(schemas));
 }
 

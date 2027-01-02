@@ -31,7 +31,6 @@
 #include "../plugins/server/node/node_config.hpp"
 #include "../plugins/server/node/permission.hpp"
 #include "../plugins/server/node/report_failure_tool.hpp"
-#include "../plugins/server/node/schema_cache.hpp"
 #include "../plugins/server/node/submit_result_tool.hpp"
 
 using namespace minimal;
@@ -70,7 +69,7 @@ nlohmann::json NodeOptions(bool with_input = true, bool with_output = true) {
 // The state the plugin's binder makes of `options`, as a preset's resolve
 // binds it. Throws what the binder throws.
 config::PresetState BindNode(const nlohmann::json& options) {
-    static const auto schemas = std::make_shared<node::SchemaCache>();
+    static const auto schemas = std::make_shared<common::SchemaCache>();
     const std::string key = "node-key";
     return node::MakeNodeBinder(schemas)(agent::PresetStateContext{key, &options});
 }
@@ -117,103 +116,6 @@ std::optional<std::string> Gate(agent::TurnGate& gate, const agent::AgentPreset&
 }
 
 }  // namespace
-
-// --- schema cache and strictness -------------------------------------------
-
-TEST_CASE("node: schemas compile once and report every violation with its path", "[node]") {
-    node::SchemaCache schemas;
-    const auto compiled = schemas.Get(OutputSchema());
-    CHECK(schemas.Get(OutputSchema()) == compiled);
-
-    CHECK(compiled->Validate(nlohmann::json{{"total", 12.5}, {"currency", "EUR"}}).empty());
-    const auto violations =
-        compiled->Validate(nlohmann::json{{"total", "12"}, {"currency", "GBP"}, {"x", 1}});
-    CHECK(violations.size() >= 2);
-    const std::string text = node::FormatViolations(violations);
-    CHECK(text.find("/total") != std::string::npos);
-    CHECK(text.find("/currency") != std::string::npos);
-}
-
-TEST_CASE("node: an invalid schema does not compile", "[node]") {
-    node::SchemaCache schemas;
-    CHECK_THROWS_AS(schemas.Get(nlohmann::json{{"type", "no-such-type"}}), std::invalid_argument);
-    CHECK_THROWS_AS(schemas.Get(nlohmann::json{{"$ref", "https://example.com/s.json"}}),
-                    std::invalid_argument);
-}
-
-TEST_CASE("node: strict compatibility needs every object closed and fully required", "[node]") {
-    CHECK(node::IsStrictCompatible(OutputSchema()));
-    CHECK_FALSE(node::IsStrictCompatible(InputSchema()));  // additionalProperties open
-
-    auto partial = OutputSchema();
-    partial["required"] = nlohmann::json::array({"total"});
-    CHECK_FALSE(node::IsStrictCompatible(partial));
-
-    auto nested = OutputSchema();
-    nested["properties"]["lines"] = nlohmann::json::parse(
-        R"({"type": "array", "items": {"type": "object", "properties": {"a": {"type": "string"}}}})");
-    nested["required"].push_back("lines");
-    CHECK_FALSE(node::IsStrictCompatible(nested));
-    nested["properties"]["lines"]["items"]["required"] = nlohmann::json::array({"a"});
-    nested["properties"]["lines"]["items"]["additionalProperties"] = false;
-    CHECK(node::IsStrictCompatible(nested));
-    // A keyword the check does not walk is not known to be strict-safe.
-    for (const char* keyword : {"not", "if", "patternProperties", "contains", "additionalItems",
-                                "prefixItems", "unevaluatedProperties", "unevaluatedItems"}) {
-        CAPTURE(keyword);
-        auto unwalked = nested;
-        unwalked["properties"]["lines"][keyword] = nlohmann::json::object();
-        CHECK_FALSE(node::IsStrictCompatible(unwalked));
-    }
-    // An open map -- an additionalProperties subschema, no type or
-    // properties beside it -- is an object node, and not closed.
-    auto open_map = nested;
-    open_map["properties"]["lines"]["items"]["properties"]["a"] =
-        nlohmann::json::parse(R"({"additionalProperties": {"type": "string"}})");
-    CHECK_FALSE(node::IsStrictCompatible(open_map));
-    // The schema is the tool's parameters: only a closed object root is one
-    // strict mode takes.
-    CHECK_FALSE(node::IsStrictCompatible(nlohmann::json::object()));
-    CHECK_FALSE(node::IsStrictCompatible(nlohmann::json{{"type", "string"}}));
-    CHECK_FALSE(node::IsStrictCompatible(true));
-    // oneOf/allOf are outside strict mode's subset at any depth; anyOf is in.
-    for (const char* combinator : {"oneOf", "allOf"}) {
-        CAPTURE(combinator);
-        auto combined = nested;
-        combined["properties"]["lines"]["items"]["properties"]["a"] =
-            nlohmann::json{{combinator, nlohmann::json::array({{{"type", "string"}}})}};
-        CHECK_FALSE(node::IsStrictCompatible(combined));
-    }
-    auto any_of = nested;
-    any_of["properties"]["lines"]["items"]["properties"]["a"] = nlohmann::json::parse(
-        R"({"anyOf": [{"type": "string"}, {"type": "null"}]})");
-    CHECK(node::IsStrictCompatible(any_of));
-    // A boolean subschema constrains nothing.
-    auto boolean = nested;
-    boolean["properties"]["lines"]["items"]["properties"]["a"] = true;
-    CHECK_FALSE(node::IsStrictCompatible(boolean));
-    // Nor does an empty one, or one with only a description.
-    for (const auto& shapeless :
-         {nlohmann::json::object(), nlohmann::json{{"description", "anything"}}}) {
-        auto open = nested;
-        open["properties"]["lines"]["items"]["properties"]["a"] = shapeless;
-        CHECK_FALSE(node::IsStrictCompatible(open));
-    }
-    // An array shaped by its items alone is a shape.
-    auto items_only = nested;
-    items_only["properties"]["lines"]["items"]["properties"]["a"] =
-        nlohmann::json{{"items", {{"type", "string"}}}};
-    CHECK(node::IsStrictCompatible(items_only));
-}
-
-TEST_CASE("node: the schema cache stays bounded and still answers", "[node]") {
-    node::SchemaCache schemas;
-    for (std::size_t i = 0; i <= node::kMaxCachedSchemas; ++i) {
-        schemas.Get(nlohmann::json{{"type", "object"}, {"title", std::to_string(i)}});
-    }
-    CHECK(schemas.size() <= node::kMaxCachedSchemas);
-    CHECK(schemas.Get(OutputSchema())->Validate(nlohmann::json::object()).size() > 0);
-}
 
 // --- the node slice ----------------------------------------------------------
 
@@ -265,7 +167,7 @@ TEST_CASE("node: a broken contract fails the preset's binding", "[node]") {
 
     // A preset that gives no node options is no node: no state.
     const std::string key = "plain";
-    CHECK(node::MakeNodeBinder(std::make_shared<node::SchemaCache>())(
+    CHECK(node::MakeNodeBinder(std::make_shared<common::SchemaCache>())(
               agent::PresetStateContext{key, nullptr}) == nullptr);
 }
 
@@ -381,7 +283,7 @@ struct NodeRegistryFixture {
     agent::AgentPreset Resolve(const std::string& name) const { return Registry()->Resolve(name); }
 
     testing::TempDir dir;
-    std::shared_ptr<node::SchemaCache> schemas = std::make_shared<node::SchemaCache>();
+    std::shared_ptr<common::SchemaCache> schemas = std::make_shared<common::SchemaCache>();
     tools::PermissionModelRegistry models;
     agent::PresetExtensionRegistry extensions;
 };
@@ -436,7 +338,7 @@ TEST_CASE("node: a preset's deny still refuses an implied tool", "[node][agent_p
 
 TEST_CASE("node: another plugin reads a preset's contract through its bound state",
           "[node][preset_state]") {
-    const auto contracts = node::MakeContractService(std::make_shared<node::SchemaCache>());
+    const auto contracts = node::MakeContractService(std::make_shared<common::SchemaCache>());
     const auto contract = contracts->ContractOf(NodePreset().plugin_states);
     REQUIRE(contract.has_value());
     CHECK(contract->input_schema == InputSchema());

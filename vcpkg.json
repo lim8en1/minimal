@@ -28,8 +28,12 @@
     "tree-sitter",
     "re2",
     {
-      "$comment": "node plugin: JSON Schema (draft-7) validation of a node preset's input/output contracts. Linked into that plugin only.",
+      "$comment": "SDK json_schema module (src/common): JSON Schema (draft-7) validation -- the node plugin's contracts, the structured compaction schema.",
       "name": "json-schema-validator"
+    },
+    {
+      "$comment": "SDK template module (src/common): Jinja-style text templates over nlohmann::json. Header-only; used behind an opaque handle in one TU.",
+      "name": "inja"
     }
   ],
   "features": {

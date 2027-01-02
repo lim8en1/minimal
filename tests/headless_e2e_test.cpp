@@ -93,7 +93,7 @@
 #include "../plugins/server/tasks/permission.hpp"
 #include "../plugins/server/node/input_gate.hpp"
 #include "../plugins/server/node/node_config.hpp"
-#include "../plugins/server/node/schema_cache.hpp"
+#include "minimal/common/json_schema.hpp"
 #include "minimal/client/cli_policy.hpp"
 #include "../plugins/server/commands-core/core_commands.hpp"
 
@@ -2256,7 +2256,7 @@ TEST_CASE("a node's input gate judges a --prompt-file brief as raw JSON",
     fixture.turn_gates->ClearAttribution();
     fixture.preset_extensions.SetAttribution("node");
     fixture.preset_extensions.SetStateBinder(
-        node::MakeNodeBinder(std::make_shared<node::SchemaCache>()));
+        node::MakeNodeBinder(std::make_shared<common::SchemaCache>()));
     fixture.preset_extensions.ClearAttribution();
     fixture.Write("agents/main.md",
                   "---\nname: main\nmodel: main/test-model\nplugins:\n"
@@ -2797,7 +2797,7 @@ TEST_CASE("a run that ends with nothing in its new session removes it",
     fixture.turn_gates->ClearAttribution();
     fixture.preset_extensions.SetAttribution("node");
     fixture.preset_extensions.SetStateBinder(
-        node::MakeNodeBinder(std::make_shared<node::SchemaCache>()));
+        node::MakeNodeBinder(std::make_shared<common::SchemaCache>()));
     fixture.preset_extensions.ClearAttribution();
     fixture.Write("agents/main.md",
                   "---\nname: main\nmodel: main/test-model\nplugins:\n"

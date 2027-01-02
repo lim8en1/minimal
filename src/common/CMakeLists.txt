@@ -48,3 +48,18 @@ set_source_files_properties(abi_tag.cpp PROPERTIES
     COMPILE_DEFINITIONS "MINIMAL_ABI_TAG=\"${MINIMAL_ABI_TAG}\"")
 
 target_compile_options(minimal_common PRIVATE ${MINIMAL_WARNING_FLAGS})
+
+# The SDK's JSON tools: JSON Schema validation (json_schema.hpp) and text
+# templates over JSON (template.hpp). Apart from minimal_common because only
+# the server side uses them: the client does not link the validator's shared
+# library. Linked PUBLIC into minimal_server_core, so a plugin gets them with
+# the rest of the SDK; being an archive, only a plugin that calls one carries
+# its objects. inja is header-only and stays in template.cpp.
+add_library(minimal_json_tools STATIC
+    json_schema.cpp
+    template.cpp)
+add_library(minimal::json_tools ALIAS minimal_json_tools)
+target_link_libraries(minimal_json_tools
+    PUBLIC minimal::common nlohmann_json::nlohmann_json
+    PRIVATE nlohmann_json_schema_validator::validator pantor::inja)
+target_compile_options(minimal_json_tools PRIVATE ${MINIMAL_WARNING_FLAGS})
