@@ -7,6 +7,7 @@
 #include <array>
 #include <cctype>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <set>
 #include <stdexcept>
@@ -242,38 +243,43 @@ Source DecodeSource(const std::string& name, const YAML::Node& node, const std::
     }
 }
 
-// Every name that lands in the render map must mean one thing. Arguments and
-// sources share that map (the bind step writes both), and the positional
-// bindings `args` and `1`..`9` are always present -- so a duplicate, or a
-// declared name equal to a built-in one, would silently overwrite one value
-// with another in `{name}`.
+// The names the body reads beside the declared ones (TemplateData), and the
+// words a template reads as something else (`{{ true }}` is the literal,
+// `{{ not }}` an operator): a declared name equal to one could never be
+// read as itself.
+constexpr std::array<std::string_view, 11> kReservedNames = {
+    "args", "positional", "output", "json", "true", "false", "null", "and", "or", "in", "not"};
+
+// A name the body reads as `{{ name }}`: a template reads a letter or '_',
+// then letters, digits, '_' and '-', as one name -- '.' and '/' would step
+// into a value. The same names are what `{name}` in a source can match.
+bool TemplateName(const std::string& name) {
+    const auto word = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) != 0; };
+    return !name.empty() && (std::isalpha(static_cast<unsigned char>(name.front())) != 0 ||
+                             name.front() == '_') &&
+           std::all_of(name.begin(), name.end(),
+                       [&](char c) { return word(c) || c == '_' || c == '-'; });
+}
+
+// Every declared name must mean one thing. Arguments and sources share the
+// values the body and the sources read, beside the built-in ones
+// (kReservedNames) -- so a duplicate, or a declared name equal to a built-in
+// one, would silently overwrite one value with another.
 void CheckNames(const MdCommandSpec& spec) {
-    // Every typed position binds by its number, past 9 too.
-    const auto reserved = [](const std::string& name) {
-        return name == "args" ||
-               (!name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
-                   return c >= '0' && c <= '9';
-               }));
-    };
     std::set<std::string> seen;
     const auto claim = [&](const std::string& name, const char* what) {
-        if (reserved(name)) {
+        if (std::find(kReservedNames.begin(), kReservedNames.end(), name) !=
+            kReservedNames.end()) {
             throw std::runtime_error("command '" + spec.name + "': " + what + " '" + name +
-                                     "' is reserved ({args} and {1}, {2}, ... are the typed "
-                                     "arguments) -- rename it");
+                                     "' is reserved (args, positional, output and json are "
+                                     "the built-in values; true, false, null, and, or, in and "
+                                     "not are template words) -- rename it");
         }
-        if (name.empty() || name.find_first_of("{}") != std::string::npos) {
+        if (!TemplateName(name)) {
             throw std::runtime_error("command '" + spec.name + "': " + what + " '" + name +
-                                     "' must be non-empty, with no braces ({name} could "
-                                     "never match it)");
-        }
-        if (name.find(':') != std::string::npos) {
-            throw std::runtime_error("command '" + spec.name + "': " + what + " '" + name +
-                                     "' may not contain ':' (the {output:...} namespace)");
-        }
-        if (name.find('|') != std::string::npos) {
-            throw std::runtime_error("command '" + spec.name + "': " + what + " '" + name +
-                                     "' may not contain '|' ({name|json} is the JSON form)");
+                                     "' must start with a letter or '_' and hold only letters, "
+                                     "digits, '_' and '-' (the body could not read it) -- "
+                                     "rename it");
         }
         if (!seen.insert(name).second) {
             throw std::runtime_error("command '" + spec.name + "': the name '" + name +
@@ -286,8 +292,10 @@ void CheckNames(const MdCommandSpec& spec) {
     for (const auto& source : spec.sources) claim(source.name, "source");
 }
 
+// `body_line`: the file's line the body starts on.
 MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatter& parsed,
-                         const std::filesystem::path& path, bool trusted) {
+                         const std::filesystem::path& path, bool trusted,
+                         std::size_t body_line) {
     MdCommandSpec spec;
     spec.name = stem;
     spec.source_file = path;
@@ -344,15 +352,22 @@ MdCommandSpec DecodeSpec(const std::string& stem, const config::ParsedFrontmatte
     // rewrite was: `$ARGUMENTSX` was never it.
     if (HasArgumentsToken(parsed.body)) {
         throw std::runtime_error("command '" + spec.name +
-                                 "': $ARGUMENTS is not substituted; write {args} "
+                                 "': $ARGUMENTS is not substituted; write {{ args }} "
                                  "(`minimal-server --migrate-config` rewrites the config dir's "
                                  "commands)");
     }
-    spec.body = parsed.body;
+    CheckNames(spec);
     // A body of nothing but whitespace is no body: whole-stdout mode, not a
     // template that renders to an empty prompt.
-    if (spec.body.find_first_not_of(" \t\r\n") == std::string::npos) spec.body.clear();
-    CheckNames(spec);
+    if (parsed.body.find_first_not_of(" \t\r\n") != std::string::npos) {
+        spec.body_line = body_line;
+        try {
+            spec.body = common::Template::Compile(parsed.body);
+        } catch (const common::TemplateError& error) {
+            throw std::runtime_error("command '" + spec.name + "': its body does not compile: " +
+                                     TemplateErrorText(path, body_line, error));
+        }
+    }
     return spec;
 }
 
@@ -440,7 +455,14 @@ MdCommandSpec ParseCommandFile(const std::filesystem::path& path, bool trusted) 
                                  "' (letters, digits, '-', '_' and '.', starting with a "
                                  "letter or digit)");
     }
-    return DecodeSpec(stem, config::parse_frontmatter_markdown(file.contents), path, trusted);
+    config::ParsedFrontmatter parsed = config::parse_frontmatter_markdown(file.contents);
+    // The body is the file's tail: its first line follows every newline
+    // before it.
+    const std::size_t head = file.contents.size() - parsed.body.size();
+    const auto body_line = static_cast<std::size_t>(
+        1 + std::count(file.contents.begin(),
+                       file.contents.begin() + static_cast<std::ptrdiff_t>(head), '\n'));
+    return DecodeSpec(stem, parsed, path, trusted, body_line);
 }
 
 std::vector<std::unique_ptr<commands::Command>> LoadCommands(

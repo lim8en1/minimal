@@ -15,12 +15,13 @@ This is a walkthrough. The terse field-by-field reference lives in
 
 ## 1. The one rule that shapes everything
 
-**The body never executes anything.** It is an inert render template, filled
-in a single pass from already-evaluated values. All execution lives in the
-frontmatter's `sources`, which run in declaration order, flat and
-independent. Values inserted into the prompt are never re-scanned — nothing a
-generator printed is ever interpreted as more template, more shell, or more
-config.
+**The body never executes anything.** It is an inert template (Jinja's
+syntax, as [inja](https://pantor.github.io/inja/) implements it), rendered
+from already-evaluated values. All execution lives in the frontmatter's
+`sources`, which run in declaration order, flat and independent. Values
+inserted into the prompt are never re-evaluated — nothing a generator
+printed is ever interpreted as more template, more shell, or more config. A
+template cannot read a file, another template or the environment.
 
 That one ruling buys the rest: a command file can only do what its author
 wrote in `sources`, and the operator can read that block and know exactly
@@ -77,7 +78,7 @@ description: Greet someone in the session        # autocomplete text
 args: [name]                                     # required, positional order
 optional: [tone]
 ---
-Greet {name} in a sentence or two. Tone (warm when blank): {tone}
+Greet {{ name }} in a sentence or two. Tone (warm when blank): {{ tone }}
 ```
 
 `args` bind to positionals in order, `optional` after them:
@@ -86,11 +87,22 @@ Greet {name} in a sentence or two. Tone (warm when blank): {tone}
 /greet Ada formally
 ```
 
-Unknown-but-identifier-shaped `{tokens}` in the body (`{nane}`) do not abort
-anything: unknown placeholders pass through as literal text and a one-line
-warning names the token once per render. An empty composed prompt, a missing
-required argument, or a failed source — those are the hard errors; nothing is
-submitted on any of them.
+Only `{{ … }}`, `{% … %}` and `{# … #}` are template syntax; a single brace
+is text, so JSON, awk and `${var}` in the prose reach the model as written,
+and so does a line starting `##` (a Markdown heading). A body that does not
+compile refuses the file at load, with its `file:line:col`. A name the
+invocation does not define (`{{ nane }}`) is an error when the command runs,
+naming where it is; nothing is submitted. So are an empty composed prompt, a
+missing required argument, and a failed source.
+
+A template can branch and loop, so the body can say more than fill in values:
+
+```markdown
+Greet {{ name }}{% if tone != "" %}, {{ tone }}{% endif %}.
+{# a comment: not part of the prompt #}
+```
+
+An empty string is true in a template: test an optional with `!= ""`.
 
 ## 4. Running scripts: `sources`
 
@@ -108,11 +120,15 @@ sources:
     run: ["/usr/bin/git", "diff", "--stat", "HEAD~{count}"]   # argv form
     output_cap: {max: 4000, on_exceed: fail}
 ---
-The current branch is {branch}.
-Review the uncommitted work with a focus on {focus}:
+The current branch is {{ branch }}.
+Review the uncommitted work with a focus on {{ focus }}:
 
-{changes}
+{{ changes }}
 ```
+
+Sources name values as `{name}` (`{1}`, `{args}`, an argument, an earlier
+source, `{output:src.field}`) — a reference, not a template: it hands the
+value to the program and nothing in it is evaluated.
 
 - **`run:` is an argv list** — each entry reaches `execve()` directly, no
   shell ever parses it. Substituted values cannot be reinterpreted
@@ -143,15 +159,21 @@ Review the uncommitted work with a focus on {focus}:
 
 Every value the invocation has, by the time the body renders:
 
-| Placeholder | Filled from |
+| In the body | Filled from |
 |---|---|
-| `{args}` | all positionals joined with spaces |
-| `{1}` … `{9}` | positional N (not supplied renders as nothing) |
-| `{argname}` | a required `args:` entry |
-| `{optname}` | an `optional:` entry (unfilled renders as nothing) |
-| `{sourcename}` | that source's stdout (trailing newlines stripped) |
-| `{output:src.field}` | declared field of a JSON source's stdout |
-| `{name\|json}` | any of the above as a JSON value (below) |
+| `{{ args }}` | all positionals joined with spaces |
+| `{{ positional.0 }}` … | the positionals, in order, from 0 (`length(positional)` of them; one not typed is undefined: `{{ default(positional.2, "") }}`) |
+| `{{ argname }}` | a required `args:` entry |
+| `{{ optname }}` | an `optional:` entry (unfilled: `""`) |
+| `{{ sourcename }}` | that source's stdout (trailing newlines stripped) |
+| `{{ output.src }}`, `{{ output.src.field }}` | a JSON source's parsed stdout, and its fields |
+| `{{ json.name }}` | any of the above as JSON text (below) |
+
+A value that is not a string (a JSON field holding a number or a list)
+renders as its JSON. A declared name must be one a template reads: a letter
+or `_`, then letters, digits, `_` and `-`; `args`, `positional`, `output` and
+`json` are taken, and so are `true`, `false`, `null`, `and`, `or`, `in` and
+`not`.
 
 JSON sources declare their expected fields, which are then addressable
 individually:
@@ -166,14 +188,14 @@ sources:
 A missing field, or stdout that is not valid JSON, is a hard error — nothing
 is submitted.
 
-### A JSON prompt: `{name|json}`
+### A JSON prompt: `json.<name>`
 
-`{name}` inserts a value as raw text, so a body that is itself JSON breaks as
-soon as a value holds a quote or a newline. Add `|json` and the value goes in
-as a **JSON value** instead: a JSON source (or one of its fields) as its own
-JSON, anything else as a quoted, escaped JSON string. That is how a command
-feeds a [node preset](PLUGINS.md), whose input must be JSON matching its
-schema:
+`{{ name }}` inserts a value as raw text, so a body that is itself JSON breaks
+as soon as a value holds a quote or a newline. `{{ json.name }}` inserts its
+**JSON text** instead: a JSON source as its own JSON, anything else as a
+quoted, escaped JSON string (`json.args`, `json.positional.0`,
+`json.output.src.field` too). That is how a command feeds a
+[node preset](PLUGINS.md), whose input must be JSON matching its schema:
 
 ```markdown
 ---
@@ -184,7 +206,7 @@ sources:
   doc:
     run: ["cat", "{file}"]
 ---
-{"text": {doc|json}}
+{"text": {{ json.doc }}}
 ```
 
 ```sh
@@ -192,13 +214,12 @@ minimal run "/extract-total invoice.txt" --output-format result
 # {"currency":"EUR","total":12.5}
 ```
 
-`|json` is the only form; `{name|anything-else}` stays literal text, like any
-unknown placeholder. (`examples/commands/extract-total.md` is this file.)
+(`examples/commands/extract-total.md` is this file.)
 
 ## 6. Optional arguments and the command line
 
-An unfilled optional binds as **empty** for the body (renders nothing) and
-drives one addition rule: a `run:` **argv entry** that references an unfilled
+An unfilled optional is **empty** in the body (`""`, which renders nothing)
+and drives one addition rule: a `run:` **argv entry** that references an unfilled
 optional is omitted **whole** — that is what "optional" means on a command
 line. With the §4 example saved as `branch-review.md`,
 `/branch-review x` runs `git diff --stat`; `/branch-review x 2` runs `git
@@ -226,20 +247,22 @@ sources:
   commits:
     sh: "tag=$(git describe --tags --abbrev=0) || exit 1; log=$(git log --oneline \"$tag\"..HEAD) || exit 1; printf '%s\\n' \"$log\" | head -n 40"
 ---
-Draft release notes for {version}.
+Draft release notes for {{ version }}.
 
 Commits since the last tag:
-{commits}
+{{ commits }}
 ```
 
 A pipeline's status is its last command's: a failing first stage would pass
 as success and submit a prompt built on nothing, so run each step that can
 fail on its own first (`|| exit 1`), as above. A `$` or a backticked `!` in
-the body is prose; only `{name}` is filled in.
+the body is prose.
 (Command files written in opencode's syntax -- `$ARGUMENTS`, `$1`,
 `` !`cmd` `` -- are converted by `minimal-server --migrate-config`: see
 CONFIGURATION.md, "Coming from opencode". A `$ARGUMENTS` left in a file
-fails to load, naming `{args}`.)
+fails to load, naming `{{ args }}`. So are bodies in the placeholder syntax
+before templates, `{name}` and `{x|json}`: see CONFIGURATION.md, "Upgrading
+from 1.2".)
 
 `@file` expansion is not implemented.
 

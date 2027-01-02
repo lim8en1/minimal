@@ -2026,7 +2026,7 @@ TEST_CASE("a preset backup made for opencode's parameters is no permission migra
     CHECK_FALSE(ReadJson(config.path() / "plugins.d" / "memory.json").contains("permissions"));
 }
 
-TEST_CASE("command files in opencode's syntax are rewritten in the native one",
+TEST_CASE("command files in opencode's syntax are rewritten as templates",
           "[config_migration][opencode]") {
     tools::PermissionModelRegistry models;
     RegisterAll(models);
@@ -2042,10 +2042,14 @@ TEST_CASE("command files in opencode's syntax are rewritten in the native one",
     const auto shell = commands / "review.md";
     WriteFile(shell, "---\nargs: [cmd1]\nsubtask: true\n---\n"
                      "Review !`git diff $1` against {cmd1}.\n");
-    // Native already: untouched.
+    // A template already: untouched.
     const auto native = commands / "native.md";
-    const std::string native_text = "---\nargs: [file]\n---\nRead {file}.\n";
+    const std::string native_text = "---\nargs: [file]\n---\nRead {{ file }}.\n";
     WriteFile(native, native_text);
+    // The placeholder syntax before templates: the body rewritten, the
+    // frontmatter (comments and all) byte for byte.
+    const auto braces = commands / "braces.md";
+    WriteFile(braces, "---\nargs: [file]  # the input\n---\nRead {file} as {1|json}; keep {{x}}.\n");
     // opencode's layout in the config dir: converted beside the others.
     WriteFile(config.path() / ".opencode" / "commands" / "hello.md", "Say hello to $1.\n");
 
@@ -2053,14 +2057,19 @@ TEST_CASE("command files in opencode's syntax are rewritten in the native one",
     REQUIRE(report.errors.empty());
     CHECK(common::ReadFile(simple).contents ==
           "---\ndescription: Fix it  # inline comment\n---\n"
-          "Fix {1} because {args}; keep $10x and $ARGUMENTSX as they are.\n");
+          "Fix {{ default(positional.0, \"\") }} because {{ args }}; keep $10x and $ARGUMENTSX as they are.\n");
     CHECK(std::filesystem::exists(simple.string() + ".pre-migrate"));
     CHECK(common::ReadFile(native).contents == native_text);
-    CHECK(common::ReadFile(commands / "hello.md").contents == "Say hello to {1}.\n");
+    CHECK(common::ReadFile(braces).contents ==
+          "---\nargs: [file]  # the input\n---\n"
+          "Read {{ file }} as {{ json.positional.0 }}; keep {{ \"{\" }}{x}}.\n");
+    CHECK(std::filesystem::exists(braces.string() + ".pre-migrate"));
+    CHECK(common::ReadFile(commands / "hello.md").contents ==
+          "Say hello to {{ default(positional.0, \"\") }}.\n");
     CHECK(AnyContains(report.notes, "review.md: subtask was dropped"));
 
     const auto parsed = config::parse_frontmatter_markdown(common::ReadFile(shell).contents);
-    CHECK(parsed.body == "Review {cmd2} against {cmd1}.\n");
+    CHECK(parsed.body == "Review {{ cmd2 }} against {{ cmd1 }}.\n");
     CHECK_FALSE(parsed.frontmatter["subtask"].IsDefined());
     REQUIRE(parsed.frontmatter["sources"]["cmd2"]["sh"].IsDefined());
     CHECK(parsed.frontmatter["sources"]["cmd2"]["sh"].as<std::string>() == "git diff {1}");
@@ -2088,7 +2097,7 @@ TEST_CASE("a command's rewritten body does not move where its frontmatter ends",
     const auto report = startup::MigrateConfig(config.path(), models, false);
     REQUIRE(report.errors.empty());
     CHECK(config::parse_frontmatter_markdown(common::ReadFile(shell).contents).body ==
-          "A #1 {cmd1}.\n");
+          "A #1 {{ cmd1 }}.\n");
     CHECK_FALSE(AnyContains(report.notes, "status.md: its frontmatter comments"));
     CHECK(AnyContains(report.notes, "diff.md: its frontmatter comments were not carried over"));
 }
@@ -2107,12 +2116,13 @@ TEST_CASE("command files with frontmatter keys commands-md does not read are rep
         "---\ndescription: d\nallowed-tools: Bash(git:*)\nargument-hint: <file>\n---\nGo.\n";
     WriteFile(claude, claude_text);
     const auto source = config.path() / "commands" / "source.md";
-    const std::string source_text = "---\nsources:\n  s:\n    sh: \"true\"\n    timout: 5\n---\n{s}\n";
+    const std::string source_text =
+        "---\nsources:\n  s:\n    sh: \"true\"\n    timout: 5\n---\n{{ s }}\n";
     WriteFile(source, source_text);
     const auto native = config.path() / "commands" / "native.md";
     WriteFile(native, "---\ndescription: d\nargs: [a]\noptional: [b]\nmodel: p/m\nagent: x\n"
                       "sources:\n  s:\n    sh: \"echo\"\n    output: {type: text}\n"
-                      "    timeout: 5\n    output_cap: {max: 10, on_exceed: fail}\n---\n{a}\n");
+                      "    timeout: 5\n    output_cap: {max: 10, on_exceed: fail}\n---\n{{ a }}\n");
     const auto local = project.path() / ".minimal" / "commands" / "local.md";
     WriteFile(local, "---\nsubtask: false\n---\nGo.\n");
     WriteFile(config.path() / "commands" / "complex.md", "---\n? [a, b]\n: x\n---\nGo.\n");
@@ -2264,12 +2274,20 @@ TEST_CASE("a project's opencode-shaped files are reported, never rewritten",
     const auto command = project.path() / ".minimal" / "commands" / "go.md";
     WriteFile(command, "Go $ARGUMENTS\n");
     WriteFile(project.path() / ".opencode" / "commands" / "old.md", "Old $1\n");
+    const auto braces = project.path() / ".minimal" / "commands" / "braces.md";
+    WriteFile(braces, "Go {args}\n");
+    WriteFile(project.path() / ".minimal" / "commands" / "template.md", "Go {{ args }}\n");
 
     const auto report = startup::MigrateConfig(config.path(), models, false, project.path());
     CHECK(report.errors.empty());
     CHECK(report.files.empty());
     CHECK(AnyContains(report.notes, "local.md: top-level top_p no longer loads"));
     CHECK(AnyContains(report.notes, "go.md: uses opencode's command syntax"));
+    CHECK_FALSE(AnyContains(report.notes, "go.md: its body uses the placeholder syntax"));
+    CHECK(AnyContains(report.notes, "braces.md: its body uses the placeholder syntax bodies had "
+                                    "before they were templates"));
+    CHECK_FALSE(AnyContains(report.notes, "template.md"));
+    CHECK(common::ReadFile(braces).contents == "Go {args}\n");
     CHECK(AnyContains(report.notes, "opencode's command directory is no longer read"));
     CHECK(common::ReadFile(preset).contents == preset_text);
     CHECK(common::ReadFile(command).contents == "Go $ARGUMENTS\n");
@@ -2535,10 +2553,10 @@ TEST_CASE("an opencode command file never replaces a commands/ file of its name"
     const auto commands = config.path() / "commands";
     const auto opencode = config.path() / ".opencode" / "commands";
     // Different: the one that has been running stays, and the clash is said.
-    WriteFile(commands / "a.md", "Mine {1}\n");
+    WriteFile(commands / "a.md", "Mine {{ default(positional.0, \"\") }}\n");
     WriteFile(opencode / "a.md", "Theirs $1\n");
     // The same once converted: nothing to say.
-    WriteFile(commands / "b.md", "B {1}\n");
+    WriteFile(commands / "b.md", "B {{ default(positional.0, \"\") }}\n");
     WriteFile(opencode / "b.md", "B $1\n");
     // The same once BOTH are converted (commands/c.md is migrated in the same
     // run): a dry run must say what the real run does -- nothing.
@@ -2553,10 +2571,10 @@ TEST_CASE("an opencode command file never replaces a commands/ file of its name"
                                         "already exists; merge them by hand"));
         CHECK_FALSE(AnyContains(report.notes, "b.md was not converted"));
         CHECK_FALSE(AnyContains(report.notes, "c.md was not converted"));
-        CHECK(common::ReadFile(commands / "a.md").contents == "Mine {1}\n");
-        CHECK(common::ReadFile(commands / "b.md").contents == "B {1}\n");
+        CHECK(common::ReadFile(commands / "a.md").contents == "Mine {{ default(positional.0, \"\") }}\n");
+        CHECK(common::ReadFile(commands / "b.md").contents == "B {{ default(positional.0, \"\") }}\n");
     }
-    CHECK(common::ReadFile(commands / "c.md").contents == "C {1}\n");
+    CHECK(common::ReadFile(commands / "c.md").contents == "C {{ default(positional.0, \"\") }}\n");
     CHECK(common::ReadFile(opencode / "a.md").contents == "Theirs $1\n");  // left in place
 }
 

@@ -9,7 +9,7 @@ sources:
     run: ["/usr/bin/git", "diff", "--stat", "HEAD~{count}"]
     output_cap: {max: 4000, on_exceed: fail}
 ---
-The current branch is {branch}.
-Review the changes with a focus on {focus}:
+The current branch is {{ branch }}.
+Review the changes with a focus on {{ focus }}:
 
-{changes}
+{{ changes }}

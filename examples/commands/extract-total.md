@@ -9,4 +9,4 @@ sources:
   doc:
     run: ["cat", "{file}"]
 ---
-{"text": {doc|json}}
+{"text": {{ json.doc }}}

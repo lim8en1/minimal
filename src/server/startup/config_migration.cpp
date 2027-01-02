@@ -1,4 +1,5 @@
 #include "minimal/startup/config_migration.hpp"
+#include "minimal/startup/command_body_migration.hpp"
 #include "minimal/startup/preset_plugins_migration.hpp"
 
 #include <algorithm>
@@ -1358,13 +1359,14 @@ std::string DesugarPositionals(const std::string& text) {
     return out;
 }
 
-// A command file in opencode's syntax, rewritten in the native one; nullopt
-// when it has none. Only a file with !`cmd` gets its frontmatter re-emitted
-// (the sources are declared there); otherwise the frontmatter stays byte for
-// byte and only the body changes.
-std::optional<std::string> MigrateCommandText(const std::string& text, const std::string& file,
-                                              const std::string& original_at,
-                                              std::vector<std::string>& notes) {
+// A command file in opencode's syntax, rewritten in the native one as it was
+// before bodies became templates (TemplateCommandBody takes it from there);
+// nullopt when it has none. Only a file with !`cmd` gets its frontmatter
+// re-emitted (the sources are declared there); otherwise the frontmatter
+// stays byte for byte and only the body changes.
+std::optional<std::string> MigrateOpencodeCommand(const std::string& text, const std::string& file,
+                                                  const std::string& original_at,
+                                                  std::vector<std::string>& notes) {
     const auto parsed = config::parse_frontmatter_markdown(text);
     YAML::Node node = YAML::Clone(parsed.frontmatter);
     // Read through a const handle: a non-const operator[] inserts the key it
@@ -1430,6 +1432,17 @@ std::optional<std::string> MigrateCommandText(const std::string& text, const std
         node["sources"] = sources;
     }
     return EmitFrontmatterFile(node, body, text, parsed.body, file, original_at, notes);
+}
+
+// A command file in today's syntax: opencode's converted, then the body in
+// the old placeholder syntax rewritten as a template. nullopt when neither
+// applies.
+std::optional<std::string> MigrateCommandText(const std::string& text, const std::string& file,
+                                              const std::string& original_at,
+                                              std::vector<std::string>& notes) {
+    std::optional<std::string> native = MigrateOpencodeCommand(text, file, original_at, notes);
+    std::optional<std::string> templated = TemplateCommandBody(native.value_or(text), file);
+    return templated ? std::move(templated) : std::move(native);
 }
 
 // The keys commands-md reads in a command's frontmatter and in a source
@@ -1601,20 +1614,27 @@ void NoteOpencodeProjectFiles(const std::filesystem::path& project_root,
         if (!MarkdownFiles(opencode_commands).empty()) {
             notes.push_back(opencode_commands.string() + ": opencode's command directory is no "
                             "longer read; move its files to " + (local / "commands").string() +
-                            " and write {args}, {1}..{9} and declared sources for $ARGUMENTS, "
-                            "$1..$9 and !`cmd` (project files are not rewritten)");
+                            " and write {{ args }}, {{ positional.0 }}.. and declared sources "
+                            "for $ARGUMENTS, $1.. and !`cmd` (project files are not rewritten)");
         }
         for (const auto& path : MarkdownFiles(local / "commands")) {
             try {
                 std::vector<std::string> ignored;
                 const std::string text = ReadText(path);
-                if (MigrateCommandText(text, path.string(), path.string(), ignored)) {
+                if (MigrateOpencodeCommand(text, path.string(), path.string(), ignored)) {
                     notes.push_back(path.string() + ": uses opencode's command syntax ($ARGUMENTS, "
                                     "$1..$9, !`cmd`, subtask), no longer read; rewrite it by "
                                     "hand (project files are not rewritten)");
+                } else if (TemplateCommandBody(text, path.string())) {
+                    notes.push_back(path.string() + ": its body uses the placeholder syntax "
+                                    "bodies had before they were templates ({name}, "
+                                    "{output:s.f}, {x|json}), no longer read; rewrite it as a "
+                                    "template by hand, e.g. {{ name }} (project files are not "
+                                    "rewritten)");
                 }
                 NoteUnknownCommandKeys(text, path.string(), " (project files are not rewritten)",
                                        notes);
+                NoteCommandBody(text, path.string(), " (project files are not rewritten)", notes);
             } catch (const std::exception&) {
                 // Unreadable here is commands-md's to report at load.
             }
@@ -2014,9 +2034,11 @@ void MigrateOpencode(const std::filesystem::path& config_dir,
             const auto pending =
                 std::find_if(report.files.begin(), report.files.end(),
                              [&](const auto& written) { return written.first == path; });
-            NoteUnknownCommandKeys(
-                pending != report.files.end() ? pending->second : ReadText(path),
-                "commands/" + path.filename().string(), "", report.notes);
+            const std::string text =
+                pending != report.files.end() ? pending->second : ReadText(path);
+            const std::string file = "commands/" + path.filename().string();
+            NoteUnknownCommandKeys(text, file, "", report.notes);
+            NoteCommandBody(text, file, "", report.notes);
         } catch (const std::exception&) {
             // Unreadable here is commands-md's to report at load.
         }
