@@ -580,6 +580,14 @@ std::optional<std::size_t> CompactionController::Compact(std::string_view trigge
     params.logger = &session_.logger;
     params.session_label = session_.session_id;
     params.is_cancelled = is_cancelled_;
+    // The strategy's own plugin's state for this preset, as a tool or a
+    // context contributor gets its plugin's.
+    if (compaction_strategies_ != nullptr) {
+        const std::string strategy = config_.EffectiveStrategyName(preset_, compaction_strategies_);
+        if (const std::string* owner = compaction_strategies_->OwnerOf(strategy)) {
+            params.preset_state = config::PresetStateOf(preset_.plugin_states, *owner);
+        }
+    }
     // Billed whatever becomes of the summary. model_name and billed_by are
     // final below (compaction.compaction_model's when one serves), so the hook
     // reads them at call time.
