@@ -17,7 +17,7 @@ line or what to do when a run fails, theirs win over this skill.
 stdout is the result, one JSON line; a JSON line there is the result
 whatever the exit code. stderr carries `[session <id>]` and any reason.
 Exit codes: 0 result · 7 the node reported failure (`report_failure`),
-reason on stderr (do not retry unchanged) · 65 rejected: input not JSON or fails `input_schema`, or a hook
+reason on stderr (do not retry unchanged) · 65 rejected: input not JSON, fails `input_schema` or does not render through `input_template`, or a hook
 refused it · 6 no result (the turn ended without a `submit_result`: no
 `output_schema`, `tool_choice` unset or `auto`, or the call never came) · 2 turn
 ceiling or output cut off: with a result on stdout, the node submitted it on its last round
@@ -47,6 +47,8 @@ plugins:               # only what it uses; output_schema brings
       input_schema: {...}    # optional, draft-7
       output_schema: {...}   # enables submit_result
       description: "..."     # appended to submit_result's description
+      input_template: |      # optional: renders the checked input, as
+        ...                  # `input`, into the prompt (Jinja)
 ```
 
 - `output_schema`: closed and fully required at every level (providers then

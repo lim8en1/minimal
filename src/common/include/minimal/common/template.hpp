@@ -32,7 +32,8 @@
 // string: a typo in a field name must not render as silence. Test for an
 // optional one with exists("name") / existsIn(object, "key"), or default().
 //
-// Consumers: the compaction-structured plugin's summary template.
+// Consumers: the compaction-structured plugin's summary template; the node
+// plugin's input_template, which renders a node's input into its prompt.
 
 #include <cstddef>
 #include <memory>

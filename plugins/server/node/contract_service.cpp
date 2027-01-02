@@ -2,6 +2,7 @@
 
 #include <exception>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -30,6 +31,18 @@ public:
             return violations.empty() ? std::string() : common::FormatViolations(violations);
         } catch (const std::exception& e) {
             return std::string("the input schema is not a valid draft-7 schema: ") + e.what();
+        }
+    }
+
+    // The input gate's rendering, on a value the caller has checked.
+    NodePrompt PromptFor(const config::PresetStates& states,
+                         const nlohmann::json& input) const override {
+        const NodeState* state = NodeStateOf(config::PresetStateOf(states, kPluginName));
+        if (state == nullptr) return {};
+        try {
+            return NodePrompt{RenderInputPrompt(*state, input), {}};
+        } catch (const std::invalid_argument& e) {
+            return NodePrompt{std::nullopt, e.what()};
         }
     }
 

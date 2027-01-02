@@ -2,12 +2,13 @@
 
 // The node plugin's contracts, for another plugin: what a node preset takes
 // and returns (the input_schema and output_schema its node options declare,
-// as the node plugin bound them when the preset resolved), and
-// the check an input must pass -- the same one the node's own input gate
-// runs on a `minimal run` prompt. The subagents plugin is the first consumer:
-// it lists a node preset's schemas beside it and validates a child's input
-// before the child starts (a child's seed turn is not a user prompt, so the
-// input gate does not see it).
+// as the node plugin bound them when the preset resolved), the check an
+// input must pass, and the prompt an input becomes -- the same the node's own
+// input gate does for a `minimal run` prompt. The subagents plugin is the
+// first consumer: it lists a node preset's schemas beside it, validates a
+// child's input before the child starts and seeds the child with its prompt
+// (a child's seed turn is not a user prompt, so the input gate does not see
+// it).
 //
 // A consumer builds with `minimal_add_plugin(... USES node)` and finds the
 // service lazily, per use: ServiceRegistry::Find(kContractServiceName). Null
@@ -38,6 +39,16 @@ struct NodeContract {
     std::optional<nlohmann::json> output_schema;
 };
 
+// The prompt a node input becomes (ContractService::PromptFor).
+struct NodePrompt {
+    // The input rendered through the preset's input template; nullopt when
+    // it declares none (the input, as JSON, is the prompt) or `error` is set.
+    std::optional<std::string> text;
+    // Why the input does not render, for the caller to report as an input
+    // error; "" when it rendered or nothing renders it.
+    std::string error;
+};
+
 class ContractService {
 public:
     virtual ~ContractService() = default;
@@ -55,6 +66,12 @@ public:
     // schema that is not a valid draft-7 schema reports that instead.
     virtual std::string CheckInput(const nlohmann::json& schema,
                                    const nlohmann::json& input) const = 0;
+
+    // The prompt a run of the preset (its plugin states, as for ContractOf)
+    // receives for `input`, which CheckInput has passed: the input rendered
+    // through the preset's input template, if it declares one.
+    virtual NodePrompt PromptFor(const config::PresetStates& states,
+                                 const nlohmann::json& input) const = 0;
 };
 
 }  // namespace minimal::node

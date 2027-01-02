@@ -26,10 +26,20 @@
 // turn's. A rejection drops that message only, with the reason on the wire;
 // the turn goes on.
 //
+// A gate may also REPLACE the prompt a task starts with: the node plugin
+// renders its validated JSON input through the preset's input template.
+// The replacement is what the turn persists and sends, as the gate wrote it:
+// no @-mention expansion (a person typed the input, not the text the gate made
+// of it, and a value holding "@path" must not read a file). Only a prompt
+// that starts a task is replaced: on a continuation (continues_session, a
+// steered message included) core ignores a replacement.
+//
 // CONTRACT for implementers:
 //   - Check() runs synchronously on the session worker; keep it local and
 //     cheap (no network, no provider calls).
-//   - nullopt passes. A string rejects; it is shown to the client verbatim.
+//   - An empty verdict passes. A rejection rejects; it is shown to the client
+//     verbatim. A prompt replaces the one sent, and later gates are asked
+//     about the replacement: they guard what runs.
 //   - Throwing FAILS CLOSED: the turn is rejected naming the plugin. A gate
 //     guards a contract, and a broken guard must not wave input through.
 //   - Gates run in registration (plugins.json load) order; the first
@@ -68,10 +78,18 @@ struct TurnGateRequest {
     const void* preset_state = nullptr;
 };
 
+// A gate's answer. Neither set: the prompt passes as sent.
+struct TurnGateVerdict {
+    // Set: the turn is rejected with this reason; `prompt` is not read.
+    std::optional<std::string> rejection;
+    // Set: the task starts with this prompt instead of the one sent.
+    std::optional<std::string> prompt;
+};
+
 class TurnGate {
 public:
     virtual ~TurnGate() = default;
-    virtual std::optional<std::string> Check(const TurnGateRequest& request) = 0;
+    virtual TurnGateVerdict Check(const TurnGateRequest& request) = 0;
 };
 
 // Additive: every plugin may register any number of gates.
@@ -94,8 +112,10 @@ public:
     void RemoveByAttribution(std::string plugin_name);
     std::size_t CountOwnedBy(const std::string& plugin_name) const;
 
-    // The first rejection, or nullopt when every gate passes.
-    std::optional<std::string> Check(const TurnGateRequest& request) const;
+    // The first rejection; else the prompt as the gates replaced it (unset
+    // when none did, and always on a continuation); empty when every gate
+    // passes the prompt as sent.
+    TurnGateVerdict Check(const TurnGateRequest& request) const;
 
 private:
     struct Entry {
