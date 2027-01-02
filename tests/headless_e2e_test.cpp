@@ -4408,6 +4408,16 @@ void ParkFirstTurn(HeadlessFixture& fixture, const std::shared_ptr<std::atomic<b
     AllowTool(fixture, "gate");
 }
 
+// Until the first turn has left the queue and runs, parked in the gate.
+// Not !idle(): that holds from the moment the turn is queued, so a
+// QueuedTurns() read right after it could still count the first turn itself
+// -- and a test would act on a client whose own turn was not queued yet.
+void AwaitFirstTurnRunning(HeadlessFixture& fixture) {
+    REQUIRE(testing::WaitForDeadline(30s, [&fixture] {
+        return fixture.provider_attempts->load(std::memory_order_acquire) >= 1;
+    }));
+}
+
 void SubmitFromDriver(WatchingDriver& driver, const std::string& session_id,
                       const std::string& text) {
     v1::ClientEvent turn;
@@ -4461,7 +4471,7 @@ TEST_CASE("a resume of a busy session queues its turn and reports that turn alon
     const auto session = fixture.sessions->Find(session_id);
     REQUIRE(session != nullptr);
     SubmitFromDriver(tui, session_id, "first");
-    REQUIRE(testing::WaitForDeadline(30s, [&] { return !session->idle(); }));
+    AwaitFirstTurnRunning(fixture);
 
     auto spawned = StartClient(fixture, "queued",
                                {"run", "--resume", session_id, "second", "--output-format", "jsonl"});
@@ -4576,7 +4586,7 @@ TEST_CASE("two concurrent resumes of one live session both attach and run in ord
     const auto session = fixture.sessions->Find(session_id);
     REQUIRE(session != nullptr);
     SubmitFromDriver(tui, session_id, "first");
-    REQUIRE(testing::WaitForDeadline(30s, [&] { return !session->idle(); }));
+    AwaitFirstTurnRunning(fixture);
 
     auto a = StartClient(fixture, "a", {"run", "--resume", session_id, "same words"});
     auto b = StartClient(fixture, "b", {"run", "--resume", session_id, "same words"});
@@ -5034,10 +5044,15 @@ TEST_CASE("Ctrl-C of a run queued on a live session withdraws its turn and leave
     const auto session = fixture.sessions->Find(session_id);
     REQUIRE(session != nullptr);
     SubmitFromDriver(tui, session_id, "first");
-    REQUIRE(testing::WaitForDeadline(30s, [&] { return !session->idle(); }));
+    AwaitFirstTurnRunning(fixture);
 
     auto spawned = StartClient(fixture, "withdrawn", {"run", "--resume", session_id, "never mind"});
-    REQUIRE(testing::WaitForDeadline(30s, [&] { return session->QueuedTurns().size() == 1; }));
+    // Its own turn queued: the client is past its exec and has its SIGINT
+    // handler. A signal sent earlier lands in the forked test image.
+    REQUIRE(testing::WaitForDeadline(30s, [&] {
+        const auto queued = session->QueuedTurns();
+        return queued.size() == 1 && queued.front().text == "never mind";
+    }));
     kill(spawned->pid, SIGINT);
     const auto run = AwaitClient(*spawned);
     CHECK(run.exit_code == 4);
