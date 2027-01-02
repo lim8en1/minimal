@@ -1,11 +1,16 @@
-// The "structured" compaction strategy: the forced record_summary tool call,
-// the schema-driven parse, and the plain-text render. The shared half (cut
-// selection, request shape, refusal chain) is compact_messages' and is only
-// re-asserted here where the two could drift.
+// The "structured" compaction strategy: the record_summary tool call, its
+// schema and template (the prompt file's frontmatter, the built-in when it
+// has none), the per-preset prompt, the reload, and the fallbacks. The shared
+// half (cut selection, request shape, refusal chain) is compact_messages' and
+// is only re-asserted here where the two could drift.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <utility>
@@ -13,9 +18,12 @@
 
 #include "fakes.hpp"
 #include "log_capture.hpp"
+#include "minimal/agent/agent_preset.hpp"
 #include "minimal/agent/compaction_strategy.hpp"
+#include "minimal/common/read_file.hpp"
 #include "minimal/testing/temp_dir.hpp"
 #include "structured_compaction.hpp"
+#include "structured_prompt.hpp"
 
 using namespace minimal;
 using namespace minimal::agent;
@@ -32,19 +40,48 @@ llm::Message LocalUserText(const std::string& text) {
 // call carrying the schema fields as its input.
 llm::ChatResponse SummaryResponse(nlohmann::json input) {
     llm::ChatResponse response;
-    response.content.push_back(
-        llm::ToolUseBlock{"sum1", "record_summary", std::move(input)});
+    response.content.push_back(llm::ToolUseBlock{"sum1", "record_summary", std::move(input)});
     response.stop_reason = llm::StopReason::ToolUse;
     response.usage.input_tokens = 10;
     response.usage.output_tokens = 5;
     return response;
 }
 
-// The strategy's own instruction (prompts/compression-structured.md's body).
-const std::string kInstruction = "STRUCTURED PROMPT";
+// A JSON array of `items`, spelled out: a one-element braced list is not
+// reliably an array across compilers.
+nlohmann::json Arr(std::initializer_list<nlohmann::json> items) {
+    return nlohmann::json(std::vector<nlohmann::json>(items));
+}
 
-std::shared_ptr<const common::LiveValue<std::string>> Live(std::string text) {
-    return std::make_shared<common::LiveValue<std::string>>(std::move(text));
+// One `important` entry.
+nlohmann::json Item(const std::string& name, const std::string& why, const std::string& how) {
+    return nlohmann::json{{"name", name}, {"why", why}, {"how", how}};
+}
+
+// A call input of the built-in schema's shape: every field, "nothing to say"
+// in each, with `fields` over them.
+nlohmann::json Full(const nlohmann::json& fields = nlohmann::json::object()) {
+    nlohmann::json input{{"current_task", ""},
+                         {"user_instructions", nlohmann::json::array()},
+                         {"done", nlohmann::json::array()},
+                         {"next_steps", nlohmann::json::array()},
+                         {"topics", nlohmann::json::array()},
+                         {"important", nlohmann::json::array()},
+                         {"lessons", nlohmann::json::array()},
+                         {"future_tasks", nlohmann::json::array()}};
+    input.update(fields);
+    return input;
+}
+
+// The built-in prompt with the strategy's own instruction as its body.
+const StructuredPrompt& Default() {
+    static const auto prompt = MakeDefaultPrompt("STRUCTURED PROMPT");
+    return *prompt;
+}
+
+StructuredPrompt Parse(const std::string& text) {
+    std::vector<std::string> ignored;
+    return ParseStructuredPrompt(text, ignored);
 }
 
 agent::CompactionRequest Params(std::optional<std::int64_t> context_tokens = std::nullopt) {
@@ -74,83 +111,253 @@ const llm::ChatRequest& SingleRequest(const FakeLlmProvider& provider) {
     return provider.requests().front();
 }
 
+// A copy: the result is often a temporary.
+std::string SummaryText(const std::optional<CompactionResult>& result) {
+    REQUIRE(result.has_value());
+    return std::get<llm::TextBlock>(result->summary_message.content.front()).text;
+}
+
+// --- the renderer the built-in template replaced ------------------------------
+//
+// RenderStructuredSummary and its parse as they were before the template, kept
+// here as the oracle the built-in template must match byte for byte, for the
+// well-formed inputs a strict schema admits: a blank string was empty, a blank
+// list item no entry, and an `important` entry's blank how no suffix.
+
+struct OldImportant {
+    std::string name, why, how;
+};
+
+struct OldSummary {
+    std::string current_task;
+    std::vector<std::string> user_instructions, done, next_steps, topics;
+    std::vector<OldImportant> important;
+    std::vector<std::string> lessons, future_tasks;
+};
+
+std::string OldSection(std::string_view title) { return "## " + std::string(title) + "\n"; }
+
+void OldList(std::string& out, std::string_view title, const std::vector<std::string>& items) {
+    if (items.empty()) return;
+    out += OldSection(title);
+    for (const auto& item : items) out += "- " + item + "\n";
+}
+
+std::string OldRender(const OldSummary& summary) {
+    std::string out(kSummaryFraming);
+    out += OldSection("Current task");
+    out += (summary.current_task.empty() ? "(current task: not reported)" : summary.current_task) +
+           "\n";
+    OldList(out, "User instructions", summary.user_instructions);
+    OldList(out, "Done", summary.done);
+    OldList(out, "Next steps", summary.next_steps);
+    OldList(out, "Topics", summary.topics);
+    if (!summary.important.empty()) {
+        out += OldSection("Important");
+        for (const auto& item : summary.important) {
+            out += "- " + item.name + " -- " + item.why;
+            if (!item.how.empty()) out += " (how: " + item.how + ")";
+            out += "\n";
+        }
+    }
+    OldList(out, "Lessons", summary.lessons);
+    OldList(out, "Future tasks", summary.future_tasks);
+    return out;
+}
+
+std::vector<std::string> OldStrings(const nlohmann::json& items) {
+    std::vector<std::string> out;
+    for (const auto& item : items) {
+        if (!IsBlank(item.get<std::string>())) out.push_back(item.get<std::string>());
+    }
+    return out;
+}
+
+OldSummary OldParse(const nlohmann::json& input) {
+    OldSummary summary;
+    const auto& task = input.at("current_task").get_ref<const std::string&>();
+    summary.current_task = IsBlank(task) ? std::string() : task;
+    summary.user_instructions = OldStrings(input.at("user_instructions"));
+    summary.done = OldStrings(input.at("done"));
+    summary.next_steps = OldStrings(input.at("next_steps"));
+    summary.topics = OldStrings(input.at("topics"));
+    for (const auto& item : input.at("important")) {
+        const auto how = item.at("how").get<std::string>();
+        summary.important.push_back(OldImportant{item.at("name").get<std::string>(),
+                                                 item.at("why").get<std::string>(),
+                                                 IsBlank(how) ? std::string() : how});
+    }
+    summary.lessons = OldStrings(input.at("lessons"));
+    summary.future_tasks = OldStrings(input.at("future_tasks"));
+    return summary;
+}
+
+// What the built-in renders of a call's input, as compact_messages_structured
+// hands it to the template.
+std::string NewRender(const nlohmann::json& input) {
+    return Default().render.Render(NormalizeSummary(input));
+}
+
+// Sets the file's mtime apart from its last reading: the store re-reads a
+// file by its stamp, and two writes within one clock tick of the same size
+// would otherwise look unchanged.
+void Write(const std::filesystem::path& path, const std::string& text, int tick) {
+    std::ofstream(path, std::ios::trunc) << text;
+    std::filesystem::last_write_time(
+        path, std::filesystem::file_time_type::clock::now() + std::chrono::seconds(tick));
+}
+
+const std::string kCustomPrompt =
+    "---\n"
+    "description: Record the gist of the conversation.\n"
+    "schema:\n"
+    "  type: object\n"
+    "  additionalProperties: false\n"
+    "  required: [goal, state, files]\n"
+    "  properties:\n"
+    "    goal: {type: string}\n"
+    "    state: {type: string, enum: [working, blocked, done]}\n"
+    "    files:\n"
+    "      type: array\n"
+    "      items:\n"
+    "        type: object\n"
+    "        additionalProperties: false\n"
+    "        required: [path, note]\n"
+    "        properties:\n"
+    "          path: {type: string}\n"
+    "          note: {type: string}\n"
+    "render: |\n"
+    "  GOAL ({{ upper(state) }}): {{ goal }}\n"
+    "  {% for file in files %}* {{ file.path }}: {{ file.note }}\n"
+    "  {% endfor -%}\n"
+    "---\n"
+    "Record the goal, the state and the files.\n";
+
 }  // namespace
 
-TEST_CASE("RenderStructuredSummary: section order and byte shape", "[structured][render]") {
-    StructuredSummary summary;
-    summary.current_task = "refactoring the compactor";
-    summary.user_instructions.push_back("never commit");
-    summary.done.push_back("wrote src/compactor.cpp");
-    summary.next_steps.push_back("run the tests");
-    summary.topics.push_back("compaction");
-    summary.important.push_back(ImportantItem{"src/compactor.cpp", "the code under change",
-                                              "keep the refusal chain intact"});
-    summary.lessons.push_back("the loop is worker-thread-only");
-    summary.future_tasks.push_back("port to the client");
+// --- the built-in rendering, byte for byte ----------------------------------
 
-    const std::string rendered = RenderStructuredSummary(summary);
+TEST_CASE("structured: the built-in template renders exactly what the old renderer did",
+          "[structured][render][golden]") {
+    const std::vector<nlohmann::json> inputs = {
+        // Every section, several entries, a how and a missing how.
+        Full({{"current_task", "refactoring the compactor"},
+              {"user_instructions", Arr({"never commit", "ask before deleting"})},
+              {"done", Arr({"wrote src/compactor.cpp", "ran the tests: 3 failed"})},
+              {"next_steps", Arr({"fix the 3 failures"})},
+              {"topics", Arr({"compaction", "the cache issue"})},
+              {"important", Arr({Item("src/compactor.cpp", "the code under change",
+                                      "keep the refusal chain intact"),
+                                 Item("compaction", "the topic", "")})},
+              {"lessons", Arr({"the loop is worker-thread-only"})},
+              {"future_tasks", Arr({"port to the client"})}}),
+        // The task alone.
+        Full({{"current_task", "the task"}}),
+        // No task: the marker, then what there is.
+        Full({{"current_task", "  \n"}, {"done", Arr({"something finished"})}}),
+        // Blank items are no entries; a blank how no suffix.
+        Full({{"current_task", "t"},
+              {"done", Arr({" ", "kept", ""})},
+              {"important", Arr({Item("b.txt", "named", " ")})}}),
+        // Template syntax, Markdown and non-ASCII in values are text.
+        Full({{"current_task", "render {{ current_task }} and {% if x %} literally"},
+              {"topics", Arr({"## not a heading", "{# not a comment #}", "ünïcödé — ✓"})},
+              {"lessons", Arr({"a\nmulti-line\nentry"})}}),
+    };
+    for (const auto& input : inputs) {
+        CAPTURE(input.dump());
+        CHECK(NewRender(input) == OldRender(OldParse(input)));
+    }
 
-    // The framing line, then one "## Section" per non-empty field in declared
-    // order -- the declared order IS the render order.
-    CHECK(rendered.starts_with(kSummaryFraming));
-    const std::string body = rendered.substr(kSummaryFraming.size());
-    CHECK(body.starts_with("## Current task\nrefactoring the compactor\n"));
-    CHECK(body.find("## User instructions\n- never commit\n") != std::string::npos);
-    CHECK(body.find("## Done\n- wrote src/compactor.cpp\n") != std::string::npos);
-    CHECK(body.find("## Next steps\n- run the tests\n") != std::string::npos);
-    CHECK(body.find("## Topics\n- compaction\n") != std::string::npos);
-    CHECK(body.find("## Important\n- src/compactor.cpp -- the code under change (how: keep "
-                    "the refusal chain intact)\n") != std::string::npos);
-    CHECK(body.find("## Lessons\n- the loop is worker-thread-only\n") != std::string::npos);
-    CHECK(body.find("## Future tasks\n- port to the client\n") != std::string::npos);
-
-    // Sections appear exactly once, in declared order.
-    const std::size_t task = body.find("## Current task");
-    const std::size_t instructions = body.find("## User instructions");
-    const std::size_t done = body.find("## Done");
-    const std::size_t next = body.find("## Next steps");
-    const std::size_t topics = body.find("## Topics");
-    const std::size_t important = body.find("## Important");
-    const std::size_t lessons = body.find("## Lessons");
-    const std::size_t future = body.find("## Future tasks");
-    CHECK(task < instructions);
-    CHECK(instructions < done);
-    CHECK(done < next);
-    CHECK(next < topics);
-    CHECK(topics < important);
-    CHECK(important < lessons);
-    CHECK(lessons < future);
+    // And one pinned as text, independent of the oracle.
+    CHECK(NewRender(inputs[1]) == std::string(kSummaryFraming) + "## Current task\nthe task\n");
+    CHECK(NewRender(Full({{"current_task", "t"},
+                          {"important", Arr({Item("a", "b", "c")})},
+                          {"future_tasks", Arr({"f"})}})) ==
+          std::string(kSummaryFraming) +
+              "## Current task\nt\n## Important\n- a -- b (how: c)\n## Future tasks\n- f\n");
 }
 
-TEST_CASE("RenderStructuredSummary: empty sections are omitted, empty how is omitted",
-          "[structured][render]") {
-    StructuredSummary summary;
-    summary.current_task = "the task";
-    summary.important.push_back(ImportantItem{"a.txt", "because", ""});
-
-    const std::string rendered = RenderStructuredSummary(summary);
-
-    CHECK(rendered.find("## Done") == std::string::npos);
-    CHECK(rendered.find("## Lessons") == std::string::npos);
-    CHECK(rendered.find("- a.txt -- because\n") != std::string::npos);
-    CHECK(rendered.find("(how:") == std::string::npos);
+TEST_CASE("structured: the bundled prompt's frontmatter is the built-in", "[structured]") {
+    // The seeded file spells the built-in out as an editable example; the two
+    // must not drift, or a fresh install renders differently from an old one.
+    const auto read =
+        common::ReadFile(std::filesystem::path(MINIMAL_BUNDLED_DIR) / "prompts" /
+                         "compression-structured.md");
+    REQUIRE(read.ok());
+    std::vector<std::string> ignored;
+    const StructuredPrompt bundled = ParseStructuredPrompt(read.contents, ignored);
+    CHECK(ignored.empty());
+    CHECK(bundled.tool.input_schema == DefaultRecordSummarySchema());
+    CHECK(bundled.tool.description == DefaultRecordSummaryDescription());
+    CHECK(bundled.render.source() == DefaultSummaryTemplate());
+    CHECK(bundled.tool.strict);
+    CHECK(bundled.instruction.starts_with("The harness is compacting"));
+    CHECK(bundled.instruction.find("---") == std::string::npos);
 }
 
-TEST_CASE("RenderStructuredSummary: a missing current_task renders the visible marker",
-          "[structured][render]") {
-    // The degrade path: six good fields survive a missing keystone, but the
-    // continuing model must SEE that it is missing, not find silence.
-    StructuredSummary summary;
-    summary.done.push_back("something finished");
+TEST_CASE("structured: a file without frontmatter is the built-in with its body",
+          "[structured]") {
+    const StructuredPrompt plain = Parse("Call record_summary.\n");
+    CHECK(plain.instruction == "Call record_summary.\n");
+    CHECK(plain.tool.name == "record_summary");
+    CHECK(plain.tool.input_schema == DefaultRecordSummarySchema());
+    CHECK(plain.tool.description == DefaultRecordSummaryDescription());
+    CHECK(plain.render.source() == DefaultSummaryTemplate());
+    CHECK(plain.tool.strict);
 
-    const std::string rendered = RenderStructuredSummary(summary);
-    CHECK(rendered.find("(current task: not reported)") != std::string::npos);
-    CHECK(rendered.find("## Done") != std::string::npos);
+    // A description alone keeps the built-in schema and rendering.
+    const StructuredPrompt described = Parse("---\ndescription: Save it.\n---\nBody\n");
+    CHECK(described.tool.description == "Save it.");
+    CHECK(described.tool.input_schema == DefaultRecordSummarySchema());
+    CHECK(described.render.source() == DefaultSummaryTemplate());
 }
+
+TEST_CASE("structured: a prompt file's frontmatter is checked when it is read", "[structured]") {
+    // A schema that does not compile, one whose root is no object, a
+    // template that does not compile (with its position), a schema without
+    // its own render, wrong types.
+    CHECK_THROWS_WITH(Parse("---\nschema: {type: strng}\nrender: x\n---\nb\n"),
+                      Catch::Matchers::ContainsSubstring("not a valid JSON Schema"));
+    CHECK_THROWS_WITH(Parse("---\nschema: {type: array}\nrender: x\n---\nb\n"),
+                      Catch::Matchers::ContainsSubstring("type: object"));
+    CHECK_THROWS_WITH(Parse("---\nrender: \"{% if x %}\"\n---\nb\n"),
+                      Catch::Matchers::ContainsSubstring("render does not compile: 1:"));
+    CHECK_THROWS_WITH(Parse("---\nschema: {type: object}\n---\nb\n"),
+                      Catch::Matchers::ContainsSubstring("needs a render"));
+    CHECK_THROWS_WITH(Parse("---\ndescription: [a]\n---\nb\n"),
+                      Catch::Matchers::ContainsSubstring("description must be a string"));
+    CHECK_THROWS_WITH(Parse("---\nschema: [a]\nrender: x\n---\nb\n"),
+                      Catch::Matchers::ContainsSubstring("schema must be a map"));
+    CHECK_THROWS(Parse("---\nunterminated: frontmatter\nb\n"));
+    // An include would read a file: refused at compile.
+    CHECK_THROWS_WITH(Parse("---\nrender: '{% include \"x\" %}'\n---\nb\n"),
+                      Catch::Matchers::ContainsSubstring("include"));
+
+    // A key it does not know is left out and named.
+    std::vector<std::string> ignored;
+    const auto prompt = ParseStructuredPrompt("---\nname: mine\n---\nBody\n", ignored);
+    CHECK(ignored == std::vector<std::string>{"name"});
+    CHECK(prompt.instruction == "Body\n");
+}
+
+TEST_CASE("structured: a schema is sent strict only when strict mode can take it",
+          "[structured]") {
+    const StructuredPrompt strict = Parse(kCustomPrompt);
+    CHECK(strict.tool.strict);
+    // Not every property required: enforced by validation, not decoding.
+    const StructuredPrompt open = Parse(
+        "---\nschema: {type: object, required: [goal], properties: {goal: {type: string}, "
+        "extra: {type: string}}}\nrender: '{{ goal }}'\n---\nb\n");
+    CHECK_FALSE(open.tool.strict);
+    CHECK(open.tool.input_schema["required"] == nlohmann::json::array({"goal"}));
+}
+
+// --- the compaction ----------------------------------------------------------
 
 TEST_CASE("compact_messages_structured reports the summarizer's usage", "[structured][billing]") {
     FakeLlmProvider provider;
-    auto response = SummaryResponse(nlohmann::json{{"current_task", "the task"}});
+    auto response = SummaryResponse(Full({{"current_task", "the task"}}));
     response.usage.input_tokens = 1200;
     response.usage.output_tokens = 80;
     provider.PushResponse(response);
@@ -161,7 +368,7 @@ TEST_CASE("compact_messages_structured reports the summarizer's usage", "[struct
         ++calls;
         input = usage.input_tokens;
     };
-    REQUIRE(compact_messages_structured(MixedHistory(), provider, params, kInstruction).has_value());
+    REQUIRE(compact_messages_structured(MixedHistory(), provider, params, Default()).has_value());
     CHECK(calls == 1);
     CHECK(input == 1200);
 }
@@ -170,28 +377,26 @@ TEST_CASE("compact_messages_structured sends the session prefix plus an instruct
           "record_summary offered but not forced",
           "[structured]") {
     FakeLlmProvider provider;
-    provider.PushResponse(
-        SummaryResponse(nlohmann::json{{"current_task", "the task"}}));
+    provider.PushResponse(SummaryResponse(Full({{"current_task", "the task"}})));
 
     auto params = Params(1234);
     params.session_id = "s1";
     params.system = "SESSION SYSTEM";
     params.tools = {llm::ToolDefinition{"read", "reads", nlohmann::json{{"type", "object"}}}};
-    const auto result = compact_messages_structured(MixedHistory(), provider, params, kInstruction);
+    const auto result = compact_messages_structured(MixedHistory(), provider, params, Default());
     REQUIRE(result.has_value());
     CHECK(result->context_tokens_before == 1234);
 
     const auto& request = SingleRequest(provider);
     REQUIRE(request.system.has_value());
     CHECK(*request.system == "SESSION SYSTEM");
-    // The session's tools plus record_summary, sorted -- a loop configured with
-    // offer_summary_tool already carries it and the array is left untouched.
+    // The session's tools plus record_summary, sorted -- a loop's own tools
+    // already carry it and the array is left untouched.
     REQUIRE(request.tools.size() == 2);
     CHECK(request.tools[0].name == "read");
     CHECK(request.tools[1].name == "record_summary");
     CHECK(request.tools[1].strict);
-    CHECK(request.tools[1].input_schema["properties"].contains("current_task"));
-    CHECK(request.tools[1].input_schema["required"].size() == 8);
+    CHECK(request.tools[1].input_schema == DefaultRecordSummarySchema());
     // Offered, never forced: a forced tool_choice invalidates the messages
     // cache and is rejected outright by newer Claude models.
     CHECK(request.tool_choice.kind == llm::ToolChoiceKind::Auto);
@@ -200,24 +405,155 @@ TEST_CASE("compact_messages_structured sends the session prefix plus an instruct
     CHECK(request.session_id == "s1");
     CHECK(request.stream);
 
-    // Raw pass-through of the WHOLE history, then one instruction message
-    // naming the tool.
+    // Raw pass-through of the WHOLE history, then one instruction message.
     const auto expected = MixedHistory();
     REQUIRE(request.messages.size() == expected.size() + 1);
     const auto* use = std::get_if<llm::ToolUseBlock>(&request.messages[1].content.front());
     REQUIRE(use != nullptr);
     CHECK(use->id == "tu1");
-    // prompts/compression-structured.md, verbatim.
+    // The prompt's body, verbatim.
     const auto& instruction = std::get<llm::TextBlock>(request.messages.back().content.front()).text;
     CHECK(instruction == "STRUCTURED PROMPT");
+}
+
+TEST_CASE("compact_messages_structured renders a call through the built-in template",
+          "[structured][golden]") {
+    const auto input = Full({{"current_task", "shipping structured compaction"},
+                             {"done", Arr({"wrote the schema", "parsed the call"})},
+                             {"next_steps", Arr({"run tests"})},
+                             {"topics", Arr({"compaction"})},
+                             {"important", Arr({Item("context_compactor.hpp",
+                                                     "owns the shared half",
+                                                     "read before touching the compactor")})},
+                             {"lessons", Arr({"refusals must degrade"})},
+                             {"future_tasks", Arr({"kv-cache reuse"})}});
+    FakeLlmProvider provider;
+    provider.PushResponse(SummaryResponse(input));
+
+    const auto result = compact_messages_structured(MixedHistory(), provider, Params(50), Default());
+    REQUIRE(result.has_value());
+    CHECK(result->summary_message.role == llm::Role::User);
+    CHECK(SummaryText(result) == OldRender(OldParse(input)));
+}
+
+TEST_CASE("compact_messages_structured: a custom schema and template, end to end",
+          "[structured]") {
+    const StructuredPrompt prompt = Parse(kCustomPrompt);
+    FakeLlmProvider provider;
+    provider.PushResponse(SummaryResponse(nlohmann::json{
+        {"goal", "ship the {{ template }}"},
+        {"state", "blocked"},
+        {"files", Arr({nlohmann::json{{"path", "a.cpp"}, {"note", "half done"}},
+                       nlohmann::json{{"path", "b.md"}, {"note", "todo"}}})}}));
+
+    const auto result = compact_messages_structured(MixedHistory(), provider, Params(5), prompt);
+    // The template's text, exactly: nothing it did not write is added, and
+    // a value holding template syntax is inserted as text.
+    CHECK(SummaryText(result) ==
+          "GOAL (BLOCKED): ship the {{ template }}\n* a.cpp: half done\n* b.md: todo\n");
+
+    const auto& request = SingleRequest(provider);
+    REQUIRE(request.tools.size() == 1);
+    CHECK(request.tools[0].description == "Record the gist of the conversation.");
+    CHECK(request.tools[0].input_schema == prompt.tool.input_schema);
+    CHECK(request.tools[0].strict);
+    CHECK(std::get<llm::TextBlock>(request.messages.back().content.front()).text ==
+          "Record the goal, the state and the files.\n");
+}
+
+TEST_CASE("compact_messages_structured: a call off its schema is kept as framed text",
+          "[structured][invariant]") {
+    // A refusal here re-fires next turn while occupancy climbs toward a hard
+    // 400, and not every backend decodes strictly: the call is still the
+    // model's summary.
+    FakeLlmProvider provider;
+    const nlohmann::json off_schema{{"current_task", "the task"},
+                                    {"done", Arr({"good item", 42})},
+                                    {"surprise", "field"}};
+    provider.PushResponse(SummaryResponse(off_schema));
+
+    LogCapture log;
+    const auto result = compact_messages_structured(MixedHistory(), provider, Params(10), Default());
+    const std::string text = SummaryText(result);
+    CHECK(text.starts_with(kSummaryFraming));
+    const auto kept = nlohmann::json::parse(text.substr(kSummaryFraming.size()));
+    CHECK(kept == off_schema);
+    CHECK(log.Count("does not match its schema") == 1);
+}
+
+TEST_CASE("compact_messages_structured: a template that fails is kept as framed text",
+          "[structured][invariant]") {
+    // A compaction never fails because of the template: an undefined variable
+    // is an error at render, and the call's input is kept instead.
+    const StructuredPrompt prompt =
+        Parse("---\nrender: '{{ current_task }} / {{ no_such_field }}'\n---\nBody\n");
+    FakeLlmProvider provider;
+    provider.PushResponse(SummaryResponse(Full({{"current_task", "the task"}})));
+
+    LogCapture log;
+    const std::string text =
+        SummaryText(compact_messages_structured(MixedHistory(), provider, Params(10), prompt));
+    CHECK(text.starts_with(kSummaryFraming));
+    CHECK(nlohmann::json::parse(text.substr(kSummaryFraming.size())).at("current_task") ==
+          "the task");
+    CHECK(log.Count("the summary template failed") == 1);
+    CHECK(log.Count("no_such_field") == 1);
+
+    // One that renders only whitespace is no summary text either.
+    const StructuredPrompt blank = Parse("---\nrender: '  {{ \"\" }}'\n---\nBody\n");
+    FakeLlmProvider again;
+    again.PushResponse(SummaryResponse(Full({{"current_task", "the task"}})));
+    CHECK(SummaryText(compact_messages_structured(MixedHistory(), again, Params(10), blank))
+              .starts_with(std::string(kSummaryFraming) + "{"));
+}
+
+TEST_CASE("compact_messages_structured: a call that carries no text is refused",
+          "[structured][invariant]") {
+    // A header skeleton must not replace half the conversation: every string
+    // blank and every list empty, whatever the schema.
+    for (const auto& empty :
+         {nlohmann::json::object(), Full(),
+          Full({{"current_task", "  "}, {"done", Arr({"", " \n"})}}),
+          Full({{"important", Arr({Item(" ", "", "")})}})}) {
+        CAPTURE(empty.dump());
+        FakeLlmProvider provider;
+        provider.PushResponse(SummaryResponse(empty));
+        CHECK_FALSE(
+            compact_messages_structured(MixedHistory(), provider, Params(10), Default()).has_value());
+    }
+    const StructuredPrompt custom = Parse(kCustomPrompt);
+    FakeLlmProvider provider;
+    provider.PushResponse(SummaryResponse(nlohmann::json{
+        {"goal", ""}, {"state", "working"}, {"files", nlohmann::json::array()}}));
+    // "working" is text: this one is not empty.
+    CHECK(compact_messages_structured(MixedHistory(), provider, Params(10), custom).has_value());
+}
+
+TEST_CASE("structured: the summary's emptiness and normalization are generic", "[structured]") {
+    CHECK(IsEmptySummary(nlohmann::json::object()));
+    CHECK(IsEmptySummary(nlohmann::json{
+        {"a", ""}, {"b", Arr({" "})}, {"c", nlohmann::json{{"d", 3}, {"f", ""}}}, {"e", true}}));
+    CHECK_FALSE(IsEmptySummary(
+        nlohmann::json{{"a", ""}, {"b", Arr({nlohmann::json{{"c", "x"}, {"d", ""}}})}}));
+
+    const auto normalized = NormalizeSummary(nlohmann::json{
+        {"text", " \t"},
+        {"list", Arr({"", "kept", " ", 0, false})},
+        {"objects", Arr({nlohmann::json{{"name", " "}, {"n", 1}},
+                         nlohmann::json{{"name", "n"}, {"n", 2}}})},
+        {"nested", nlohmann::json{{"deep", Arr({"", "x"})}, {"k", "v"}}}});
+    CHECK(normalized == nlohmann::json{{"text", ""},
+                                       {"list", Arr({"kept", 0, false})},
+                                       {"objects", Arr({nlohmann::json{{"name", "n"}, {"n", 2}}})},
+                                       {"nested", nlohmann::json{{"deep", Arr({"x"})}, {"k", "v"}}}});
 }
 
 TEST_CASE("compact_messages_structured without a structured prompt runs as free text",
           "[structured]") {
     FakeLlmProvider provider;
     provider.PushResponse(TextResponse("plain summary"));
-    auto params = Params(1);
-    const auto result = compact_messages_structured(MixedHistory(), provider, params, "");
+    const auto result =
+        compact_messages_structured(MixedHistory(), provider, Params(1), *MakeDefaultPrompt(""));
     REQUIRE(result.has_value());
     const auto& request = SingleRequest(provider);
     CHECK(request.tools.empty());
@@ -230,13 +566,12 @@ TEST_CASE("compact_messages_structured without a structured prompt takes a recor
     // a model may call it under the free-text prompt too; handing that
     // compaction to core's compact_messages refused the call, every turn.
     FakeLlmProvider provider;
-    provider.PushResponse(SummaryResponse(nlohmann::json{{"current_task", "the task"}}));
+    provider.PushResponse(SummaryResponse(Full({{"current_task", "the task"}})));
     auto params = Params(1);
-    params.tools = {MakeRecordSummaryToolDefinition()};
-    const auto result = compact_messages_structured(MixedHistory(), provider, params, " \n");
-    REQUIRE(result.has_value());
-    const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
-    CHECK(text.find("## Current task\nthe task\n") != std::string::npos);
+    const auto prompt = MakeDefaultPrompt(" \n");
+    params.tools = {prompt->tool};
+    const auto result = compact_messages_structured(MixedHistory(), provider, params, *prompt);
+    CHECK(SummaryText(result).find("## Current task\nthe task\n") != std::string::npos);
     const auto& request = SingleRequest(provider);
     CHECK(request.tools.size() == 1);
     const auto& instruction = std::get<llm::TextBlock>(request.messages.back().content.front()).text;
@@ -246,11 +581,10 @@ TEST_CASE("compact_messages_structured without a structured prompt takes a recor
 TEST_CASE("compact_messages_structured leaves an already-offered record_summary alone",
           "[structured]") {
     FakeLlmProvider provider;
-    provider.PushResponse(SummaryResponse(nlohmann::json{{"current_task", "t"}}));
+    provider.PushResponse(SummaryResponse(Full({{"current_task", "t"}})));
     auto params = Params(1);
-    params.tools = {llm::ToolDefinition{"a", "", nlohmann::json::object()},
-                    MakeRecordSummaryToolDefinition()};
-    REQUIRE(compact_messages_structured(MixedHistory(), provider, params, kInstruction).has_value());
+    params.tools = {llm::ToolDefinition{"a", "", nlohmann::json::object()}, Default().tool};
+    REQUIRE(compact_messages_structured(MixedHistory(), provider, params, Default()).has_value());
     const auto& request = SingleRequest(provider);
     REQUIRE(request.tools.size() == 2);
     CHECK(request.tools[1].name == "record_summary");
@@ -261,10 +595,8 @@ TEST_CASE("compact_messages_structured runs a custom prompt as free text", "[str
     provider.PushResponse(TextResponse("custom-shaped summary"));
     auto params = Params(1);
     params.custom_prompt = true;
-    const auto result = compact_messages_structured(MixedHistory(), provider, params, kInstruction);
-    REQUIRE(result.has_value());
-    const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
-    CHECK(text.ends_with("custom-shaped summary"));
+    const auto result = compact_messages_structured(MixedHistory(), provider, params, Default());
+    CHECK(SummaryText(result).ends_with("custom-shaped summary"));
     const auto& request = SingleRequest(provider);
     CHECK(request.tools.empty());
     const auto& instruction = std::get<llm::TextBlock>(request.messages.back().content.front()).text;
@@ -276,121 +608,17 @@ TEST_CASE("compact_messages_structured takes a custom prompt's record_summary ca
     // The session's tools still offer record_summary under a custom prompt;
     // a model that calls it used to make every compaction refuse.
     FakeLlmProvider provider;
-    provider.PushResponse(SummaryResponse(nlohmann::json{{"current_task", "the task"}}));
+    provider.PushResponse(SummaryResponse(Full({{"current_task", "the task"}})));
     auto params = Params(1);
     params.custom_prompt = true;
-    params.tools = {MakeRecordSummaryToolDefinition()};
-    const auto result = compact_messages_structured(MixedHistory(), provider, params, kInstruction);
-    REQUIRE(result.has_value());
-    const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
-    CHECK(text.find("## Current task\nthe task\n") != std::string::npos);
+    params.tools = {Default().tool};
+    const auto result = compact_messages_structured(MixedHistory(), provider, params, Default());
+    CHECK(SummaryText(result).find("## Current task\nthe task\n") != std::string::npos);
     // The custom prompt, not the strategy's instruction; the tools unchanged.
     const auto& request = SingleRequest(provider);
     CHECK(request.tools.size() == 1);
     const auto& instruction = std::get<llm::TextBlock>(request.messages.back().content.front()).text;
     CHECK(instruction.starts_with("THE PROMPT"));
-}
-
-TEST_CASE("compact_messages_structured parses the tool call into the summary head",
-          "[structured]") {
-    FakeLlmProvider provider;
-    provider.PushResponse(SummaryResponse(nlohmann::json{
-        {"current_task", "shipping structured compaction"},
-        {"done", nlohmann::json::array({"wrote the schema", "parsed the call"})},
-        {"next_steps", nlohmann::json::array({"run tests"})},
-        {"topics", nlohmann::json::array({"compaction"})},
-        {"important",
-         nlohmann::json::array({nlohmann::json{{"name", "context_compactor.hpp"},
-                                               {"why", "owns the shared half"},
-                                               {"how", "read before touching the compactor"}}})},
-        {"lessons", nlohmann::json::array({"refusals must degrade"})},
-        {"future_tasks", nlohmann::json::array({"kv-cache reuse"})}}));
-
-    const auto result = compact_messages_structured(MixedHistory(), provider, Params(50), kInstruction);
-    REQUIRE(result.has_value());
-    REQUIRE(result->summary_message.role == llm::Role::User);
-    const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
-
-    CHECK(text.find("## Current task\nshipping structured compaction\n") != std::string::npos);
-    CHECK(text.find("- wrote the schema") != std::string::npos);
-    CHECK(text.find("- run tests") != std::string::npos);
-    CHECK(text.find("## Topics\n- compaction\n") != std::string::npos);
-    CHECK(text.find("- context_compactor.hpp -- owns the shared half (how: read before "
-                    "touching the compactor)") != std::string::npos);
-    CHECK(text.find("- refusals must degrade") != std::string::npos);
-    CHECK(text.find("- kv-cache reuse") != std::string::npos);
-}
-
-TEST_CASE("compact_messages_structured: missing current_task degrades with a marker",
-          "[structured][invariant]") {
-    // A refusal here re-fires next turn while occupancy climbs toward a hard
-    // 400 -- and no portable enforcement story exists for the schema's
-    // `required` across backends. Six good fields must not die for the one.
-    FakeLlmProvider provider;
-    provider.PushResponse(SummaryResponse(nlohmann::json{
-        {"done", nlohmann::json::array({"the work"})},
-    }));
-
-    const auto result = compact_messages_structured(MixedHistory(), provider, Params(10), kInstruction);
-    REQUIRE(result.has_value());
-    const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
-    CHECK(text.find("(current task: not reported)") != std::string::npos);
-    CHECK(text.find("- the work") != std::string::npos);
-}
-
-TEST_CASE("compact_messages_structured filters malformed entries with the rest intact",
-          "[structured][invariant]") {
-    FakeLlmProvider provider;
-    provider.PushResponse(SummaryResponse(nlohmann::json{
-        {"current_task", "the task"},
-        {"done", nlohmann::json::array({"good item", 42, "another good one"})},
-        {"topics", "not an array"},
-        {"important",
-         nlohmann::json::array({nlohmann::json{{"why", "no name"}},
-                                nlohmann::json{{"name", "keeper.txt"}, {"why", "named"}}})},
-    }));
-
-    const auto result = compact_messages_structured(MixedHistory(), provider, Params(10), kInstruction);
-    REQUIRE(result.has_value());
-    const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
-    // Non-string array items are skipped; string items around them survive.
-    CHECK(text.find("- good item") != std::string::npos);
-    CHECK(text.find("- another good one") != std::string::npos);
-    // A non-array field is ignored whole.
-    CHECK(text.find("## Topics") == std::string::npos);
-    // A nameless important entry is skipped; the named one survives.
-    CHECK(text.find("keeper.txt -- named") != std::string::npos);
-    CHECK(text.find("(no name)") == std::string::npos);
-}
-
-TEST_CASE("compact_messages_structured: a tool call with no usable fields is refused",
-          "[structured][invariant]") {
-    // A header skeleton must not replace half the conversation.
-    FakeLlmProvider provider;
-    provider.PushResponse(SummaryResponse(nlohmann::json::object()));
-
-    CHECK_FALSE(compact_messages_structured(MixedHistory(), provider, Params(10), kInstruction).has_value());
-}
-
-TEST_CASE("compact_messages_structured: blank items are no entries", "[structured][regression]") {
-    // Blank strings used to pass the all-empty refusal and render empty bullets.
-    FakeLlmProvider blank;
-    blank.PushResponse(SummaryResponse(nlohmann::json{
-        {"current_task", "  "}, {"done", nlohmann::json::array({"", " \n"})}}));
-    CHECK_FALSE(compact_messages_structured(MixedHistory(), blank, Params(10), kInstruction).has_value());
-
-    FakeLlmProvider mixed;
-    mixed.PushResponse(SummaryResponse(nlohmann::json{
-        {"current_task", "the task"},
-        {"done", nlohmann::json::array({" ", "kept"})},
-        {"important", nlohmann::json::array({nlohmann::json{{"name", "a.txt"}, {"why", " "}},
-                                             nlohmann::json{{"name", "b.txt"}, {"why", "named"}, {"how", " "}}})}}));
-    const auto result = compact_messages_structured(MixedHistory(), mixed, Params(10), kInstruction);
-    REQUIRE(result.has_value());
-    const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
-    CHECK(text.find("## Done\n- kept\n## ") != std::string::npos);
-    CHECK(text.find("a.txt") == std::string::npos);
-    CHECK(text.find("b.txt -- named\n") != std::string::npos);  // a blank how: no "(how: )"
 }
 
 TEST_CASE("compact_messages_structured: text beside another tool call is no summary",
@@ -401,7 +629,8 @@ TEST_CASE("compact_messages_structured: text beside another tool call is no summ
     carrying_on.content.push_back(llm::ToolUseBlock{"t1", "read", nlohmann::json::object()});
     carrying_on.stop_reason = llm::StopReason::ToolUse;
     provider.PushResponse(std::move(carrying_on));
-    CHECK_FALSE(compact_messages_structured(MixedHistory(), provider, Params(10), kInstruction).has_value());
+    CHECK_FALSE(
+        compact_messages_structured(MixedHistory(), provider, Params(10), Default()).has_value());
 }
 
 TEST_CASE("compact_messages_structured: unparseable tool-call arguments are refused",
@@ -413,7 +642,8 @@ TEST_CASE("compact_messages_structured: unparseable tool-call arguments are refu
     response.stop_reason = llm::StopReason::ToolUse;
     provider.PushResponse(std::move(response));
 
-    CHECK_FALSE(compact_messages_structured(MixedHistory(), provider, Params(10), kInstruction).has_value());
+    CHECK_FALSE(
+        compact_messages_structured(MixedHistory(), provider, Params(10), Default()).has_value());
 }
 
 TEST_CASE("compact_messages_structured: arguments the provider could not parse are named so",
@@ -427,9 +657,9 @@ TEST_CASE("compact_messages_structured: arguments the provider could not parse a
     response.stop_reason = llm::StopReason::ToolUse;
     provider.PushResponse(std::move(response));
 
-    minimal::testing::LogCapture log;
-    CHECK_FALSE(compact_messages_structured(MixedHistory(), provider, Params(10), kInstruction)
-                    .has_value());
+    LogCapture log;
+    CHECK_FALSE(
+        compact_messages_structured(MixedHistory(), provider, Params(10), Default()).has_value());
     CHECK(log.Count("arguments are malformed") == 1);
 }
 
@@ -439,10 +669,10 @@ TEST_CASE("compact_messages_structured refuses a truncated summary before parsin
     // stop-reason check reports the real cause instead of a misleading parse
     // failure -- the same rule compact_messages applies to free text.
     FakeLlmProvider provider;
-    provider.PushResponse(TextResponse("The user asked me to refac",
-                                       llm::StopReason::MaxTokens));
+    provider.PushResponse(TextResponse("The user asked me to refac", llm::StopReason::MaxTokens));
 
-    CHECK_FALSE(compact_messages_structured(MixedHistory(), provider, Params(10), kInstruction).has_value());
+    CHECK_FALSE(
+        compact_messages_structured(MixedHistory(), provider, Params(10), Default()).has_value());
 }
 
 TEST_CASE("compact_messages_structured refuses a filtered or refused reply",
@@ -454,14 +684,14 @@ TEST_CASE("compact_messages_structured refuses a filtered or refused reply",
         FakeLlmProvider text_provider;
         text_provider.PushResponse(TextResponse("I can't help with that.", stop));
         CHECK_FALSE(compact_messages_structured(MixedHistory(), text_provider, Params(10),
-                                                kInstruction)
+                                                Default())
                         .has_value());
         FakeLlmProvider call_provider;
-        auto partial = SummaryResponse(nlohmann::json{{"current_task", "the ta"}});
+        auto partial = SummaryResponse(Full({{"current_task", "the ta"}}));
         partial.stop_reason = stop;
         call_provider.PushResponse(partial);
         CHECK_FALSE(compact_messages_structured(MixedHistory(), call_provider, Params(10),
-                                                kInstruction)
+                                                Default())
                         .has_value());
     }
 }
@@ -474,24 +704,23 @@ TEST_CASE("compact_messages_structured: a model that did not call the tool degra
     FakeLlmProvider provider;
     provider.PushResponse(TextResponse("the free-text summary"));
 
-    auto params = Params(99);
-    const auto result = compact_messages_structured(MixedHistory(), provider, params, kInstruction);
+    const auto result = compact_messages_structured(MixedHistory(), provider, Params(99), Default());
     REQUIRE(result.has_value());
     CHECK(result->context_tokens_before == 99);
-    const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
+    const std::string text = SummaryText(result);
     CHECK(text.starts_with(kSummaryFraming));
     CHECK(text.ends_with("the free-text summary"));
 }
 
-TEST_CASE("compact_messages_structured: no tool call and no text is refused",
-          "[structured]") {
+TEST_CASE("compact_messages_structured: no tool call and no text is refused", "[structured]") {
     FakeLlmProvider provider;
     llm::ChatResponse weird;
     weird.content.push_back(llm::ToolUseBlock{"t1", "read", nlohmann::json::object()});
     weird.stop_reason = llm::StopReason::EndTurn;
     provider.PushResponse(std::move(weird));
 
-    CHECK_FALSE(compact_messages_structured(MixedHistory(), provider, Params(10), kInstruction).has_value());
+    CHECK_FALSE(
+        compact_messages_structured(MixedHistory(), provider, Params(10), Default()).has_value());
 }
 
 TEST_CASE("compact_messages_structured shares compact_messages' refusal chain", "[structured]") {
@@ -501,35 +730,38 @@ TEST_CASE("compact_messages_structured shares compact_messages' refusal chain", 
     auto blank_params = Params(10);
     blank_params.compression_prompt = "  \n\t";
     blank_params.custom_prompt = true;
-    CHECK_FALSE(compact_messages_structured(MixedHistory(), blank, blank_params, kInstruction).has_value());
+    CHECK_FALSE(
+        compact_messages_structured(MixedHistory(), blank, blank_params, Default()).has_value());
     CHECK(blank.call_count() == 0);
 
     // Provider error (retryable or not): degrade to no compaction.
     FakeLlmProvider transport;
     transport.PushError(llm::LlmError(llm::LlmErrorCategory::Transport, "connection reset"));
-    CHECK_FALSE(compact_messages_structured(MixedHistory(), transport, Params(10), kInstruction).has_value());
+    CHECK_FALSE(
+        compact_messages_structured(MixedHistory(), transport, Params(10), Default()).has_value());
 
     FakeLlmProvider request_error;
     request_error.PushError(llm::LlmError(llm::LlmErrorCategory::RequestError, "context too long"));
-    CHECK_FALSE(
-        compact_messages_structured(MixedHistory(), request_error, Params(10), kInstruction).has_value());
+    CHECK_FALSE(compact_messages_structured(MixedHistory(), request_error, Params(10), Default())
+                    .has_value());
 
     // Cancellation aborts the call and yields no compaction.
     FakeLlmProvider cancelled;
     cancelled.PushResponse(TextResponse("never assembled"), {llm::TextDeltaEvent{0, "partial"}});
     auto cancel_params = Params(10);
     cancel_params.is_cancelled = [] { return true; };
-    CHECK_FALSE(compact_messages_structured(MixedHistory(), cancelled, cancel_params, kInstruction).has_value());
+    CHECK_FALSE(compact_messages_structured(MixedHistory(), cancelled, cancel_params, Default())
+                    .has_value());
 }
 
 TEST_CASE("compact_messages_structured carries the preset's sampling settings", "[structured]") {
     FakeLlmProvider provider;
-    provider.PushResponse(SummaryResponse(nlohmann::json{{"current_task", "t"}}));
+    provider.PushResponse(SummaryResponse(Full({{"current_task", "t"}})));
 
     auto params = Params(10);
     params.parameters = nlohmann::json{{"temperature", 0.1}};
     params.max_tokens = 2048;
-    REQUIRE(compact_messages_structured(MixedHistory(), provider, params, kInstruction).has_value());
+    REQUIRE(compact_messages_structured(MixedHistory(), provider, params, Default()).has_value());
 
     const auto& request = SingleRequest(provider);
     CHECK(request.parameters == nlohmann::json{{"temperature", 0.1}});
@@ -542,14 +774,13 @@ TEST_CASE("context_tokens_before under the structured compactor is the caller's 
     const std::vector<llm::Message> history = {LocalUserText(std::string(4000, 'x'))};
 
     FakeLlmProvider unknown_provider;
-    unknown_provider.PushResponse(SummaryResponse(nlohmann::json{{"current_task", "t"}}));
-    const auto unknown =
-        compact_messages_structured(history, unknown_provider, Params(), kInstruction);
+    unknown_provider.PushResponse(SummaryResponse(Full({{"current_task", "t"}})));
+    const auto unknown = compact_messages_structured(history, unknown_provider, Params(), Default());
 
     FakeLlmProvider counted_provider;
-    counted_provider.PushResponse(SummaryResponse(nlohmann::json{{"current_task", "t"}}));
+    counted_provider.PushResponse(SummaryResponse(Full({{"current_task", "t"}})));
     const auto counted =
-        compact_messages_structured(history, counted_provider, Params(2000), kInstruction);
+        compact_messages_structured(history, counted_provider, Params(2000), Default());
 
     REQUIRE(unknown.has_value());
     REQUIRE(counted.has_value());
@@ -557,10 +788,14 @@ TEST_CASE("context_tokens_before under the structured compactor is the caller's 
     CHECK(counted->context_tokens_before == 2000);
 }
 
+// --- the strategy -------------------------------------------------------------
+
 TEST_CASE("MakeStructuredCompactionStrategy: same cut selection as summarize, structured "
           "summarizer",
           "[structured]") {
-    const auto structured = MakeStructuredCompactionStrategy(Live(kInstruction));
+    TempDir dir;
+    const auto structured =
+        MakeStructuredCompactionStrategy(std::make_shared<PromptStore>(dir.path()));
     const auto summarize = MakeSummarizeCompactionStrategy();
 
     REQUIRE(structured.cut_selector != nullptr);
@@ -574,86 +809,194 @@ TEST_CASE("MakeStructuredCompactionStrategy: same cut selection as summarize, st
     CHECK(structured.cut_selector(history, 0, none) == summarize.cut_selector(history, 0, none));
     CHECK(structured.cut_selector(history, 0, none) == 5);
     CHECK(structured.cut_selector(history, 100, none) == summarize.cut_selector(history, 100, none));
-    CHECK(structured.request_tools.size() == 1);
+    // Declared whatever the prompt file holds (here: none): an instruction
+    // added or blanked at /reload must not move the tools array.
+    REQUIRE(structured.request_tools.size() == 1);
+    CHECK(structured.request_tools.front().input_schema == DefaultRecordSummarySchema());
     CHECK_FALSE(structured.stray_call_reply.empty());
-
-    // A blank instruction summarizes as free text, but the tools stay: an
-    // instruction added or blanked at /reload must not move the tools array
-    // of the sessions compacting with it.
-    const auto free_text = MakeStructuredCompactionStrategy(Live(" \n"));
-    CHECK(free_text.request_tools.size() == 1);
-    CHECK_FALSE(free_text.stray_call_reply.empty());
-    REQUIRE(free_text.summarize != nullptr);
 }
 
-TEST_CASE("the structured strategy end-to-end through its registry entry", "[structured]") {
+TEST_CASE("the structured strategy summarizes with the prompt its session's preset bound",
+          "[structured]") {
+    // The preset's state is the prompt the session declared record_summary
+    // from; without one, the store's default file as it is now.
+    TempDir dir;
+    Write(dir.path() / "compression-structured.md", "Call record_summary.\n", 1);
     CompactionStrategyRegistry registry;
-    CHECK(registry.Register("structured", MakeStructuredCompactionStrategy(Live(kInstruction))));
+    CHECK(registry.Register("structured",
+                            MakeStructuredCompactionStrategy(std::make_shared<PromptStore>(dir.path()))));
     const auto* strategy = registry.Find("structured");
     REQUIRE(strategy != nullptr);
 
-    FakeLlmProvider provider;
-    provider.PushResponse(SummaryResponse(nlohmann::json{{"current_task", "the task"}}));
-
-    const auto result = strategy->summarize(MixedHistory(), provider, Params(7));
-    REQUIRE(result.has_value());
-    const auto& text = std::get<llm::TextBlock>(result->summary_message.content.front()).text;
-    CHECK(text.find("## Current task\nthe task\n") != std::string::npos);
+    FakeLlmProvider by_default;
+    by_default.PushResponse(SummaryResponse(Full({{"current_task", "the task"}})));
+    const auto result = strategy->summarize(MixedHistory(), by_default, Params(7));
+    CHECK(SummaryText(result).find("## Current task\nthe task\n") != std::string::npos);
     CHECK(result->context_tokens_before == 7);
+    CHECK(std::get<llm::TextBlock>(SingleRequest(by_default).messages.back().content.front())
+              .text == "Call record_summary.\n");
+
+    const StructuredPrompt custom = Parse(kCustomPrompt);
+    FakeLlmProvider by_preset;
+    by_preset.PushResponse(SummaryResponse(
+        nlohmann::json{{"goal", "g"}, {"state", "done"}, {"files", nlohmann::json::array()}}));
+    auto params = Params(7);
+    params.preset_state = &custom;
+    CHECK(SummaryText(strategy->summarize(MixedHistory(), by_preset, params)) ==
+          "GOAL (DONE): g\n");
 }
 
-TEST_CASE("structured: an unparseable instruction file degrades to free text, never throws",
-          "[structured_compaction]") {
-    // A bundled plugin's registration that throws aborts the server's
-    // startup; the instruction file is the operator's to edit.
+// --- the store: per-preset prompts, reload, last good ------------------------
+
+TEST_CASE("structured: a preset's options select its prompt file", "[structured][preset]") {
     TempDir dir;
-    const auto path = dir.path() / "compression-structured.md";
+    Write(dir.path() / "compression-structured.md", "Default body.\n", 1);
+    Write(dir.path() / "gist.md", kCustomPrompt, 1);
+    const auto store = std::make_shared<PromptStore>(dir.path());
+    const auto binder = MakeStructuredPromptBinder(store);
+    const std::string key = "preset";
 
-    std::ofstream(path) << "---\nunterminated: frontmatter\nCall record_summary.\n";
-    CHECK(LoadStructuredInstruction(path).empty());
+    const auto bind = [&](const nlohmann::json* options) {
+        return StructuredPromptOf(binder(PresetStateContext{key, options}).get());
+    };
+    // No options: the default file.
+    const StructuredPrompt* plain = bind(nullptr);
+    REQUIRE(plain != nullptr);
+    CHECK(plain->instruction == "Default body.\n");
+    CHECK(plain->tool.input_schema == DefaultRecordSummarySchema());
 
-    std::ofstream(path) << "---\nnote: fine\n---\nCall record_summary.\n";
-    CHECK(LoadStructuredInstruction(path).find("Call record_summary.") != std::string::npos);
+    const nlohmann::json gist{{"prompt", "gist"}};
+    const StructuredPrompt* selected = bind(&gist);
+    REQUIRE(selected != nullptr);
+    CHECK(selected->instruction == "Record the goal, the state and the files.\n");
+    CHECK(selected->tool.input_schema["required"] ==
+          nlohmann::json::array({"goal", "state", "files"}));
 
-    CHECK(LoadStructuredInstruction(dir.path() / "missing.md").empty());
+    // The definition the preset's sessions declare.
+    const agent::AgentPreset preset;
+    const agent::PresetToolEnv env;
+    const std::filesystem::path root;
+    const auto state = binder(PresetStateContext{key, &gist});
+    const llm::ToolDefinition declared =
+        BuildRecordSummaryDefinition(PresetToolContext{preset, key, env, root, state.get()});
+    CHECK(declared.name == "record_summary");
+    CHECK(declared.description == "Record the gist of the conversation.");
+    CHECK(declared.input_schema == selected->tool.input_schema);
+    // A preset this plugin bound nothing for declares the built-in.
+    CHECK(BuildRecordSummaryDefinition(PresetToolContext{preset, key, env, root, nullptr})
+              .input_schema == DefaultRecordSummarySchema());
 
-    // Unparseable since load: a reload still says so.
-    std::ofstream(path) << "---\nunterminated: frontmatter\n";
-    common::LiveValue<std::string> none(std::string{});
-    const auto report = ReloadStructuredInstruction(none, path);
-    CHECK(report.problems.size() == 1);
+    // Refused at resolve: a name with no file, a path, an unknown key, a
+    // non-string name.
+    for (const auto& bad : {nlohmann::json{{"prompt", "nope"}}, nlohmann::json{{"prompt", "../x"}},
+                            nlohmann::json{{"promt", "gist"}}, nlohmann::json{{"prompt", 3}},
+                            nlohmann::json::array()}) {
+        CAPTURE(bad.dump());
+        CHECK_THROWS_AS(bind(&bad), std::invalid_argument);
+    }
+    const nlohmann::json nope{{"prompt", "nope"}};
+    CHECK_THROWS_WITH(bind(&nope), Catch::Matchers::ContainsSubstring("no prompt 'nope'"));
 }
 
-TEST_CASE("structured: a reload takes an edited instruction, one added and one blanked",
-          "[structured_compaction][hot_reload]") {
-    // The reloadable cache's refresh (core runs it at each session start
-    // and on /reload): the next compaction reads the edit. The strategy's
-    // tools do not depend on the instruction, so an instruction that comes
-    // or goes is an edit like any other.
+TEST_CASE("structured: a reload re-reads the prompt files and says what changed",
+          "[structured][hot_reload]") {
     TempDir dir;
     const auto path = dir.path() / "compression-structured.md";
-    std::ofstream(path) << "Call record_summary.\n";
-    common::LiveValue<std::string> instruction(LoadStructuredInstruction(path));
+    Write(path, "Call record_summary.\n", 1);
+    PromptStore store(dir.path());
+    const auto first = store.Get({});
+    CHECK(first->instruction == "Call record_summary.\n");
 
-    auto report = ReloadStructuredInstruction(instruction, path);
+    auto report = store.Refresh();
     CHECK(report.changed.empty());
     CHECK(report.problems.empty());
+    // Unchanged, the same reading.
+    CHECK(store.Get({}) == first);
 
-    std::ofstream(path) << "Call record_summary, briefly.\n";
-    report = ReloadStructuredInstruction(instruction, path);
-    CHECK(report.changed.size() == 1);
-    CHECK(*instruction.Get() == "Call record_summary, briefly.\n");
+    // The body alone.
+    Write(path, "Call record_summary, briefly.\n", 2);
+    report = store.Refresh();
+    CHECK(report.changed == std::vector<std::string>{"structured compaction prompt re-read"});
+    CHECK(store.Get({})->instruction == "Call record_summary, briefly.\n");
 
+    // A schema of its own: the declared tool changes.
+    Write(path, kCustomPrompt, 3);
+    report = store.Refresh();
+    CHECK(report.changed == std::vector<std::string>{"record_summary schema changed",
+                                                     "structured compaction prompt re-read"});
+    CHECK(store.Get({})->tool.description == "Record the gist of the conversation.");
+
+    // Gone: the built-in, summarizing as free text.
     std::filesystem::remove(path);
-    report = ReloadStructuredInstruction(instruction, path);
-    REQUIRE(report.changed.size() == 1);
-    CHECK(report.changed.front().find("free text") != std::string::npos);
+    report = store.Refresh();
     CHECK(report.problems.empty());
-    CHECK(instruction.Get()->empty());
+    REQUIRE(report.changed.size() == 2);
+    CHECK(report.changed.back().find("free text") != std::string::npos);
+    CHECK(store.Get({})->instruction.empty());
+    CHECK(store.Get({})->tool.input_schema == DefaultRecordSummarySchema());
 
-    std::ofstream(path) << "Call record_summary.\n";
-    report = ReloadStructuredInstruction(instruction, path);
-    CHECK(report.changed.size() == 1);
+    // A named prompt a preset selected is refreshed too, and named so.
+    Write(dir.path() / "gist.md", kCustomPrompt, 4);
+    (void)store.Get("gist");
+    Write(dir.path() / "gist.md", "Plain now.\n", 5);
+    report = store.Refresh();
+    CHECK(std::find(report.changed.begin(), report.changed.end(),
+                    "record_summary schema changed (structured compaction prompt 'gist')") !=
+          report.changed.end());
+}
+
+TEST_CASE("structured: an invalid schema or template keeps the last good prompt",
+          "[structured][hot_reload]") {
+    TempDir dir;
+    const auto path = dir.path() / "compression-structured.md";
+    Write(path, kCustomPrompt, 1);
+    PromptStore store(dir.path());
+    const auto good = store.Get({});
+    REQUIRE(good->tool.description == "Record the gist of the conversation.");
+
+    int tick = 2;
+    for (const std::string& broken :
+         {std::string("---\nschema: {type: strng}\nrender: x\n---\nBody\n"),
+          std::string("---\nrender: \"{% for %}\"\n---\nBody\n"),
+          std::string("---\nunterminated: frontmatter\n")}) {
+        CAPTURE(broken);
+        Write(path, broken, ++tick);
+        LogCapture log;
+        const auto report = store.Refresh();
+        CHECK(report.changed.empty());
+        REQUIRE(report.problems.size() == 1);
+        CHECK(report.problems.front().find("the previous one stays") != std::string::npos);
+        CHECK(store.Get({}) == good);
+        // Said once when met; the standing problem is reported again, not logged.
+        CHECK(log.Count("the previous one stays") == 1);
+        CHECK(store.Refresh().problems == report.problems);
+        CHECK(log.Count("the previous one stays") == 1);
+    }
+
+    // Fixed: taken, and the problem is gone.
+    Write(path, "Plain.\n", 10);
+    const auto report = store.Refresh();
     CHECK(report.problems.empty());
-    CHECK(*instruction.Get() == "Call record_summary.\n");
+    CHECK(store.Get({})->instruction == "Plain.\n");
+}
+
+TEST_CASE("structured: a prompt file that never read is the built-in, summarizing as free text",
+          "[structured]") {
+    // A bundled plugin's registration that throws aborts the server's
+    // startup; the prompt file is the operator's to edit.
+    TempDir dir;
+    Write(dir.path() / "compression-structured.md", "---\nunterminated: frontmatter\nBody\n", 1);
+    PromptStore store(dir.path());
+    const auto prompt = store.Get({});
+    CHECK(prompt->instruction.empty());
+    CHECK(prompt->tool.input_schema == DefaultRecordSummarySchema());
+    const auto report = store.Refresh();
+    REQUIRE(report.problems.size() == 1);
+    CHECK(report.problems.front().find("compactions summarize as free text") != std::string::npos);
+
+    // No file at all: the same, and no problem.
+    TempDir empty;
+    PromptStore none(empty.path());
+    CHECK(none.Get({})->instruction.empty());
+    CHECK(none.Refresh().problems.empty());
 }

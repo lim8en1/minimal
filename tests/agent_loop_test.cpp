@@ -5910,9 +5910,14 @@ namespace {
 void RegisterSummarizeAndStructured(agent::CompactionStrategyRegistry& strategies,
                                     agent::LoopConfig& config) {
     REQUIRE(strategies.Register("summarize", agent::MakeSummarizeCompactionStrategy()));
+    // Registered as the plugin registers it: the summarizer reads the state
+    // its own plugin bound for the preset.
+    strategies.SetAttribution(std::string(compaction_structured::kPluginName));
     REQUIRE(strategies.Register(
         "structured", compaction_structured::MakeStructuredCompactionStrategy(
-                          std::make_shared<common::LiveValue<std::string>>("instruction"))));
+                          std::make_shared<compaction_structured::PromptStore>(
+                              std::filesystem::path("/nonexistent-minimal-prompts")))));
+    strategies.ClearAttribution();
     config.strategy_tool_replies = strategies.StrayCallReplies();
 }
 
@@ -5953,6 +5958,50 @@ TEST_CASE("the session's strategy's request tools ride main requests; a stray ca
     CHECK(answered->is_error);
     CHECK(std::get<llm::TextBlock>(answered->content.front()).text.find("only used") !=
           std::string::npos);
+}
+
+TEST_CASE("a preset's record_summary definition and prompt are the ones the session uses",
+          "[agent_loop][compaction]") {
+    // The plugin's definition builder froze the preset's record_summary on it
+    // at resolve, and its binder the prompt: the request declares the one,
+    // and the compaction validates and renders with the other.
+    agent::LoopConfig config;
+    agent::CompactionStrategyRegistry strategies;
+    RegisterSummarizeAndStructured(strategies, config);
+    Harness h;
+    h.AddTool("read");
+    h.compaction_strategies = &strategies;
+    config.compaction_strategy = "structured";
+    std::vector<std::string> ignored;
+    const auto prompt = std::make_shared<const compaction_structured::StructuredPrompt>(
+        compaction_structured::ParseStructuredPrompt(
+            "---\n"
+            "description: Save the gist.\n"
+            "schema: {type: object, additionalProperties: false, required: [gist],"
+            " properties: {gist: {type: string}}}\n"
+            "render: 'GIST: {{ gist }}'\n"
+            "---\nSay the gist.\n",
+            ignored));
+    agent::AgentPreset preset;
+    preset.tool_definition_overrides["record_summary"] = prompt->tool;
+    preset.plugin_states[std::string(compaction_structured::kPluginName)] = prompt;
+    h.provider.PushResponse(TextResponse("done"));
+    h.provider.PushResponse(ToolUseResponse("rs1", "record_summary", {{"gist", "the gist"}}));
+    h.Build(preset, config);
+
+    (void)h.loop->RunTurn(UserText("go"));
+    const auto& first = h.provider.requests().front();
+    REQUIRE(first.tools.size() == 2);
+    CHECK(first.tools[1].name == "record_summary");
+    CHECK(first.tools[1].description == "Save the gist.");
+    CHECK(first.tools[1].input_schema == prompt->tool.input_schema);
+
+    REQUIRE(h.loop->CompactNow().has_value());
+    const auto& summarizer = h.provider.requests().back();
+    CHECK(std::get<llm::TextBlock>(summarizer.messages.back().content.front()).text ==
+          "Say the gist.\n");
+    CHECK(std::get<llm::TextBlock>(h.loop->history().front().content.front()).text ==
+          "GIST: the gist");
 }
 
 TEST_CASE("a summarize session declares no record_summary, and still answers a stray call to it",
@@ -6153,7 +6202,7 @@ TEST_CASE("a checkpoint resume drops thinking only from the messages the fold ke
 
 TEST_CASE("the record_summary definition stays small: it rides every request",
           "[agent_loop][compaction]") {
-    const auto definition = compaction_structured::MakeRecordSummaryToolDefinition();
+    const auto definition = compaction_structured::MakeDefaultPrompt("")->tool;
     const auto bytes = definition.description.size() + definition.input_schema.dump().size();
     // ~210 estimated tokens at most. Raised from 800 for user_instructions: a
     // field is a deliberate cost; guidance creeping into the schema is not
