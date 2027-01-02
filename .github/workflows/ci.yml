@@ -12,7 +12,7 @@ on:
   # Keeps main's vcpkg cache alive. GitHub evicts a cache unused for 7 days,
   # and only main's is visible to every branch (a PR's cache serves that PR
   # alone) -- after a quiet week every PR paid the cold build. Runs on the
-  # default branch, Linux only (the matrix rule below).
+  # default branch, macOS included (the matrix rule below).
   schedule:
     - cron: "17 4 * * 1"
 
@@ -36,9 +36,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS minutes bill at 10x on a private repo: pushes and PRs build
-        # Linux only; a manual run (Actions -> ci -> Run workflow) adds macOS.
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04"]') }}
+        # Pull requests build Linux only: macOS takes about 30 min warm
+        # against about 4 for Linux. Every other run -- a push to main (the
+        # only branch pushes trigger), the weekly run, a manual one -- adds
+        # macOS, so a macOS-only break shows up on main within a push.
+        os: ${{ fromJSON(github.event_name != 'pull_request' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
     env:

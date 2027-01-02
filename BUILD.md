@@ -197,8 +197,8 @@ Every preset inherits `default`, so all of them need a vcpkg checkout — via
 minimal's own targets -- core, bundled plugins, tests and their fixtures --
 build with `-Wall -Wextra`, and the tree is kept at zero warnings under both
 Clang and GCC. CI enforces it: its builds configure with
-`-DMINIMAL_WERROR=ON` (Linux on every push and PR, macOS too on a manual
-run), so a new warning fails the PR. To build the same way locally:
+`-DMINIMAL_WERROR=ON` (Linux on every push and PR; macOS too on pushes to
+main, the weekly run and a manual run), so a new warning fails the PR. To build the same way locally:
 
 ```sh
 cmake --preset default -DMINIMAL_WERROR=ON
