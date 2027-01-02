@@ -74,7 +74,8 @@ std::shared_ptr<const StructuredPrompt> MakeDefaultPrompt(std::string instructio
 // A prompt file's text read into its prompt. Throws std::runtime_error naming
 // what is wrong: a frontmatter block that does not parse, a key of the wrong
 // type, a schema that does not compile or whose root is not an object, a
-// template that does not compile, a schema without a render. `ignored`
+// template that does not compile, a schema without a render, a key given
+// twice. `ignored`
 // collects the frontmatter keys it does not know (left out, not refused).
 StructuredPrompt ParseStructuredPrompt(std::string_view text, std::vector<std::string>& ignored);
 
@@ -107,6 +108,7 @@ private:
         bool exists = false;
         std::filesystem::file_time_type mtime{};
         std::uintmax_t size = 0;
+        int stat_error = 0;  // the stat's errno-style code, 0 when it succeeded
         // The last good reading; the built-in with no instruction before one.
         std::shared_ptr<const StructuredPrompt> prompt;
         bool good = false;  // a reading succeeded (a missing default file is one)

@@ -56,10 +56,14 @@ render: |
   - {{ item }}
   {% endfor -%}
   {% endif -%}
-  {% if important -%}
+  {% set has_important = false -%}
+  {% for item in important %}{% if item.name != "" and item.why != "" %}{% set has_important = true %}{% endif %}{% endfor -%}
+  {% if has_important -%}
   ## Important
   {% for item in important -%}
+  {% if item.name != "" and item.why != "" -%}
   - {{ item.name }} -- {{ item.why }}{% if item.how != "" %} (how: {{ item.how }}){% endif %}
+  {% endif -%}
   {% endfor -%}
   {% endif -%}
   {% if lessons -%}
