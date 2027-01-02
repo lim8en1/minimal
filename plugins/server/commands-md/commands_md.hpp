@@ -4,11 +4,11 @@
 //
 // Every commands/*.md file becomes a PromptShorthandCommand: the file stem is
 // the command name, the frontmatter declares parameters and data sources, and
-// the body is an INERT render template. The design rule that bounds the whole
-// feature: the body never executes anything.
+// the body is an INERT template (common/template.hpp). The design rule that
+// bounds the whole feature: the body never executes anything.
 // All execution lives in declared `sources`, evaluated in declaration order,
-// flat and independent; the body is a single-pass render of already-evaluated
-// values, and inserted values are never re-scanned.
+// flat and independent; the body renders already-evaluated values, and
+// inserted values are never re-evaluated.
 
 #include <filesystem>
 #include <map>
@@ -23,12 +23,14 @@
 #include "minimal/agent/reload_registry.hpp"
 #include "minimal/commands/command.hpp"
 #include "minimal/commands/replaceable_commands.hpp"
+#include "minimal/common/template.hpp"
 #include "policy.hpp"
 
 namespace minimal::commands_md {
 
-// What a source's stdout is: raw text usable as {name}, or JSON whose declared
-// fields are addressable as {output:name.field}.
+// What a source's stdout is: raw text, or JSON, whose parsed value the body
+// reads as `output.<name>` and a later `run:` entry's declared fields as
+// {output:name.field}. Either way the body's `<name>` is the text.
 enum class SourceOutput { kText, kJson };
 
 // output_cap behavior: pause and ask the operator (with a token estimate,
@@ -55,7 +57,11 @@ struct MdCommandSpec {
     std::vector<std::string> args;   // required, bound to positionals in order
     std::vector<std::string> optional;
     std::vector<Source> sources;
-    std::string body;                // inert template; empty = the sole text source's stdout
+    // The body, compiled at load: a template that does not compile fails
+    // the file there, never at first use. nullopt = no body, the sole text
+    // source's stdout is the prompt.
+    std::optional<common::Template> body;
+    std::size_t body_line = 1;          // the file's line the body starts on
     std::filesystem::path source_file;  // diagnostics only
     // False for a command file discovered from a PROJECT-LOCAL directory (the
     // session's working tree, walked up to the git root -- see ProjectDirs):
@@ -81,6 +87,12 @@ struct MdCommandSpec {
 // any structural problem -- a broken command file must not load as a command
 // that fails at invocation with a mystery.
 MdCommandSpec ParseCommandFile(const std::filesystem::path& path, bool trusted);
+
+// A template error in a command's body, placed in its FILE: "path:line:col:
+// message" (the template counts lines from the body's first), or "path:
+// message" when it has no position.
+std::string TemplateErrorText(const std::filesystem::path& file, std::size_t body_line,
+                              const common::TemplateError& error);
 
 // Builds the command object over a parsed spec. The command re-reads its
 // file whenever the file's stamp (mtime, size) moved since its last read --

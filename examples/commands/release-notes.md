@@ -7,7 +7,7 @@ sources:
     # head's success, and a prompt with no commits would be submitted.
     sh: "tag=$(git describe --tags --abbrev=0) || exit 1; log=$(git log --oneline \"$tag\"..HEAD) || exit 1; printf '%s\\n' \"$log\" | head -n 40"
 ---
-Draft release notes for {version}.
+Draft release notes for {{ version }}.
 
 Commits since the last tag:
-{commits}
+{{ commits }}

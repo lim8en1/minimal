@@ -36,6 +36,7 @@ migrates the config dir as it does for 1.2 (steps below); by hand it is
 | a blank `prompts/compression-structured.md` turned structured compaction off | set `compaction_strategy` to `summarize` (live from `/config`); a blank file now means a free-text summary | [`compaction.*`](#compaction) |
 | the approvals list answered with `a` / `d` / `shift+a` / `shift+d` | digits, as the single permission prompt: `1` allow, `2` deny, `3` allow all, `4` deny all; rebound keys in `keybindings.json` still apply | [keybindings.json](#keybindingsjson) |
 | the session store at v18 | the first 1.3 server migrates it to v20 (a paused session's state is kept); a 1.2 server refuses a database a newer one migrated, so copy the data dir's `sessions.db` first if you may go back | -- |
+| a command body's `{name}`, `{1}`, `{output:s.f}`, `{x\|json}` | a template: `{{ name }}`, `{{ positional.0 }}`, `{{ output.s.f }}`, `{{ json.x }}`; a name not defined is an error, not literal text | [Command bodies are templates](#command-bodies-are-templates) |
 
 ### One `plugins:` map per preset
 
@@ -98,6 +99,32 @@ still applied to a listed target. To keep a target asking, write it as a
 rule in the preset (`permissions: {default: deny, targets: {general:
 ask}}`). A project-local preset's list still only narrows: it denies what it
 leaves out and grants nothing.
+
+### Command bodies are templates
+
+A `commands/*.md` body is a template now
+([commands/](#commands-custom-slash-commands-commands-md-plugin)); the
+placeholder syntax it had is plain text there. `--migrate-config` rewrites
+the config dir's command files (the frontmatter byte for byte, each backed
+up, each listed as written):
+
+| Before | Now |
+|---|---|
+| `{args}` | `{{ args }}` |
+| `{1}`, `{2}`, ... | `{{ positional.0 }}` while a required argument fills it, else `{{ default(positional.1, "") }}` (a position not typed rendered empty) |
+| `{name}` (an argument or a source) | `{{ name }}` |
+| `{output:src.field}` | `{{ output.src.field }}` (`at(output.src, "a key")` for a key that is no name) |
+| `{x\|json}` | `{{ json.x }}`, `{{ json.positional.0 }}`, `{{ json.output.src.field }}` |
+
+Only what the old body filled in is rewritten: a `{token}` naming nothing
+was literal and stays so. A literal `{` that would now open a tag (`{{`,
+`{%`, `{#`) becomes `{{ "{" }}`, so the rewritten file renders the prompt
+the old one did. A source's `run:`/`sh:` keep their `{name}`. A body with
+no old placeholder outside template tags that compiles is taken as a
+template already and left alone; one that does not compile is reported. A
+declared name a template cannot read (`output`, `json`, `positional`, `a.b`,
+`1`) is reported: rename it by hand. A project's `.minimal/commands/` files
+are reported, never rewritten.
 
 ## Upgrading to 1.2
 
@@ -3181,21 +3208,40 @@ sources:                               # execution lives HERE, not in the body
     timeout: 30                        # seconds; default 600; 0 = infinite
     output_cap: {max: 50000, on_exceed: confirm}       # token estimate; confirm|fail
 ---
-Deploy {env} from {branch} per {output:summary.plan}.
+Deploy {{ env }} from {{ branch }} per {{ output.summary.plan }}.
 ```
 
-- **The body is inert.** It is a single-pass render of already-evaluated
-  values: `{name}` (args, optionals, source names, `{args}`, positionals
-  `{1}`..), `{output:source.field}` for JSON sources, and `{name|json}` for
-  any of them as a JSON value (a JSON source or field as itself, anything
-  else as an escaped JSON string -- a body that is a JSON document, e.g. a
-  node preset's input). Inserted values are never
-  re-scanned. Substitution is KNOWN-NAMES-ONLY and lenient: an unknown
-  `{token}` passes through as literal text (identifier-shaped ones warn once
-  per render — that is how a typo surfaces); a truly empty composed prompt,
-  a missing required argument, or a failed source is a hard error and
-  nothing is submitted.
-- **Sources are flat**, evaluated in declaration order. A `run:` argv entry
+- **The body is an inert template**: Jinja's syntax as
+  [inja](https://pantor.github.io/inja/) implements it (`{{ x }}`,
+  `{% if %}`/`{% for %}`, `{# comment #}`, functions such as `default`,
+  `exists`, `length`, `join`), compiled when the file loads -- a body that
+  does not compile refuses the file, with its `file:line:col`. It renders
+  against these values:
+
+  | Name | Value |
+  |---|---|
+  | `args` | the typed arguments joined with spaces |
+  | `positional` | the typed arguments, a list from `positional.0` |
+  | each `args:` / `optional:` name | its argument (an unfilled optional: `""`) |
+  | each source name | its stdout, trailing newlines stripped |
+  | `output.<source>` | a JSON source's parsed stdout (`output.<source>.<field>`) |
+  | `json.<name>` | the JSON text of `args`, an argument or a source (a JSON source: its parsed output), `json.positional.<n>`, `json.output.<source>.<field>` -- for a body that is a JSON document, e.g. a node preset's input |
+
+  A string renders as itself, anything else as its JSON. A name the
+  invocation does not define is an error when the command runs (a position
+  not typed included: `default(positional.2, "")`), naming its
+  `file:line:col`, and nothing is submitted; so is a prompt past 4 MiB. An
+  empty string is true (`{% if x != "" %}`). Single braces are text, and
+  so is a line starting `##`. Inserted values are never re-evaluated; a
+  template reads no file, no other template (`include`/`extends` are
+  refused) and no environment. A declared name must start with a letter or
+  `_` and hold only letters, digits, `_` and `-`; `args`, `positional`,
+  `output`, `json`, `true`, `false`, `null`, `and`, `or`, `in` and `not` are
+  taken. A truly empty composed prompt, a missing required argument, or a
+  failed source is a hard error too.
+- **Sources are flat**, evaluated in declaration order, and name values as
+  `{name}` -- `{args}`, `{1}`.., an argument, a source -- which hands the
+  value to the program (a reference, not a template). A `run:` argv entry
   sees every value so far -- the arguments and each EARLIER source's output
   (`{name}`, `{output:src.field}`); a `sh:` string sees only the user's
   arguments, never generator output. Substitution in argv/scripts is lenient
@@ -3217,10 +3263,12 @@ Deploy {env} from {branch} per {output:summary.plan}.
   tool's `allowed-tools` or `argument-hint`) refuses the file at load, with a
   warning naming the key and the file; `minimal-server --migrate-config`
   lists such files.
-- **Only `{name}` is filled in.** A `$` or a backticked `!` in the body is
-  prose. A `$ARGUMENTS` (opencode's spelling, which an older release
-  rewrote) fails to load, naming `{args}`; `minimal-server --migrate-config`
-  converts old files (see [Coming from opencode](#coming-from-opencode)).
+- **A `$` or a backticked `!` in the body is prose.** A `$ARGUMENTS`
+  (opencode's spelling, which an older release rewrote) fails to load,
+  naming `{{ args }}`; `minimal-server --migrate-config` converts old files
+  (see [Coming from opencode](#coming-from-opencode)), and bodies in the
+  placeholder syntax before templates too
+  ([Command bodies are templates](#command-bodies-are-templates)).
 - **Failures** (nonzero exit, timeout, missing JSON field, declined cap) surface
   as error status lines; nothing is submitted and nothing reaches the model.
 
@@ -3387,8 +3435,9 @@ original):
   under `parameters:` (a `parameters:` key of the same name wins).
   `reasoningEffort` is still sent as written; an OpenAI-compatible backend
   reads `reasoning_effort`.
-- **`commands/*.md`**: `$ARGUMENTS` → `{args}`, `$1`..`$9` → `{1}`..`{9}`,
-  each `` !`cmd` `` → a declared `sh` source (`{cmd1}`, ...); `subtask: true`
+- **`commands/*.md`**: `$ARGUMENTS` → `{{ args }}`, `$1`..`$9` → positions
+  (`{{ default(positional.0, "") }}`, ...), each `` !`cmd` `` → a declared
+  `sh` source (`{{ cmd1 }}`, ...; a `$1` in it is `{1}`); `subtask: true`
   is dropped (`subtask: false` is reported, as a key commands-md does not
   read). Files in the config dir's `.opencode/commands/` are written,
   converted, into `commands/` (new files, so no backup; the originals stay

@@ -33,7 +33,8 @@
 // optional one with exists("name") / existsIn(object, "key"), or default().
 //
 // Consumers: the compaction-structured plugin's summary template; the node
-// plugin's input_template, which renders a node's input into its prompt.
+// plugin's input_template, which renders a node's input into its prompt; and
+// commands-md's command bodies.
 
 #include <cstddef>
 #include <memory>

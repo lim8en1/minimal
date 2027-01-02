@@ -23,6 +23,7 @@
 #include "../../plugins/server/commands-md/commands_md.hpp"
 #include "minimal/agent/agent_preset_frontmatter.hpp"
 #include "minimal/config/frontmatter.hpp"
+#include "minimal/startup/command_body_migration.hpp"
 #include "minimal/testing/temp_dir.hpp"
 #include "skill_registry.hpp"
 
@@ -130,6 +131,12 @@ TEST_CASE("every examples/commands file parses through ParseCommandFile", "[exam
             REQUIRE_NOTHROW(spec = commands_md::ParseCommandFile(path, true));
             CHECK(spec.name == path.stem().string());
             CHECK(!spec.summary.empty());
+            // A body in the placeholder syntax before templates would parse
+            // too (single braces are text) and teach what no longer renders.
+            CHECK_FALSE(startup::TemplateCommandBody(ReadFile(path), path.string()));
+            std::vector<std::string> notes;
+            startup::NoteCommandBody(ReadFile(path), path.string(), "", notes);
+            CHECK(notes.empty());
             // The per-turn override example must actually carry both
             // overrides, or its README row is teaching a no-op.
             if (spec.name == "agent-override") {

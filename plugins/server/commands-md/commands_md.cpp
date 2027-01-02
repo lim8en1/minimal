@@ -202,130 +202,16 @@ RunOutcome RunProcess(const std::vector<std::string>& argv, const std::filesyste
     return outcome;
 }
 
-// --- template rendering --------------------------------------------------------
+// --- source placeholders -------------------------------------------------------
 
-// Single pass, values inserted verbatim, never re-scanned. KNOWN-NAMES ONLY:
-// a {token} that matches a fillable name (positional, declared argument,
-// source name, output field) substitutes; ANYTHING else -- JSON examples, awk
-// programs, shell parameter expansion in the prompt's own prose -- passes
-// through verbatim. The strict predecessor threw on every unknown token,
-// which made brace-bearing prose unusable: a body that merely SHOWED the
-// model a JSON example could never run at all. Typo detection survives for
-// what typos actually look like: an identifier-shaped unknown token warns
-// once per render ({agr} names no argument -- almost certainly a mistyped
-// {arg}), while prose shapes ({"type": ...}, {print $1}) stay quiet.
-//
-// An unknown token emits only its '{' and scanning resumes at the NEXT
-// character, not past the '}': in `{"q": "{args}"}` the first '{' opens no
-// known name, and skipping to the first '}' would swallow the real {args}
-// placeholder inside it. Still single-pass over the template; substituted
-// values are appended and never re-scanned.
-//
-// `{name|json}` inserts the value as a JSON VALUE rather than raw text: a JSON
-// source, or one of its fields, as its own JSON; anything else as a JSON
-// string literal (quoted, escaped). That is what lets a body BE a JSON
-// document -- `{"text": {doc|json}}` -- whatever quotes or newlines the value
-// holds. Still an insertion, never an evaluation.
-constexpr std::string_view kJsonSuffix = "|json";
-
-bool LooksLikePlaceholder(const std::string& token) {
-    if (token.empty()) return false;
-    if (!std::isalnum(static_cast<unsigned char>(token.front())) &&
-        token.front() != '_') {
-        return false;
-    }
-    return std::all_of(token.begin(), token.end(), [](char c) {
-        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '.' ||
-               c == ':' || c == '-';
-    });
-}
-
-// Where the placeholder opened at `open` closes: the next brace, when it is a
-// '}'. Another '{' first means this one is literal text -- a token holds no
-// brace -- so the scan never runs past it, and a body of unmatched braces
-// stays linear instead of rescanning to its end for each one.
+// A `run:` entry's or `sh:` script's {name}: where the one opened at `open`
+// closes -- the next brace, when it is a '}'. Another '{' first means this one
+// is literal text (a token holds no brace), so a scan never runs past it, and
+// text of unmatched braces stays linear instead of rescanning to its end for
+// each one. (The body is a template instead: MdCommandSpec::body.)
 std::size_t TokenClose(const std::string& text, std::size_t open) {
     const auto next = text.find_first_of("{}", open + 1);
     return next != std::string::npos && text[next] == '}' ? next : std::string::npos;
-}
-
-// Appends to the composed prompt, refusing past kMaxPromptBytes.
-void AppendPrompt(std::string& out, std::string_view piece) {
-    if (out.size() + piece.size() > kMaxPromptBytes) {
-        throw std::runtime_error("the composed prompt would be larger than " +
-                                 std::to_string(kMaxPromptBytes / common::kMiB) +
-                                 " MiB; nothing was submitted");
-    }
-    out += piece;
-}
-
-// `json_values`: the JSON text of the values that ARE JSON (a JSON source and
-// its fields), for {name|json}; everything else is encoded as a string.
-std::string RenderTemplate(const std::string& body,
-                           const std::map<std::string, std::string>& values,
-                           const std::map<std::string, std::string>& json_values) {
-    std::string out;
-    out.reserve(body.size());
-    std::set<std::string> warned;
-    std::size_t i = 0;
-    while (i < body.size()) {
-        if (body[i] != '{') {
-            // Up to the next brace in one piece.
-            const auto next = std::min(body.find('{', i), body.size());
-            AppendPrompt(out, std::string_view(body).substr(i, next - i));
-            i = next;
-            continue;
-        }
-        const auto close = TokenClose(body, i);
-        if (close == std::string::npos) {
-            AppendPrompt(out, "{");
-            ++i;
-            continue;
-        }
-        const std::string token = body.substr(i + 1, close - i - 1);
-        if (token.size() > kJsonSuffix.size() && token.ends_with(kJsonSuffix)) {
-            const std::string name = token.substr(0, token.size() - kJsonSuffix.size());
-            if (const auto it = values.find(name); it != values.end()) {
-                const auto as_json = json_values.find(name);
-                // replace, not throw: generator output need not be UTF-8.
-                AppendPrompt(out, as_json != json_values.end()
-                                      ? as_json->second
-                                      : nlohmann::json(it->second).dump(
-                                            -1, ' ', false,
-                                            nlohmann::json::error_handler_t::replace));
-                i = close + 1;
-                continue;
-            }
-            if (LooksLikePlaceholder(name) && warned.insert(token).second) {
-                common::DefaultLogger().warn(
-                    "command body: '{{{}}}' matches no argument or source name; left as "
-                    "literal text",
-                    token);
-            }
-            AppendPrompt(out, "{");
-            ++i;
-            continue;
-        }
-        const auto it = values.find(token);
-        if (it == values.end()) {
-            // Literal, not a mistake -- unless the token is shaped like a
-            // placeholder name, in which case warn (once per render) and pass
-            // it through anyway. A deliberate unknown must not kill the
-            // command; a silent one must not vanish from the log.
-            if (LooksLikePlaceholder(token) && warned.insert(token).second) {
-                common::DefaultLogger().warn(
-                    "command body: '{{{}}}' matches no argument or source name; left as "
-                    "literal text",
-                    token);
-            }
-            AppendPrompt(out, "{");
-            ++i;
-            continue;
-        }
-        AppendPrompt(out, it->second);
-        i = close + 1;
-    }
-    return out;
 }
 
 // Where a placeholder sits in a `sh:` script, as far as quoting goes.
@@ -382,8 +268,9 @@ std::string DescribeArgv(const std::vector<std::string>& argv, bool shell) {
 
 // Substitutes {name} into one `run:` argv entry. LENIENT by design: only
 // KNOWN names substitute; anything else in braces (JSON payloads, awk
-// programs, shell parameter expansion) passes through verbatim, with the
-// same resume-at-the-next-character rule as RenderTemplate. Returns false
+// programs, shell parameter expansion) passes through verbatim. An unknown
+// token gives up only its '{', and the scan resumes at the next character:
+// in `{"q": "{x}"}` the real {x} still substitutes. Returns false
 // when the entry names an unfilled optional -- the caller omits the whole
 // entry, which is what "optional" means on a command line. The entry
 // reaches execve() directly: no shell ever parses it, so the substituted
@@ -684,7 +571,60 @@ std::string JsonValueToText(const nlohmann::json& value) {
     return value.dump();
 }
 
+// A value as JSON text. replace, not throw: generator output need not be
+// UTF-8.
+std::string JsonText(const nlohmann::json& value) {
+    return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+// What the body renders against (docs/CONFIGURATION.md § commands/): every
+// value the invocation has once its sources ran. Strings, so each renders
+// as the text itself; `output` holds a JSON source's parsed value, and
+// `json` each value's JSON text -- a template has no function that writes
+// a string as JSON, and a body that is a JSON document needs one.
+nlohmann::json TemplateData(const MdCommandSpec& spec, const std::vector<std::string>& positional,
+                            const std::map<std::string, std::string>& values,
+                            const nlohmann::json& outputs) {
+    nlohmann::json data = nlohmann::json::object();
+    nlohmann::json& json = data["json"] = nlohmann::json::object();
+    const auto bind = [&](const std::string& name) {
+        const std::string& value = values.at(name);
+        data[name] = value;
+        json[name] = JsonText(value);
+    };
+    bind("args");
+    data["positional"] = positional;
+    json["positional"] = nlohmann::json::array();
+    for (const auto& value : positional) json["positional"].push_back(JsonText(value));
+    for (const auto& name : spec.args) bind(name);
+    for (const auto& name : spec.optional) bind(name);
+    for (const auto& source : spec.sources) bind(source.name);
+    data["output"] = outputs;
+    json["output"] = nlohmann::json::object();
+    for (const auto& source : spec.sources) {
+        if (source.output != SourceOutput::kJson) continue;
+        const nlohmann::json& parsed = outputs.at(source.name);
+        // A JSON source as its parsed value, as `output.<name>` renders it.
+        json[source.name] = JsonText(parsed);
+        nlohmann::json& fields = json["output"][source.name] = nlohmann::json::object();
+        for (const auto& field : source.fields) fields[field] = JsonText(parsed.at(field));
+    }
+    return data;
+}
+
 }  // namespace
+
+std::string TemplateErrorText(const std::filesystem::path& file, std::size_t body_line,
+                              const common::TemplateError& error) {
+    std::string message = error.what();
+    if (error.line() == 0) return file.string() + ": " + message;
+    // what() leads with the template's own "line:col: ".
+    const std::string own =
+        std::to_string(error.line()) + ":" + std::to_string(error.column()) + ": ";
+    if (message.starts_with(own)) message.erase(0, own.size());
+    return file.string() + ":" + std::to_string(body_line + error.line() - 1) + ":" +
+           std::to_string(error.column()) + ": " + message;
+}
 
 // --- the command ---------------------------------------------------------------
 
@@ -759,8 +699,10 @@ public:
         // Unfilled optional names for THIS invocation (command objects are
         // shared across sessions; per-invocation state stays local).
         std::set<std::string> unfilled;
+        // What sources substitute ({name} in a `run:` entry or `sh:` script):
         // args[x] -> positional x+1; optional fills after the required ones;
-        // {args} and {1}.. come along for free.
+        // {args} and {1}.. come along for free. The body renders from the
+        // same values (TemplateData).
         std::map<std::string, std::string> values;
         std::string joined;
         for (std::size_t i = 0; i < args.positional.size(); ++i) {
@@ -769,12 +711,12 @@ public:
             values[std::to_string(i + 1)] = args.positional[i];
         }
         values["args"] = joined;
-        // A position the invocation did not supply renders EMPTY: `{2}` left
-        // in the prompt as a literal was neither the argument nor nothing.
-        // Every all-digit name is a position (the reserved-name check), so
-        // every one the file writes is bound.
+        // A position the invocation did not supply substitutes EMPTY: `{2}`
+        // left in a command line as a literal was neither the argument nor
+        // nothing. No declared name is all digits (a template could not read
+        // it), so every position a source writes is bound.
         // One pass: each `}` closes the nearest `{` before it, as a token
-        // does. `{N|json}` is position N too.
+        // does.
         const auto bind_positions = [&values](const std::string& text) {
             std::size_t open = std::string::npos;
             for (auto at = text.find_first_of("{}"); at != std::string::npos;
@@ -784,9 +726,8 @@ public:
                     continue;
                 }
                 if (open == std::string::npos) continue;
-                std::string_view token(text.data() + open + 1, at - open - 1);
+                const std::string_view token(text.data() + open + 1, at - open - 1);
                 open = std::string::npos;
-                if (token.ends_with(kJsonSuffix)) token.remove_suffix(kJsonSuffix.size());
                 if (!token.empty() && std::all_of(token.begin(), token.end(), [](char c) {
                         return c >= '0' && c <= '9';
                     })) {
@@ -794,7 +735,6 @@ public:
                 }
             }
         };
-        bind_positions(spec.body);
         for (const auto& source : spec.sources) {
             bind_positions(source.script);
             for (const auto& entry : source.argv) bind_positions(entry);
@@ -809,7 +749,7 @@ public:
         }
         for (std::size_t i = 0; i < spec.optional.size(); ++i) {
             const std::size_t at = spec.args.size() + i;
-            // An unfilled optional binds as EMPTY for the template (rendering
+            // An unfilled optional binds as EMPTY for the body (rendering
             // nothing) and is recorded unfilled for the argv rule below (its
             // entry is omitted, not emptied).
             if (at < args.positional.size()) {
@@ -830,9 +770,9 @@ public:
         // still sees the full, growing `values` map, since it reaches
         // execve() directly and no shell ever reinterprets it.
         const std::map<std::string, std::string> arg_values = values;
-        // The JSON text of the values that ARE JSON (a JSON source, its
-        // fields), for {name|json}; filled as sources run.
-        std::map<std::string, std::string> json_values;
+        // Each JSON source's parsed output, for the body's `output.<name>`;
+        // filled as sources run.
+        nlohmann::json outputs = nlohmann::json::object();
 
         // --- evaluate sources, in declaration order ------------------------------
         try {
@@ -1029,13 +969,10 @@ public:
                                                         "' output is missing field '" + field +
                                                         "'");
                         }
-                        const std::string key = "output:" + source.name + "." + field;
-                        values[key] = JsonValueToText(parsed.at(field));
-                        json_values[key] = parsed.at(field).dump(
-                            -1, ' ', false, nlohmann::json::error_handler_t::replace);
+                        values["output:" + source.name + "." + field] =
+                            JsonValueToText(parsed.at(field));
                     }
-                    json_values[source.name] =
-                        parsed.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+                    outputs[source.name] = std::move(parsed);
                 }
                 // Trailing newlines are echo/process artifacts, not prompt
                 // content: strip them so a source inserted mid-sentence does
@@ -1049,7 +986,7 @@ public:
 
             // --- compose ---------------------------------------------------------
             std::string prompt;
-            if (spec.body.empty()) {
+            if (!spec.body) {
                 // Whole-stdout mode: the sole text source's output IS the prompt.
                 const Source* text_source = nullptr;
                 for (const auto& source : spec.sources) {
@@ -1067,7 +1004,17 @@ public:
                 }
                 prompt = values.at(text_source->name);
             } else {
-                prompt = RenderTemplate(spec.body, values, json_values);
+                try {
+                    prompt = spec.body->Render(
+                        TemplateData(spec, args.positional, values, outputs), kMaxPromptBytes);
+                } catch (const common::TemplateError& error) {
+                    // An undefined name, a function given the wrong type, a
+                    // prompt past the cap: where in the file, for its author.
+                    return CommandResult::Error(
+                        "/" + spec.name + ": " +
+                        TemplateErrorText(spec.source_file, spec.body_line, error) +
+                        "; nothing was submitted");
+                }
             }
 
             if (prompt.find_first_not_of(" \t\r\n") == std::string::npos) {

@@ -68,6 +68,22 @@ the project walk.
   launcher (`src/server/sidecar`), with an allowlisted environment and stdin
   at `/dev/null`.
 
+## Body
+
+A template (the SDK's `minimal/common/template.hpp`: Jinja's syntax as inja
+implements it), compiled when the file loads or is re-read: one that does not
+compile leaves the file out, with its `file:line:col`, at startup, `/reload`
+and `--check`. It renders against the invocation's values -- `args`,
+`positional`, each declared argument and source, `output.<source>` for a
+JSON source, `json.<name>` for JSON text (the table is CONFIGURATION.md
+§ commands/) -- built per invocation; the template renders no more than
+`kMaxPromptBytes` (policy.hpp). A name the invocation does not define is an
+error at invocation, placed in the file, and nothing is submitted. A source's
+`run:`/`sh:` keep `{name}` references: those pass a value to a program, they
+are not templates. A body in the placeholder syntax before templates
+(`{name}`, `{output:s.f}`, `{x|json}`) is rewritten by
+`minimal-server --migrate-config`.
+
 ## Frontmatter
 
 `description`, `args`, `optional`, `model`, `agent` and `sources` (each

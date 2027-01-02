@@ -36,10 +36,15 @@
 // models.<id>.limit/options/name) becomes core's shape; settings.json's
 // small_model becomes compaction.compaction_model; a preset's top-level
 // temperature/top_p/reasoningEffort move under `parameters:`; a command
-// file's $ARGUMENTS, $1..$9 and !`cmd` become {args}, {1}..{9} and declared
-// `sh` sources (commands/ in place; the config dir's .opencode/commands/
-// into commands/). A project's own files (`project_root` and its ancestors
-// up to the git root) are reported, never rewritten.
+// file's $ARGUMENTS, $1..$9 and !`cmd` become {{ args }}, positions and
+// declared `sh` sources (commands/ in place; the config dir's
+// .opencode/commands/ into commands/). A project's own files (`project_root`
+// and its ancestors up to the git root) are reported, never rewritten.
+//
+// And commands-md's bodies, templates now: a body in the placeholder syntax
+// before that ({name}, {output:s.f}, {x|json}) is rewritten as the template
+// that renders the same (command_body_migration.hpp); a project's are
+// reported.
 //
 // And what moved from core into the subagents plugin: settings.json's
 // max_concurrent_subagents and default_subagent_model become
