@@ -33,6 +33,9 @@ migrates the config dir as it does for 1.2 (steps below); by hand it is
 | a preset's `tools:`, `plugins:` list, `tool_config:`, `tool_sources:` | one `plugins:` map, an entry per plugin: `{enabled_tools, permissions, options}` | [One `plugins:` map per preset](#one-plugins-map-per-preset) |
 | `tool_config: {subagents: {allowed: [...]}}` (and the map's first form, `subagents: {options: {allowed: [...]}}`) | `subagents: {permissions: [...]}`: the presets listed are allowed, every other denied -- and a listed one now starts without asking even where `plugins.d/subagents.json` asks or denies | [Spawn targets are permissions](#spawn-targets-are-permissions) |
 | `settings.json` `compaction.estimate_zero_usage` | removed: a round the backend reports no usage for is counted by the token counter (`tokens.counter`); `--migrate-config` drops the key and, where it was `false`, says `tokens.counter: ""` is how to count nothing (it does not set it) | [Token counting](#tokens) |
+| a blank `prompts/compression-structured.md` turned structured compaction off | set `compaction_strategy` to `summarize` (live from `/config`); a blank file now means a free-text summary | [`compaction.*`](#compaction) |
+| the approvals list answered with `a` / `d` / `shift+a` / `shift+d` | digits, as the single permission prompt: `1` allow, `2` deny, `3` allow all, `4` deny all; rebound keys in `keybindings.json` still apply | [keybindings.json](#keybindingsjson) |
+| the session store at v18 | the first 1.3 server migrates it to v20 (a paused session's state is kept); a 1.2 server refuses a database a newer one migrated, so copy the data dir's `sessions.db` first if you may go back | -- |
 
 ### One `plugins:` map per preset
 
