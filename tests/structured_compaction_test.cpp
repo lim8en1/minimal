@@ -182,6 +182,11 @@ OldSummary OldParse(const nlohmann::json& input) {
     summary.next_steps = OldStrings(input.at("next_steps"));
     summary.topics = OldStrings(input.at("topics"));
     for (const auto& item : input.at("important")) {
+        // The old renderer skipped an entry with a blank name or why.
+        if (IsBlank(item.at("name").get<std::string>()) ||
+            IsBlank(item.at("why").get<std::string>())) {
+            continue;
+        }
         const auto how = item.at("how").get<std::string>();
         summary.important.push_back(OldImportant{item.at("name").get<std::string>(),
                                                  item.at("why").get<std::string>(),
@@ -330,6 +335,9 @@ TEST_CASE("structured: a prompt file's frontmatter is checked when it is read", 
     CHECK_THROWS_WITH(Parse("---\nschema: [a]\nrender: x\n---\nb\n"),
                       Catch::Matchers::ContainsSubstring("schema must be a map"));
     CHECK_THROWS(Parse("---\nunterminated: frontmatter\nb\n"));
+    // A key given twice is not last-wins: which one meant is unknowable.
+    CHECK_THROWS_WITH(Parse("---\ndescription: a\ndescription: b\n---\nb\n"),
+                      Catch::Matchers::ContainsSubstring("'description' is given twice"));
     // An include would read a file: refused at compile.
     CHECK_THROWS_WITH(Parse("---\nrender: '{% include \"x\" %}'\n---\nb\n"),
                       Catch::Matchers::ContainsSubstring("include"));
@@ -494,8 +502,9 @@ TEST_CASE("compact_messages_structured: a template that fails is kept as framed 
     const std::string text =
         SummaryText(compact_messages_structured(MixedHistory(), provider, Params(10), prompt));
     CHECK(text.starts_with(kSummaryFraming));
-    CHECK(nlohmann::json::parse(text.substr(kSummaryFraming.size())).at("current_task") ==
-          "the task");
+    // All of the call, normalized, and nothing else.
+    CHECK(nlohmann::json::parse(text.substr(kSummaryFraming.size())) ==
+          NormalizeSummary(Full({{"current_task", "the task"}})));
     CHECK(log.Count("the summary template failed") == 1);
     CHECK(log.Count("no_such_field") == 1);
 
@@ -531,20 +540,26 @@ TEST_CASE("compact_messages_structured: a call that carries no text is refused",
 
 TEST_CASE("structured: the summary's emptiness and normalization are generic", "[structured]") {
     CHECK(IsEmptySummary(nlohmann::json::object()));
-    CHECK(IsEmptySummary(nlohmann::json{
-        {"a", ""}, {"b", Arr({" "})}, {"c", nlohmann::json{{"d", 3}, {"f", ""}}}, {"e", true}}));
+    CHECK(IsEmptySummary(nlohmann::json{{"a", ""},
+                                        {"b", Arr({" ", nullptr})},
+                                        {"c", nlohmann::json{{"d", nullptr}, {"f", ""}}}}));
     CHECK_FALSE(IsEmptySummary(
         nlohmann::json{{"a", ""}, {"b", Arr({nlohmann::json{{"c", "x"}, {"d", ""}}})}}));
+    // A number or a boolean is a value a custom schema summarizes with.
+    CHECK_FALSE(IsEmptySummary(nlohmann::json{{"a", ""}, {"progress", 0}}));
+    CHECK_FALSE(IsEmptySummary(nlohmann::json{{"a", ""}, {"c", nlohmann::json{{"blocked", false}}}}));
 
     const auto normalized = NormalizeSummary(nlohmann::json{
         {"text", " \t"},
         {"list", Arr({"", "kept", " ", 0, false})},
-        {"objects", Arr({nlohmann::json{{"name", " "}, {"n", 1}},
+        {"objects", Arr({nlohmann::json{{"name", " "}, {"note", ""}},
+                         nlohmann::json{{"name", " "}, {"n", 1}},
                          nlohmann::json{{"name", "n"}, {"n", 2}}})},
         {"nested", nlohmann::json{{"deep", Arr({"", "x"})}, {"k", "v"}}}});
     CHECK(normalized == nlohmann::json{{"text", ""},
                                        {"list", Arr({"kept", 0, false})},
-                                       {"objects", Arr({nlohmann::json{{"name", "n"}, {"n", 2}}})},
+                                       {"objects", Arr({nlohmann::json{{"name", ""}, {"n", 1}},
+                                                        nlohmann::json{{"name", "n"}, {"n", 2}}})},
                                        {"nested", nlohmann::json{{"deep", Arr({"x"})}, {"k", "v"}}}});
 }
 
@@ -810,10 +825,17 @@ TEST_CASE("MakeStructuredCompactionStrategy: same cut selection as summarize, st
     CHECK(structured.cut_selector(history, 0, none) == 5);
     CHECK(structured.cut_selector(history, 100, none) == summarize.cut_selector(history, 100, none));
     // Declared whatever the prompt file holds (here: none): an instruction
-    // added or blanked at /reload must not move the tools array.
+    // added or blanked at /reload must not move the tools array. A preset's
+    // own reading replaces it, at resolve.
     REQUIRE(structured.request_tools.size() == 1);
     CHECK(structured.request_tools.front().input_schema == DefaultRecordSummarySchema());
     CHECK_FALSE(structured.stray_call_reply.empty());
+    Write(dir.path() / "compression-structured.md", kCustomPrompt, 1);
+    const auto store = std::make_shared<PromptStore>(dir.path());
+    const auto with_file = MakeStructuredCompactionStrategy(store);
+    (void)store->Get({});
+    REQUIRE(with_file.request_tools.size() == 1);
+    CHECK(with_file.request_tools.front().input_schema == DefaultRecordSummarySchema());
 }
 
 TEST_CASE("the structured strategy summarizes with the prompt its session's preset bound",
@@ -877,14 +899,19 @@ TEST_CASE("structured: a preset's options select its prompt file", "[structured]
     const agent::PresetToolEnv env;
     const std::filesystem::path root;
     const auto state = binder(PresetStateContext{key, &gist});
+    const auto build = MakeRecordSummaryDefinitionBuilder(store);
     const llm::ToolDefinition declared =
-        BuildRecordSummaryDefinition(PresetToolContext{preset, key, env, root, state.get()});
+        build(PresetToolContext{preset, key, env, root, state.get()});
     CHECK(declared.name == "record_summary");
     CHECK(declared.description == "Record the gist of the conversation.");
     CHECK(declared.input_schema == selected->tool.input_schema);
-    // A preset this plugin bound nothing for declares the built-in.
-    CHECK(BuildRecordSummaryDefinition(PresetToolContext{preset, key, env, root, nullptr})
-              .input_schema == DefaultRecordSummarySchema());
+    // A preset this plugin bound nothing for declares the default file's,
+    // which the strategy then summarizes with.
+    CHECK(build(PresetToolContext{preset, key, env, root, nullptr}).input_schema ==
+          DefaultRecordSummarySchema());
+    Write(dir.path() / "compression-structured.md", kCustomPrompt, 2);
+    CHECK(build(PresetToolContext{preset, key, env, root, nullptr}).input_schema ==
+          Parse(kCustomPrompt).tool.input_schema);
 
     // Refused at resolve: a name with no file, a path, an unknown key, a
     // non-string name.
@@ -930,8 +957,10 @@ TEST_CASE("structured: a reload re-reads the prompt files and says what changed"
     std::filesystem::remove(path);
     report = store.Refresh();
     CHECK(report.problems.empty());
-    REQUIRE(report.changed.size() == 2);
-    CHECK(report.changed.back().find("free text") != std::string::npos);
+    CHECK(report.changed ==
+          std::vector<std::string>{
+              "record_summary schema changed",
+              "structured compaction prompt is empty; compactions summarize as free text"});
     CHECK(store.Get({})->instruction.empty());
     CHECK(store.Get({})->tool.input_schema == DefaultRecordSummarySchema());
 
@@ -940,9 +969,10 @@ TEST_CASE("structured: a reload re-reads the prompt files and says what changed"
     (void)store.Get("gist");
     Write(dir.path() / "gist.md", "Plain now.\n", 5);
     report = store.Refresh();
-    CHECK(std::find(report.changed.begin(), report.changed.end(),
-                    "record_summary schema changed (structured compaction prompt 'gist')") !=
-          report.changed.end());
+    CHECK(report.changed ==
+          std::vector<std::string>{
+              "record_summary schema changed (structured compaction prompt 'gist')",
+              "structured compaction prompt 'gist' re-read"});
 }
 
 TEST_CASE("structured: an invalid schema or template keeps the last good prompt",
@@ -973,11 +1003,15 @@ TEST_CASE("structured: an invalid schema or template keeps the last good prompt"
         CHECK(log.Count("the previous one stays") == 1);
     }
 
-    // Fixed: taken, and the problem is gone.
+    // Fixed: taken, the problem gone, and the change against the last good
+    // one reported.
     Write(path, "Plain.\n", 10);
     const auto report = store.Refresh();
     CHECK(report.problems.empty());
+    CHECK(report.changed == std::vector<std::string>{"record_summary schema changed",
+                                                     "structured compaction prompt re-read"});
     CHECK(store.Get({})->instruction == "Plain.\n");
+    CHECK(store.Get({})->tool.input_schema == DefaultRecordSummarySchema());
 }
 
 TEST_CASE("structured: a prompt file that never read is the built-in, summarizing as free text",

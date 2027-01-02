@@ -85,7 +85,7 @@ bool IsEmptySummary(const nlohmann::json& summary) {
         return std::all_of(summary.begin(), summary.end(),
                            [](const nlohmann::json& value) { return IsEmptySummary(value); });
     }
-    return true;
+    return summary.is_null();
 }
 
 std::optional<CompactionResult> compact_messages_structured(

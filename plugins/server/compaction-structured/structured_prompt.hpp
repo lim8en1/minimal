@@ -135,8 +135,10 @@ inline const StructuredPrompt* StructuredPromptOf(const void* preset_state) {
     return static_cast<const StructuredPrompt*>(preset_state);
 }
 
-// record_summary as the preset declares it: its prompt's tool, the
-// built-in's when it bound none.
-llm::ToolDefinition BuildRecordSummaryDefinition(const agent::PresetToolContext& preset);
+// record_summary as a preset declares it: the tool of the prompt it bound,
+// or -- bound none -- of `store`'s default prompt, the one the strategy then
+// summarizes with.
+agent::PresetToolDefinitionBuilder MakeRecordSummaryDefinitionBuilder(
+    std::shared_ptr<PromptStore> store);
 
 }  // namespace minimal::compaction_structured

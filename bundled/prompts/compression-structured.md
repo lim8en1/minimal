@@ -1,7 +1,8 @@
 ---
 # The record_summary tool: its description, its input schema and the summary
-# text rendered from a call's input. All three are optional; left out, each
-# is the built-in one, which is what is spelled out here. The plugin's README
+# text rendered from a call's input. Each is optional; left out, it is the
+# built-in one, which is what is spelled out here. A schema needs a render
+# beside it: delete both to go back to the built-in pair. The plugin's README
 # has the reference.
 description: Record the context summary. Only call this when the harness asks for one.
 schema:

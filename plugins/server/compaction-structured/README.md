@@ -116,8 +116,8 @@ evaluated again.
   a free-text summary of the call's input, as JSON under core's framing
   line, logged: a compaction never fails because of the schema or the
   template.
-- A call whose input carries no text (every string blank, every list empty)
-  is refused, and the compaction is retried next turn.
+- A call whose input carries nothing (every string blank, every list empty,
+  no number or boolean) is refused, and the compaction is retried next turn.
 - A model that answers in text instead gets a framed free-text summary
   (logged). A custom compression prompt (preset `compression_prompt:` or
   `/compact <name>`) is sent in place of the body, with the session's tools
