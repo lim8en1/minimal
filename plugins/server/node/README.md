@@ -46,8 +46,8 @@ echo '{"text":"Total 12.50 EUR"}' \
   (see Input template).
 
 Both schemas compile, and are checked against the draft-7 meta-schema, when
-the preset is resolved, and so does the input template. A broken contract fails the preset when it is
-selected, not on the first turn. Schemas must be self-contained: a `$ref`
+the preset is resolved; the input template compiles then too. A broken
+contract fails the preset when it is selected, not on the first turn. Schemas must be self-contained: a `$ref`
 outside the schema is refused.
 
 ## Configuration
@@ -69,13 +69,14 @@ plugins:
                                # root is `type: object`: it becomes the
                                # tool's parameters
       description: "..."       # optional: appended to submit_result's description
-      input_template: |        # optional: the prompt the input becomes
-        ...                    # (needs input_schema; see Input template)
+      input_template: "..."    # optional, needs input_schema: the prompt
+                               # the input becomes (see Input template)
 ```
 
 Another key in `options` is an error. The options are read once per
-preset, when it resolves: both schemas compile there, and an unknown key or
-a schema that does not compile fails the preset, naming it -- no session
+preset, when it resolves: both schemas and the input template compile
+there, and an unknown key, a schema or a template that does not compile
+fails the preset, naming it -- no session
 ever runs with a broken contract. A preset without `node` options is not
 a node, and the plugin does nothing
 for it. See `examples/agents/node-extract.md`.
@@ -114,78 +115,6 @@ for it. See `examples/agents/node-extract.md`.
   sends a forcing request without `thinking`: under `required` that is every
   request, under `final` the requests that demand a call (the reminder's and
   the yank's; never the last round's nudge).
-
-### Input template
-
-Without `input_template` the node's prompt is its input document as sent.
-With one, the input is checked against `input_schema` first, then rendered
-through the template, and the text is the prompt the run receives. This
-happens on both ways in: a `minimal run` prompt (the input gate replaces it)
-and a node spawned as a subagent (the `subagents` plugin seeds the child
-with it, through the exported contract). The model sees the prompt, never
-the JSON. The system prompt (the body) is not templated, so the prompt cache
-holds across inputs.
-
-The syntax is Jinja's, as the SDK's template module implements it
-(`minimal/common/template.hpp`): `{{ ... }}` values, `{% if %}` and
-`{% for %}`, filters like `upper`, `join`, `default`. The input is
-`input`, whatever its type, so an array or a string schema works as well as
-an object. A value is inserted as text and never evaluated again, and the
-prompt is not scanned for `@`-mentions, so a value naming a file does not
-inline it. `{% include %}` and `{% extends %}` are refused.
-
-```yaml
-plugins:
-  node:
-    options:
-      input_schema:
-        type: object
-        required: [priority, items]
-        properties:
-          priority: {type: string, enum: [low, high]}
-          items:
-            type: array
-            items:
-              type: object
-              required: [name, qty]
-              properties:
-                name: {type: string}
-                qty: {type: integer}
-          note: {type: string}
-      input_template: |
-        Priority: {{ upper(input.priority) }}
-        {% for item in input.items %}- {{ item.name }} x{{ item.qty }}
-        {% endfor %}{% if existsIn(input, "note") %}Note: {{ input.note }}
-        {% endif -%}
-```
-
-`{"priority": "high", "items": [{"name": "bolt", "qty": 4}, {"name": "nut",
-"qty": 2}]}` becomes:
-
-```text
-Priority: HIGH
-- bolt x4
-- nut x2
-```
-
-Errors:
-
-- A template that does not compile fails the preset when it resolves (at
-  startup, `/reload` and `--check`), naming the preset and the spot:
-  `agent preset 'orders': plugins: node: options.input_template does not
-  compile: <line>:<col>: <what>`.
-- The input schema is checked first. An input that breaks it is rejected with
-  the violations, before the template is asked.
-- A name the input does not define is an error, not an empty string. A typo
-  must not render as silence. An optional field is tested with
-  `existsIn(input, "note")` or given a `default(input.note, "")`. An input
-  that does not render is rejected like a violation (`minimal run` exits 65;
-  a spawn is refused), with the template's line:col. So is one that renders
-  to nothing but blanks.
-- Note that an empty string is true in a test: compare it, `!= ""`.
-
-A continuation (`--resume <id> "continue"`, steered text) is not rendered:
-the task's prompt was made when it started.
 
 A node that starts background work (`bash` or `python_exec` with
 `detach: true`, or still running past the foreground wait, a non-blocking
@@ -229,6 +158,80 @@ seeded turn (another session's model wrote it), which skips the turn gates.
 The `subagents` plugin checks it instead, through this plugin's exported
 contract (below), before the child starts. Its `submit_result` contract
 holds either way.
+
+## Input template
+
+Without `input_template` the node's prompt is its input document as sent.
+With one, the input is checked against `input_schema` first, then rendered
+through the template, and the text is the prompt the run receives. This
+happens on both ways in: a `minimal run` prompt (the input gate replaces it)
+and a node spawned as a subagent (the `subagents` plugin seeds the child
+with it, through the exported contract). The model sees the rendered
+prompt, not the input document. The system prompt (the body) is not templated, so the prompt cache
+holds across inputs.
+
+The syntax is Jinja's, as the SDK's template module implements it
+(`minimal/common/template.hpp`): `{{ ... }}` values, `{% if %}` and
+`{% for %}`, functions like `upper(x)`, `join(list, ", ")`, `default(x, "y")`.
+The input is `input`, whatever its type, so a schema whose root is an array
+or a string works as well as an object. A value is inserted as text and never evaluated again, and the
+prompt is not scanned for `@`-mentions, so a value naming a file does not
+inline it. `{% include %}` and `{% extends %}` are refused.
+
+```yaml
+plugins:
+  node:
+    options:
+      input_schema:
+        type: object
+        required: [priority, items]
+        properties:
+          priority: {type: string, enum: [low, high]}
+          items:
+            type: array
+            items:
+              type: object
+              required: [name, qty]
+              properties:
+                name: {type: string}
+                qty: {type: integer}
+          note: {type: string}
+      input_template: |
+        Priority: {{ upper(input.priority) }}
+        {% for item in input.items %}- {{ item.name }} x{{ item.qty }}
+        {% endfor %}{% if existsIn(input, "note") %}Note: {{ input.note }}
+        {% endif -%}
+```
+
+`{"priority": "high", "items": [{"name": "bolt", "qty": 4}, {"name": "nut",
+"qty": 2}]}` becomes:
+
+```text
+Priority: HIGH
+- bolt x4
+- nut x2
+```
+
+Errors:
+
+- A template that does not compile fails the preset when it resolves (at
+  startup, `/reload` and `--check`), naming the preset and the spot:
+  `agent preset 'orders': plugins: node: options.input_template does not
+  compile: <line>:<col>: <what>` (a refused `{% include %}` or
+  `{% extends %}` has no position).
+- The input schema is checked first. An input that breaks it is rejected with
+  the violations, before the template is asked.
+- A name the input does not define is an error, not an empty string. A typo
+  must not render as silence. An optional field is tested with
+  `existsIn(input, "note")` or given a `default(input.note, "")`. An input
+  that does not render is rejected like a violation (`minimal run` exits 65;
+  a spawn is refused), with the template's line:col. So is one whose prompt
+  would be blank, or past the template module's output cap (1 MiB); those
+  carry no position.
+- An empty string is true in a test: compare it, `!= ""`.
+
+A continuation (`--resume <id> "continue"`, steered text) is not rendered:
+the task's prompt was made when it started.
 
 ## Exported contract
 

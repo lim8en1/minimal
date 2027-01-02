@@ -63,7 +63,8 @@ struct TurnGateRequest {
     std::string session_id;
     // The preset this turn runs under (a per-turn override included).
     const AgentPreset& preset;
-    // The prompt as the client sent it, before @-mention expansion.
+    // The prompt as the client sent it, before @-mention expansion -- or as
+    // an earlier gate replaced it (TurnGateVerdict::prompt).
     const std::string& prompt;
     // The turn continues the session's task: it has a history, and its last
     // turn ran under this same preset (`minimal run --resume <id> ...`, a

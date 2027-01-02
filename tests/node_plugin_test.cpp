@@ -623,6 +623,7 @@ TEST_CASE("node: the input gate renders a validated input into the task's prompt
     // An optional field the template tests for.
     const auto noted = Verdict(
         *gate, preset, R"({"priority": "low", "items": [], "note": "{{ input.priority }}"})");
+    CHECK_FALSE(noted.rejection.has_value());
     // Inserted as text, never evaluated again.
     CHECK(noted.prompt == std::optional<std::string>("Priority: LOW\nNote: {{ input.priority }}\n"));
 }
@@ -660,9 +661,10 @@ TEST_CASE("node: an input the template cannot render is an input error, with its
                    Catch::Matchers::ContainsSubstring("note"));
     CHECK_FALSE(verdict.prompt.has_value());
     // With the field given, the same template renders.
-    CHECK(Verdict(*gate, preset,
-                  R"({"priority": "low", "items": [], "note": "rush"})")
-              .prompt == std::optional<std::string>("Priority: low\nNote: rush"));
+    const auto given =
+        Verdict(*gate, preset, R"({"priority": "low", "items": [], "note": "rush"})");
+    CHECK_FALSE(given.rejection.has_value());
+    CHECK(given.prompt == std::optional<std::string>("Priority: low\nNote: rush"));
 
     // A blank prompt is no prompt: the providers refuse one.
     const auto blank = Verdict(*gate, OrderPreset("{% for item in input.items %}x{% endfor %}\n"),
@@ -692,8 +694,9 @@ TEST_CASE("node: another plugin gets the prompt an input becomes", "[node][input
     const auto plain = contracts->PromptFor(NodePreset().plugin_states, {{"text", "x"}});
     CHECK(plain.error.empty());
     CHECK_FALSE(plain.text.has_value());
-    CHECK_FALSE(contracts->PromptFor(agent::AgentPreset{}.plugin_states, {{"text", "x"}})
-                    .text.has_value());
+    const auto no_node = contracts->PromptFor(agent::AgentPreset{}.plugin_states, {{"text", "x"}});
+    CHECK(no_node.error.empty());
+    CHECK_FALSE(no_node.text.has_value());
 
     const auto undefined = contracts->PromptFor(OrderPreset("{{ input.note }}").plugin_states,
                                                 nlohmann::json::parse(kOrder));
@@ -1037,10 +1040,21 @@ TEST_CASE("node e2e: an input the template cannot render is rejected before any 
     f.preset = OrderPreset("{{ input.note }}");
     f.Start();
 
-    const auto completed = f.RunTurn(kOrder);
+    REQUIRE(f.session->SubmitTurn(kOrder));
+    REQUIRE(f.session->WaitForIdleForTesting(5s));
+    std::optional<v1::TurnCompletedEvent> completed;
+    std::string reason;
+    for (const auto& event : f.stream->Drain()) {
+        if (event.has_error()) reason = event.error().message();
+        if (event.has_turn_completed()) completed = event.turn_completed();
+    }
 
     REQUIRE(completed.has_value());
     CHECK(completed->stop_reason() == v1::STOP_REASON_REJECTED);
+    // The node's own reason, not a failed gate's.
+    CHECK_THAT(reason, Catch::Matchers::ContainsSubstring("does not render") &&
+                           Catch::Matchers::ContainsSubstring("1:") &&
+                           !Catch::Matchers::ContainsSubstring("failed"));
     CHECK(f.provider->call_count() == 0);
     CHECK(f.store->messages.empty());
 }
