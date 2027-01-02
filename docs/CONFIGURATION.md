@@ -570,13 +570,35 @@ When and how a session's history is compacted. Was `memory` (see
 Compaction instructions are prompt files in the config dir, sent verbatim as
 the last message of the summarizer request: `prompts/compression.md` (free
 text; also the fallback) and `prompts/compression-structured.md` (the
-`structured` strategy's `record_summary` instruction and field guidance).
-Both are seeded from `bundled/prompts/` and never overwritten; a missing or
-blank `compression-structured.md` makes the compaction-structured plugin log a
-warning at load, and the structured strategy summarizes as free text (its
-`record_summary` tool stays declared). An instruction added, edited or blanked
-reaches the next compaction after a session start or `/reload`. To turn the
-structured strategy off, set `compaction_strategy` to `summarize`.
+`structured` strategy's). Both are seeded from `bundled/prompts/` and never
+overwritten.
+
+`compression-structured.md`'s body is the instruction; its frontmatter, all
+optional, is `record_summary` itself: `description` (the tool description),
+`schema` (its input schema, JSON Schema draft-7 written as YAML) and `render`
+(a Jinja-style template over the call's input that produces the summary
+text). A key left out is the built-in one, so a file without frontmatter runs
+as before; the seeded file spells the built-in out as an editable example,
+and a `schema` of your own needs a `render` of its own. The schema is sent
+`strict` when strict tool mode can take it (every object closed and fully
+required), otherwise non-strict (logged). Each call is validated against it;
+a call that does not match, or that the template cannot render, becomes a
+free-text summary of the call's input (logged), so a compaction never fails
+because of either. The [compaction-structured
+README](../plugins/server/compaction-structured/README.md#the-prompt-file) has
+the reference and a full example.
+
+The file is re-read at each session start and `/reload`, frontmatter and body
+together. A changed schema changes the declared tool, which `/reload` reports
+as `record_summary schema changed` (the next request is a prompt-cache miss
+once). A file that no longer loads (a schema that does not compile, a
+template with a syntax error) keeps the last good reading and logs why; one
+that never loaded, like a missing or blank one, makes the strategy summarize
+as free text, with `record_summary` still declared. `minimal-server --check`
+reports a default file that does not load. A preset can pick another file:
+`plugins: {compaction-structured: {options: {prompt: <name>}}}`
+([agent presets](#agents-and-prompts)). To turn the structured strategy off, set
+`compaction_strategy` to `summarize`.
 
 Auto-compaction guards (manual `/compact` skips the first two):
 
@@ -2885,6 +2907,24 @@ wallpaper (`#333333`). They are not meant for light backdrops.
         scopes:
           global: read        # off | read | read_write
           project: read_write
+  ```
+
+- **`plugins: {compaction-structured: {options: {prompt: <name>}}}`** — the
+  structured compaction prompt this preset's sessions use: `prompts/<name>.md`,
+  with its own frontmatter (`description`, `schema`, `render`; see
+  [compaction](#compaction)), in place of `prompts/compression-structured.md`.
+  The session declares `record_summary` from that file, read when the preset
+  resolves (a session start, `/reload`, `/agent`), and its compactions
+  validate and render with the same reading. A name that is not a bare file
+  name, or has no file, or another key fails the preset's resolve. It applies
+  when the session compacts with `structured`; a `compression_prompt:` still
+  replaces the instruction and runs as free text.
+
+  ```yaml
+  compaction_strategy: structured
+  plugins:
+    compaction-structured:
+      options: {prompt: compression-terse}   # prompts/compression-terse.md
   ```
 
 - **`plugins: {mcp: {options: {servers: [...]}}}`** and **`plugins:

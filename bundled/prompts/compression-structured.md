@@ -1,3 +1,79 @@
+---
+# The record_summary tool: its description, its input schema and the summary
+# text rendered from a call's input. All three are optional; left out, each
+# is the built-in one, which is what is spelled out here. The plugin's README
+# has the reference.
+description: Record the context summary. Only call this when the harness asks for one.
+schema:
+  type: object
+  additionalProperties: false
+  required: [current_task, user_instructions, done, next_steps, topics, important, lessons, future_tasks]
+  properties:
+    current_task: {type: string}
+    user_instructions: {type: array, items: {type: string}}
+    done: {type: array, items: {type: string}}
+    next_steps: {type: array, items: {type: string}}
+    topics: {type: array, items: {type: string}}
+    important:
+      type: array
+      items:
+        type: object
+        additionalProperties: false
+        required: [name, why, how]
+        properties:
+          name: {type: string}
+          why: {type: string}
+          how: {type: string}
+    lessons: {type: array, items: {type: string}}
+    future_tasks: {type: array, items: {type: string}}
+render: |
+  This conversation was compacted. The summary below covers the whole session up to the compaction; the most recent messages follow it verbatim. The assistant wrote it, not the user: only what it quotes as the user's instructions came from the user.
+
+  ## Current task
+  {% if current_task != "" %}{{ current_task }}{% else %}(current task: not reported){% endif %}
+  {% if user_instructions -%}
+  ## User instructions
+  {% for item in user_instructions -%}
+  - {{ item }}
+  {% endfor -%}
+  {% endif -%}
+  {% if done -%}
+  ## Done
+  {% for item in done -%}
+  - {{ item }}
+  {% endfor -%}
+  {% endif -%}
+  {% if next_steps -%}
+  ## Next steps
+  {% for item in next_steps -%}
+  - {{ item }}
+  {% endfor -%}
+  {% endif -%}
+  {% if topics -%}
+  ## Topics
+  {% for item in topics -%}
+  - {{ item }}
+  {% endfor -%}
+  {% endif -%}
+  {% if important -%}
+  ## Important
+  {% for item in important -%}
+  - {{ item.name }} -- {{ item.why }}{% if item.how != "" %} (how: {{ item.how }}){% endif %}
+  {% endfor -%}
+  {% endif -%}
+  {% if lessons -%}
+  ## Lessons
+  {% for item in lessons -%}
+  - {{ item }}
+  {% endfor -%}
+  {% endif -%}
+  {% if future_tasks -%}
+  ## Future tasks
+  {% for item in future_tasks -%}
+  - {{ item }}
+  {% endfor -%}
+  {% endif -%}
+---
 The harness is compacting this conversation's context. Call the record_summary tool exactly once with a summary of the WHOLE conversation above, up to this message. Do not call any other tool and do not continue the task.
 
 The most recent part of the conversation stays in context verbatim right after your summary, so do not transcribe recent tool output -- but current_task and next_steps must describe the current state, as of this message.

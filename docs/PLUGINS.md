@@ -49,7 +49,7 @@ Installed to `<libdir>/minimal/plugins/server/`; an install removes the bundled 
 | `memory` | Tools `memory_save`, `memory_read`, `memory_forget`: facts and learned skills the model saves for later sessions, as markdown files (`.minimal/memory/`, learned `SKILL.md`s) under one token budget; every saved entry of a scope the preset reads is in each session's Memory section (context contributor); `/memory` and the `memory.endpoint` the `memory-view` modal reads. A preset narrows each scope (its `memory` entry's `options.scopes`: off, read, read_write) through per-preset tool definitions, and Provides `memory.learned_visibility` (`minimal/ext/skills/learned_visibility.hpp`) so the skill tool lists and loads only the learned skills a preset reads (a scope turned `off` is unknown to it, named directly too). See its README |
 | `project-context` | The project's instructions file (`AGENTS.md`, else `CLAUDE.md`) as the first section of every session's context (context contributor, priority 0), for trusted projects only (`project_local.mode`); a preset opts out with `context_contributors`. Config: `{"files": [...], "max_bytes": 262144, "search_ancestors": false}`. Disabled, no instructions file is read |
 | `permissions-brief` | A session's permission rules as a section of its system context (context contributor), rendered once from the rules its calls will meet. Allow-only: one line per offered tool with ask counted as denied, each permission model's summary, and the brief notes of the listed rules' specs (tools-bash's: how shell commands are matched). Any other run mode: only what no prompt can approve -- tools denied by default (with their exceptions), deny patterns, denials outside the project, the lines of models that deny something, and the listed rules' notes; no section when nothing is denied. No config. Disabled, no section is added |
-| `compaction-structured` | The `structured` compaction strategy: the summarizer answers through a strict `record_summary` tool call parsed into typed sections (task, done, next steps, topics, important, lessons, future tasks). Its instruction is `prompts/compression-structured.md`, re-read at each session start and `/reload` (the reloadable `compaction`). Only sessions compacting with `structured` declare `record_summary`; `compaction_strategy: summarize` (live from `/config`) is its off switch. Disabled, a setting or preset naming `structured` warns at startup and falls back to core's `summarize`, and `/config` refuses switching to it |
+| `compaction-structured` | The `structured` compaction strategy: the summarizer answers through a `record_summary` tool call, validated against its schema and rendered through a template into the summary (by default: task, done, next steps, topics, important, lessons, future tasks). `prompts/compression-structured.md` holds the instruction (its body) and, in its frontmatter, the tool's description, schema and template; a preset picks another file with `plugins: {compaction-structured: {options: {prompt: <name>}}}`. Re-read at each session start and `/reload` (the reloadable `compaction`; a changed schema is `record_summary schema changed`). Only sessions compacting with `structured` declare `record_summary`; `compaction_strategy: summarize` (live from `/config`) is its off switch. Disabled, a setting or preset naming `structured` warns at startup and falls back to core's `summarize`, and `/config` refuses switching to it |
 | `node` | Pipeline nodes. A preset's `node` entry's `options.input_schema` gates the prompt (a turn gate: not JSON or a violation, then `STOP_REASON_REJECTED`, `minimal run` exit 65); its `output_schema` becomes the `submit_result` tool's input schema (strict when closed and fully required), every call is validated, and a valid call finishes the turn with its input as the turn's structured result (`--output-format result`). `report_failure {reason}`, offered beside it, finishes the turn as failed instead (`TurnCompletedEvent.result_failure`, `minimal run` exit 7), so a task the input does not support is reported as failed rather than as a value shaped to pass the schema. A preset with an `output_schema` gets both tools whatever its `enabled_tools` say (the plugin implies them), a node spawned as a subagent included; the permission rules still apply, so a `deny` refuses the call. Pair with the preset's `tool_choice: final` (free rounds; a prose ending gets one reminder and a request that demands the call) or `required` (every request demands one; a reply without a call gets the same one reminder). Either way, a preset with `steps` (or a spawn's step limit) runs only calls to these two tools on its last round -- a cache-safe nudge: the request is a normal round's, only the notice and the refusals are new -- and when that round does not end the turn, the hard yank follows: one more request that offers only them, with the call demanded; without `steps` (as in `examples/agents/node-extract.md`) the turn is unbounded and neither applies. Exports its contracts to other plugins (`include/minimal/ext/node/contracts.hpp`, Provided as `node.contracts`: a preset's input/output schemas, and the input check), which `subagents` uses for a node preset spawned as a child. Disabled, neither tool is offered and `--output-format result` exits 6 |
 | `subagents` | Tool `spawn_subagent(agent_preset, task, session_id?, blocking?, max_turns?, model?)`: a task run by a child session started -- or, with `session_id`, continued, live or stored, switched to the preset and model named -- through core's `core.child_sessions` (`Start`/`Continue`); only the child's launcher or a session above it may continue it. `task` is a brief, or a node preset's JSON input (a form of `task` per node preset, an `anyOf` on the property; a JSON string is read leniently). Owns the policy -- the spawn permission per target preset (a preset's `subagents` entry's `permissions`, a list of the targets allowed, or per-target rules), the limits `max_concurrent`/`max_depth`/`max_per_run` and the fallback `default_model` (`plugins.d/subagents.json`, all live), the model order, naming the `prompts/subagent.md` prefix (core reads it per child), the result the parent reads (a tool result, or a `<task-result>` plus a background task for a non-blocking child), hook points `subagents.started`/`subagents.completed`, the command `/subagent-model` (kept in its plugin storage), and the parent's and child's subscriptions to each other through `core.signals`. A node preset's JSON task is checked against its schema before the child starts (`USES node`). A deleted session's `/subagent-model` choice goes with it (`OnSessionDeleted`). Disabled, no session can spawn. See its README |
 | `repetition-guard` | Stops a model stuck repeating itself. As a stream guard, it cuts off a response repeating one block of text or thinking verbatim (by default at least 8 times over at least 2 KiB). As a round guard, it stops a turn whose tool rounds make the same calls and get the same results 10 rounds in a row, or 4 when every result is an error. `plugins.d/repetition-guard.json`, all live. Without it, a looping model bills until `max_tokens` or the `steps` ceiling. Core does the stop: no retry and no further provider call, the stored message keeps one cycle of a text loop, an error names the plugin, and the turn ends `STOP_REASON_GUARDED`. Disabled, neither is watched |
@@ -1097,7 +1097,7 @@ void minimal_plugin_register_reloadables(minimal::agent::ReloadRegistry& registr
 - **Not needed** for content read per use (a file opened at every call is
   already fresh) or for content another plugin re-reads.
 
-The bundled consumers are `compaction-structured` (its instruction),
+The bundled consumers are `compaction-structured` (its prompt files),
 `commands-md` (rescans its global command files) and `skills` (what does
 not load).
 
@@ -1169,6 +1169,41 @@ default), `provider-anthropic`'s `anthropic` (whole-request: the Messages
 API's `count_tokens`) and `provider-openai`'s `openai` (whole-request: the
 entry's dialect counts, `Dialect::CountTokens`; openai-llamacpp through
 llama-server's `/apply-template` and `/tokenize`).
+
+### JSON Schema and templates: `json_schema.hpp`, `template.hpp`
+
+Two SDK modules for a plugin that takes structured input from a model or a
+user and turns it into text. Both build on `nlohmann::json`; their libraries
+(json-schema-validator, inja) stay behind the headers, and a plugin gets them
+through `minimal::server_core`.
+
+- **`minimal/common/json_schema.hpp`** -- JSON Schema draft-7.
+  `CompiledSchema(schema)` compiles once, checking the schema against the
+  draft-7 meta-schema first (a typo like `type: strng` is refused, not
+  compiled into a schema that accepts anything) and refusing a `$ref` to
+  anything outside it; it throws `std::invalid_argument`. `Validate(value)`
+  returns every `Violation` (`path`, a JSON pointer, and `message`), and
+  `FormatViolations` makes them lines, capped. `SchemaCache` keys compiled
+  schemas by their canonical text, bounded. `IsStrictCompatible(schema)` says
+  whether providers' strict tool mode takes the schema as a tool's
+  parameters (every object closed and fully required, only the keywords
+  strict mode knows); any other schema still works, enforced by validating
+  what comes back.
+- **`minimal/common/template.hpp`** -- Jinja-style templates (inja 3.5's
+  syntax: `{{ x.y }}`, `{% if %}`, `{% for %}`, `{%- -%}` whitespace control,
+  and inja's built-in functions). `Template::Compile(source)` compiles once
+  and throws `TemplateError` with the position (`"line:col: message"`);
+  `Render(data, max_bytes)` renders against a JSON value and is thread-safe.
+  A variable the data does not define is an error, not an empty string
+  (`exists()` and `default()` read an optional one), and an empty string is
+  true in a condition (test `!= ""`). A template reads no file (`include`
+  and `extends` are refused at compile), no environment and calls no
+  function beyond inja's own; a value is inserted as text, never evaluated
+  again; output stops at `max_bytes` (`kMaxTemplateOutputBytes` by
+  default). A line starting `##` is text: there are no line statements.
+
+The bundled consumers are `node` (its contracts) and `compaction-structured`
+(the `record_summary` schema and its summary template).
 
 ### Background work: `core.pending_tasks`
 

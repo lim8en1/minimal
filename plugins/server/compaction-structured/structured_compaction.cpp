@@ -1,16 +1,15 @@
 #include "structured_compaction.hpp"
 
 #include <algorithm>
-#include <array>
 #include <string>
 #include <string_view>
 
 #include "minimal/agent/compaction_boundary.hpp"
 #include "minimal/agent/compaction_strategy.hpp"
 #include "minimal/common/logger.hpp"
-#include "minimal/common/read_file.hpp"
-#include "minimal/config/frontmatter.hpp"
 #include "minimal/llm/chat.hpp"
+
+#include "policy.hpp"
 
 namespace minimal::compaction_structured {
 
@@ -19,230 +18,8 @@ using agent::IsBlank;
 using agent::ProposeSummarizeCut;
 using agent::compact_messages;
 using agent::kSummaryFraming;
-namespace {
-
-// The tool call whose input carries the structured summary. Declared on EVERY
-// main-loop request (see MakeRecordSummaryToolDefinition) so the summarizer
-// request -- the session's own prefix plus one instruction -- keeps the tools
-// array byte-identical and reads the history from the prompt cache. Because it
-// rides every request, the definition is kept to names and types: the
-// guidance for each field lives in prompts/compression-structured.md, which
-// is only sent in the compaction-time instruction.
-constexpr std::string_view kRecordSummaryDescription =
-    "Record the context summary. Only call this when the harness asks for one.";
-
-// One source of truth for the wire property order and the render order; the
-// parser walks the declared fields of StructuredSummary directly, so this is
-// documentation, not a lookup table.
-constexpr std::array<std::string_view, 8> kFields = {
-    "current_task", "user_instructions", "done",    "next_steps",
-    "topics",       "important",         "lessons", "future_tasks"};
-
-nlohmann::json StringField() { return nlohmann::json{{"type", "string"}}; }
-
-nlohmann::json StringArray() {
-    return nlohmann::json{{"type", "array"}, {"items", StringField()}};
-}
-
-// Built once. Strict-mode shape (the definition is sent with strict: true):
-// every property required, additionalProperties false at every level, no
-// minItems. "Nothing to say" is an empty array or string, which the parse
-// treats as "section absent". Backends that do not enforce strict still get
-// the schema as a hint, and the parse degrades rather than refusing.
-const nlohmann::json& RecordSummarySchema() {
-    static const nlohmann::json schema{
-        {"type", "object"},
-        {"required",
-         nlohmann::json::array({"current_task", "user_instructions", "done", "next_steps",
-                                "topics", "important", "lessons", "future_tasks"})},
-        {"additionalProperties", false},
-        {"properties",
-         nlohmann::json{
-             {"current_task", StringField()},
-             {"user_instructions", StringArray()},
-             {"done", StringArray()},
-             {"next_steps", StringArray()},
-             {"topics", StringArray()},
-             {"important",
-              nlohmann::json{
-                  {"type", "array"},
-                  {"items",
-                   nlohmann::json{
-                       {"type", "object"},
-                       {"required", nlohmann::json::array({"name", "why", "how"})},
-                       {"additionalProperties", false},
-                       {"properties", nlohmann::json{{"name", StringField()},
-                                                     {"why", StringField()},
-                                                     {"how", StringField()}}}}}}},
-             {"lessons", StringArray()},
-             {"future_tasks", StringArray()}}}};
-    return schema;
-}
-
-std::string SectionHeader(std::string_view title) {
-    return "## " + std::string(title) + "\n";
-}
-
-void RenderStringList(std::string& out, std::string_view title,
-                      const std::vector<std::string>& items) {
-    if (items.empty()) return;
-    out += SectionHeader(title);
-    for (const auto& item : items) out += "- " + item + "\n";
-}
-
-std::string OrMarker(const std::string& value) {
-    // The degrade path: six good fields must not die because the one required
-    // field was omitted, but "nothing" must not render as silence either --
-    // the continuing model needs to see that the keystone is missing.
-    return value.empty() ? "(current task: not reported)" : value;
-}
-
-}  // namespace
-
-std::string RenderStructuredSummary(const StructuredSummary& summary) {
-    // Same framing the free-text head uses: one fixed line, then the content.
-    // A summary with EVERY field empty still renders the framing and the
-    // current-task marker -- the parse layer refuses all-empty before this is
-    // called (see compact_messages_structured), so this is defense, not the
-    // contract.
-    std::string out(kSummaryFraming);
-    out += SectionHeader("Current task");
-    out += OrMarker(summary.current_task) + "\n";
-    RenderStringList(out, "User instructions", summary.user_instructions);
-    RenderStringList(out, "Done", summary.done);
-    RenderStringList(out, "Next steps", summary.next_steps);
-    RenderStringList(out, "Topics", summary.topics);
-    if (!summary.important.empty()) {
-        out += SectionHeader("Important");
-        for (const auto& item : summary.important) {
-            out += "- " + item.name + " -- " + item.why;
-            if (!item.how.empty()) out += " (how: " + item.how + ")";
-            out += "\n";
-        }
-    }
-    RenderStringList(out, "Lessons", summary.lessons);
-    RenderStringList(out, "Future tasks", summary.future_tasks);
-    return out;
-}
 
 namespace {
-
-// Parse one string field (the required keystone). Absent or non-string
-// degrades to empty -- the renderer substitutes the not-reported marker; this
-// is the one field whose absence must not nuke the other six.
-std::string ParseStringField(const nlohmann::json& input, std::string_view field,
-                             const common::Logger& logger, std::string_view where) {
-    const auto it = input.find(field);
-    if (it == input.end() || it->is_null()) {
-        // Degraded, not fatal -- but said, as the policy says.
-        logger.warn("{}summary field '{}' is missing; rendered as not reported", where, field);
-        return {};
-    }
-    if (!it->is_string()) {
-        logger.warn("{}summary field '{}' is not a string; ignored", where, field);
-        return {};
-    }
-    // Blank is empty: whitespace alone would defeat the all-empty refusal and
-    // render as a task.
-    if (IsBlank(it->get_ref<const std::string&>())) {
-        logger.warn("{}summary field '{}' is empty; rendered as not reported", where, field);
-        return {};
-    }
-    return it->get<std::string>();
-}
-
-// Parse one string-array field. Non-string items are SKIPPED with a warn, not
-// fatal: the summarizer model produced this, not a client, and one bad item
-// must not discard the good ones. The logger is the session's (see
-// CompactionRequest::logger), so the warn lands beside the compaction's own
-// diagnostics.
-std::vector<std::string> ParseStringArray(const nlohmann::json& input, std::string_view field,
-                                          const common::Logger& logger, std::string_view where) {
-    std::vector<std::string> out;
-    const auto it = input.find(field);
-    if (it == input.end() || it->is_null()) return out;
-    if (!it->is_array()) {
-        logger.warn("{}summary field '{}' is not an array; ignored", where, field);
-        return out;
-    }
-    out.reserve(it->size());
-    for (const auto& item : *it) {
-        if (item.is_string()) {
-            // A blank item is no entry: kept, it would render as an empty
-            // bullet and count against the all-empty refusal.
-            if (!IsBlank(item.get_ref<const std::string&>())) out.push_back(item.get<std::string>());
-        } else {
-            logger.warn("{}summary field '{}' has a non-string item; skipped", where, field);
-        }
-    }
-    return out;
-}
-
-std::vector<ImportantItem> ParseImportant(const nlohmann::json& input,
-                                          const common::Logger& logger,
-                                          std::string_view where) {    std::vector<ImportantItem> out;
-    const auto it = input.find("important");
-    if (it == input.end() || it->is_null()) return out;
-    if (!it->is_array()) {
-        logger.warn("{}summary field 'important' is not an array; ignored", where);
-        return out;
-    }
-    out.reserve(it->size());
-    for (const auto& item : *it) {
-        if (!item.is_object()) {
-            logger.warn("{}summary field 'important' has a non-object item; skipped", where);
-            continue;
-        }
-        const auto name = item.find("name");
-        const auto why = item.find("why");
-        // `name` is the field's whole point: an entry without one is unusable,
-        // and warning+skip beats rendering "- (no name) -- why".
-        if (name == item.end() || !name->is_string() || IsBlank(name->get<std::string>()) ||
-            why == item.end() || !why->is_string() || IsBlank(why->get<std::string>())) {
-            logger.warn("{}summary field 'important' has an entry without a string name or "
-                        "why; skipped",
-                        where);
-            continue;
-        }
-        ImportantItem parsed;
-        parsed.name = name->get<std::string>();
-        parsed.why = why->get<std::string>();
-        const auto how = item.find("how");
-        if (how != item.end() && how->is_string()) {
-            // Blank is absent: no empty "(how: )" suffix.
-            if (!IsBlank(how->get_ref<const std::string&>())) {
-                parsed.how = how->get<std::string>();
-            }
-        } else if (how != item.end() && !how->is_null()) {
-            logger.warn("{}summary field 'important' has a non-string how; ignored", where);
-        }
-        out.push_back(std::move(parsed));
-    }
-    return out;
-}
-
-// Duplicate names kept, not dropped -- the list shape makes them visible (a
-// dynamic-key JSON object would have silently collapsed them at parse), and
-// two entries sharing a name may still carry different whys worth keeping.
-void WarnOnDuplicateNames(const StructuredSummary& summary, const common::Logger& logger,
-                          std::string_view where) {
-    auto check = [&logger, where](const std::vector<std::string>& items, std::string_view field) {
-        auto copy = items;
-        std::sort(copy.begin(), copy.end());
-        const bool dupes = std::adjacent_find(copy.begin(), copy.end()) != copy.end();
-        if (dupes) {
-            logger.warn("{}summary field '{}' contains duplicate entries; kept verbatim", where,
-                        field);
-        }
-    };
-    check(summary.topics, "topics");
-    if (summary.important.size() > 1) {
-        std::vector<std::string> names;
-        names.reserve(summary.important.size());
-        for (const auto& item : summary.important) names.push_back(item.name);
-        check(names, "important");
-    }
-}
 
 std::string_view ToolUseName(const llm::ContentBlock& block) {
     const auto* use = std::get_if<llm::ToolUseBlock>(&block);
@@ -255,18 +32,65 @@ std::int64_t TokensBefore(const CompactionRequest& params) {
     return params.context_tokens.value_or(0);
 }
 
+// The free-text head: the framing line, then `text`.
+CompactionResult Framed(const std::string& text, const CompactionRequest& params) {
+    CompactionResult result;
+    result.summary_message =
+        llm::Message{llm::Role::User, {llm::TextBlock{std::string(kSummaryFraming) + text}}};
+    result.context_tokens_before = TokensBefore(params);
+    return result;
+}
+
+// A summary call the schema or the template could not take, kept as what it
+// says: its input as indented JSON under the framing line. Invalid UTF-8 is
+// replaced, not thrown over.
+CompactionResult FramedInput(const nlohmann::json& summary, const CompactionRequest& params) {
+    return Framed(summary.dump(2, ' ', false, nlohmann::json::error_handler_t::replace), params);
+}
+
+// One line for the log.
+std::string OneLine(std::string text) {
+    std::replace(text.begin(), text.end(), '\n', ' ');
+    return text;
+}
+
 }  // namespace
 
-llm::ToolDefinition MakeRecordSummaryToolDefinition() {
-    llm::ToolDefinition definition{std::string(kRecordSummaryToolName),
-                                   std::string(kRecordSummaryDescription), RecordSummarySchema()};
-    definition.strict = true;
-    return definition;
+nlohmann::json NormalizeSummary(const nlohmann::json& input) {
+    if (input.is_string()) {
+        return IsBlank(input.get_ref<const std::string&>()) ? nlohmann::json("") : input;
+    }
+    if (input.is_array()) {
+        nlohmann::json out = nlohmann::json::array();
+        for (const auto& item : input) {
+            nlohmann::json normalized = NormalizeSummary(item);
+            const bool textual =
+                normalized.is_string() || normalized.is_array() || normalized.is_object();
+            if (textual && IsEmptySummary(normalized)) continue;
+            out.push_back(std::move(normalized));
+        }
+        return out;
+    }
+    if (input.is_object()) {
+        nlohmann::json out = nlohmann::json::object();
+        for (const auto& [key, value] : input.items()) out[key] = NormalizeSummary(value);
+        return out;
+    }
+    return input;
+}
+
+bool IsEmptySummary(const nlohmann::json& summary) {
+    if (summary.is_string()) return IsBlank(summary.get_ref<const std::string&>());
+    if (summary.is_array() || summary.is_object()) {
+        return std::all_of(summary.begin(), summary.end(),
+                           [](const nlohmann::json& value) { return IsEmptySummary(value); });
+    }
+    return true;
 }
 
 std::optional<CompactionResult> compact_messages_structured(
     std::span<const llm::Message> messages_to_compact, llm::LlmProvider& provider,
-    const CompactionRequest& params, const std::string& instruction) {
+    const CompactionRequest& params, const StructuredPrompt& prompt) {
     // MIRRORS compact_messages line for line up to the parse: same logging
     // shape, same refusals, same request fields. The two compacters are kept
     // deliberately parallel -- a fix to one (a new refusal, a routing change)
@@ -279,9 +103,10 @@ std::optional<CompactionResult> compact_messages_structured(
     // A non-blank custom prompt (preset frontmatter, /compact <name>)
     // describes its own output shape and is sent here in place of the
     // instruction, nothing added to its request. So is the free-text prompt
-    // when prompts/compression-structured.md is missing or blank (the
-    // load warned). A blank prompt to send goes to core's free-text
-    // summarizer, which refuses it.
+    // when the structured prompt's body is missing or blank (the load
+    // warned). A blank prompt to send goes to core's free-text summarizer,
+    // which refuses it.
+    const std::string& instruction = prompt.instruction;
     const bool custom = params.custom_prompt || IsBlank(instruction);
     if (custom && IsBlank(params.compression_prompt)) {
         return compact_messages(messages_to_compact, provider, params);
@@ -294,7 +119,7 @@ std::optional<CompactionResult> compact_messages_structured(
     // THE structural difference from compact_messages: the output is a
     // record_summary call, not prose. Not FORCED -- a forced tool_choice
     // invalidates the messages cache and is a 400 on newer Claude models --
-    // but strict, so when the model calls it the arguments match the schema.
+    // but strict when the schema allows it, so the arguments match it.
     // The tool is never EXECUTED: the loop never sees this response, the
     // harness consumes the call's input as the summary payload.
     std::vector<llm::Message> storage;
@@ -307,7 +132,7 @@ std::optional<CompactionResult> compact_messages_structured(
                                           return def.name == kRecordSummaryToolName;
                                       });
     if (!has_tool && !custom) {
-        request.tools.push_back(MakeRecordSummaryToolDefinition());
+        request.tools.push_back(prompt.tool);
         std::sort(request.tools.begin(), request.tools.end(),
                   [](const llm::ToolDefinition& a, const llm::ToolDefinition& b) {
                       return a.name < b.name;
@@ -388,11 +213,7 @@ std::optional<CompactionResult> compact_messages_structured(
                 "returned",
                 where, kRecordSummaryToolName);
         }
-        CompactionResult degraded;
-        degraded.summary_message =
-            llm::Message{llm::Role::User, {llm::TextBlock{std::string(kSummaryFraming) + text}}};
-        degraded.context_tokens_before = TokensBefore(params);
-        return degraded;
+        return Framed(text, params);
     }
 
     const auto& use = std::get<llm::ToolUseBlock>(*call);
@@ -412,109 +233,73 @@ std::optional<CompactionResult> compact_messages_structured(
         return std::nullopt;
     }
 
-    StructuredSummary summary;
-    summary.current_task = ParseStringField(input, "current_task", logger, where);
-    summary.user_instructions = ParseStringArray(input, "user_instructions", logger, where);
-    summary.done = ParseStringArray(input, "done", logger, where);
-    summary.next_steps = ParseStringArray(input, "next_steps", logger, where);
-    summary.topics = ParseStringArray(input, "topics", logger, where);
-    summary.important = ParseImportant(input, logger, where);
-    summary.lessons = ParseStringArray(input, "lessons", logger, where);
-    summary.future_tasks = ParseStringArray(input, "future_tasks", logger, where);
-    WarnOnDuplicateNames(summary, logger, where);
-
     // The all-empty case: the call carried the tool name but nothing usable.
-    // A keystone-less, content-less summary is not a summary -- refuse rather
-    // than fold a header skeleton in place of half the conversation.
-    const bool all_empty = summary.current_task.empty() && summary.user_instructions.empty() &&
-                           summary.done.empty() &&
-                           summary.next_steps.empty() && summary.topics.empty() &&
-                           summary.important.empty() && summary.lessons.empty() &&
-                           summary.future_tasks.empty();
-    // NOLINTNEXTLINE(readability-magic-numbers): StructuredSummary's field count
-    static_assert(std::size(kFields) == 8,
-                  "kFields must list every StructuredSummary field");
-    if (all_empty) {
+    // A content-less summary is not a summary -- refuse rather than fold a
+    // header skeleton in place of half the conversation.
+    const nlohmann::json summary = NormalizeSummary(input);
+    if (IsEmptySummary(summary)) {
         logger.error("{}compaction: the summary tool call carried no usable fields; skipping",
                      where);
         return std::nullopt;
     }
+    // Validated as sent: strict decoding is not everywhere, and a template
+    // reading a field the call left out would fail. A call off its schema is
+    // still the model's summary, kept as text.
+    if (const auto violations = prompt.schema->Validate(input); !violations.empty()) {
+        logger.warn("{}compaction: the summary tool call does not match its schema ({}); "
+                    "keeping its input as the summary text",
+                    where, OneLine(common::FormatViolations(violations, kMaxLoggedViolations)));
+        return FramedInput(summary, params);
+    }
+    std::string text;
+    try {
+        text = prompt.render.Render(summary);
+    } catch (const common::TemplateError& error) {
+        logger.warn("{}compaction: the summary template failed ({}); keeping the call's input "
+                    "as the summary text",
+                    where, error.what());
+        return FramedInput(summary, params);
+    }
+    if (IsBlank(text)) {
+        logger.warn("{}compaction: the summary template rendered nothing; keeping the call's "
+                    "input as the summary text",
+                    where);
+        return FramedInput(summary, params);
+    }
 
     CompactionResult result;
-    result.summary_message = llm::Message{llm::Role::User,
-                                          {llm::TextBlock{RenderStructuredSummary(summary)}}};
+    result.summary_message = llm::Message{llm::Role::User, {llm::TextBlock{std::move(text)}}};
     result.context_tokens_before = TokensBefore(params);
     return result;
 }
 
-CompactionStrategy MakeStructuredCompactionStrategy(
-    std::shared_ptr<const common::LiveValue<std::string>> instruction) {
+CompactionStrategy MakeStructuredCompactionStrategy(std::shared_ptr<PromptStore> store) {
     CompactionStrategy strategy;
     // Identical to "summarize"'s cut selection: where to cut is orthogonal to
     // how to summarize, and duplicating the walk here would let the two drift.
     strategy.cut_selector = ProposeSummarizeCut;
-    strategy.summarize = [instruction = std::move(instruction)](
-                             std::span<const llm::Message> messages, llm::LlmProvider& provider,
-                             const CompactionRequest& request) {
-        // One snapshot for the whole summarization: a reload mid-way swaps
-        // the next one's.
-        const auto text = instruction->Get();
-        return compact_messages_structured(messages, provider, request, *text);
+    strategy.summarize = [store = std::move(store)](std::span<const llm::Message> messages,
+                                                    llm::LlmProvider& provider,
+                                                    const CompactionRequest& request) {
+        // The prompt the session declared record_summary from: frozen with
+        // its preset, so a reload elsewhere cannot change the schema under a
+        // session that did not reload.
+        if (const StructuredPrompt* prompt = StructuredPromptOf(request.preset_state)) {
+            return compact_messages_structured(messages, provider, request, *prompt);
+        }
+        const auto prompt = store->Get({});
+        return compact_messages_structured(messages, provider, request, *prompt);
     };
     // Declared whatever the instruction holds: a blank one compacts as free
     // text (compact_messages_structured), and an instruction added or blanked
     // at /reload must not move the tools array. The off switch is selecting
-    // another strategy.
-    strategy.request_tools = {MakeRecordSummaryToolDefinition()};
+    // another strategy. A preset's definition builder replaces it with the
+    // preset's prompt's.
+    strategy.request_tools = {MakeDefaultPrompt("")->tool};
     strategy.stray_call_reply =
         "record_summary is only used when the harness asks for a context summary; nothing was "
         "recorded. Continue the task.";
     return strategy;
-}
-
-agent::ReloadReport ReloadStructuredInstruction(common::LiveValue<std::string>& instruction,
-                                                const std::filesystem::path& path) {
-    agent::ReloadReport report;
-    const auto current = instruction.Get();
-    std::string next;
-    try {
-        next = config::parse_frontmatter_markdown(common::ReadFileOrEmpty(path)).body;
-    } catch (const std::exception& e) {
-        // Said either way: a file unparseable since load stays silent otherwise.
-        report.problems.push_back(std::string("the structured compaction prompt could not be "
-                                              "read (") +
-                                  e.what() +
-                                  (IsBlank(*current) ? ")" : "); the previous one stays"));
-        return report;
-    }
-    if (next == *current || (IsBlank(next) && IsBlank(*current))) return report;
-    // Added or blanked is an edit like any other: the strategy's tools do not
-    // depend on it, only how the next compaction summarizes.
-    report.changed.emplace_back(IsBlank(next) ? "structured compaction prompt is empty; "
-                                                "compactions summarize as free text"
-                                              : "structured compaction prompt re-read");
-    instruction.Set(std::move(next));
-    return report;
-}
-
-std::string LoadStructuredInstruction(const std::filesystem::path& path) {
-    std::string instruction;
-    try {
-        instruction = config::parse_frontmatter_markdown(common::ReadFileOrEmpty(path)).body;
-    } catch (const std::exception& e) {
-        common::DefaultLogger().warn(
-            "compaction-structured: {} could not be parsed ({}) -- the structured strategy runs "
-            "as free text",
-            path.string(), e.what());
-        return {};
-    }
-    if (IsBlank(instruction)) {
-        common::DefaultLogger().warn(
-            "compaction-structured: {} not found or empty -- the structured strategy runs as "
-            "free text (compaction.compaction_strategy \"summarize\" turns it off)",
-            path.string());
-    }
-    return instruction;
 }
 
 }  // namespace minimal::compaction_structured
