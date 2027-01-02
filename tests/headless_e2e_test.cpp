@@ -2281,6 +2281,55 @@ TEST_CASE("a node's input gate judges a --prompt-file brief as raw JSON",
     CHECK(bad.err.find("input schema") != std::string::npos);
 }
 
+TEST_CASE("minimal run hands a node its input as the preset's input_template renders it",
+          "[headless][node][input_template]") {
+    HeadlessFixture fixture;
+    fixture.turn_gates = std::make_unique<agent::TurnGateRegistry>(common::DefaultLogger());
+    fixture.turn_gates->SetAttribution("node");
+    fixture.turn_gates->Register(node::MakeInputGate());
+    fixture.turn_gates->ClearAttribution();
+    fixture.preset_extensions.SetAttribution("node");
+    fixture.preset_extensions.SetStateBinder(
+        node::MakeNodeBinder(std::make_shared<common::SchemaCache>()));
+    fixture.preset_extensions.ClearAttribution();
+    // The frontmatter as an operator writes it: a block scalar; `note` is
+    // optional, and read only where it is given.
+    fixture.Write("agents/main.md",
+                  "---\nname: main\nmodel: main/test-model\nplugins:\n"
+                  "  node:\n    enabled_tools: [submit_result, report_failure]\n"
+                  "    options:\n"
+                  "      input_schema:\n        type: object\n        required: [files]\n"
+                  "        properties:\n          files: {type: array, items: {type: string}}\n"
+                  "          note: {type: string}\n"
+                  "      input_template: |\n"
+                  "        Review these files:\n"
+                  "        {% for f in input.files %}- {{ f }}\n"
+                  "        {% endfor %}{{ input.note }}\n"
+                  "---\nYou are a node.\n");
+    fixture.Script(testing::TextResponse("ok"), TextStream("ok", llm::StopReason::EndTurn));
+    fixture.Start();
+
+    const auto good = RunClient(fixture, {"run", R"({"files": ["a.cpp", "b.cpp"], "note": "fast"})"});
+    CAPTURE(good.err);
+    CHECK(good.exit_code == 0);
+    std::string sent;
+    for (const auto& stored : fixture.db->LoadMessages(SessionIdFrom(good))) {
+        if (stored.message.role != llm::Role::User) continue;
+        sent = std::get<llm::TextBlock>(stored.message.content.at(0)).text;
+        break;
+    }
+    CHECK(sent == "Review these files:\n- a.cpp\n- b.cpp\nfast\n");
+
+    // The schema passes it; the template reads what it left out: an input
+    // error (exit 65) that says where, before any provider call.
+    const int attempts = fixture.provider_attempts->load();
+    const auto missing = RunClient(fixture, {"run", R"({"files": ["a.cpp"]})"});
+    CHECK(missing.exit_code == 65);
+    CHECK(missing.err.find("does not render") != std::string::npos);
+    CHECK(missing.err.find("3:") != std::string::npos);
+    CHECK(fixture.provider_attempts->load() == attempts);
+}
+
 TEST_CASE("an untrusted directory's notice does not fail a minimal run",
           "[headless][trust]") {
     // The notice that project-local content is ignored is information: sent

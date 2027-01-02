@@ -1083,6 +1083,68 @@ TEST_CASE("spawn_subagent's task: a node preset whose schema takes a string take
     CHECK(nlohmann::json::parse(fx.children.seeded_task) == nlohmann::json("quoted"));
 }
 
+TEST_CASE("spawn_subagent's task: a node preset's input_template renders the child's seed",
+          "[subagents][tool][node][input_template]") {
+    // The form-spawned child gets what a `minimal run` of the node gets: its
+    // checked input, rendered into its prompt.
+    ToolFixture fx;
+    const nlohmann::json node_options = {
+        {"input_schema",
+         {{"type", "object"},
+          {"required", {"paths"}},
+          {"properties",
+           {{"paths", {{"type", "array"}, {"items", {{"type", "string"}}}}},
+            {"focus", {{"type", "string"}, {"enum", {"bugs", "style"}}}}}}}},
+        {"input_template",
+         "Review for {{ default(input.focus, \"bugs\") }}:\n"
+         "{% for p in input.paths %}{{ p }}{% if not loop.is_last %}, {% endif %}{% endfor %}"}};
+    fx.children.plan_preset.plugin_states["node"] =
+        node::MakeNodeBinder(std::make_shared<common::SchemaCache>())(
+            agent::PresetStateContext{"review-node", &node_options});
+    const auto run = [&fx](nlohmann::json task) {
+        return fx.Run({{"agent_preset", "review-node"}, {"task", std::move(task)}});
+    };
+
+    SECTION("the value, rendered") {
+        const auto result = run({{"paths", {"a.cpp", "b.cpp"}}, {"focus", "style"}});
+        CAPTURE(result.content_text);
+        CHECK_FALSE(result.is_error);
+        CHECK(fx.children.seeded_task == "Review for style:\na.cpp, b.cpp");
+    }
+    SECTION("text holding it, rendered the same") {
+        const auto result = run(R"({"paths": ["a.cpp"]})");
+        CAPTURE(result.content_text);
+        CHECK_FALSE(result.is_error);
+        CHECK(fx.children.seeded_task == "Review for bugs:\na.cpp");
+    }
+    SECTION("the schema is checked first") {
+        const auto result = run({{"paths", {"a.cpp"}}, {"focus", "speed"}});
+        CHECK(result.is_error);
+        CHECK_THAT(result.content_text, ContainsSubstring("does not match the input schema"));
+        CHECK(fx.tree->LiveForTesting() == 0);
+    }
+}
+
+TEST_CASE("spawn_subagent's task: an input the node's template cannot render is refused",
+          "[subagents][tool][node][input_template]") {
+    ToolFixture fx;
+    const nlohmann::json node_options = {
+        {"input_schema", {{"type", "object"}, {"properties", {{"path", {{"type", "string"}}}}}}},
+        {"input_template", "Review {{ input.path }}"}};
+    fx.children.plan_preset.plugin_states["node"] =
+        node::MakeNodeBinder(std::make_shared<common::SchemaCache>())(
+            agent::PresetStateContext{"review-node", &node_options});
+
+    const auto result = fx.Run({{"agent_preset", "review-node"}, {"task", nlohmann::json::object()}});
+
+    CHECK(result.is_error);
+    CHECK_THAT(result.content_text, ContainsSubstring("does not render"));
+    CHECK_THAT(result.content_text, ContainsSubstring("1:"));
+    // Model-visible: no config key names.
+    CHECK_THAT(result.content_text, !ContainsSubstring("input_template"));
+    CHECK(fx.tree->LiveForTesting() == 0);
+}
+
 TEST_CASE("spawn_subagent's task: a JSON object for a node preset, checked; a brief otherwise",
           "[subagents][tool][node]") {
     ToolFixture fx;

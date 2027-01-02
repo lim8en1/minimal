@@ -7,11 +7,15 @@
 #include <filesystem>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "fakes.hpp"
 #include "log_capture.hpp"
@@ -93,6 +97,44 @@ agent::AgentPreset NodePreset(bool with_input = true, bool with_output = true) {
     return preset;
 }
 
+// An order: an enum and an array of objects, and an optional note.
+nlohmann::json OrderSchema() {
+    return nlohmann::json::parse(R"({
+        "type": "object",
+        "required": ["priority", "items"],
+        "properties": {
+            "priority": {"type": "string", "enum": ["low", "high"]},
+            "items": {"type": "array", "items": {
+                "type": "object",
+                "required": ["name", "qty"],
+                "properties": {"name": {"type": "string"}, "qty": {"type": "integer"}}}},
+            "note": {"type": "string"}
+        }
+    })");
+}
+
+// The order as the node's prompt: the note only when it is there. The
+// node README's example, as its YAML block scalar reads.
+constexpr const char* kOrderTemplate =
+    "Priority: {{ upper(input.priority) }}\n"
+    "{% for item in input.items %}- {{ item.name }} x{{ item.qty }}\n"
+    "{% endfor %}{% if existsIn(input, \"note\") %}Note: {{ input.note }}\n"
+    "{% endif -%}\n";
+
+constexpr const char* kOrder =
+    R"({"priority": "high", "items": [{"name": "bolt", "qty": 4}, {"name": "nut", "qty": 2}]})";
+constexpr const char* kOrderPrompt = "Priority: HIGH\n- bolt x4\n- nut x2\n";
+
+// A node taking an order, its prompt rendered through `input_template`.
+agent::AgentPreset OrderPreset(const std::string& input_template = kOrderTemplate) {
+    agent::AgentPreset preset = NodePreset();
+    preset.plugin_states[node::kPluginName] =
+        BindNode(nlohmann::json{{"input_schema", OrderSchema()},
+                                {"output_schema", OutputSchema()},
+                                {"input_template", input_template}});
+    return preset;
+}
+
 llm::ToolDefinition Build(const agent::AgentPreset& preset) {
     const std::string key = "node-key";
     const agent::PresetToolEnv env;
@@ -108,11 +150,17 @@ tools::ToolResult Submit(tools::Tool& tool, const agent::AgentPreset& preset,
     return tool.execute(input, ctx);
 }
 
-std::optional<std::string> Gate(agent::TurnGate& gate, const agent::AgentPreset& preset,
-                                const std::string& prompt) {
+agent::TurnGateVerdict Verdict(agent::TurnGate& gate, const agent::AgentPreset& preset,
+                               const std::string& prompt) {
     agent::TurnGateRequest request{"s", preset, prompt};
     request.preset_state = StateOf(preset);
     return gate.Check(request);
+}
+
+// The gate's rejection, if any.
+std::optional<std::string> Gate(agent::TurnGate& gate, const agent::AgentPreset& preset,
+                                const std::string& prompt) {
+    return Verdict(gate, preset, prompt).rejection;
 }
 
 }  // namespace
@@ -133,6 +181,14 @@ TEST_CASE("node: its options reject unknown keys and non-object schemas", "[node
         node::ParseNodeConfig(nlohmann::json{{"output_schema", nlohmann::json::object()}}),
         std::invalid_argument);
     CHECK_NOTHROW(node::ParseNodeConfig(nlohmann::json{{"input_schema", {{"type", "string"}}}}));
+    // The template renders what the input schema admits: it needs one.
+    CHECK_NOTHROW(node::ParseNodeConfig(
+        nlohmann::json{{"input_schema", InputSchema()}, {"input_template", "{{ input.text }}"}}));
+    CHECK_THROWS_WITH(node::ParseNodeConfig(nlohmann::json{{"input_template", "{{ input }}"}}),
+                      Catch::Matchers::ContainsSubstring("needs an input_schema"));
+    CHECK_THROWS_WITH(
+        node::ParseNodeConfig(nlohmann::json{{"input_schema", InputSchema()}, {"input_template", 7}}),
+        Catch::Matchers::ContainsSubstring("options.input_template must be a string"));
 }
 
 // --- submit_result: the per-preset definition ------------------------------
@@ -164,6 +220,16 @@ TEST_CASE("node: a broken contract fails the preset's binding", "[node]") {
     auto typo = NodeOptions();
     typo["ouput_schema"] = OutputSchema();
     CHECK_THROWS_AS(BindNode(typo), std::invalid_argument);
+
+    // The template compiles there too, and its error says where.
+    auto bad_template = NodeOptions();
+    bad_template["input_template"] = "Text:\n{{ input.text";
+    CHECK_THROWS_WITH(BindNode(bad_template),
+                      Catch::Matchers::ContainsSubstring("options.input_template does not compile") &&
+                          Catch::Matchers::ContainsSubstring("2:"));
+    auto include = NodeOptions();
+    include["input_template"] = "{% include \"other\" %}";
+    CHECK_THROWS_AS(BindNode(include), std::invalid_argument);
 
     // A preset that gives no node options is no node: no state.
     const std::string key = "plain";
@@ -538,10 +604,118 @@ TEST_CASE("node: a turn continuing the node's own task is not re-gated", "[node]
     const void* state = StateOf(preset);
     CHECK_FALSE(gate->Check(agent::TurnGateRequest{"s", preset, prompt,
                                                    /*continues_session=*/true, state})
-                    .has_value());
+                    .rejection.has_value());
     CHECK(gate->Check(agent::TurnGateRequest{"s", preset, prompt, /*continues_session=*/false,
                                              state})
-              .has_value());
+              .rejection.has_value());
+}
+
+// --- input_template ------------------------------------------------------------
+
+TEST_CASE("node: the input gate renders a validated input into the task's prompt",
+          "[node][input_template]") {
+    auto gate = node::MakeInputGate();
+    const auto preset = OrderPreset();
+    const auto verdict = Verdict(*gate, preset, kOrder);
+    CHECK_FALSE(verdict.rejection.has_value());
+    CHECK(verdict.prompt == std::optional<std::string>(kOrderPrompt));
+
+    // An optional field the template tests for.
+    const auto noted = Verdict(
+        *gate, preset, R"({"priority": "low", "items": [], "note": "{{ input.priority }}"})");
+    // Inserted as text, never evaluated again.
+    CHECK(noted.prompt == std::optional<std::string>("Priority: LOW\nNote: {{ input.priority }}\n"));
+}
+
+TEST_CASE("node: without an input template the prompt runs as sent", "[node][input_template]") {
+    auto gate = node::MakeInputGate();
+    const auto verdict = Verdict(*gate, NodePreset(), R"({"text": "Total 12.50 EUR"})");
+    CHECK_FALSE(verdict.rejection.has_value());
+    CHECK_FALSE(verdict.prompt.has_value());
+}
+
+TEST_CASE("node: the input schema is checked before the template renders",
+          "[node][input_template]") {
+    // The template would fail on this input too (no items to loop over):
+    // the caller is told about the schema, the contract it can read.
+    auto gate = node::MakeInputGate();
+    const auto verdict = Verdict(*gate, OrderPreset(), R"({"priority": "urgent"})");
+    REQUIRE(verdict.rejection.has_value());
+    CHECK_THAT(*verdict.rejection, Catch::Matchers::ContainsSubstring("input schema"));
+    CHECK_THAT(*verdict.rejection, Catch::Matchers::ContainsSubstring("/priority"));
+    CHECK_THAT(*verdict.rejection, !Catch::Matchers::ContainsSubstring("render"));
+    CHECK_FALSE(verdict.prompt.has_value());
+}
+
+TEST_CASE("node: an input the template cannot render is an input error, with its position",
+          "[node][input_template]") {
+    // `note` is optional in the schema; the template reads it untested.
+    auto gate = node::MakeInputGate();
+    const auto preset = OrderPreset("Priority: {{ input.priority }}\nNote: {{ input.note }}");
+    const auto verdict = Verdict(*gate, preset, kOrder);
+    REQUIRE(verdict.rejection.has_value());
+    CHECK_THAT(*verdict.rejection,
+               Catch::Matchers::ContainsSubstring("does not render") &&
+                   Catch::Matchers::ContainsSubstring("2:") &&
+                   Catch::Matchers::ContainsSubstring("note"));
+    CHECK_FALSE(verdict.prompt.has_value());
+    // With the field given, the same template renders.
+    CHECK(Verdict(*gate, preset,
+                  R"({"priority": "low", "items": [], "note": "rush"})")
+              .prompt == std::optional<std::string>("Priority: low\nNote: rush"));
+
+    // A blank prompt is no prompt: the providers refuse one.
+    const auto blank = Verdict(*gate, OrderPreset("{% for item in input.items %}x{% endfor %}\n"),
+                               R"({"priority": "low", "items": []})");
+    REQUIRE(blank.rejection.has_value());
+    CHECK_THAT(*blank.rejection, Catch::Matchers::ContainsSubstring("empty prompt"));
+}
+
+TEST_CASE("node: a continuation is not rendered", "[node][input_template]") {
+    auto gate = node::MakeInputGate();
+    const auto preset = OrderPreset();
+    const std::string prompt = "keep going";
+    const auto verdict = gate->Check(
+        agent::TurnGateRequest{"s", preset, prompt, /*continues_session=*/true, StateOf(preset)});
+    CHECK_FALSE(verdict.rejection.has_value());
+    CHECK_FALSE(verdict.prompt.has_value());
+}
+
+TEST_CASE("node: another plugin gets the prompt an input becomes", "[node][input_template]") {
+    const auto contracts = node::MakeContractService(std::make_shared<common::SchemaCache>());
+    const auto rendered = contracts->PromptFor(OrderPreset().plugin_states,
+                                               nlohmann::json::parse(kOrder));
+    CHECK(rendered.error.empty());
+    CHECK(rendered.text == std::optional<std::string>(kOrderPrompt));
+
+    // No template, or no node: nothing renders, and the input is its prompt.
+    const auto plain = contracts->PromptFor(NodePreset().plugin_states, {{"text", "x"}});
+    CHECK(plain.error.empty());
+    CHECK_FALSE(plain.text.has_value());
+    CHECK_FALSE(contracts->PromptFor(agent::AgentPreset{}.plugin_states, {{"text", "x"}})
+                    .text.has_value());
+
+    const auto undefined = contracts->PromptFor(OrderPreset("{{ input.note }}").plugin_states,
+                                                nlohmann::json::parse(kOrder));
+    CHECK_FALSE(undefined.text.has_value());
+    CHECK_THAT(undefined.error, Catch::Matchers::ContainsSubstring("1:"));
+}
+
+TEST_CASE("node: a template that does not compile fails the preset, naming it and the spot",
+          "[node][input_template][agent_preset_registry]") {
+    // What /reload and --check report: the preset, the key, line:col.
+    NodeRegistryFixture f;
+    f.Write("agents/tmpl.md",
+            "---\nname: tmpl\nplugins:\n  node:\n    enabled_tools: []\n    options:\n"
+            "      input_schema: {type: object}\n      input_template: |\n"
+            "        Order:\n        {{ input.items ) }}\n---\nBody.\n");
+    CHECK_THROWS_WITH(f.Resolve("tmpl"),
+                      Catch::Matchers::ContainsSubstring("tmpl") &&
+                          Catch::Matchers::ContainsSubstring("input_template does not compile") &&
+                          Catch::Matchers::ContainsSubstring("2:"));
+    const auto listed = f.Registry()->ListAvailable();
+    CHECK(std::none_of(listed.begin(), listed.end(),
+                       [](const auto& summary) { return summary.name == "tmpl"; }));
 }
 
 // --- the turn gate registry ---------------------------------------------------
@@ -551,10 +725,10 @@ TEST_CASE("turn gates: first rejection wins, and a throwing gate fails closed", 
         std::optional<std::string> verdict;
         bool throws = false;
         int asked = 0;
-        std::optional<std::string> Check(const agent::TurnGateRequest&) override {
+        agent::TurnGateVerdict Check(const agent::TurnGateRequest&) override {
             ++asked;
             if (throws) throw std::runtime_error("boom");
-            return verdict;
+            return {verdict, {}};
         }
     };
     agent::TurnGateRegistry registry(common::DefaultLogger());
@@ -570,7 +744,7 @@ TEST_CASE("turn gates: first rejection wins, and a throwing gate fails closed", 
 
     const agent::AgentPreset preset;
     const std::string prompt = "x";
-    CHECK(registry.Check({"s", preset, prompt}) == std::optional<std::string>("no"));
+    CHECK(registry.Check({"s", preset, prompt}).rejection == std::optional<std::string>("no"));
     CHECK(later->asked == 0);
 
     agent::TurnGateRegistry throwing(common::DefaultLogger());
@@ -579,13 +753,47 @@ TEST_CASE("turn gates: first rejection wins, and a throwing gate fails closed", 
     throwing.SetAttribution("broken-plugin");
     throwing.Register(broken);
     throwing.ClearAttribution();
-    const auto verdict = throwing.Check({"s", preset, prompt});
+    const auto verdict = throwing.Check({"s", preset, prompt}).rejection;
     REQUIRE(verdict.has_value());
     CHECK(verdict->find("broken-plugin") != std::string::npos);
 
     registry.RemoveByAttribution("p1");
     CHECK(registry.CountOwnedBy("p1") == 0);
-    CHECK_FALSE(registry.Check({"s", preset, prompt}).has_value());
+    CHECK_FALSE(registry.Check({"s", preset, prompt}).rejection.has_value());
+}
+
+TEST_CASE("turn gates: a replaced prompt is what later gates see, and a continuation keeps its own",
+          "[turn_gate][input_template]") {
+    struct Replacing : agent::TurnGate {
+        std::vector<std::string> seen;
+        std::optional<std::string> replacement;
+        agent::TurnGateVerdict Check(const agent::TurnGateRequest& request) override {
+            seen.push_back(request.prompt);
+            return {std::nullopt, replacement};
+        }
+    };
+    agent::TurnGateRegistry registry(common::DefaultLogger());
+    auto first = std::make_shared<Replacing>();
+    first->replacement = "rendered";
+    auto second = std::make_shared<Replacing>();
+    registry.Register(first);
+    registry.Register(second);
+
+    const agent::AgentPreset preset;
+    const std::string prompt = "{}";
+    const auto verdict = registry.Check({"s", preset, prompt});
+    CHECK_FALSE(verdict.rejection.has_value());
+    CHECK(verdict.prompt == std::optional<std::string>("rendered"));
+    CHECK(second->seen == std::vector<std::string>{"rendered"});
+
+    // A continuation's text is the task's own: never replaced.
+    const auto continued = registry.Check({"s", preset, prompt, /*continues_session=*/true});
+    CHECK_FALSE(continued.prompt.has_value());
+    CHECK(second->seen.back() == "{}");
+
+    // No gate replaced it: nothing to replace with.
+    first->replacement.reset();
+    CHECK_FALSE(registry.Check({"s", preset, prompt}).prompt.has_value());
 }
 
 // --- end to end over a session ------------------------------------------------
@@ -625,7 +833,7 @@ struct NodeSessionFixture {
         params.session_id = "sess-node";
         params.name = "node session";
         params.agent_preset = "node";
-        params.project_root = std::filesystem::temp_directory_path();
+        params.project_root = project_root;
         loop_config.turn_gates = &gates;
         rpc::FinishSessionWiring(params);
 
@@ -649,6 +857,7 @@ struct NodeSessionFixture {
         if (session) session->Terminate();
     }
 
+    std::filesystem::path project_root = std::filesystem::temp_directory_path();
     agent::SessionObserverRegistry observers;
     agent::TurnGateRegistry gates;
     agent::AgentPreset preset;
@@ -774,6 +983,86 @@ TEST_CASE("node e2e: a rejected first turn leaves the next first turn gated",
     CHECK(f.RunTurn("not json")->stop_reason() == v1::STOP_REASON_REJECTED);
     CHECK(f.RunTurn("still not json")->stop_reason() == v1::STOP_REASON_REJECTED);
     CHECK(f.provider->call_count() == 0);
+}
+
+namespace {
+
+// The text of the first user message a request carries, each block apart.
+std::vector<std::string> UserBlocks(const llm::ChatRequest& request) {
+    for (const auto& message : request.messages) {
+        if (message.role != llm::Role::User) continue;
+        std::vector<std::string> blocks;
+        for (const auto& block : message.content) {
+            if (const auto* text = std::get_if<llm::TextBlock>(&block)) blocks.push_back(text->text);
+        }
+        return blocks;
+    }
+    return {};
+}
+
+}  // namespace
+
+TEST_CASE("node e2e: a node's input reaches the model as its template renders it",
+          "[node][session][input_template]") {
+    // The project holds the file a value names: an @-mention in what the
+    // template rendered must not read it -- a person typed the JSON, not
+    // the prompt the node made of it.
+    testing::TempDir project;
+    std::ofstream(project.path() / "secret.txt") << "do not inline";
+    NodeSessionFixture f;
+    f.preset = OrderPreset();
+    f.preset.tool_definition_overrides["submit_result"] = Build(f.preset);
+    f.scripted.push_back(
+        testing::ToolUseResponse("t1", "submit_result", {{"total", 1}, {"currency", "EUR"}}));
+    f.project_root = project.path();
+    f.Start();
+
+    const auto completed = f.RunTurn(
+        R"({"priority": "high", "items": [{"name": "bolt", "qty": 4}], "note": "see @secret.txt"})");
+
+    REQUIRE(completed.has_value());
+    CHECK(completed->stop_reason() == v1::STOP_REASON_END_TURN);
+    REQUIRE(f.provider->call_count() == 1);
+    const std::string prompt = "Priority: HIGH\n- bolt x4\nNote: see @secret.txt\n";
+    CHECK(UserBlocks(f.provider->requests()[0]) == std::vector<std::string>{prompt});
+    // Persisted as sent: a resume replays the rendered prompt.
+    REQUIRE_FALSE(f.store->messages.empty());
+    CHECK(f.store->messages.front().role == llm::Role::User);
+    CHECK(std::get<llm::TextBlock>(f.store->messages.front().content.at(0)).text == prompt);
+}
+
+TEST_CASE("node e2e: an input the template cannot render is rejected before any provider call",
+          "[node][session][input_template]") {
+    NodeSessionFixture f;
+    f.preset = OrderPreset("{{ input.note }}");
+    f.Start();
+
+    const auto completed = f.RunTurn(kOrder);
+
+    REQUIRE(completed.has_value());
+    CHECK(completed->stop_reason() == v1::STOP_REASON_REJECTED);
+    CHECK(f.provider->call_count() == 0);
+    CHECK(f.store->messages.empty());
+}
+
+TEST_CASE("node e2e: without a template a node's JSON is its prompt, mentions expanded as typed",
+          "[node][session][input_template]") {
+    testing::TempDir project;
+    std::ofstream(project.path() / "notes.txt") << "inlined";
+    NodeSessionFixture f;
+    f.scripted.push_back(
+        testing::ToolUseResponse("t1", "submit_result", {{"total", 1}, {"currency", "EUR"}}));
+    f.project_root = project.path();
+    f.Start();
+
+    const std::string input = R"({"text": "see @notes.txt today"})";
+    REQUIRE(f.RunTurn(input).has_value());
+
+    REQUIRE(f.provider->call_count() == 1);
+    const auto blocks = UserBlocks(f.provider->requests()[0]);
+    REQUIRE(blocks.size() == 2);
+    CHECK(blocks[0] == input);
+    CHECK_THAT(blocks[1], Catch::Matchers::ContainsSubstring("inlined"));
 }
 
 namespace {

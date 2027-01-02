@@ -2813,7 +2813,7 @@ wallpaper (`#333333`). They are not meant for light backdrops.
     spawn targets are its `permissions`) fail the resolve too. The bundled
     ones: `memory` (`scopes`), below; `tools-python` (`packages`, `requirements`; see
     [tools-python](#tools-python-persistent-python-interpreter)); `node`
-    (`input_schema`, `output_schema`, `description`; see
+    (`input_schema`, `output_schema`, `description`, `input_template`; see
     [docs/PLUGINS.md](PLUGINS.md)); `mcp` (`servers`) and `sdk-tools`
     (`toolsets`), below.
 

@@ -281,7 +281,8 @@ void minimal_plugin_register_reloadables(minimal::agent::ReloadRegistry&,
 // child session's included; never a seeded turn), after the per-turn preset
 // override is applied. A rejection persists nothing and
 // completes the turn with StopReason::Rejected; a throwing gate fails closed.
-// See turn_gate.hpp for the full contract.
+// A gate may instead replace the prompt a task starts with. See
+// turn_gate.hpp for the full contract.
 void minimal_plugin_register_turn_gates(minimal::agent::TurnGateRegistry&,
                                         const minimal::plugins::PluginRegistrationContext&);
 

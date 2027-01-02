@@ -678,7 +678,8 @@ private:
     // The child's seed turn, once its preset is known: a node preset with an
     // input schema gets its JSON task alone (its prompt is a document, and
     // the schema is its contract) -- the value, or text holding it (any JSON
-    // its schema admits, an array as much as an object) -- checked first; any
+    // its schema admits, an array as much as an object) -- checked first, then
+    // rendered into its prompt where the preset declares a template; any
     // other preset gets its brief with its round budget.
     static std::string Seed(const SpawnRequest& request, const agent::ChildPlan& plan,
                             const node::ContractService* contracts, std::string& task) {
@@ -711,9 +712,15 @@ private:
                        plan.preset_key + "' -- fix it and call again:\n" + violations +
                        "\nThe schema: " + schema();
             }
-            // JSON only, no budget line: the child's prompt is its input
-            // document, exactly as a `minimal run` of the node gets it.
-            task = DumpValue(*input);
+            // No budget line: the child's prompt is its input, exactly as a
+            // `minimal run` of the node gets it -- the document, or what the
+            // preset's template renders of it.
+            auto prompt = contracts->PromptFor(plan.preset.plugin_states, *input);
+            if (!prompt.error.empty()) {
+                return "the task does not fit agent preset '" + plan.preset_key +
+                       "' -- fix it and call again:\n" + prompt.error;
+            }
+            task = prompt.text ? std::move(*prompt.text) : DumpValue(*input);
             return {};
         }
         if (!request.task.is_string()) {

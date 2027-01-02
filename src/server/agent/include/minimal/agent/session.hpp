@@ -895,12 +895,13 @@ private:
     void RunOneTurn(std::optional<std::string> text, const QueuedTurn* overrides = nullptr);
     // Runs the loop for one turn and contains every way it can fail: a failed
     // turn is an event on the wire plus a default-constructed result, never an
-    // exception out of the worker. `seeded`: another session's model wrote
-    // `text` (no @-mention expansion). `first_seq` is the transcript seq the
+    // exception out of the worker. `expand_mentions`: a person typed `text`
+    // (false for a seeded turn, another session's model's text, and for a
+    // prompt a turn gate replaced). `first_seq` is the transcript seq the
     // turn would start at.
     // `sent_by`: a seeded turn's launcher (QueuedTurn::sent_by); empty: typed.
-    TurnResult ExecuteTurn(std::optional<std::string> text, bool seeded, std::string sent_by,
-                           std::int64_t& first_seq);
+    TurnResult ExecuteTurn(std::optional<std::string> text, bool expand_mentions,
+                           std::string sent_by, std::int64_t& first_seq);
     // The every-exit-path obligations after a turn (vetoed, failed or complete):
     // name refresh, the wire terminator, the observer summary, the subagent
     // completion hook, the continuation record -- in that order, each guarded

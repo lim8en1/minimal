@@ -4094,8 +4094,8 @@ TEST_CASE("in a child session, a typed turn meets the turn gates and a seeded on
     // into a child's tab meets them as anywhere.
     class RejectAll final : public agent::TurnGate {
     public:
-        std::optional<std::string> Check(const agent::TurnGateRequest&) override {
-            return "typed prompts are refused here";
+        agent::TurnGateVerdict Check(const agent::TurnGateRequest&) override {
+            return {"typed prompts are refused here", {}};
         }
     };
     agent::TurnGateRegistry gates(common::DefaultLogger());
@@ -4131,11 +4131,11 @@ TEST_CASE("a steered message meets the turn gates as a continuation", "[session]
     // message only, says why, and the turn goes on.
     class Recording final : public agent::TurnGate {
     public:
-        std::optional<std::string> Check(const agent::TurnGateRequest& request) override {
+        agent::TurnGateVerdict Check(const agent::TurnGateRequest& request) override {
             std::lock_guard<std::mutex> lock(mutex);
             seen.push_back({request.prompt, request.continues_session, request.preset.key});
-            if (request.prompt == "steered text") return "not this one";
-            return std::nullopt;
+            if (request.prompt == "steered text") return {"not this one", {}};
+            return {};
         }
         struct Seen {
             std::string prompt;

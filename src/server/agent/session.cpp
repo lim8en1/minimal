@@ -2325,19 +2325,26 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     // --- turn gates: the plugin prompt veto (turn_gate.hpp) -------------------
     // AFTER the borrow, so the gate sees the preset this turn actually runs
     // under. Same scope and fall-through shape as the hook veto above.
+    // A prompt a gate replaced is the gate's text, not the person's: it
+    // runs as written, without @-mention expansion.
+    bool expand_mentions = !seeded;
     if (!vetoed && turn_gates_ != nullptr && !seeded && text) {
         // A continuation: this preset already ran the session's last turn and
         // left a history (a resume of a run, a follow-up). A different
         // preset -- a per-turn --agent, an /agent switch -- starts a task.
         const bool continues_session =
             !loop_->history().empty() && loop_->preset().key == last_turn_preset_;
-        if (auto rejection = turn_gates_->Check(TurnGateRequest{
-                params_.session_id, loop_->preset(), *text, continues_session, nullptr})) {
+        TurnGateVerdict verdict = turn_gates_->Check(TurnGateRequest{
+            params_.session_id, loop_->preset(), *text, continues_session, nullptr});
+        if (verdict.rejection) {
             logger_.warn("session {}: turn gate rejected the prompt: {}", params_.session_id,
-                         *rejection);
-            EmitEvent(SessionEvent{SessionError{"prompt rejected: " + *rejection}});
+                         *verdict.rejection);
+            EmitEvent(SessionEvent{SessionError{"prompt rejected: " + *verdict.rejection}});
             vetoed = true;
             veto_stop_reason = llm::StopReason::Rejected;
+        } else if (verdict.prompt) {
+            text = std::move(verdict.prompt);
+            expand_mentions = false;
         }
     }
 
@@ -2347,7 +2354,7 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     if (!vetoed) {
         // Before the borrow ends: a per-turn --agent ran this turn.
         last_turn_preset_ = loop_->preset().key;
-        result = ExecuteTurn(std::move(text), seeded,
+        result = ExecuteTurn(std::move(text), expand_mentions,
                              overrides != nullptr ? overrides->sent_by : std::string(), first_seq);
     }
     // A borrowed turn that ends paused is not over: its continuation runs
@@ -2366,7 +2373,7 @@ void Session::RunOneTurn(std::optional<std::string> text, const QueuedTurn* over
     paused_borrow_ = std::move(borrow_to_continue);
 }
 
-TurnResult Session::ExecuteTurn(std::optional<std::string> text, bool seeded,
+TurnResult Session::ExecuteTurn(std::optional<std::string> text, bool expand_mentions,
                                 std::string sent_by, std::int64_t& first_seq) {
     TurnResult result;
     std::optional<SessionEvent> failure;
@@ -2376,10 +2383,11 @@ TurnResult Session::ExecuteTurn(std::optional<std::string> text, bool seeded,
             // @-mention expansion is for a PERSON's typed turns, a child's tab
             // included: a seeded task arrives from a model, and expanding '@'
             // in model-generated prose would misfire on emails and ordinary
-            // sentences. No mentions -> a message byte-identical to the plain
+            // sentences; a prompt a turn gate replaced is the gate's text.
+            // No mentions -> a message byte-identical to the plain
             // wrap (mention_expansion.hpp), so the unconditional-looking
             // ternary changes nothing for anyone else.
-            llm::Message seed = !seeded
+            llm::Message seed = expand_mentions
                                     ? ExpandMentions(*text, params_.project_root, logger_)
                                     : llm::Message{llm::Role::User, {llm::TextBlock{std::move(*text)}}};
             result = loop_->RunTurn(std::move(seed), std::move(sent_by));

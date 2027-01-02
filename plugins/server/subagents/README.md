@@ -31,7 +31,10 @@ parent reads.
     the child's whole brief -- or, for a node preset, its input: a JSON
     object matching the preset's input schema (a form of `task` in the
     schema), also accepted as text holding one (surrounding blanks, a code
-    fence and comments are tolerated); `max_turns` lowers the preset's
+    fence and comments are tolerated); the child is seeded with it as a
+    `minimal run` of the node would be -- the JSON, or what the node's input
+    template renders of it (an input that does not render is refused, with
+    the reason); `max_turns` lowers the preset's
     `steps` bound, never raises it; `model` (`<provider>/<model>`) picks
     the task's model (omitted: the default model for subagents, below).
   - `session_id` continues that child instead of starting one, live or
