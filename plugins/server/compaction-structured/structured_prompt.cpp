@@ -281,19 +281,30 @@ StructuredPrompt ParseStructuredPrompt(std::string_view text, std::vector<std::s
     if (!front.IsMap()) throw std::runtime_error("its frontmatter must be a map");
 
     std::string description(kDefaultDescription);
-    std::optional<nlohmann::json> schema;
-    std::optional<std::string> render;
+    // Flags, not std::optional: GCC 13 at -O2 misreads optional's storage
+    // (-Wmaybe-uninitialized).
+    nlohmann::json schema;
+    bool has_schema = false;
+    std::string render;
+    bool has_render = false;
+    std::vector<std::string> seen;
     try {
         for (const auto& entry : front) {
             const std::string key = entry.first.as<std::string>();
+            if (std::find(seen.begin(), seen.end(), key) != seen.end()) {
+                throw std::runtime_error("frontmatter key '" + key + "' is given twice");
+            }
+            seen.push_back(key);
             if (key == "description") {
                 description = RequireString(entry.second, "description");
                 if (IsBlank(description)) throw std::runtime_error("description is empty");
             } else if (key == "schema") {
                 if (!entry.second.IsMap()) throw std::runtime_error("schema must be a map");
                 schema = Lowering{}(entry.second);
+                has_schema = true;
             } else if (key == "render") {
                 render = RequireString(entry.second, "render");
+                has_render = true;
             } else {
                 ignored.push_back(key);
             }
@@ -301,18 +312,18 @@ StructuredPrompt ParseStructuredPrompt(std::string_view text, std::vector<std::s
     } catch (const YAML::Exception& error) {
         throw std::runtime_error(std::string("its frontmatter does not parse: ") + error.what());
     }
-    if (schema && !render) {
+    if (has_schema && !has_render) {
         throw std::runtime_error("schema needs a render of its own (the built-in one reads the "
                                  "built-in fields)");
     }
     common::Template compiled;
     try {
-        compiled = common::Template::Compile(render ? *render : kDefaultTemplate);
+        compiled = common::Template::Compile(has_render ? std::string_view(render) : kDefaultTemplate);
     } catch (const common::TemplateError& error) {
         throw std::runtime_error(std::string("render does not compile: ") + error.what());
     }
     return Assemble(std::move(parsed.body), std::move(description),
-                    schema ? std::move(*schema) : DefaultRecordSummarySchema(),
+                    has_schema ? std::move(schema) : DefaultRecordSummarySchema(),
                     std::move(compiled));
 }
 
@@ -334,8 +345,13 @@ PromptStore::Entry& PromptStore::EntryFor(std::string_view name) {
 agent::ReloadReport PromptStore::Reread(Entry& entry) {
     std::error_code ec;
     const auto mtime = std::filesystem::last_write_time(entry.path, ec);
-    const bool exists = !ec;
-    const std::uintmax_t size = exists ? std::filesystem::file_size(entry.path, ec) : 0;
+    // Only a file that is not there is missing; another stat failure (a
+    // permission, say) is a file that cannot be read now, and keeps the last
+    // good reading.
+    const bool exists = !ec || (ec != std::errc::no_such_file_or_directory &&
+                                ec != std::errc::not_a_directory);
+    const std::error_code stat_error = ec;
+    const std::uintmax_t size = !ec ? std::filesystem::file_size(entry.path, ec) : 0;
     if (entry.stamped && exists == entry.exists && mtime == entry.mtime && size == entry.size) {
         return agent::ReloadReport{{}, entry.problems};
     }
@@ -347,6 +363,8 @@ agent::ReloadReport PromptStore::Reread(Entry& entry) {
 
     agent::ReloadReport report;
     const std::string label = Label(entry.name);
+    const std::string kept =
+        entry.good ? "; the previous one stays" : "; compactions summarize as free text";
     std::shared_ptr<const StructuredPrompt> next;
     if (!exists) {
         // The default file may be absent: compactions then summarize as
@@ -358,19 +376,19 @@ agent::ReloadReport PromptStore::Reread(Entry& entry) {
             next = MakeDefaultPrompt("");
         }
     } else {
-        const common::ReadFileResult read = common::ReadFile(entry.path);
-        if (!read.ok()) {
-            report.problems.push_back(label + " could not be read (" + read.error +
-                                      "); the previous one stays");
+        const common::ReadFileResult read =
+            stat_error ? common::ReadFileResult{} : common::ReadFile(entry.path);
+        if (stat_error || !read.ok()) {
+            report.problems.push_back(label + " could not be read (" +
+                                      (stat_error ? stat_error.message() : read.error) + ")" +
+                                      kept);
         } else {
             std::vector<std::string> ignored;
             try {
                 next = std::make_shared<const StructuredPrompt>(
                     ParseStructuredPrompt(read.contents, ignored));
             } catch (const std::exception& error) {
-                report.problems.push_back(label + ": " + error.what() +
-                                          (entry.good ? "; the previous one stays"
-                                                      : "; compactions summarize as free text"));
+                report.problems.push_back(label + ": " + error.what() + kept);
             }
             for (const auto& key : ignored) {
                 report.problems.push_back(label + ": unknown frontmatter key '" + key +
@@ -389,7 +407,9 @@ agent::ReloadReport PromptStore::Reread(Entry& entry) {
     if (!next) return report;
     entry.good = true;
     const bool tool_changed = !SameTool(*next, *entry.prompt);
-    if (tool_changed && !next->tool.strict) {
+    // Once per schema, not per edit of the rest.
+    const bool schema_changed = first || next->tool.input_schema != entry.prompt->tool.input_schema;
+    if (schema_changed && !next->tool.strict) {
         logger_.info("compaction-structured: {}: its schema is not strict-compatible; "
                      "record_summary is sent non-strict",
                      label);
@@ -451,11 +471,14 @@ agent::PresetStateBinder MakeStructuredPromptBinder(std::shared_ptr<PromptStore>
     };
 }
 
-llm::ToolDefinition BuildRecordSummaryDefinition(const agent::PresetToolContext& preset) {
-    if (const StructuredPrompt* prompt = StructuredPromptOf(preset.preset_state)) {
-        return prompt->tool;
-    }
-    return MakeDefaultPrompt("")->tool;
+agent::PresetToolDefinitionBuilder MakeRecordSummaryDefinitionBuilder(
+    std::shared_ptr<PromptStore> store) {
+    return [store = std::move(store)](const agent::PresetToolContext& preset) {
+        if (const StructuredPrompt* prompt = StructuredPromptOf(preset.preset_state)) {
+            return prompt->tool;
+        }
+        return store->Get({})->tool;
+    };
 }
 
 }  // namespace minimal::compaction_structured

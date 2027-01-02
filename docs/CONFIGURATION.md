@@ -564,7 +564,7 @@ When and how a session's history is compacted. Was `memory` (see
 | `context_compaction_trigger` | object | absent = **never** (auto-compaction then never fires; the bundled file sets `percent: 80`) | **exactly one** of `percent` (1–100), `tokens` (> 0), `buffer_tokens` (> 0) |
 | `compaction_keep_recent_tokens` | int | `0` | absolute keep-verbatim budget (counted tokens, newest first); when > 0 it overrides `compaction_replace_percent`. Keep it well below the trigger. With no token counter (see [`tokens.*`](#tokens)) the budget keeps the last turn |
 | `compaction_replace_percent` | int | `80` | 1–100. Share of the working history (by counted tokens, oldest first) that a compaction **replaces** with the summary; the rest stays verbatim after it. The summarizer always reads the **whole** history — its request is the session's own system prompt, tools and messages plus one appended instruction, so a provider with prefix caching serves it from cache. `100` replaces everything but the newest message. On the Anthropic provider, thinking blocks in the kept part are dropped from the working set (newer Claude models reject replaying thinking after the preceding context changed); on chat-completions backends the kept part's reasoning stays and is sent back to the model that wrote it (provider-openai's `options.reasoning_replay`), as DeepSeek's tool use requires: the plain protocol does not tie reasoning to the context it was written against |
-| `compaction_strategy` | string | `"summarize"` (seeded: `"structured"`) | name of a registered strategy (core built-in `summarize`, or plugin-registered — `structured` is the `compaction-structured` plugin). **Live from `/config`**: new sessions (tabs, resumes, subagents) use it at once, a running session after its `/reload` (the strategy's tools are part of every request, so switching mid-session would re-send the context uncached); `/config` refuses changing it to a name no loaded plugin registered, listing the ones that are (the file stays saved; a restart warns and falls back). Unknown name at startup → warning, falls back to `summarize`. An agent preset's `compaction_strategy:` frontmatter overrides this per agent. `structured` asks the model to call the strict `record_summary` tool, which is therefore declared on every request of a session compacting with it (names and types only, ~190 tokens; `summarize` sessions do not carry it; the field guidance is sent with the compaction instruction; a stray call outside compaction is a no-op); a model that answers in text instead degrades to the free-text summary. A custom `compression_prompt:` (preset frontmatter or `/compact <name>`) runs as free text, though a `record_summary` call in reply is still taken as the summary |
+| `compaction_strategy` | string | `"summarize"` (seeded: `"structured"`) | name of a registered strategy (core built-in `summarize`, or plugin-registered — `structured` is the `compaction-structured` plugin). **Live from `/config`**: new sessions (tabs, resumes, subagents) use it at once, a running session after its `/reload` (the strategy's tools are part of every request, so switching mid-session would re-send the context uncached); `/config` refuses changing it to a name no loaded plugin registered, listing the ones that are (the file stays saved; a restart warns and falls back). Unknown name at startup → warning, falls back to `summarize`. An agent preset's `compaction_strategy:` frontmatter overrides this per agent. `structured` asks the model to call the `record_summary` tool, which is therefore declared on every request of a session compacting with it (the built-in is names and types only, ~190 tokens, strict; its schema and rendering are the prompt file's, below; `summarize` sessions do not carry it; the field guidance is sent with the compaction instruction; a stray call outside compaction is a no-op); a model that answers in text instead degrades to the free-text summary. A custom `compression_prompt:` (preset frontmatter or `/compact <name>`) runs as free text, though a `record_summary` call in reply is still taken as the summary, validated and rendered as usual |
 | `compaction_model` | string | `""` | `"<provider>/<model>"` for the compaction summarizer only; unset/unresolvable (a warning) → each session compacts on its own model. The summarizer reads the whole working history, so this model's window must fit the compaction trigger; a different model also gets no prompt-cache reuse. Was the top-level `small_model`, now a load error naming this key (`minimal-server --migrate-config` moves it) |
 
 Compaction instructions are prompt files in the config dir, sent verbatim as
@@ -2918,7 +2918,8 @@ wallpaper (`#333333`). They are not meant for light backdrops.
   validate and render with the same reading. A name that is not a bare file
   name, or has no file, or another key fails the preset's resolve. It applies
   when the session compacts with `structured`; a `compression_prompt:` still
-  replaces the instruction and runs as free text.
+  replaces the instruction and runs as free text, though a `record_summary`
+  call in reply is still validated and rendered with this file.
 
   ```yaml
   compaction_strategy: structured
@@ -3096,8 +3097,9 @@ Prompt content is read when it is used, so editing it needs no restart:
   prefix, its context sections — until you type **`/reload`** in it, so an
   edit never changes a running conversation's request behind your back (it
   would re-send the whole context uncached). What is read only when used
-  reaches every session at its next use: a skill's body, a command file,
-  the structured compaction instruction. `/reload`
+  reaches every session at its next use: a skill's body, a command file.
+  The structured compaction prompt is held with the preset (its schema is
+  part of the request), so it follows the same rule. `/reload`
   re-reads everything above for that session and applies it at once —
   typed mid-turn, at the next tool-call return, then the turn continues;
   the model is not told. The answer lists what changed and about how many

@@ -58,10 +58,12 @@ void minimal_plugin_register_compaction_strategies(
     // user-edited file never fails the registration: for a bundled plugin
     // that aborts the server's startup.
     const auto prompt = Store()->Get({});
-    for (const auto& problem : Store()->Refresh().problems) {
+    const auto problems = Store()->Refresh().problems;
+    for (const auto& problem : problems) {
         if (context.report_warning) context.report_warning(problem);
     }
-    if (minimal::agent::IsBlank(prompt->instruction)) {
+    // A file that does not load is reported above, with why.
+    if (problems.empty() && minimal::agent::IsBlank(prompt->instruction)) {
         minimal::common::DefaultLogger().warn(
             "compaction-structured: the structured compaction prompt is missing or empty -- the "
             "structured strategy runs as free text (compaction.compaction_strategy "
@@ -80,9 +82,7 @@ void minimal_plugin_register_preset_extensions(
     registry.SetStateBinder(minimal::compaction_structured::MakeStructuredPromptBinder(Store()));
     registry.AddDefinitionBuilder(
         std::string(minimal::compaction_structured::kRecordSummaryToolName),
-        [](const minimal::agent::PresetToolContext& preset) {
-            return minimal::compaction_structured::BuildRecordSummaryDefinition(preset);
-        });
+        minimal::compaction_structured::MakeRecordSummaryDefinitionBuilder(Store()));
 }
 
 void minimal_plugin_register_reloadables(minimal::agent::ReloadRegistry& registry,

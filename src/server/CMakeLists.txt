@@ -82,8 +82,10 @@ target_include_directories(minimal_server_core PUBLIC
 # <sqlite3.h>, and plugins with their own database (memory) build on them.
 target_link_libraries(minimal_server_core
     PUBLIC
-        minimal::common
+        # Before minimal::common, which it links: the other order puts the
+        # common archive on the link line twice (an ld warning).
         minimal::json_tools
+        minimal::common
         minimal::proto
         nlohmann_json::nlohmann_json
         yaml-cpp::yaml-cpp

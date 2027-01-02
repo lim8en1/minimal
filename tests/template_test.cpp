@@ -8,6 +8,7 @@
 
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "minimal/common/template.hpp"
@@ -133,4 +134,29 @@ TEST_CASE("template: values are not HTML-escaped, and the empty template renders
     CHECK(Template::Compile("{{ x }}").Render({{"x", "<a & b>"}}) == "<a & b>");
     CHECK(Template().Render({{"x", 1}}).empty());
     CHECK(Template().source().empty());
+}
+
+TEST_CASE("template: one compiled template renders from several threads at once",
+          "[template]") {
+    // Render is const and shares the compiled state; results are checked
+    // here, not on the workers.
+    const Template tmpl = Template::Compile(
+        "{% for x in xs %}{{ loop.index }}={{ upper(x) }}{% if not loop.is_last %},{% endif %}"
+        "{% endfor %} #{{ n }}");
+    constexpr int kThreads = 8;
+    constexpr int kRounds = 200;
+    std::vector<std::vector<std::string>> results(kThreads);
+    std::vector<std::thread> workers;
+    for (int t = 0; t < kThreads; ++t) {
+        workers.emplace_back([&tmpl, &results, t] {
+            const nlohmann::json data{{"xs", Strings({"a", "b", "c"})}, {"n", t}};
+            for (int round = 0; round < kRounds; ++round) results[t].push_back(tmpl.Render(data));
+        });
+    }
+    for (auto& worker : workers) worker.join();
+    for (int t = 0; t < kThreads; ++t) {
+        const std::string want = "0=A,1=B,2=C #" + std::to_string(t);
+        REQUIRE(results[t].size() == kRounds);
+        for (const auto& got : results[t]) CHECK(got == want);
+    }
 }

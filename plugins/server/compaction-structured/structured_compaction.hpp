@@ -23,8 +23,10 @@ using agent::CompactionStrategy;
 // kept it would render as an empty bullet.
 nlohmann::json NormalizeSummary(const nlohmann::json& input);
 
-// True when `summary` carries no text: every string in it blank, at any
-// depth (numbers, booleans and null carry none). Such a call is refused.
+// True when `summary` carries nothing: at any depth, every string in it
+// blank, every array and object empty of anything else, and no number or
+// boolean (a value a custom schema may summarize with); null carries
+// nothing. Such a call is refused.
 bool IsEmptySummary(const nlohmann::json& summary);
 
 // The "structured" compaction strategy's Compactor half: the same call
@@ -40,11 +42,11 @@ bool IsEmptySummary(const nlohmann::json& summary);
 // enforcement story exists for a schema across OpenAI strict mode,
 // Anthropic, and llama.cpp. So a call that does not match the schema, or
 // whose input the template cannot render, becomes a framed free-text summary
-// of the input itself (as JSON), logged: a compaction never fails because of
+// of its input (as JSON, normalized by NormalizeSummary), logged: a compaction never fails because of
 // the schema or the template. REFUSAL (nullopt) is reserved for: no tool
 // call with no usable text (the free-text fallback's own refusal), text
 // beside a call to another tool (the model carrying on, not summarizing), a
-// record_summary call that carries no text (IsEmptySummary), a reply a
+// record_summary call that carries nothing (IsEmptySummary), a reply a
 // content filter or a refusal stopped, and tool-call args that are not a
 // JSON object. A provider that ignored the tool but produced text degrades to
 // a framed free-text summary, logged -- the same head shape compact_messages

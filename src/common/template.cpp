@@ -59,9 +59,12 @@ TemplateError::TemplateError(const std::string& message, std::size_t line, std::
 
 struct Template::Compiled {
     std::string source;
-    // Render reads it only (inja builds a fresh renderer per call over its
-    // configuration and built-in functions); mutable because its render_to
-    // is not const.
+    // Shared by every Render, which only reads it: inja 3.5's render_to
+    // builds a fresh Renderer holding its configuration by copy and its
+    // template and function storage by const reference, and walks `parsed`
+    // as const. Nothing else touches it after Compile (no include callback
+    // fires at render: includes are refused at parse). mutable only because
+    // render_to is not declared const; an inja upgrade rechecks this.
     mutable inja::Environment environment;
     inja::Template parsed;
 };
