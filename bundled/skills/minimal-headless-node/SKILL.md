@@ -47,8 +47,9 @@ plugins:               # only what it uses; output_schema brings
       input_schema: {...}    # optional, draft-7
       output_schema: {...}   # enables submit_result
       description: "..."     # appended to submit_result's description
-      input_template: |      # optional: renders the checked input, as
-        ...                  # `input`, into the prompt (Jinja)
+      # optional, needs input_schema: the checked input, as `input`,
+      # rendered into the prompt (Jinja: {{ input.x }}, {% for %})
+      input_template: "..."
 ```
 
 - `output_schema`: closed and fully required at every level (providers then
