@@ -1204,7 +1204,7 @@ through `minimal::server_core`.
 
 The bundled consumers are `node` (its contracts and `input_template`),
 `compaction-structured` (the `record_summary` schema and its summary
-template) and `commands-md` (its command bodies).
+template) and `commands-md` (its command bodies and `run:` entries).
 
 ### Background work: `core.pending_tasks`
 

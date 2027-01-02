@@ -2071,8 +2071,12 @@ TEST_CASE("command files in opencode's syntax are rewritten as templates",
     const auto parsed = config::parse_frontmatter_markdown(common::ReadFile(shell).contents);
     CHECK(parsed.body == "Review {{ cmd2 }} against {{ cmd1 }}.\n");
     CHECK_FALSE(parsed.frontmatter["subtask"].IsDefined());
-    REQUIRE(parsed.frontmatter["sources"]["cmd2"]["sh"].IsDefined());
-    CHECK(parsed.frontmatter["sources"]["cmd2"]["sh"].as<std::string>() == "git diff {1}");
+    // Its script a source as sources are now: /bin/sh over it, the value
+    // after "--".
+    REQUIRE(parsed.frontmatter["sources"]["cmd2"]["run"].IsDefined());
+    CHECK(parsed.frontmatter["sources"]["cmd2"]["run"].as<std::vector<std::string>>() ==
+          std::vector<std::string>{"/bin/sh", "-c", "git diff \"$1\"", "--",
+                                   "{{ positional.0 }}"});
     CHECK(parsed.frontmatter["args"][0].as<std::string>() == "cmd1");
 
     const auto again = startup::MigrateConfig(config.path(), models, false);
@@ -2117,11 +2121,11 @@ TEST_CASE("command files with frontmatter keys commands-md does not read are rep
     WriteFile(claude, claude_text);
     const auto source = config.path() / "commands" / "source.md";
     const std::string source_text =
-        "---\nsources:\n  s:\n    sh: \"true\"\n    timout: 5\n---\n{{ s }}\n";
+        "---\nsources:\n  s:\n    run: [\"true\"]\n    timout: 5\n---\n{{ s }}\n";
     WriteFile(source, source_text);
     const auto native = config.path() / "commands" / "native.md";
     WriteFile(native, "---\ndescription: d\nargs: [a]\noptional: [b]\nmodel: p/m\nagent: x\n"
-                      "sources:\n  s:\n    sh: \"echo\"\n    output: {type: text}\n"
+                      "sources:\n  s:\n    run: [echo]\n    output: {type: text}\n"
                       "    timeout: 5\n    output_cap: {max: 10, on_exceed: fail}\n---\n{{ a }}\n");
     const auto local = project.path() / ".minimal" / "commands" / "local.md";
     WriteFile(local, "---\nsubtask: false\n---\nGo.\n");

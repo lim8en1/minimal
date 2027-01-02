@@ -10,6 +10,7 @@
 // flat and independent; the body renders already-evaluated values, and
 // inserted values are never re-evaluated.
 
+#include <cstddef>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -29,8 +30,8 @@
 namespace minimal::commands_md {
 
 // What a source's stdout is: raw text, or JSON, whose parsed value the body
-// reads as `output.<name>` and a later `run:` entry's declared fields as
-// {output:name.field}. Either way the body's `<name>` is the text.
+// and a later source's `run:` entries read as `output.<name>`. Either way
+// `<name>` is the text.
 enum class SourceOutput { kText, kJson };
 
 // output_cap behavior: pause and ask the operator (with a token estimate,
@@ -39,11 +40,31 @@ enum class SourceOutput { kText, kJson };
 // half the job.
 enum class CapAction { Confirm, Fail };
 
+// Where a template's text starts in its command file, for an error's
+// file:line:col.
+struct TextPosition {
+    std::size_t line = 1;
+    std::size_t column = 1;
+    // The text is the file's bytes from there (a body; a `run:` entry on one
+    // line with no YAML escape before its end), so a position in the
+    // template is one in the file. Else only its start is known: an escape
+    // or a folded line moves what follows.
+    bool verbatim = true;
+};
+
+// One `run:` argv entry: a template, compiled at load, rendered to one
+// argument -- or to none, when it renders to exactly "" (Source::argv).
+struct ArgvEntry {
+    common::Template text;
+    TextPosition at;
+};
+
 struct Source {
     std::string name;
-    bool use_shell = false;         // true: `sh` string; false: `run` argv
-    std::vector<std::string> argv;  // run form; {name} substituted per entry
-    std::string script;             // sh form (/bin/sh -c)
+    // Rendered in order against the arguments and the sources before this
+    // one; an entry that renders to exactly "" is left out. No shell ever
+    // parses one: execve() gets them as they are.
+    std::vector<ArgvEntry> argv;
     SourceOutput output = SourceOutput::kText;
     std::vector<std::string> fields;   // expected JSON fields when kJson
     int timeout_seconds = kDefaultTimeoutSeconds;  // 0 = no deadline
@@ -61,7 +82,7 @@ struct MdCommandSpec {
     // the file there, never at first use. nullopt = no body, the sole text
     // source's stdout is the prompt.
     std::optional<common::Template> body;
-    std::size_t body_line = 1;          // the file's line the body starts on
+    TextPosition body_at;               // where the body starts in the file
     std::filesystem::path source_file;  // diagnostics only
     // False for a command file discovered from a PROJECT-LOCAL directory (the
     // session's working tree, walked up to the git root -- see ProjectDirs):
@@ -88,10 +109,12 @@ struct MdCommandSpec {
 // that fails at invocation with a mystery.
 MdCommandSpec ParseCommandFile(const std::filesystem::path& path, bool trusted);
 
-// A template error in a command's body, placed in its FILE: "path:line:col:
-// message" (the template counts lines from the body's first), or "path:
-// message" when it has no position.
-std::string TemplateErrorText(const std::filesystem::path& file, std::size_t body_line,
+// A template error in a command's body or a `run:` entry, placed in its
+// FILE: "path:line:col: message", the template's own line:col counted from
+// `at`. Where `at` is not verbatim, "path:L:C: message (at l:c in the
+// entry)", L:C the entry's start; an error with no position (the output
+// cap) "path:L:C: message" at the entry's start, a body's "path: message".
+std::string TemplateErrorText(const std::filesystem::path& file, const TextPosition& at,
                               const common::TemplateError& error);
 
 // Builds the command object over a parsed spec. The command re-reads its

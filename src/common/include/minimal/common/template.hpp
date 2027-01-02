@@ -34,7 +34,8 @@
 //
 // Consumers: the compaction-structured plugin's summary template; the node
 // plugin's input_template, which renders a node's input into its prompt; and
-// commands-md's command bodies.
+// commands-md's command bodies and `run:` entries (which --migrate-config
+// compiles to check what it writes them as).
 
 #include <cstddef>
 #include <memory>

@@ -20,9 +20,9 @@ inline constexpr int kDefaultTimeoutSeconds = 600;
 // confirm/fail prompt before it is spent.
 inline constexpr std::size_t kDefaultCapTokens = 50000;
 
-// The composed prompt, after every placeholder is filled: past a million
-// tokens' worth no model can take it, and placeholder repetition could
-// otherwise multiply a capped source's output into gigabytes.
+// The composed prompt, and a source's rendered command line: past a million
+// tokens' worth no model can take it, and a value repeated in a template
+// could otherwise multiply a capped source's output into gigabytes.
 inline constexpr std::size_t kMaxPromptBytes = 4 * common::kMiB;
 // The largest `output_cap: {max:}` a source may declare, in estimated tokens:
 // a source's whole output must fit in a prompt.

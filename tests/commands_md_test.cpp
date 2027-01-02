@@ -73,8 +73,7 @@ commands::CommandResult DispatchOne(commands::CommandRegistry& registry,
 
 // --- parsing --------------------------------------------------------------------
 
-TEST_CASE("ParseCommandFile: frontmatter sources decode; run and sh are exclusive",
-          "[commands_md]") {
+TEST_CASE("ParseCommandFile: frontmatter sources decode", "[commands_md]") {
     testing::TempDir dir;
     auto commands = WriteAndLoad(
         dir.path(), "deploy.md",
@@ -85,7 +84,7 @@ TEST_CASE("ParseCommandFile: frontmatter sources decode; run and sh are exclusiv
         "  branch:\n"
         "    run: [\"/usr/bin/git\", \"branch\", \"--show-current\"]\n"
         "  summary:\n"
-        "    sh: \"make summary\"\n"
+        "    run: [\"/bin/sh\", \"-c\", \"make summary\"]\n"
         "    output: {type: json, fields: [plan]}\n"
         "    timeout: 30\n"
         "    output_cap: {max: 1000, on_exceed: fail}\n"
@@ -122,7 +121,7 @@ TEST_CASE("ParseCommandFile: a frontmatter key it does not read refuses the file
     CHECK(refused("claude.md", "---\nallowed-tools: Bash(git:*)\n---\nGo.\n", "allowed-tools"));
     CHECK(refused("hint.md", "---\nargument-hint: <file>\n---\nGo.\n", "argument-hint"));
     CHECK(refused("typo.md", "---\ndescripton: x\n---\nGo.\n", "descripton"));
-    CHECK(refused("source.md", "---\nsources:\n  s:\n    sh: \"true\"\n    timout: 5\n---\n{{ s }}\n",
+    CHECK(refused("source.md", "---\nsources:\n  s:\n    run: [\"true\"]\n    timout: 5\n---\n{{ s }}\n",
                   "timout"));
     // A key that is not a name is named as written, not a conversion error.
     CHECK(refused("complex.md", "---\n? [a, b]\n: x\n---\nGo.\n", "[a, b]"));
@@ -132,14 +131,14 @@ TEST_CASE("ParseCommandFile: a frontmatter key it does not read refuses the file
     // Every key it reads, at both levels, loads.
     const auto spec = parse("all.md",
                             "---\ndescription: d\nargs: [a]\noptional: [b]\nmodel: p/m\n"
-                            "agent: helper\nsources:\n  s:\n    sh: \"echo\"\n"
+                            "agent: helper\nsources:\n  s:\n    run: [echo]\n"
                             "    output: {type: text}\n    timeout: 5\n"
                             "    output_cap: {max: 10, on_exceed: fail}\n  r:\n"
                             "    run: [\"/bin/echo\"]\n---\n{{ a }} {{ s }} {{ r }}\n");
     CHECK(spec.summary == "d");
 }
 
-TEST_CASE("ParseCommandFile: declaring run and sh together throws, and so does a bad mode",
+TEST_CASE("ParseCommandFile: a sh: source is refused, naming its run: form and the migration",
           "[commands_md]") {
     // Direct ParseCommandFile calls: LoadCommands catches and skips by design.
     testing::TempDir dir;
@@ -148,9 +147,16 @@ TEST_CASE("ParseCommandFile: declaring run and sh together throws, and so does a
         std::ofstream(dir.path() / name) << contents;
         return ParseCommandFile(dir.path() / name, /*trusted=*/true);
     };
-    CHECK_THROWS_AS(write("bad.md",
-                          "---\nsources:\n  x:\n    run: [\"a\"]\n    sh: \"a\"\n---\nb\n"),
-                    std::runtime_error);
+    for (const char* source : {"{sh: \"echo {1}\"}", "{run: [\"a\"], sh: \"a\"}", "{sh: [a]}"}) {
+        CAPTURE(source);
+        CHECK_THROWS_WITH(write("sh.md", "---\nsources:\n  x: " + std::string(source) + "\n---\nb\n"),
+                          Catch::Matchers::ContainsSubstring(
+                              "sh.md): source 'x' key 'sh' is no longer read; write run: "
+                              "[\"/bin/sh\", \"-c\", \"<script>\", \"--\", \"{{ name }}\"]") &&
+                              Catch::Matchers::ContainsSubstring("--migrate-config"));
+    }
+    CHECK_THROWS_WITH(write("none.md", "---\nsources:\n  x: {timeout: 5}\n---\nb\n"),
+                      Catch::Matchers::ContainsSubstring("must declare run"));
     CHECK_THROWS_AS(write("bad2.md",
                           "---\nsources:\n  x:\n    run: [\"a\"]\n"
                           "    output: {type: yaml}\n---\nb\n"),
@@ -185,21 +191,25 @@ TEST_CASE("ParseCommandFile: frontmatter that is not a map, or a wrongly typed f
                ContainsSubstring("'description' must be a single value"));
     CHECK_THAT(message("item.md", "---\nargs: [{a: b}]\n---\nGo.\n"),
                ContainsSubstring("args must be a list of single values"));
-    CHECK_THAT(message("shlist.md", "---\nsources:\n  s: {sh: [a]}\n---\n{{ s }}\n"),
-               ContainsSubstring("must be a single value"));
+    CHECK_THAT(message("runlist.md", "---\nsources:\n  s: {run: [echo, [a]]}\n---\n{{ s }}\n"),
+               ContainsSubstring("source 's' run entry 2 must be a single value"));
+    CHECK_THAT(message("runempty.md", "---\nsources:\n  s: {run: []}\n---\n{{ s }}\n"),
+               ContainsSubstring("run must be a non-empty argv list"));
+    CHECK_THAT(message("runstring.md", "---\nsources:\n  s: {run: echo hi}\n---\n{{ s }}\n"),
+               ContainsSubstring("run must be a non-empty argv list"));
     CHECK_THAT(message("outkey.md",
-                       "---\nsources:\n  s: {sh: \"echo\", output: {type: json, feilds: [a]}}\n"
+                       "---\nsources:\n  s: {run: [echo], output: {type: json, feilds: [a]}}\n"
                        "---\n{{ s }}\n"),
                ContainsSubstring("'feilds'"));
     CHECK_THAT(message("textfields.md",
-                       "---\nsources:\n  s: {sh: \"echo\", output: {type: text, fields: [a]}}\n"
+                       "---\nsources:\n  s: {run: [echo], output: {type: text, fields: [a]}}\n"
                        "---\n{{ s }}\n"),
                ContainsSubstring("json output only"));
     // A number is no name a template reads: positions are `positional`.
     CHECK_THAT(message("ten.md", "---\nargs: [\"10\"]\n---\n{{ positional.9 }}\n"),
                ContainsSubstring("must start with a letter or '_'"));
     CHECK_THAT(message("captwice.md",
-                       "---\nsources:\n  s:\n    sh: \"echo\"\n    output_cap: {max: 5, max: 9}\n"
+                       "---\nsources:\n  s:\n    run: [echo]\n    output_cap: {max: 5, max: 9}\n"
                        "---\n{{ s }}\n"),
                ContainsSubstring("output_cap.max is given more than once"));
     // An empty frontmatter, or an empty description, still loads.
@@ -324,7 +334,7 @@ TEST_CASE("commands-md: sources run, the body renders, and the composed text is 
         "args: [target]\n"
         "sources:\n"
         "  who:\n"
-        "    run: [\"/bin/echo\", \"branch-{target}\"]\n"
+        "    run: [\"/bin/echo\", \"branch-{{ target }}\"]\n"
         "---\n"
         "Report for {{ target }} from {{ who }}.\n");
     for (auto& command : commands) registry.Register(std::move(command));
@@ -336,59 +346,32 @@ TEST_CASE("commands-md: sources run, the body renders, and the composed text is 
     CHECK(fixture.submitted_turns().front() == "Report for main from branch-main.\n");
 }
 
-TEST_CASE("commands-md: a sh: source cannot see another source's output -- it stays a "
-          "literal, un-substituted token",
+TEST_CASE("commands-md: a shell handed values after \"--\" runs them as data, never as script",
           "[commands_md][compat]") {
+    // The shape sh: became: a fixed script reading "$1".., each value its
+    // own argv entry. A source's output and a user's argument, shell syntax
+    // and all, reach the script only as its parameters.
     testing::CommandFixture fixture;
     testing::TempDir files;
     commands::CommandRegistry registry;
-    // The B8 exploit shape: `ctx` tries to splice `title`'s OUTPUT into a shell
-    // string. Before the fix this ran the attacker's injected command; now
-    // {title} is an unknown token to the sh: substitution (source outputs are
-    // deliberately excluded from what a sh: script may see) and passes through
-    // literally, so the shell just echoes the braces back.
+    const auto marker = files.path() / "PWNED";
     auto commands = WriteAndLoad(
         files.path(), "inject.md",
-        "---\n"
-        "sources:\n"
-        "  title:\n"
-        "    sh: \"echo 'x; touch " +
-            (files.path() / "PWNED").string() +
-            "'\"\n"
-            "  ctx:\n"
-            "    sh: \"echo got:{title}\"\n"
-            "---\nDone: {{ ctx }}\n");
+        "---\nargs: [name]\nsources:\n"
+        "  title:\n    run: [printf, \"%s\", \"x'; touch " + marker.string() + "; echo '$(id)\"]\n"
+        "  ctx:\n    run: [\"/bin/sh\", \"-c\", \"echo \\\"got:$1|$2\\\"\", \"--\", \"{{ title }}\", "
+        "\"{{ name }}\"]\n"
+        "---\nDone: {{ ctx }}\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
-    const auto result = DispatchOne(registry, fixture, "inject", {});
+    const std::string payload = "a'; touch " + marker.string() + "; echo '";
+    const auto result = DispatchOne(registry, fixture, "inject", {payload});
     CAPTURE(result.message);
     CHECK(result.status == commands::CommandResult::Status::kOk);
-    // The injected command must never have run.
-    CHECK_FALSE(std::filesystem::exists(files.path() / "PWNED"));
+    CHECK_FALSE(std::filesystem::exists(marker));
     REQUIRE_FALSE(fixture.submitted_turns().empty());
-    CHECK(fixture.submitted_turns().front() == "Done: got:{title}\n");
-}
-
-TEST_CASE("commands-md: a user argument reaching a sh: script is shell-quoted, so shell "
-          "metacharacters in it cannot break out",
-          "[commands_md][compat]") {
-    testing::CommandFixture fixture;
-    testing::TempDir files;
-    commands::CommandRegistry registry;
-    auto commands = WriteAndLoad(
-        files.path(), "greet.md",
-        "---\nargs: [name]\nsources:\n  x:\n    sh: \"echo hi {name}\"\n---\nSaid: {{ x }}\n");
-    for (auto& command : commands) registry.Register(std::move(command));
-
-    // A classic shell-injection payload as the argument: without quoting this
-    // would run `touch PWNED` as a second command.
-    const std::string payload = "a'; touch " + (files.path() / "PWNED").string() + "; echo '";
-    const auto result = DispatchOne(registry, fixture, "greet", {payload});
-    CAPTURE(result.message);
-    CHECK(result.status == commands::CommandResult::Status::kOk);
-    CHECK_FALSE(std::filesystem::exists(files.path() / "PWNED"));
-    REQUIRE_FALSE(fixture.submitted_turns().empty());
-    CHECK(fixture.submitted_turns().front() == "Said: hi " + payload + "\n");
+    CHECK(fixture.submitted_turns().front() ==
+          "Done: got:x'; touch " + marker.string() + "; echo '$(id)|" + payload + "\n");
 }
 
 TEST_CASE("commands-md: a generator does not inherit the server's own environment -- only "
@@ -400,7 +383,8 @@ TEST_CASE("commands-md: a generator does not inherit the server's own environmen
     commands::CommandRegistry registry;
     auto commands = WriteAndLoad(
         files.path(), "envcheck.md",
-        "---\nsources:\n  x:\n    sh: \"echo \\\"[$MINIMAL_TEST_SECRET]\\\"\"\n---\nGot: {{ x }}\n");
+        "---\nsources:\n  x:\n    run: [\"/bin/sh\", \"-c\", \"echo \\\"[$MINIMAL_TEST_SECRET]\\\"\"]\n"
+        "---\nGot: {{ x }}\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
     const auto result = DispatchOne(registry, fixture, "envcheck", {});
@@ -421,7 +405,7 @@ TEST_CASE("commands-md: a bare program name (no slash) resolves via PATH search,
     // "echo", not "/bin/echo": forces RunProcess's execve-over-allowlisted-PATH
     // search rather than the direct-path case every other test exercises.
     auto commands = WriteAndLoad(files.path(), "echoed.md",
-                                 "---\nsources:\n  x:\n    run: [\"echo\", \"hi-{y}\"]\n"
+                                 "---\nsources:\n  x:\n    run: [\"echo\", \"hi-{{ y }}\"]\n"
                                  "args: [y]\n---\nGot: {{ x }}\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
@@ -493,7 +477,8 @@ TEST_CASE("commands-md: inserted values are never re-evaluated", "[commands_md]"
     commands::CommandRegistry registry;
     auto commands = WriteAndLoad(
         files.path(), "nested.md",
-        "---\nargs: [target]\nsources:\n  x:\n    run: [\"/bin/echo\", \"{{ target }} {%\"]\n"
+        "---\nargs: [target]\nsources:\n"
+        "  x:\n    run: [printf, \"%s target }} %s\", \"{{ \\\"{{\\\" }}\", \"{{ \\\"{%\\\" }}\"]\n"
         "---\nGot: {{ x }}\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
@@ -516,7 +501,7 @@ TEST_CASE("commands-md: a json source's parsed output is output.<source>",
         "---\n"
         "sources:\n"
         "  summary:\n"
-        "    sh: \"echo '{\\\"plan\\\": \\\"ship it\\\"}'\"\n"
+        "    run: [printf, \"%s\", \"{\\\"plan\\\": \\\"ship it\\\"}\"]\n"
         "    output: {type: json, fields: [plan]}\n"
         "---\n"
         "Plan: {{ output.summary.plan }}\n");
@@ -552,7 +537,8 @@ TEST_CASE("commands-md: a failing source errors and submits nothing", "[commands
     testing::TempDir files;
     auto commands = WriteAndLoad(
         files.path(), "fail.md",
-        "---\nsources:\n  x:\n    sh: \"echo boom >&2; exit 3\"\n---\nNever: {{ x }}\n");
+        "---\nsources:\n  x:\n    run: [\"/bin/sh\", \"-c\", \"echo boom >&2; exit 3\"]\n"
+        "---\nNever: {{ x }}\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
     const auto result = DispatchOne(registry, fixture, "fail", {});
@@ -671,23 +657,124 @@ TEST_CASE("commands-md: brace-bearing prose (JSON, awk) renders verbatim",
           "Send ada this JSON: {\"type\": \"object\", \"n\": {print }}.\n");
 }
 
-TEST_CASE("commands-md: a positional inside a sh source is the command's own argument",
+TEST_CASE("commands-md: a run: entry reads the arguments as the body does", "[commands_md]") {
+    testing::CommandFixture fixture;
+    commands::CommandRegistry registry;
+    testing::TempDir files;
+    auto commands = WriteAndLoad(files.path(), "args.md", R"(---
+args: [first]
+optional: [tone]
+sources:
+  x:
+    run: [printf, "[%s]", "{{ positional.0 }}", "{{ first }}", "{{ args }}", "{{ json.first }}",
+          "{{ default(positional.2, \"none\") }}",
+          "{% if tone != \"\" %}--tone={{ upper(tone) }}{% endif %}", "{# nothing #}"]
+---
+{{ x }}
+)");
+    for (auto& command : commands) registry.Register(std::move(command));
+
+    REQUIRE(DispatchOne(registry, fixture, "args", {"a b"}).status ==
+            commands::CommandResult::Status::kOk);
+    REQUIRE(DispatchOne(registry, fixture, "args", {"a b", "warm"}).status ==
+            commands::CommandResult::Status::kOk);
+    REQUIRE(fixture.submitted_turns().size() == 2);
+    // An entry that renders nothing -- the unfilled optional's, the comment
+    // -- is left out; each other is one argument, spaces and all.
+    CHECK(fixture.submitted_turns()[0] == "[a b][a b][a b][\"a b\"][none]\n");
+    CHECK(fixture.submitted_turns()[1] == "[a b][a b][a b warm][\"a b\"][none][--tone=WARM]\n");
+}
+
+TEST_CASE("commands-md: a run: entry reads the sources before its own, never a later one",
           "[commands_md]") {
     testing::CommandFixture fixture;
     commands::CommandRegistry registry;
     testing::TempDir files;
-    // {1} in a declared sh script addresses the command's first argument,
-    // as positional.0 does in the body.
-    auto commands = WriteAndLoad(
-        files.path(), "inject.md",
-        "---\nsources:\n  user:\n    sh: \"/usr/bin/id -un; echo extra:{1}\"\n---\n"
-        "Current user: {{ user }}.\n");
+    const std::string head = R"(---
+sources:
+  meta:
+    run: [printf, "%s", "{\"n\": 3, \"tags\": [\"a\"]}"]
+    output: {type: json, fields: [n, tags]}
+  use:
+    run: [printf, "[%s]", "{{ meta }}", "{{ output.meta.n }}", "{{ json.output.meta.tags }}",
+          "{{ join(output.meta.tags, \",\") }}"]
+)";
+    auto commands = WriteAndLoad(files.path(), "order.md", head + R"(  early:
+    run: [printf, "%s", "{{ later }}"]
+  later:
+    run: [printf, late]
+---
+{{ use }}
+)");
     for (auto& command : commands) registry.Register(std::move(command));
 
-    const auto result = DispatchOne(registry, fixture, "inject", {"argone"});
-    CHECK(result.status == commands::CommandResult::Status::kOk);
-    REQUIRE_FALSE(fixture.submitted_turns().empty());
-    CHECK(fixture.submitted_turns().front().find("extra:argone") != std::string::npos);
+    // `early` reads `later`, which has not run: undefined, placed in the
+    // file, and nothing is submitted.
+    const auto result = DispatchOne(registry, fixture, "order", {});
+    CHECK(result.status == commands::CommandResult::Status::kError);
+    CHECK_THAT(result.message,
+               Catch::Matchers::ContainsSubstring("/order: source 'early': " +
+                                                  (files.path() / "order.md").string() +
+                                                  ":10:29: variable 'later' not found") &&
+                   Catch::Matchers::EndsWith("nothing was submitted"));
+    CHECK(fixture.submitted_turns().empty());
+
+    std::ofstream(files.path() / "order.md") << head << "---\n{{ use }}\n";
+    const auto fixed = DispatchOne(registry, fixture, "order", {});
+    CAPTURE(fixed.message);
+    REQUIRE(fixed.status == commands::CommandResult::Status::kOk);
+    REQUIRE(fixture.submitted_turns().size() == 1);
+    CHECK(fixture.submitted_turns()[0] == "[{\"n\": 3, \"tags\": [\"a\"]}][3][[\"a\"]][a]\n");
+}
+
+TEST_CASE("ParseCommandFile: a run: entry that does not compile fails the file, placed in it",
+          "[commands_md]") {
+    testing::TempDir dir;
+    const auto message = [&dir](const std::string& contents) {
+        std::ofstream(dir.path() / "bad.md") << contents;
+        try {
+            (void)ParseCommandFile(dir.path() / "bad.md", true);
+        } catch (const std::runtime_error& error) {
+            return std::string(error.what());
+        }
+        return std::string();
+    };
+    const std::string file = (dir.path() / "bad.md").string();
+    // A flow list: the file's column, past the quote.
+    CHECK_THAT(message("---\nsources:\n  s:\n    run: [echo, \"ok {{ x ) }}\"]\n---\n{{ s }}\n"),
+               Catch::Matchers::ContainsSubstring("source 's' run entry 2 does not compile: " +
+                                                  file + ":4:26: expected expression close"));
+    // A block list.
+    CHECK_THAT(message("---\nsources:\n  s:\n    run:\n      - echo\n      - \"{% if %}\"\n---\nx\n"),
+               Catch::Matchers::ContainsSubstring("run entry 2 does not compile: " + file + ":6:"));
+    // An escape moves what follows it: the entry's start, and where in it.
+    CHECK_THAT(message("---\nsources:\n  s: {run: [\"\\t{{ ) }}\"]}\n---\nx\n"),
+               Catch::Matchers::ContainsSubstring(file + ":3:14: ") &&
+                   Catch::Matchers::ContainsSubstring("(at 1:5 in the entry)"));
+    // A statement templates refuse, in an entry too.
+    CHECK_THAT(message("---\nsources:\n  s: {run: [\"{% include \\\"x\\\" %}\"]}\n---\nx\n"),
+               Catch::Matchers::ContainsSubstring("include and extends are not supported"));
+    CHECK(LoadCommands({{dir.path(), true}}).empty());
+}
+
+TEST_CASE("commands-md: an untrusted command discloses its argv as written",
+          "[commands_md][compat]") {
+    // The templates, not what they render: what the file's author chose to
+    // run, and where each value goes.
+    testing::CommandFixture fixture;
+    testing::TempDir files;
+    commands::CommandRegistry registry;
+    auto commands = WriteAndLoad(files.path(), "show.md",
+                                 "---\nargs: [a]\nsources:\n"
+                                 "  x: {run: [\"/bin/sh\", \"-c\", \"echo \\\"$1\\\"\", \"--\", "
+                                 "\"{{ a }}\"]}\n---\n{{ x }}\n",
+                                 /*trusted=*/false);
+    for (auto& command : commands) registry.Register(std::move(command));
+    const auto result = DispatchOne(registry, fixture, "show", {"v"}, /*answer=*/"cancel");
+    CHECK(result.status == commands::CommandResult::Status::kCancelled);
+    REQUIRE(fixture.confirmations.calls == 1);
+    CHECK_THAT(fixture.confirmations.last.detail,
+               Catch::Matchers::ContainsSubstring("  x: /bin/sh -c echo \"$1\" -- {{ a }}\n"));
 }
 
 TEST_CASE("commands-md: no body means the sole text source's stdout IS the prompt",
@@ -698,7 +785,7 @@ TEST_CASE("commands-md: no body means the sole text source's stdout IS the promp
     auto commands =
         WriteAndLoad(files.path(), "generated.md",
                      "---\nargs: [who]\nsources:\n  prompt:\n    run: [\"/bin/echo\", "
-                     "\"generated for {who}\"]\n---\n");
+                     "\"generated for {{ who }}\"]\n---\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
     const auto result = DispatchOne(registry, fixture, "generated", {"release"});
@@ -707,9 +794,7 @@ TEST_CASE("commands-md: no body means the sole text source's stdout IS the promp
     CHECK(fixture.submitted_turns().front() == "generated for release");
 }
 
-TEST_CASE("commands-md: an optional argument fills a placeholder and omits an argv entry "
-          "when absent",
-          "[commands_md]") {
+TEST_CASE("commands-md: an argv entry that renders to nothing is left out", "[commands_md]") {
     testing::CommandFixture fixture;
     commands::CommandRegistry registry;
     testing::TempDir files;
@@ -719,7 +804,8 @@ TEST_CASE("commands-md: an optional argument fills a placeholder and omits an ar
     auto runner = WriteAndLoad(
         files.path(), "argv.md",
         "---\nargs: [a]\noptional: [flag]\nsources:\n  x:\n    run: [\"/bin/echo\", "
-        "\"{a}\", \"{flag}\"]\n---\n{{ x }}\n");
+        "\"{{ a }}\", \"{{ flag }}\", \"\", \"{% if flag != \\\"\\\" %}-n{{ flag }}{% endif %}\"]\n"
+        "---\n{{ x }}\n");
     for (auto& command : commands) registry.Register(std::move(command));
     for (auto& command : runner) registry.Register(std::move(command));
 
@@ -728,16 +814,23 @@ TEST_CASE("commands-md: an optional argument fills a placeholder and omits an ar
     REQUIRE_FALSE(fixture.submitted_turns().empty());
     CHECK(fixture.submitted_turns().front() == "A=one FLAG=\n");
 
-    // argv form: the unfilled optional's entry is OMITTED, not emptied -- echo
-    // sees one argument, not an empty second one.
+    // argv form: an entry that renders exactly "" is LEFT OUT, not passed
+    // empty -- echo sees one argument, not three more empty ones.
     result = DispatchOne(registry, fixture, "argv", {"one"});
     REQUIRE(fixture.submitted_turns().size() == 2);
     CHECK(fixture.submitted_turns().back() == "one\n");
 
-    // Provided: it lands in the right slot.
+    // Provided: it lands in the right slot, and its flag with it.
     result = DispatchOne(registry, fixture, "argv", {"one", "two"});
     REQUIRE(fixture.submitted_turns().size() == 3);
-    CHECK(fixture.submitted_turns().back() == "one two\n");
+    CHECK(fixture.submitted_turns().back() == "one two -ntwo\n");
+
+    // Every entry rendering nothing leaves nothing to run.
+    std::ofstream(files.path() / "argv.md")
+        << "---\noptional: [p]\nsources:\n  x: {run: [\"{{ p }}\"]}\n---\n{{ x }}\n";
+    result = DispatchOne(registry, fixture, "argv", {});
+    CHECK(result.status == commands::CommandResult::Status::kError);
+    CHECK(result.message == "source 'x': every argv entry rendered empty; nothing was submitted");
 }
 
 TEST_CASE("commands-md: over-cap output asks the operator; cancel submits nothing",
@@ -776,7 +869,7 @@ TEST_CASE("commands-md: generators run in the session's project root, with stdin
     testing::TempDir files;
     commands::CommandRegistry registry;
     auto commands = WriteAndLoad(files.path(), "where.md",
-                                 "---\nsources:\n  dir:\n    sh: \"pwd -P; cat\"\n"
+                                 "---\nsources:\n  dir:\n    run: [\"/bin/sh\", \"-c\", \"pwd -P; cat\"]\n"
                                  "    timeout: 5\n---\n{{ dir }}\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
@@ -831,7 +924,7 @@ TEST_CASE("commands-md: an INT_MAX timeout runs as a real deadline", "[commands_
     testing::TempDir files;
     auto commands = WriteAndLoad(
         files.path(), "big.md",
-        "---\nsources:\n  x:\n    sh: \"echo ok\"\n    timeout: 2147483647\n---\n{{ x }}\n");
+        "---\nsources:\n  x:\n    run: [echo, ok]\n    timeout: 2147483647\n---\n{{ x }}\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
     const auto result = DispatchOne(registry, fixture, "big", {});
@@ -845,7 +938,7 @@ TEST_CASE("commands-md: a timed-out source errors and submits nothing", "[comman
     testing::TempDir files;
     auto commands = WriteAndLoad(
         files.path(), "slow.md",
-        "---\nsources:\n  x:\n    sh: \"sleep 30\"\n    timeout: 1\n---\n{{ x }}\n");
+        "---\nsources:\n  x:\n    run: [sleep, \"30\"]\n    timeout: 1\n---\n{{ x }}\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
     const auto result = DispatchOne(registry, fixture, "slow", {});
@@ -981,21 +1074,18 @@ TEST_CASE("commands-md: an untrusted command with an agent/model override but no
     CHECK(fixture.submitted_turns().size() == 1);
 }
 
-TEST_CASE("commands-md: a placeholder after an unmatched '{' still substitutes",
-          "[commands_md]") {
-    // Regression: an unknown token copied everything up to the first '}' and
-    // resumed past it, so in `{"q": "{args}"}` the real {args} was swallowed.
+TEST_CASE("commands-md: single braces in a run: entry are text", "[commands_md]") {
+    // JSON and shell braces pass as written; only a template's own tags
+    // render.
     testing::CommandFixture fixture;
     testing::TempDir files;
     commands::CommandRegistry registry;
-    auto commands = WriteAndLoad(
-        files.path(), "json.md",
-        R"(---
+    auto commands = WriteAndLoad(files.path(), "json.md", R"(---
 sources:
   x:
-    sh: "echo '{\"n\": {1}}'"
+    run: [printf, "%s", "{\"n\": {{ positional.0 }}} {x} ${HOME} {{ \"{{\" }}"]
 ---
-Query {"q": "{{ args }}"} got {{ x }}
+got {{ x }}
 )");
     for (auto& command : commands) registry.Register(std::move(command));
 
@@ -1003,202 +1093,7 @@ Query {"q": "{{ args }}"} got {{ x }}
     CAPTURE(result.message);
     REQUIRE(result.status == commands::CommandResult::Status::kOk);
     REQUIRE(fixture.submitted_turns().size() == 1);
-    CHECK(fixture.submitted_turns().front() == "Query {\"q\": \"hello\"} got {\"n\": hello}\n");
-}
-
-TEST_CASE("commands-md: a sh: substitution is escaped for its quoting context",
-          "[commands_md]") {
-    // The idiomatic `"{1}"`: context-blind wrapping produced "'v'" and the
-    // generator saw the quotes. Each context must yield the value exactly,
-    // and a hostile value must break out of none of them.
-    testing::CommandFixture fixture;
-    testing::TempDir files;
-    commands::CommandRegistry registry;
-    auto commands = WriteAndLoad(
-        files.path(), "quotes.md",
-        "---\nsources:\n"
-        "  bare: {sh: \"printf '%s' {1}\"}\n"
-        "  dq: {sh: \"printf '%s' \\\"{1}\\\"\"}\n"
-        "  sq: {sh: \"printf '%s' '{1}'\"}\n"
-        "  mid: {sh: \"printf '%s' \\\"<{1}>\\\"\"}\n"
-        "---\nbare={{ bare }} dq={{ dq }} sq={{ sq }} mid={{ mid }}\n");
-    for (auto& command : commands) registry.Register(std::move(command));
-
-    const std::string value = "a'b\"c$HOME`x`\\d";
-    const auto result = DispatchOne(registry, fixture, "quotes", {value});
-    CAPTURE(result.message);
-    REQUIRE(result.status == commands::CommandResult::Status::kOk);
-    REQUIRE(fixture.submitted_turns().size() == 1);
-    CHECK(fixture.submitted_turns().front() == "bare=" + value + " dq=" + value + " sq=" + value +
-                                                   " mid=<" + value + ">\n");
-}
-
-TEST_CASE("commands-md: a sh: placeholder inside a command substitution is quoted for it",
-          "[commands_md][regression]") {
-    // A quote inside "$(...)" or `...` opens a context of its own: one
-    // top-level quoting state left '{1}' as literal text there, and "{1}"
-    // unquoted. `$((1 << 2))` is a shift, not a heredoc.
-    testing::CommandFixture fixture;
-    testing::TempDir files;
-    commands::CommandRegistry registry;
-    auto commands = WriteAndLoad(
-        files.path(), "nested.md",
-        "---\nsources:\n"
-        "  sq: {sh: \"printf '%s' \\\"$(printf '%s' '{1}')\\\"\"}\n"
-        "  dq: {sh: \"printf '%s' \\\"$(printf '%s' \\\"{1}\\\")\\\"\"}\n"
-        "  tick: {sh: \"printf '%s' \\\"`printf '%s' '{1}'`\\\"\"}\n"
-        "  deep: {sh: \"printf '%s' \\\"$( (printf '%s' '{1}') )\\\"\"}\n"
-        "  math: {sh: \"printf '%s:%s' $((1 << 2)) \\\"{1}\\\"\"}\n"
-        "  doc: {sh: \"cat <<EOF\\n$(printf '%s' '{1}')|$(printf '%s' {1})\\nEOF\\n\"}\n"
-        "---\nsq={{ sq }}|dq={{ dq }}|tick={{ tick }}|deep={{ deep }}|math={{ math }}|doc={{ doc }}\n");
-    for (auto& command : commands) registry.Register(std::move(command));
-
-    const std::string value = "a  b * 'c' \"d\" $HOME";
-    const auto result = DispatchOne(registry, fixture, "nested", {value});
-    CAPTURE(result.message);
-    REQUIRE(result.status == commands::CommandResult::Status::kOk);
-    REQUIRE(fixture.submitted_turns().size() == 1);
-    std::string expected = "sq=";
-    expected += value;
-    expected += "|dq=";
-    expected += value;
-    expected += "|tick=";
-    expected += value;
-    expected += "|deep=";
-    expected += value;
-    expected += "|math=4:";
-    expected += value;
-    // In an unquoted heredoc body a substitution is a context of its own too.
-    expected += "|doc=";
-    expected += value;
-    expected += "|";
-    expected += value;
-    expected += "\n";
-    CHECK(fixture.submitted_turns().front() == expected);
-}
-
-TEST_CASE("commands-md: a sh: value cannot run as script from a heredoc body or a comment",
-          "[commands_md]") {
-    // Inside a heredoc body or after `#`, sh parses no quotes: a value quoted
-    // into the script text there broke out on a newline. Values reach the
-    // script as positional parameters instead, which sh never re-parses.
-    testing::CommandFixture fixture;
-    testing::TempDir files;
-    commands::CommandRegistry registry;
-    auto commands = WriteAndLoad(
-        files.path(), "inject.md",
-        "---\nsources:\n"
-        "  doc: {sh: \"cat <<EOF\\n{1}\\nEOF\\n\"}\n"
-        "  note: {sh: \"echo ok # {1}\"}\n"
-        "---\ndoc={{ doc }} note={{ note }}\n");
-    for (auto& command : commands) registry.Register(std::move(command));
-
-    const auto marker = files.path() / "PWNED";
-    const std::string value = "x\nEOF\ntouch " + marker.string() + " #";
-    const auto result = DispatchOne(registry, fixture, "inject", {value});
-    CAPTURE(result.message);
-    CHECK_FALSE(std::filesystem::exists(marker));
-    REQUIRE(result.status == commands::CommandResult::Status::kOk);
-    REQUIRE(fixture.submitted_turns().size() == 1);
-    // The heredoc printed the value exactly, as text; the comment stayed a
-    // comment.
-    CHECK(fixture.submitted_turns().front().find("doc=" + value) != std::string::npos);
-    CHECK(fixture.submitted_turns().front().find("note=ok") != std::string::npos);
-}
-
-TEST_CASE("commands-md: a comment inside a heredoc body's substitution parses no quotes",
-          "[commands_md][regression]") {
-    // In `$(...)` inside an unquoted heredoc body a `#` starts a comment as
-    // anywhere in sh: the apostrophe of `don't` opened a quote and the `)`
-    // of `old )` closed the substitution, so the placeholders after them
-    // were emitted in the wrong quoting.
-    testing::CommandFixture fixture;
-    testing::TempDir files;
-    commands::CommandRegistry registry;
-    (void)WriteAndLoad(files.path(), "probe.md",
-                       "---\nsources:\n"
-                       "  x: {sh: \"x=$(# don't )\\nprintf ok\\n); printf '%s' \\\"$x\\\"\"}\n"
-                       "---\n{{ x }}\n");
-    auto commands = WriteAndLoad(
-        files.path(), "note.md",
-        "---\nsources:\n"
-        "  tick: {sh: \"cat <<EOF\\n$(# don't\\nprintf '%s' {1}\\n)\\nEOF\\n\"}\n"
-        "  paren: {sh: \"cat <<EOF\\n$(# old )\\nprintf '%s' {1}\\n)\\nEOF\\n\"}\n"
-        "---\ntick={{ tick }}|paren={{ paren }}\n");
-    for (auto& command : commands) registry.Register(std::move(command));
-    // bash 3.2 (macOS /bin/sh) reads quotes and parens inside a comment in
-    // `$(...)`, against POSIX; there is nothing to check against it.
-    const auto probe = DispatchOne(registry, fixture, "probe", {});
-    if (probe.status != commands::CommandResult::Status::kOk ||
-        fixture.submitted_turns().size() != 1 || fixture.submitted_turns().front() != "ok\n") {
-        SKIP("this /bin/sh parses quotes inside a comment in $(...)");
-    }
-
-    const std::string value = "a  b * 'c' $HOME";
-    const auto result = DispatchOne(registry, fixture, "note", {value});
-    CAPTURE(result.message);
-    REQUIRE(result.status == commands::CommandResult::Status::kOk);
-    REQUIRE(fixture.submitted_turns().size() == 2);
-    std::string expected = "tick=";
-    expected += value;
-    expected += "|paren=";
-    expected += value;
-    expected += "\n";
-    CHECK(fixture.submitted_turns().back() == expected);
-}
-
-TEST_CASE("commands-md: sh: placeholders read values that shift cannot move",
-          "[commands_md]") {
-    // A placeholder names its argument, not a position at run time: a script
-    // that shifts its own parameters still reads {1} and {2}, each as often
-    // as it is written, in whatever order, and in a heredoc body bare.
-    testing::CommandFixture fixture;
-    testing::TempDir files;
-    commands::CommandRegistry registry;
-    auto commands = WriteAndLoad(
-        files.path(), "order.md",
-        "---\nsources:\n"
-        "  x: {sh: \"shift; set -- z; printf '%s|%s|%s' {2} \\\"{1}\\\" '{2}'\"}\n"
-        "  doc: {sh: \"cat <<-EOF\\n\\t<{1}>\\n\\tEOF\\n\"}\n"
-        "---\nx={{ x }} doc={{ doc }}\n");
-    for (auto& command : commands) registry.Register(std::move(command));
-
-    const std::string first = "a'b \"c\" $HOME";
-    const auto result = DispatchOne(registry, fixture, "order", {first, "two"});
-    CAPTURE(result.message);
-    REQUIRE(result.status == commands::CommandResult::Status::kOk);
-    REQUIRE(fixture.submitted_turns().size() == 1);
-    CHECK(fixture.submitted_turns().front().find("x=two|" + first + "|two") != std::string::npos);
-    CHECK(fixture.submitted_turns().front().find("doc=<" + first + ">") != std::string::npos);
-}
-
-TEST_CASE("commands-md: a sh: placeholder a script cannot serve is an error, nothing runs",
-          "[commands_md]") {
-    testing::CommandFixture fixture;
-    testing::TempDir files;
-    commands::CommandRegistry registry;
-    const auto marker = files.path() / "RAN";
-    (void)WriteAndLoad(
-        files.path(), "quoted.md",
-        "---\nsources:\n  x: {sh: \"touch " + marker.string() +
-            "; cat <<'EOF'\\n{1}\\nEOF\\n\"}\n---\n{{ x }}\n");
-    auto optional = WriteAndLoad(
-        files.path(), "opt.md",
-        "---\noptional: [extra]\nsources:\n  x: {sh: \"touch " + marker.string() +
-            "; echo {extra}\"}\n---\n{{ x }}\n");
-    // The second load sees both files.
-    for (auto& command : optional) registry.Register(std::move(command));
-
-    // A quoted heredoc body expands nothing: the value would be lost.
-    const auto quoted = DispatchOne(registry, fixture, "quoted", {"v"});
-    CHECK(quoted.status == commands::CommandResult::Status::kError);
-    CHECK(quoted.message.find("quoted heredoc") != std::string::npos);
-    // A script cannot omit a piece the way an argv list can.
-    const auto unfilled = DispatchOne(registry, fixture, "opt", {});
-    CHECK(unfilled.status == commands::CommandResult::Status::kError);
-    CHECK(unfilled.message.find("optional argument") != std::string::npos);
-    CHECK_FALSE(std::filesystem::exists(marker));
-    CHECK(fixture.submitted_turns().empty());
+    CHECK(fixture.submitted_turns().front() == "got {\"n\": hello} {x} ${HOME} {{\n");
 }
 
 TEST_CASE("ParseCommandFile: reserved names and duplicates are load errors",
@@ -1295,7 +1190,7 @@ TEST_CASE("commands-md: cancelling kills a running generator and submits nothing
     testing::TempDir files;
     commands::CommandRegistry registry;
     auto commands = WriteAndLoad(files.path(), "slow.md",
-                                 "---\nsources:\n  x:\n    sh: \"sleep 30\"\n"
+                                 "---\nsources:\n  x:\n    run: [sleep, \"30\"]\n"
                                  "    timeout: 60\n---\n{{ x }}\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
@@ -1381,7 +1276,7 @@ TEST_CASE("commands-md: each source is reported as a live run, with its output",
     auto commands = WriteAndLoad(files.path(), "two.md",
                                  "---\nsources:\n"
                                  "  greet:\n    run: [\"/bin/echo\", \"hello\"]\n"
-                                 "  bad:\n    sh: \"echo boom >&2; exit 3\"\n"
+                                 "  bad:\n    run: [\"/bin/sh\", \"-c\", \"echo boom >&2; exit 3\"]\n"
                                  "---\n{{ greet }} {{ bad }}\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
@@ -1395,7 +1290,7 @@ TEST_CASE("commands-md: each source is reported as a live run, with its output",
     CHECK(runs.log[0] == "start greet /two greet | /bin/echo hello");
     CHECK(runs.log[1] == "out greet hello\n");
     CHECK(runs.log[2] == "end greet ok");
-    CHECK(runs.log[3] == "start bad /two bad | sh -c \"echo boom >&2; exit 3\"");
+    CHECK(runs.log[3] == "start bad /two bad | /bin/sh -c echo boom >&2; exit 3");
     CHECK(runs.log[4] == "out bad boom\n");
     CHECK(runs.log[5] == "end bad error");
 }
@@ -1424,7 +1319,7 @@ TEST_CASE("commands-md: a cancelled source's run ends as failed", "[commands_md]
     testing::TempDir files;
     commands::CommandRegistry registry;
     auto commands = WriteAndLoad(files.path(), "slow.md",
-                                 "---\nsources:\n  x:\n    sh: \"echo started; sleep 30\"\n"
+                                 "---\nsources:\n  x:\n    run: [\"/bin/sh\", \"-c\", \"echo started; sleep 30\"]\n"
                                  "    timeout: 60\n---\n{{ x }}\n");
     for (auto& command : commands) registry.Register(std::move(command));
 
@@ -1453,7 +1348,7 @@ TEST_CASE("commands-md: json.<name> inserts values as JSON", "[commands_md][json
     auto commands = WriteAndLoad(
         files.path(), "node.md",
         "---\nargs: [file]\nsources:\n"
-        "  doc:\n    run: [\"cat\", \"{file}\"]\n"
+        "  doc:\n    run: [\"cat\", \"{{ file }}\"]\n"
         "  meta:\n    run: [\"/bin/echo\", \"{\\\"n\\\": 3, \\\"tags\\\": [\\\"a\\\"]}\"]\n"
         "    output: {type: json, fields: [n, tags]}\n"
         "---\n"
@@ -1584,21 +1479,32 @@ TEST_CASE("commands-md: a composed prompt past the size cap is refused, nothing 
 
 TEST_CASE("commands-md: a source's command line past the size cap is refused, nothing run",
           "[commands_md][regression]") {
-    // A placeholder repeated in a run: entry multiplied its value without
-    // bound before execve() ever saw it.
+    // A value repeated in run: entries multiplied it without bound before
+    // execve() ever saw it: past the cap in one entry, or across them.
     testing::CommandFixture fixture;
     testing::TempDir files;
     commands::CommandRegistry registry;
+    const auto marker = files.path() / "RAN";
     std::string entry;
-    for (int i = 0; i < 64; ++i) entry += "{1}";
+    for (int i = 0; i < 64; ++i) entry += "{{ positional.0 }}";
+    std::string entries;
+    for (int i = 0; i < 40; ++i) entries += ", \"{{ positional.0 }}\"";
     auto commands = WriteAndLoad(files.path(), "bigrun.md",
-                                 "---\nsources:\n  out:\n    run: [\"/bin/echo\", \"" + entry +
-                                     "\"]\n---\n{{ out }}\n");
-    for (auto& command : commands) registry.Register(std::move(command));
+                                 "---\nsources:\n  out:\n    run: [touch, \"" + marker.string() +
+                                     "\", \"" + entry + "\"]\n---\n{{ out }}\n");
+    (void)WriteAndLoad(files.path(), "many.md",
+                       "---\nsources:\n  out:\n    run: [touch, \"" + marker.string() + "\"" +
+                           entries + "]\n---\n{{ out }}\n");
+    for (auto& command : LoadCommands({{files.path(), true}})) registry.Register(std::move(command));
     const std::string value(kMaxPromptBytes / 32, 'v');
-    const auto result = DispatchOne(registry, fixture, "bigrun", {value});
-    CHECK(result.status == commands::CommandResult::Status::kError);
-    CHECK(result.message.find("command line would be larger") != std::string::npos);
+    const auto one = DispatchOne(registry, fixture, "bigrun", {value});
+    CHECK(one.status == commands::CommandResult::Status::kError);
+    CHECK(one.message.find("the output exceeds") != std::string::npos);
+    const auto across = DispatchOne(registry, fixture, "many", {value});
+    CHECK(across.status == commands::CommandResult::Status::kError);
+    CHECK(across.message == "source 'out': its command line would be larger than 4 MiB; nothing "
+                            "was submitted");
+    CHECK_FALSE(std::filesystem::exists(marker));
     CHECK(fixture.submitted_turns().empty());
 }
 

@@ -7,6 +7,6 @@ args: [file]
 agent: node-extract
 sources:
   doc:
-    run: ["cat", "{file}"]
+    run: ["cat", "{{ file }}"]
 ---
 {"text": {{ json.doc }}}
